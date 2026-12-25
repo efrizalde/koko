@@ -14,7 +14,7 @@ import type { IconName } from "./icons";
 export const iconMeanings: Record<IconName, string> = {
   "archivebox": "Archive a thread",
   "arrow.clockwise": "Refresh or reload",
-  "arrow.down.circle": "Export or download a thread",
+  "arrow.down.circle": "Download a file or export a thread",
   "arrow.down.right.and.arrow.up.left": "Compact the conversation",
   "arrow.left": "Go back (Android header)",
   "arrow.triangle.branch": "Branch or worktree object",
@@ -124,7 +124,7 @@ export const iconMeanings: Record<IconName, string> = {
   "building.2": "Company space logo",
   "person.3": "Team space logo",
   "person": "Personal space logo",
-  "target": "Anchor or goal token",
+  "target": "Thread goal or anchor token",
   "lightbulb": "Idea space logo",
   "chevron.left.forwardslash.chevron.right": "Code space logo",
   "cpu": "Model object or choice",
@@ -227,4 +227,5 @@ export const iconMeanings: Record<IconName, string> = {
   "book.pages": "Project brief, setup and memory",
   "calendar.badge.plus": "New schedule",
   "person.crop.circle.badge.checkmark": "Make an account the default",
+  "bubble.left.and.bubble.right": "Side chat",
 };

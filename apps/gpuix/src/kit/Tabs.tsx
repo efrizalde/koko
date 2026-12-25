@@ -16,6 +16,7 @@ import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE, PATCHED_NATIVE } from '../native/local-build.ts'
+import { controlsFor } from './controls.ts'
 import { EASE } from '../motion/tokens.ts'
 import { pressTransform } from '../motion/press.ts'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
@@ -111,7 +112,7 @@ export interface TabsProps {
 export function tabTokens(t: Theme) {
   const dark = t.variant === 'dark'
   return {
-    accent: dark ? 'rgba(51, 134, 214, 1)' : 'rgba(1, 105, 204, 1)',
+    accent: controlsFor(t).acc(1),
     hover: ink(t, 0.05),
     dimLine: ink(t, dark ? 0.26 : 0.22),
     closeHover: ink(t, 0.1),
@@ -368,7 +369,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       {label && <div edgeFade={fade ? LABEL_FADE : undefined} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none', ...(fade ? { overflow: 'hidden' } : {}) }}>{label}</div>}
       {item.detail && <Label color={t.textTertiary} size={geometry.text - 1} style={{ flexShrink: 0 }}>{item.detail}</Label>}
       {item.extra}
-      {!closable && (busy ? <Spinner size={12} color={t.textSecondary} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <Icon source={CHECK} size={12} color={t.green} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.textSecondary }} /> : null)}
+      {!closable && (busy ? <Spinner size={12} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <Icon source={CHECK} size={12} color={t.green} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.textSecondary }} /> : null)}
     </div>
   )
   const tab = (
@@ -401,7 +402,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
           paintTransform={pressTransform(closable && !busy)}
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: CLOSE, height: CLOSE, borderRadius: 5, flexShrink: 0, cursor: busy ? 'default' : 'pointer', pointerEvents: 'auto', ...(showClose && !busy ? { hover: { backgroundColor: tok.closeHover } } : {}) }}
         >
-          {busy ? <Spinner size={12} color={t.textSecondary} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <div testId={`${item.testId ?? `tab-${item.key}`}-status`} role="status" aria-label="Saved" style={{ display: 'flex', pointerEvents: 'none' }}><Icon source={CHECK} size={12} color={t.green} style={{ pointerEvents: 'none' }} /></div> : showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} style={{ pointerEvents: 'none' }} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary, pointerEvents: 'none' }} /> : null}
+          {busy ? <Spinner size={12} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <div testId={`${item.testId ?? `tab-${item.key}`}-status`} role="status" aria-label="Saved" style={{ display: 'flex', pointerEvents: 'none' }}><Icon source={CHECK} size={12} color={t.green} style={{ pointerEvents: 'none' }} /></div> : showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} style={{ pointerEvents: 'none' }} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary, pointerEvents: 'none' }} /> : null}
         </div>
       )}
       {active && (props.items.length > 1 || props.markSingle) && <div testId={`${item.testId ?? `tab-${item.key}`}-underline`} style={{ position: 'absolute', left: 8, right: 8, bottom: -underlineGap, height: 2, borderRadius: 2, backgroundColor: dim ? tok.dimLine : tok.accent, pointerEvents: 'none' }} />}

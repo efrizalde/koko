@@ -552,6 +552,7 @@ impl Stream {
                 cost_usd: None, // Local billed usage IDs differ from SDK run IDs.
                 duration_ms: result["durationMs"].as_u64().unwrap_or(0),
                 anchors: TurnAnchors { turn_id: self.run.clone(), previous_end: None },
+                partial: false,
             });
             TurnOutcome::Completed
         } else if status == "cancelled" {
@@ -561,6 +562,7 @@ impl Stream {
                 cost_usd: None,
                 duration_ms: result["durationMs"].as_u64().unwrap_or(0),
                 anchors: TurnAnchors { turn_id: self.run.clone(), previous_end: None },
+                partial: false,
             });
             TurnOutcome::Cancelled { checkpointed }
         } else {
@@ -643,12 +645,15 @@ fn context_usage(value: &Value) -> Option<ContextUsage> {
     Some(ContextUsage { used_tokens, window_tokens })
 }
 
+/// Basis: `inputTokens` includes cache reads and writes. Stored as reported;
+/// the store reduces it to fresh input, for old rows too.
 fn usage(value: &Value) -> Usage {
     Usage {
         input_tokens: value["inputTokens"].as_u64().unwrap_or(0),
         output_tokens: value["outputTokens"].as_u64().unwrap_or(0),
         cache_read_tokens: value["cacheReadTokens"].as_u64().unwrap_or(0),
         cache_write_tokens: value["cacheWriteTokens"].as_u64().unwrap_or(0),
+        ..Usage::default()
     }
 }
 
@@ -1178,7 +1183,7 @@ mod tests {
             event,
             DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
-                usage: Usage { input_tokens: 350, output_tokens: 60, cache_read_tokens: 50, cache_write_tokens: 10 },
+                usage: Usage { input_tokens: 350, output_tokens: 60, cache_read_tokens: 50, cache_write_tokens: 10, .. },
                 ..
             }
         )));

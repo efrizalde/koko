@@ -1,5 +1,8 @@
+import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { sideOwner } from '../dock/sideNavigation.ts'
 import { setAppearance } from '../settings/appearance.ts'
+import { listThemesForVariant } from '../theme/catalog.ts'
+import { selectTheme, setBackground, useThemeStudio } from '../theme/store.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { quickAdd, openTask, useTasks } from '../tasks/store.ts'
 import { toggleDock } from '../dock/store.ts'
@@ -7,9 +10,10 @@ import { splitFocusedPane, useSplitRoot } from '../split/store.ts'
 import { closeFocusedPane } from '../tabs/open.ts'
 import { STATUS_LABEL } from '@/state/tasksModel'
 // Search palette (⌘K, the sidebar's search button): `views/Palette.tsx`. One
-// input over grouped results: suggested commands, the 40 most recent threads,
-// projects. Status tabs (Active / Archived / All, `paletteTabs.ts`) scope the
-// thread results, opening on Active every time; Ctrl+Tab steps between them.
+// input over grouped results: suggested commands, threads (the 40 most recent
+// to browse, the full active list once a query is typed, title matches ahead
+// of project-name-only matches), projects. Status tabs (Active / Archived /
+// All, `paletteTabs.ts`) scope the thread results, opening on Active every time; Ctrl+Tab steps between them.
 // Beside them a machine filter (`paletteMachines.ts`, once several machines
 // are paired) scopes the same thread results to all machines or one named
 // machine; Ctrl+M opens its menu and steps the choice, ←/→ step it while the
@@ -57,11 +61,11 @@ import {
   type ArchivedPaletteThread,
   type PaletteStatusTab,
 } from './paletteTabs.ts'
+import { rankPaletteMatches, visiblePaletteThreads } from './paletteSearch.ts'
 import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { clientFor, getClient, getFocusedPaneId, projectClientOrNull, useApp, useMachines } from '../state.ts'
 import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
@@ -82,7 +86,8 @@ import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { searchJumpTarget } from '../find/model.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
-import { setThreadSettled } from './actions.ts'
+import { setThreadSettled, wakeThread } from './actions.ts'
+import { isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { chordCaps, commandChord } from './keybindings.ts'
 import { SWITCHER_COMMAND, switchToPreviousThread, switcherList } from './threadSwitcher.ts'
@@ -150,6 +155,7 @@ function PaletteDialog() {
   const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
   const inSplit = useSplitRoot().kind === 'split'
   const groupsOn = useGroupsSupported()
+  const studio = useThemeStudio()
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
   // The dialog mounts per open, so the tab (and the archived cache below)
@@ -250,6 +256,8 @@ function PaletteDialog() {
   const { groups, counts, archivedLoaded } = useMemo(() => {
     const kbd = (keys: string[]) => <Kbd keys={keys} />
     const projectName = (id: string) => (isFreeChatProject(id) ? 'Free chat' : (projects.find((p) => p.id === id)?.name ?? ''))
+    const preparedQuery = prepareSearchQuery(query)
+    const q = preparedQuery.folded
     // While the scope spans machines every thread row names its machine, the
     // local one included, as secondary text beside the project name.
     const showMachineNames = showPaletteMachineNames(machineFilter, machineOptions)
@@ -326,6 +334,22 @@ function PaletteDialog() {
             run: () => void setThreadSettled(selectedThread, !selectedSettled).catch((e) => toastProblem(e, { action: selectedSettled ? 'reopen the thread' : 'settle the thread', projectId: selectedThread.project_id })),
           }]
         : []),
+      // Snooze the open thread from the palette too (#47): the same dialog the
+      // shortcut opens, so presets, custom times and advance-to-next match
+      // every other entry point. A snoozed thread wakes in one step instead.
+      ...(selectedThread && page === 'home' && selectedThread.status !== 'archived'
+        ? [{
+            id: 'snooze-thread',
+            label: isSnoozed(selectedThread) ? 'Wake thread' : 'Snooze thread',
+            keywords: 'snooze wake later remind tomorrow sleep defer thread',
+            group: 'Suggested' as const,
+            icon: <Icon source={isSnoozed(selectedThread) ? N.wake : N.moon} size={15} color={muted(t, 1)} />,
+            meta: isSnoozed(selectedThread) ? undefined : kbd(shortcutCaps(SHORTCUT.snooze)),
+            run: () => isSnoozed(selectedThread)
+              ? void wakeThread(selectedThread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: selectedThread.project_id }))
+              : showDialog({ kind: 'snooze', threadId: selectedThread.id }),
+          }]
+        : []),
       ...(selectedId && canMark && page === 'home'
         ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
         : []),
@@ -365,11 +389,13 @@ function PaletteDialog() {
     ]
     // Active threads only, from every machine: an archived row that reached
     // the list (a remote child, a stale copy) never lists on the default tab.
-    const threadItems: Item[] = activePaletteThreads(threads)
+    const sortedThreads = activePaletteThreads(threads)
       .filter((thread) => matchesPaletteMachine(machineFilter, (thread as { machineId?: string }).machineId, localMachineId))
       .filter((thread) => inSpace(thread.project_id, projects, spaceId))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, 40)
+    // Browsing keeps its recent slice; a query filters every active thread
+    // the palette holds, so an older title match still appears.
+    const threadItems: Item[] = visiblePaletteThreads(sortedThreads, !!q)
       .map((thread) => ({
         // Thread ids are unique per machine only, as in the archived rows.
         id: (thread as { machineId?: string }).machineId ? `thread:${(thread as { machineId?: string }).machineId}:${thread.id}` : `thread:${thread.id}`,
@@ -378,7 +404,7 @@ function PaletteDialog() {
         group: 'Threads',
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: thread.status === 'running' ? <MatrixLoader /> : <ProviderMark kind={thread.provider.kind} size={15} />,
+        icon: thread.status === 'running' ? <WorkingGlyph /> : <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
           <>
             {machineMeta((thread as { machineId?: string }).machineId)}
@@ -413,6 +439,12 @@ function PaletteDialog() {
           run: () => { goPage('tasks'); openTask(task.id) },
         })),
     ]
+    const activeThemeId = studio.activeThemeIds[t.variant]
+    const themeSwatch = (surface: string, accent: string) => (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 15, height: 15, borderRadius: 4, backgroundColor: surface, borderWidth: 1, borderColor: t.border }}>
+        <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accent }} />
+      </div>
+    )
     const themeItems: Item[] = [
       {
         id: 'theme',
@@ -423,6 +455,34 @@ function PaletteDialog() {
         meta: <Label color={muted(t, 0.79)} size={10}>{t.variant === 'dark' ? 'Switch to light' : 'Switch to dark'}</Label>,
         run: () => setAppearance({ theme: t.variant === 'dark' ? 'light' : 'dark' }),
       },
+      ...listThemesForVariant(t.variant, studio.customThemes).map((def): Item => ({
+        id: `theme-preset:${def.variant}:${def.id}`,
+        label: `Theme: ${def.name}`,
+        keywords: `theme color palette ${def.name} ${def.id} ${def.category}`,
+        group: 'Themes',
+        current: def.id === activeThemeId,
+        icon: themeSwatch(def.seed.surface, def.seed.accent),
+        meta: def.id === activeThemeId ? <Label color={muted(t, 0.79)} size={10}>Active</Label> : undefined,
+        run: () => selectTheme(def.variant, def.id),
+      })),
+      {
+        id: 'background-live-aurora',
+        label: 'Live background: Koko Lime Aurora',
+        keywords: 'background live animated aurora koko lime glow',
+        group: 'Themes',
+        icon: themeSwatch(t.surface, '#d8f795'),
+        run: () => setBackground(t.variant, { kind: 'live', live: { ...studio.backgrounds[t.variant].live, preset: 'lime-aurora' } }),
+      },
+      ...(studio.backgrounds[t.variant].kind !== 'none'
+        ? [{
+            id: 'background-clear',
+            label: 'Clear background',
+            keywords: 'background clear remove solid none wallpaper live',
+            group: 'Themes' as const,
+            icon: themeSwatch(t.surface, t.textTertiary),
+            run: () => setBackground(t.variant, { kind: 'none' }),
+          }]
+        : []),
     ]
     const projectItems: Item[] = projects
       .filter((p) => !isFreeChatProject(p.id) && inSpace(p.id, projects, spaceId))
@@ -448,8 +508,6 @@ function PaletteDialog() {
       ...notes.filter((n) => !n.deleted_at && inSpace(n.project_id, projects, spaceId)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50).map((note): Item => ({ id: `note:${note.id}`, label: note.title || 'Untitled', keywords: `${note.title} ${note.preview}`, group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => openNote(note.id) })),
     ]
     const all = [...actions, ...threadItems, ...noteItems, ...taskItems, ...projectItems, ...themeItems]
-    const preparedQuery = prepareSearchQuery(query)
-    const q = preparedQuery.folded
     // The daemons matched these on their title or messages, so they skip the
     // label filter. A project the sidebar does not list (another machine's,
     // or one since removed) just leaves the project name blank: opening the
@@ -487,25 +545,14 @@ function PaletteDialog() {
         run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query), sideOwner(thread)),
       }) })
       : []
-    // Accent-insensitive matching over label and keywords; exact-accent
-    // matches rank above folded-only ones, stably within each tier, so plain
-    // ASCII queries keep their previous order.
-    const scored = (item: Item): { item: Item; exact: boolean } | null => {
-      const labelMatch = matchSearchText(prepareSearchText(item.label), preparedQuery)
-      const keywordMatch = labelMatch?.exact ? null : matchSearchText(prepareSearchText(item.keywords), preparedQuery)
-      if (!labelMatch && !keywordMatch) return null
-      return { item: { ...item, ranges: labelMatch?.ranges }, exact: !!(labelMatch?.exact || keywordMatch?.exact) }
-    }
+    // Accent-insensitive matching over label and keywords, ranked in
+    // paletteSearch.ts: exact accents first, and thread title matches
+    // ahead of project-name-only matches inside each accent tier.
     const archivedMatched: Item[] = archivedItems.map((item) => {
       const labelMatch = q ? matchSearchText(prepareSearchText(item.label), preparedQuery) : null
       return { ...item, ranges: labelMatch?.ranges }
     })
-    const activeMatched: Item[] = q
-      ? (() => {
-          const ordered = all.map(scored).filter((entry) => entry !== null)
-          return [...ordered.filter((entry) => entry.exact), ...ordered.filter((entry) => !entry.exact)].map((entry) => entry.item)
-        })()
-      : all
+    const activeMatched: Item[] = q ? rankPaletteMatches(all, preparedQuery) : all
     // With a query the tabs count their thread matches, exactly the rows each
     // tab lists; without one they stay bare.
     const counts = q
@@ -527,7 +574,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId])
+  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId, studio.versionKey])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))
@@ -698,10 +745,8 @@ function PaletteDialog() {
         )}
         {flat.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40, paddingBottom: 40 }}>
-            <Label color={muted(t, 0.79)}>
-              {tab !== 'active' && !archivedLoaded
-                ? 'Loading archived threads…'
-                : machineScope.gone
+            {tab !== 'active' && !archivedLoaded ? <Working size={14} label="Loading archived threads" /> : <Label color={muted(t, 0.79)}>
+              {machineScope.gone
                   ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
                   : machineScope.offline && tab !== 'active'
                     ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
@@ -710,7 +755,7 @@ function PaletteDialog() {
                       : machineFilter
                         ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
                         : 'No matches. Try a thread title or a project name.'}
-            </Label>
+            </Label>}
           </div>
         ) : (
           <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, minHeight: 0, flexShrink: 1, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>

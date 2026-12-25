@@ -4,6 +4,7 @@ import { createProviderFollowUp, followProviderRefresh, type ProviderFollowUp } 
 import { load, save } from '../shell/persist.ts'
 import { addPending, pendingFor, removePending, updatePending, type PendingSend } from './pending.ts'
 import { asSendFailure, sendFailure } from './failure.ts'
+import { threadCatalogKey } from './modelName.ts'
 import { newChats } from './newChats.ts'
 import { queueSend, readBeforeQueue, watchOutbox } from './outbox.ts'
 import { createHeldChats, MissingAttachmentError } from './heldChat.ts'
@@ -35,6 +36,7 @@ import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
 import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
+import type { QuestionDraftAttachment } from '../../../../packages/koko-client/src/questionDrafts.ts'
 import type {
   AccountSummary,
   GitBranchesResult,
@@ -71,7 +73,6 @@ export interface DraftChoices {
   /** `undefined` is the most recently active project; `null` is Free chat. */
   projectId: ProjectId | null | undefined
   worktree: boolean | null
-  baseBranch: string | null
   /** Group projects: the members and per-member branches of the new chat (`groups/tray.ts`), for one project. */
   group?: GroupChoice | null
   /** The project folders the new chat gets (`projectRoots.ts`), for one project; absent is every folder (#997). */
@@ -142,7 +143,7 @@ const initialData: ComposerData = {
   queuedHolds: {},
   queuedEditing: {},
   branches: null,
-  draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
+  draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, group: null },
   favorites: [],
   recents: {},
   remote: {},
@@ -193,12 +194,16 @@ export function patch(next: Partial<ComposerData> | ((d: ComposerData) => Partia
  *  draft's own state until it sends. */
 const savedDraft = ({ group: _group, quotedFrom: _quotedFrom, ...draft }: DraftChoices): DraftChoices => draft
 
-export function patchDraft(next: Partial<DraftChoices>, paneId = getFocusedPaneId()) {
+// A branch pick belongs to this pane's draft entry. It must never become a default for another chat.
+export function patchDraft({ baseBranch, ...next }: Partial<DraftChoices> & { baseBranch?: string | null }, paneId = getFocusedPaneId()) {
   const draft = { ...(paneDrafts.get(paneId) ?? data.draft), ...next }
   paneDrafts.set(paneId, draft)
   if ('projectId' in next) {
     const pane = getPane(paneId)
-    if (pane) setPane(paneId, { draft: { ...pane.draft, projectId: next.projectId ?? undefined }, generation: pane.generation + 1 })
+    if (pane) setPane(paneId, { draft: { ...pane.draft, projectId: next.projectId ?? undefined, baseBranch: baseBranch ?? undefined }, generation: pane.generation + 1 })
+  } else if (baseBranch !== undefined) {
+    const pane = getPane(paneId)
+    if (pane && pane.draft.baseBranch !== (baseBranch ?? undefined)) setPane(paneId, { draft: { ...pane.draft, baseBranch: baseBranch ?? undefined } })
   }
   if (paneDrafts.size > 100) paneDrafts.delete(paneDrafts.keys().next().value!)
   // Keep the last choices as the defaults for future panes and legacy callers.
@@ -426,7 +431,7 @@ export async function lapseArmedSwitchesOnWindowClose() {
 const catalogSeq = new Map<string, number>()
 /** `refreshAccountCatalog` in `views/Thread.tsx`. */
 export async function loadCatalog(threadId: ThreadId, provider: ProviderInstance, projectId: ProjectId, force: boolean, machineId?: string) {
-  const key = `${threadId}:${provider.kind}:${provider.instance}`
+  const key = threadCatalogKey(threadId, provider)
   const client = rpc(threadId, machineId)
   const seq = (catalogSeq.get(threadId) ?? 0) + 1
   catalogSeq.set(threadId, seq)
@@ -885,21 +890,22 @@ export function insertChipIntoComposer(draftKey: string, part: MentionPart): boo
   return true
 }
 
-// Restored answers to expired questions land in that thread's composer as editable
-// text (`ComposerView` registers by draft key and merges without duplicating).
-const answerRestorers = new Map<string, (lines: string[]) => boolean>()
-export function onComposerRestoreAnswers(draftKey: string, restore: (lines: string[]) => boolean) {
+// Restored answers to questions that closed without a recorded answer land in that
+// thread's composer as editable text with their attachments (`ComposerView`
+// registers by draft key and merges without duplicating).
+const answerRestorers = new Map<string, (lines: string[], attachments: QuestionDraftAttachment[]) => boolean>()
+export function onComposerRestoreAnswers(draftKey: string, restore: (lines: string[], attachments: QuestionDraftAttachment[]) => boolean) {
   answerRestorers.set(draftKey, restore)
   return () => { if (answerRestorers.get(draftKey) === restore) answerRestorers.delete(draftKey) }
 }
 /** Puts `lines` into the composer showing `draftKey` (without its pane prefix): the focused pane first, then any other
  *  pane that accepts them. False when no composer took them (none shows it, or every one is read-only), so the caller
  *  keeps the saved answers instead of forgetting them. */
-export function restoreAnswersToComposer(draftKey: string, lines: string[]): boolean {
+export function restoreAnswersToComposer(draftKey: string, lines: string[], attachments: QuestionDraftAttachment[] = []): boolean {
   const keys = [...answerRestorers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const ordered = keys.includes(focused) ? [focused, ...keys.filter((key) => key !== focused)] : keys
-  return ordered.some((key) => answerRestorers.get(key)?.(lines))
+  return ordered.some((key) => answerRestorers.get(key)?.(lines, attachments))
 }
 
 /** Resume a paused queue: acknowledge the settled turn that paused it and
@@ -1208,8 +1214,13 @@ function adoptNewChat(paneId: string, from: ThreadId, to: ThreadId, sendId: stri
   })
 }
 
-/** Lists the branches at once (local, then remote-tracking), then again after fetching every remote. */
-export async function loadBranches(projectId: ProjectId, machineId?: MachineId) {
+/** Only a worktree should inherit the remembered base. Without a pick, checkout must use HEAD at send time. */
+export function draftBranchParams(useWorktree: boolean, baseBranch?: string | null) {
+  return { use_worktree: useWorktree, fresh_base: useWorktree, ...(baseBranch ? { base_branch: baseBranch } : {}) }
+}
+
+/** Read the checkout on focus. Only opening the picker also fetches the remotes. */
+export async function loadBranches(projectId: ProjectId, machineId?: MachineId, fetch = false) {
   const empty = { projectId, machineId, result: { current: null, branches: [] }, failed: true }
   // A project only an offline machine has: the branch chip waits with no branches instead of failing.
   const pick = () => (machineId ? clientFor(machineId) : projectClient(projectId))
@@ -1219,7 +1230,8 @@ export async function loadBranches(projectId: ProjectId, machineId?: MachineId) 
   try {
     const result = await client.call('git.branches', { project_id: projectId, include_remote: true })
     if (pick() !== client) return
-    patch({ branches: { projectId, machineId, result, fetching: true } })
+    patch({ branches: { projectId, machineId, result, fetching: fetch } })
+    if (!fetch) return
   } catch {
     if (pick() !== client) return
     patch({ branches: empty })

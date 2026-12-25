@@ -3,8 +3,9 @@
 // The daemon allows each connection a bounded number of calls per lane (crates/koko-daemon/src/ws_lanes.rs). A
 // client that sends everything at once (startup, navigation) trips that cap, and a few slow calls (git, GitHub, a
 // live usage read) used to starve the cheap reads a page needs. Here the client stays below the daemon's caps by
-// queueing the rest, keeps slow calls from taking the budget of cheap ones, and lets control calls (subscribe,
-// interrupt, answer, approve, cancel) go straight out. The lists mirror the daemon's; a test keeps them equal.
+// queueing the rest, keeps slow calls from taking the budget of cheap ones, reserves part of each lane for task
+// reads so a reconnect burst cannot starve them (#434), and lets control calls (subscribe, interrupt, answer,
+// approve, cancel) go straight out. The lists mirror the daemon's; a test keeps them equal.
 
 export type CallLane = "control" | "standard" | "slow";
 
@@ -44,11 +45,13 @@ export const SLOW_METHODS: readonly string[] = [
   "usage.quota_sources.set",
   "usage.reset_credit.redeem",
   "providers.list",
+  "providers.accounts.list",
   "providers.accounts.usage",
   "providers.accounts.catalog",
   "git.status",
   "git.log",
   "git.branches",
+  "git.switch_branch",
   "git.commit",
   "git.commit_draft",
   "git.push",
@@ -67,6 +70,7 @@ export const SLOW_METHODS: readonly string[] = [
   "threads.worktree.inspect",
   "threads.worktree.remove",
   "files.search",
+  "files.search_content",
   "threads.find",
   "threads.export",
   "previews.probe",
@@ -75,6 +79,7 @@ export const SLOW_METHODS: readonly string[] = [
   "projects.map",
   "projects.roots.preview",
   "projects.roots.apply",
+  "projects.locate_main",
   "machines.info",
   "machines.load",
   "cursor.status",
@@ -127,6 +132,55 @@ export const SLOW_PREFIXES: readonly string[] = [
 
 /** Lists that also ask other machines when the call names one. */
 export const FEDERATED_LISTS: readonly string[] = ["tasks.items.list", "notes.list", "notes.search", "threads.list"];
+
+/** Task reads: the calls the reserved part of each lane is kept for (#434). */
+export const TASK_READ_METHODS: readonly string[] = ["tasks.items.list", "tasks.items.get"];
+
+export function isTaskRead(method: string): boolean {
+  return TASK_READ_METHODS.includes(method);
+}
+
+/** List reads: identical ones still waiting in the queue may share one call (#434). */
+export function isListRead(method: string): boolean {
+  return method.endsWith(".list") && !CONTROL_METHODS.includes(method);
+}
+
+/**
+ * Identity of one list request for queue coalescing: the method plus its params with object keys
+ * sorted, so two callers asking the same thing in a different key order still match. Params that
+ * are not plain JSON (a function, a cycle) get no key and are never coalesced.
+ */
+export function listCallKey(method: string, params: unknown): string | undefined {
+  const seen = new Set<object>();
+  const encode = (value: unknown): string | undefined => {
+    if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
+    if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
+    if (typeof value !== "object") return undefined;
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const items = value.map((item) => (item === undefined ? "null" : encode(item)));
+        return items.includes(undefined) ? undefined : `[${items.join(",")}]`;
+      }
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== Object.prototype && proto !== null) return undefined;
+      const entries: string[] = [];
+      for (const key of Object.keys(value).sort()) {
+        const item = (value as Record<string, unknown>)[key];
+        if (item === undefined) continue;
+        const encoded = encode(item);
+        if (encoded === undefined) return undefined;
+        entries.push(`${JSON.stringify(key)}:${encoded}`);
+      }
+      return `{${entries.join(",")}}`;
+    } finally {
+      seen.delete(value);
+    }
+  };
+  const encoded = encode(params ?? null);
+  return encoded === undefined ? undefined : `${method} ${encoded}`;
+}
 
 export function laneFor(method: string, params?: unknown): CallLane {
   if (CONTROL_METHODS.includes(method) || method.endsWith("cancel")) return "control";
@@ -181,14 +235,20 @@ export function busyDelay(attempt: number, hintMs: number | undefined, random: (
 interface Waiter {
   start: (release: () => void) => void;
   fail: (error: Error) => void;
-  deadline: number;
+  /** Read at each check: a coalesced list call extends it as later callers join (#434). */
+  deadline: () => number;
   onTimeout: () => Error;
   timer: ReturnType<typeof setTimeout>;
+  /** A task read: may use the reserved part of the lane (#434). */
+  reserved: boolean;
 }
 
 /**
- * Admits calls up to a limit per lane and queues the rest in arrival order. A call that waits past its deadline
- * fails without ever having been sent. Control calls are never queued.
+ * Admits calls up to a limit per lane and queues the rest in arrival order. Part of each lane at production
+ * scale is reserved for task reads: other calls stop short of the limit, so a task read arriving in a burst
+ * (every machine reconnecting at once) still goes out, and a queued task read takes a reserved slot ahead of
+ * queued calls that may not use it. A call that waits past its deadline fails without ever having been sent.
+ * Control calls are never queued.
  */
 export class CallScheduler {
   private readonly limits: Record<Exclude<CallLane, "control">, number>;
@@ -205,32 +265,43 @@ export class CallScheduler {
    */
   admit(
     lane: CallLane,
-    deadline: number,
+    deadline: number | (() => number),
     start: (release: () => void) => void,
     fail: (error: Error) => void,
     onTimeout: () => Error,
+    reserved = false,
   ): void {
     if (lane === "control") {
       start(() => {});
       return;
     }
-    if (this.active[lane] < this.limits[lane]) {
+    if (this.active[lane] < this.cap(lane, reserved)) {
       this.active[lane]++;
       start(this.releaser(lane));
       return;
     }
+    const bound = typeof deadline === "function" ? deadline : () => deadline;
     const waiter: Waiter = {
       start,
       fail,
-      deadline,
+      deadline: bound,
       onTimeout,
-      timer: setTimeout(() => {
-        const queue = this.queues[lane];
-        const at = queue.indexOf(waiter);
-        if (at >= 0) queue.splice(at, 1);
-        fail(onTimeout());
-      }, Math.max(0, deadline - Date.now())),
+      reserved,
+      timer: undefined as unknown as ReturnType<typeof setTimeout>,
     };
+    const expire = () => {
+      // A coalesced call may have gained a later deadline while queued: wait for that one.
+      const left = bound() - Date.now();
+      if (left > 0) {
+        waiter.timer = setTimeout(expire, left);
+        return;
+      }
+      const queue = this.queues[lane];
+      const at = queue.indexOf(waiter);
+      if (at >= 0) queue.splice(at, 1);
+      fail(onTimeout());
+    };
+    waiter.timer = setTimeout(expire, Math.max(0, bound() - Date.now()));
     this.queues[lane].push(waiter);
   }
 
@@ -250,21 +321,37 @@ export class CallScheduler {
     return { active: this.active[lane], queued: this.queues[lane].length };
   }
 
+  /**
+   * How many calls of one kind the lane admits at once. Task reads may fill the lane; other calls stop two
+   * short at production scale (standard 12, slow 6), leaving room a task read can always take. Small budgets
+   * keep no reserve: two slots held back from a lane of three would starve everything else.
+   */
+  private cap(lane: Exclude<CallLane, "control">, reserved: boolean): number {
+    const limit = this.limits[lane];
+    return reserved || limit < 6 ? limit : limit - 2;
+  }
+
   private releaser(lane: Exclude<CallLane, "control">): () => void {
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.active[lane]--;
-      for (let next = this.queues[lane].shift(); next; next = this.queues[lane].shift()) {
-        clearTimeout(next.timer);
+      const queue = this.queues[lane];
+      for (;;) {
+        // The first queued call that may use a free slot: a task read may take a reserved slot ahead of
+        // queued calls that may not, everything else keeps arrival order.
+        const at = queue.findIndex((waiter) => this.active[lane] < this.cap(lane, waiter.reserved));
+        if (at < 0) return;
+        const [next] = queue.splice(at, 1);
+        clearTimeout(next!.timer);
         // Its own timer may be about to fire: a call past its deadline is failed, never sent.
-        if (Date.now() >= next.deadline) {
-          next.fail(next.onTimeout());
+        if (Date.now() >= next!.deadline()) {
+          next!.fail(next!.onTimeout());
           continue;
         }
         this.active[lane]++;
-        next.start(this.releaser(lane));
+        next!.start(this.releaser(lane));
         return;
       }
     };

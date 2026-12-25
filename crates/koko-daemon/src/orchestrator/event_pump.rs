@@ -1,16 +1,23 @@
 //! Isolation boundary for one provider session's event pump (#149).
 //!
 //! A failed event is quarantined (counted, with its identity and the time
-//! kept for forensics) and the pump moves on to later events in order, so
-//! one bad write cannot stall or silently swallow the rest of a turn.
-//! Repeated failures move the pump through an explicit health state
-//! machine (`Starting -> Healthy -> Degraded -> Recovering -> Healthy`);
-//! recovery needs sustained successes, not one lucky write, and the
-//! forensic counters survive recovery. The snapshot is operational
+//! kept for forensics, and persisted as a bounded durable record by the
+//! caller's quarantine sink) and the pump moves on to later events in
+//! order, so one bad write cannot stall or silently swallow the rest of
+//! a turn. Any quarantined event moves the pump through an explicit
+//! health state machine (`Starting -> Healthy -> Degraded -> Recovering
+//! -> Healthy`): it reports degraded while quarantined events are still
+//! unrecovered, and returns to healthy only after a clean pass of
+//! sustained successes, not one lucky write. The lifetime forensic
+//! counters survive recovery. The snapshot is operational
 //! evidence for diagnostics, never a provider-availability signal:
 //! a degraded pump says Koko's event path is failing, not that the
 //! provider is down, and silence from a degraded pump must not be read
 //! as the provider going quiet.
+//!
+//! A panic while handling an event is quarantined the same way, so one
+//! malformed event cannot kill the pump task and leave the session
+//! looking stuck with its cleanup never run.
 //!
 //! Write-level retries live in the store's `event_append`, where each
 //! attempt is one transaction over the identical payload, so a retried
@@ -35,11 +42,8 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use koko_drivers::DriverEvent;
 
-/// Consecutive quarantined events before the pump reports degraded.
-/// One or two bad events are isolated quietly; a run of them is a
-/// failing event path the person should see.
-const DEGRADED_AFTER: u32 = 3;
-/// Sustained successes before a recovering pump is healthy again.
+/// Sustained successes (a clean pass) before a pump with quarantined
+/// events is healthy again.
 const RECOVER_AFTER: u32 = 3;
 /// Bounds for forensic strings kept in the snapshot.
 const MAX_IDENTITY_CHARS: usize = 128;
@@ -82,6 +86,9 @@ pub(crate) struct PumpHealthSnapshot {
     pub accepted: u64,
     /// Events that failed after write retries and were set aside.
     pub quarantined: u64,
+    /// Quarantined events not yet cleared by a clean pass. While this is
+    /// nonzero the pump reports degraded or recovering, never healthy.
+    pub unrecovered_quarantined: u64,
     pub last_event_at: Option<DateTime<Utc>>,
     pub last_error_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
@@ -98,11 +105,11 @@ impl PumpHealthSnapshot {
 
     /// Diagnostics order: a pump losing output first, then one still
     /// proving recovery, then pumps with forensic quarantine history.
-    pub(super) fn diagnostic_rank(&self) -> u8 {
+    pub(super) fn diagnostic_rank(&self, ingress_lost: u64) -> u8 {
         match self.state {
             PumpState::Degraded => 0,
             PumpState::Recovering => 1,
-            PumpState::Starting | PumpState::Healthy if self.quarantined > 0 => 2,
+            PumpState::Starting | PumpState::Healthy if self.quarantined > 0 || ingress_lost > 0 => 2,
             PumpState::Starting | PumpState::Healthy => 3,
         }
     }
@@ -111,7 +118,9 @@ impl PumpHealthSnapshot {
         self,
         thread_id: koko_protocol::ThreadId,
         thread_title: Option<String>,
+        ingress: Option<koko_drivers::EventIngressSnapshot>,
     ) -> koko_protocol::methods::ProviderPumpHealth {
+        let ingress = ingress.unwrap_or_default();
         koko_protocol::methods::ProviderPumpHealth {
             thread_id,
             thread_title,
@@ -124,6 +133,14 @@ impl PumpHealthSnapshot {
             consecutive_failures: self.consecutive_failures,
             accepted: self.accepted,
             quarantined: self.quarantined,
+            unrecovered_quarantined: self.unrecovered_quarantined,
+            ingress_queued: ingress.queued as u64,
+            ingress_queued_bytes: ingress.queued_bytes as u64,
+            ingress_accepted: ingress.accepted,
+            ingress_coalesced: ingress.coalesced,
+            ingress_dropped: ingress.dropped,
+            ingress_evicted: ingress.evicted,
+            ingress_terminal_overflow: ingress.terminal_overflow,
             last_event_at: self.last_event_at,
             last_error_at: self.last_error_at,
             last_error: self.last_error,
@@ -140,6 +157,7 @@ pub(super) struct PumpHealth {
     consecutive_successes: u32,
     accepted: u64,
     quarantined: u64,
+    unrecovered_quarantined: u64,
     last_event_at: Option<DateTime<Utc>>,
     last_error_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
@@ -155,6 +173,7 @@ impl Default for PumpHealth {
             consecutive_successes: 0,
             accepted: 0,
             quarantined: 0,
+            unrecovered_quarantined: 0,
             last_event_at: None,
             last_error_at: None,
             last_error: None,
@@ -180,6 +199,7 @@ impl PumpHealth {
             consecutive_failures: self.consecutive_failures,
             accepted: self.accepted,
             quarantined: self.quarantined,
+            unrecovered_quarantined: self.unrecovered_quarantined,
             last_event_at: self.last_event_at,
             last_error_at: self.last_error_at,
             last_error: self.last_error.clone(),
@@ -198,12 +218,18 @@ impl PumpHealth {
                 self.state = PumpState::Healthy;
                 None
             }
+            PumpState::Degraded if self.consecutive_successes >= RECOVER_AFTER => {
+                self.state = PumpState::Healthy;
+                self.unrecovered_quarantined = 0;
+                Some(PumpTransition::Recovered)
+            }
             PumpState::Degraded => {
                 self.state = PumpState::Recovering;
                 None
             }
             PumpState::Recovering if self.consecutive_successes >= RECOVER_AFTER => {
                 self.state = PumpState::Healthy;
+                self.unrecovered_quarantined = 0;
                 Some(PumpTransition::Recovered)
             }
             PumpState::Healthy | PumpState::Recovering => None,
@@ -214,25 +240,20 @@ impl PumpHealth {
     /// events; this only records the failure and any transition.
     fn record_failure(&mut self, identity: &str, error: &anyhow::Error, now: DateTime<Utc>, count: u32) -> Option<PumpTransition> {
         self.quarantined += u64::from(count);
+        self.unrecovered_quarantined += u64::from(count);
         self.consecutive_failures += count;
         self.consecutive_successes = 0;
         self.last_error_at = Some(now);
         self.last_error = Some(bounded(&format!("{error:#}"), MAX_ERROR_CHARS));
         self.last_quarantined_id = Some(bounded(identity, MAX_IDENTITY_CHARS));
         self.last_quarantined_at = Some(now);
-        match self.state {
-            // A failure while recovering is not a fresh blip: the event
-            // path is still failing, so go straight back to degraded.
-            PumpState::Recovering => {
-                self.state = PumpState::Degraded;
-                Some(PumpTransition::Degraded)
-            }
-            PumpState::Starting | PumpState::Healthy if self.consecutive_failures >= DEGRADED_AFTER => {
-                self.state = PumpState::Degraded;
-                Some(PumpTransition::Degraded)
-            }
-            PumpState::Starting | PumpState::Healthy | PumpState::Degraded => None,
-        }
+        // Degraded while any quarantined event is unrecovered, including
+        // a failure during recovery: the event path is still failing.
+        // Only entering degraded is a transition, so a run of failures
+        // produces one notice, not one per event.
+        let was_degraded = self.state == PumpState::Degraded;
+        self.state = PumpState::Degraded;
+        if was_degraded { None } else { Some(PumpTransition::Degraded) }
     }
 }
 
@@ -291,29 +312,80 @@ struct PendingText {
     deadline: tokio::time::Instant,
 }
 
+/// The message a panic carried, for the bounded forensic error. The
+/// payload is only read as text; anything else stays unnamed.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message
+    } else {
+        "unknown panic"
+    }
+}
+
 /// Handle one admitted event (or one coalesced batch of `count` text
 /// fragments, written as the single merged delta) and record its health.
-async fn dispatch<Handle, HandleFuture, OnTransition>(
+/// A panic while handling one event is a failed event, not a dead pump:
+/// it is quarantined like a write failure, so a malformed event that
+/// trips the handler cannot stall the session or skip its cleanup. The
+/// same isolation covers the quarantine sink and the transition notice,
+/// which run on this path too.
+async fn dispatch<Handle, HandleFuture, Quarantine, QuarantineFuture, OnTransition>(
     health: &Mutex<PumpHealth>,
     handle: &mut Handle,
+    quarantine: &mut Quarantine,
     on_transition: &mut OnTransition,
     event: DriverEvent,
     count: u32,
 ) where
     Handle: FnMut(DriverEvent) -> HandleFuture,
     HandleFuture: Future<Output = Result<()>>,
+    Quarantine: FnMut(String, String, u32) -> QuarantineFuture,
+    QuarantineFuture: Future<Output = Result<()>>,
     OnTransition: FnMut(PumpTransition),
 {
+    use futures::FutureExt;
+
     let identity = event_identity(&event);
-    let transition = match handle(event).await {
+    let handled = std::panic::AssertUnwindSafe(handle(event)).catch_unwind().await;
+    let outcome = match handled {
+        Ok(outcome) => outcome,
+        Err(payload) => Err(anyhow::anyhow!("handling the event panicked: {}", panic_message(&*payload))),
+    };
+    let transition = match outcome {
         Ok(()) => health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_success(Utc::now(), count),
         Err(error) => {
             tracing::error!(event = %identity, error = %error, "quarantined a provider event that failed to persist");
+            // Persist the bounded quarantine record before moving on. The
+            // sink retries transient write failures with backoff; if it
+            // still fails, the in-memory health record below keeps the
+            // failure visible and later events still arrive.
+            let recorded = std::panic::AssertUnwindSafe(quarantine(identity.clone(), format!("{error:#}"), count)).catch_unwind().await;
+            match recorded {
+                Ok(Ok(())) => {}
+                Ok(Err(record_error)) => {
+                    tracing::error!(
+                        event = %identity,
+                        error = %record_error,
+                        "could not persist the quarantine record for a provider event"
+                    );
+                }
+                Err(payload) => {
+                    tracing::error!(
+                        event = %identity,
+                        error = %panic_message(&*payload),
+                        "persisting the quarantine record for a provider event panicked"
+                    );
+                }
+            }
             health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_failure(&identity, &error, Utc::now(), count)
         }
     };
-    if let Some(transition) = transition {
-        on_transition(transition);
+    if let Some(transition) = transition
+        && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_transition(transition)))
+    {
+        tracing::error!(event = %identity, error = %panic_message(&*payload), "reporting a pump health transition panicked");
     }
 }
 
@@ -327,15 +399,18 @@ async fn dispatch<Handle, HandleFuture, OnTransition>(
 /// on return releases any publisher still blocked on a full channel
 /// instead of hanging it. Events admitted before `Exited` are handled
 /// before it, because the channel is ordered.
-pub(super) async fn run_event_pump<Handle, HandleFuture, OnTransition>(
+pub(super) async fn run_event_pump<Handle, HandleFuture, Quarantine, QuarantineFuture, OnTransition>(
     mut events: tokio::sync::mpsc::Receiver<DriverEvent>,
     health: &Mutex<PumpHealth>,
     mut handle: Handle,
+    mut quarantine: Quarantine,
     mut on_transition: OnTransition,
 ) -> PumpExit
 where
     Handle: FnMut(DriverEvent) -> HandleFuture,
     HandleFuture: Future<Output = Result<()>>,
+    Quarantine: FnMut(String, String, u32) -> QuarantineFuture,
+    QuarantineFuture: Future<Output = Result<()>>,
     OnTransition: FnMut(PumpTransition),
 {
     let mut exit_error: Option<String> = None;
@@ -350,7 +425,7 @@ where
                 Ok(event) => event,
                 Err(_) => {
                     let text = pending.take().expect("pending text timed out");
-                    dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
+                    dispatch(health, &mut handle, &mut quarantine, &mut on_transition, text.event, text.count).await;
                     continue;
                 }
             },
@@ -359,7 +434,7 @@ where
         let Some(event) = event else {
             // Orderly teardown: drain admitted text before returning.
             if let Some(text) = pending.take() {
-                dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
+                dispatch(health, &mut handle, &mut quarantine, &mut on_transition, text.event, text.count).await;
             }
             break;
         };
@@ -376,15 +451,15 @@ where
                         text.bytes += bytes;
                         if text.count >= TEXT_COALESCE_MAX_EVENTS || text.bytes >= TEXT_COALESCE_MAX_BYTES {
                             let text = pending.take().expect("pending text reached a cap");
-                            dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
+                            dispatch(health, &mut handle, &mut quarantine, &mut on_transition, text.event, text.count).await;
                         }
                     }
                     _ => {
                         if let Some(text) = pending.take() {
-                            dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
+                            dispatch(health, &mut handle, &mut quarantine, &mut on_transition, text.event, text.count).await;
                         }
                         if bytes >= TEXT_COALESCE_MAX_BYTES {
-                            dispatch(health, &mut handle, &mut on_transition, event, 1).await;
+                            dispatch(health, &mut handle, &mut quarantine, &mut on_transition, event, 1).await;
                         } else {
                             pending =
                                 Some(PendingText { event, count: 1, bytes, deadline: tokio::time::Instant::now() + TEXT_COALESCE_WINDOW });
@@ -396,16 +471,16 @@ where
             // A new message's first chunk: pending text of the old one
             // flushes first, then this chunk is handled at once.
             if let Some(text) = pending.take() {
-                dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
+                dispatch(health, &mut handle, &mut quarantine, &mut on_transition, text.event, text.count).await;
             }
             streaming = Some(key);
-            dispatch(health, &mut handle, &mut on_transition, event, 1).await;
+            dispatch(health, &mut handle, &mut quarantine, &mut on_transition, event, 1).await;
             continue;
         }
         // Tools, reasoning, terminal events, and routing changes flush
         // pending text at once, before they are handled themselves.
         if let Some(text) = pending.take() {
-            dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
+            dispatch(health, &mut handle, &mut quarantine, &mut on_transition, text.event, text.count).await;
         }
         streaming = None;
         if let DriverEvent::Exited { code, error } = &event {
@@ -415,7 +490,7 @@ where
             }
         }
         let exited = matches!(event, DriverEvent::Exited { .. });
-        dispatch(health, &mut handle, &mut on_transition, event, 1).await;
+        dispatch(health, &mut handle, &mut quarantine, &mut on_transition, event, 1).await;
         if exited {
             break;
         }
@@ -467,6 +542,7 @@ mod tests {
                     Ok(())
                 }
             },
+            |_, _, _| async { Ok(()) },
             |_| {},
         )
         .await;
@@ -487,7 +563,7 @@ mod tests {
         let transitions = Arc::new(Mutex::new(Vec::new()));
         let attempts = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = tokio::sync::mpsc::channel(16);
-        // Three failures degrade, one success only starts recovery, a
+        // The first failure degrades, one success only starts recovery, a
         // failure during recovery degrades again, then three sustained
         // successes recover. Counters keep the whole history.
         let script = [false, false, false, true, false, true, true, true];
@@ -505,6 +581,7 @@ mod tests {
                 let attempt = counter.fetch_add(1, Ordering::SeqCst);
                 async move { if script[attempt] { Ok(()) } else { anyhow::bail!("injected store failure {attempt}") } }
             },
+            |_, _, _| async { Ok(()) },
             move |transition| seen_transitions.lock().unwrap().push(transition),
         )
         .await;
@@ -523,7 +600,7 @@ mod tests {
         let mut health = PumpHealth::default();
         let now = Utc::now();
         assert!(!health.snapshot().blocks_quiet_settlement());
-        for index in 0..DEGRADED_AFTER {
+        for index in 0..3 {
             health.record_failure(&format!("text_delta:m{index}"), &anyhow::anyhow!("boom"), now, 1);
         }
         assert_eq!(health.snapshot().state, PumpState::Degraded);
@@ -538,25 +615,116 @@ mod tests {
         let mut health = PumpHealth::default();
         let now = Utc::now();
         health.record_success(now, 2);
-        for index in 0..DEGRADED_AFTER {
+        for index in 0..3 {
             health.record_failure(&format!("tool_completed:c{index}"), &anyhow::anyhow!("disk full"), now, 1);
         }
         let snapshot = health.snapshot();
-        assert_eq!(snapshot.diagnostic_rank(), 0, "a pump losing output sorts first");
+        assert_eq!(snapshot.diagnostic_rank(0), 0, "a pump losing output sorts first");
         let thread_id = uuid::Uuid::new_v4();
-        let wire = snapshot.into_protocol(thread_id, Some("Fix the pump".into()));
+        let wire = snapshot.into_protocol(
+            thread_id,
+            Some("Fix the pump".into()),
+            Some(koko_drivers::EventIngressSnapshot {
+                queued: 5,
+                queued_bytes: 4096,
+                accepted: 40,
+                coalesced: 6,
+                dropped: 2,
+                evicted: 1,
+                terminal_overflow: 1,
+            }),
+        );
         assert_eq!(wire.thread_id, thread_id);
         assert_eq!(wire.thread_title.as_deref(), Some("Fix the pump"));
         assert_eq!(wire.state, koko_protocol::methods::ProviderPumpState::Degraded);
         assert_eq!((wire.accepted, wire.quarantined, wire.consecutive_failures), (2, 3, 3));
         assert_eq!(wire.last_quarantined_id.as_deref(), Some("tool_completed:c2"));
         assert_eq!(wire.last_error.as_deref(), Some("disk full"));
+        assert_eq!((wire.ingress_queued, wire.ingress_queued_bytes, wire.ingress_accepted, wire.ingress_coalesced), (5, 4096, 40, 6));
+        assert_eq!((wire.ingress_dropped, wire.ingress_evicted, wire.ingress_terminal_overflow), (2, 1, 1));
+        // Ingress loss alone keeps a healthy pump in the forensic ranks.
+        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(1), 2);
         // A recovered pump keeps its forensic history and outranks a clean one.
         health.record_success(now, 1);
-        assert_eq!(health.snapshot().diagnostic_rank(), 1, "recovering sorts after degraded");
+        assert_eq!(health.snapshot().diagnostic_rank(0), 1, "recovering sorts after degraded");
         health.record_success(now, RECOVER_AFTER);
-        assert_eq!(health.snapshot().diagnostic_rank(), 2);
-        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(), 3);
+        assert_eq!(health.snapshot().diagnostic_rank(0), 2);
+        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(0), 3);
+    }
+
+    #[test]
+    fn one_quarantined_event_degrades_until_a_clean_pass() {
+        let mut health = PumpHealth::default();
+        let now = Utc::now();
+        health.record_success(now, 1);
+        assert_eq!(health.snapshot().state, PumpState::Healthy);
+        let transition = health.record_failure("text_delta:m2", &anyhow::anyhow!("disk full"), now, 1);
+        assert_eq!(transition, Some(PumpTransition::Degraded));
+        let snapshot = health.snapshot();
+        assert_eq!(snapshot.state, PumpState::Degraded);
+        assert_eq!(snapshot.unrecovered_quarantined, 1);
+        assert!(snapshot.blocks_quiet_settlement());
+        // A clean pass is sustained successes, not one lucky write.
+        health.record_success(now, 1);
+        assert_eq!(health.snapshot().state, PumpState::Recovering);
+        assert_eq!(health.snapshot().unrecovered_quarantined, 1);
+        let transition = health.record_success(now, RECOVER_AFTER);
+        assert_eq!(transition, Some(PumpTransition::Recovered));
+        let snapshot = health.snapshot();
+        assert_eq!(snapshot.state, PumpState::Healthy);
+        assert_eq!(snapshot.unrecovered_quarantined, 0);
+        assert_eq!(snapshot.quarantined, 1, "lifetime forensics survive recovery");
+    }
+
+    #[tokio::test]
+    async fn a_failed_quarantine_record_never_stalls_later_events() {
+        let health = Mutex::new(PumpHealth::default());
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for (id, delta) in [("m1", "bad"), ("m2", "two"), ("m3", "three"), ("m4", "four")] {
+            tx.send(text_delta(id, delta)).await.unwrap();
+        }
+        drop(tx);
+
+        let seen = handled.clone();
+        let sink = recorded.clone();
+        run_event_pump(
+            rx,
+            &health,
+            move |event| {
+                let seen = seen.clone();
+                async move {
+                    if let DriverEvent::TextDelta { delta, .. } = &event {
+                        if delta == "bad" {
+                            anyhow::bail!("injected store failure");
+                        }
+                        seen.lock().unwrap().push(delta.clone());
+                    }
+                    Ok(())
+                }
+            },
+            move |identity, cause, count| {
+                let sink = sink.clone();
+                async move {
+                    sink.lock().unwrap().push((identity, cause, count));
+                    anyhow::bail!("injected quarantine write failure")
+                }
+            },
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(*handled.lock().unwrap(), ["two", "three", "four"], "later events still arrive in order");
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            [("text_delta:m1".to_string(), "injected store failure".to_string(), 1)],
+            "the quarantine sink saw the identity, cause and count"
+        );
+        let health = snapshot(&health);
+        assert_eq!(health.quarantined, 1);
+        assert_eq!(health.state, PumpState::Healthy, "the clean pass after the failure recovers the pump");
+        assert_eq!(health.unrecovered_quarantined, 0);
     }
 
     #[tokio::test]
@@ -588,6 +756,7 @@ mod tests {
                         Ok(())
                     }
                 },
+                |_, _, _| async { Ok(()) },
                 |_| {},
             ),
         )
@@ -625,6 +794,7 @@ mod tests {
                         Ok(())
                     }
                 },
+                |_, _, _| async { Ok(()) },
                 |_| {},
             )
             .await
@@ -688,6 +858,7 @@ mod tests {
                     Ok(())
                 }
             },
+            |_, _, _| async { Ok(()) },
             |_| {},
         )
         .await;
@@ -695,6 +866,93 @@ mod tests {
         assert_eq!(handled.len(), 3, "first chunk, one capped batch, and the drained remainder: {handled:?}");
         assert_eq!(handled[1].matches('y').count(), TEXT_COALESCE_MAX_EVENTS as usize);
         assert_eq!(handled[2].matches('y').count(), 8, "channel close drains pending text");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_event_is_quarantined_and_later_events_arrive_in_order() {
+        let health = Mutex::new(PumpHealth::default());
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let quarantined = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for (id, delta) in [("m1", "one"), ("m2", "bad"), ("m3", "three"), ("m4", "four"), ("m5", "five")] {
+            tx.send(text_delta(id, delta)).await.unwrap();
+        }
+        tx.send(DriverEvent::Exited { code: Some(0), error: None }).await.unwrap();
+        drop(tx);
+
+        let seen = handled.clone();
+        let recorded = quarantined.clone();
+        run_event_pump(
+            rx,
+            &health,
+            move |event| {
+                let seen = seen.clone();
+                async move {
+                    if let DriverEvent::TextDelta { delta, .. } = &event {
+                        assert_ne!(delta, "bad", "injected handler panic");
+                        seen.lock().unwrap().push(delta.clone());
+                    }
+                    Ok(())
+                }
+            },
+            move |identity, cause, _| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push((identity, cause));
+                    Ok(())
+                }
+            },
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(*handled.lock().unwrap(), ["one", "three", "four", "five"]);
+        let quarantined = quarantined.lock().unwrap();
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(quarantined[0].0, "text_delta:m2");
+        assert!(quarantined[0].1.contains("injected handler panic"), "{}", quarantined[0].1);
+        let health = snapshot(&health);
+        assert_eq!(health.state, PumpState::Healthy, "three sustained successes after the panic recover the pump");
+        assert_eq!(health.accepted, 5);
+        assert_eq!(health.quarantined, 1);
+        assert_eq!(health.last_quarantined_id.as_deref(), Some("text_delta:m2"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_quarantine_sink_and_notice_do_not_stop_the_pump() {
+        let health = Mutex::new(PumpHealth::default());
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for (id, delta) in [("m1", "bad"), ("m2", "two"), ("m3", "three"), ("m4", "four")] {
+            tx.send(text_delta(id, delta)).await.unwrap();
+        }
+        drop(tx);
+
+        let seen = handled.clone();
+        run_event_pump(
+            rx,
+            &health,
+            move |event| {
+                let seen = seen.clone();
+                async move {
+                    if let DriverEvent::TextDelta { delta, .. } = &event {
+                        if delta == "bad" {
+                            anyhow::bail!("injected store failure");
+                        }
+                        seen.lock().unwrap().push(delta.clone());
+                    }
+                    Ok(())
+                }
+            },
+            |_, _, _| async { panic!("injected quarantine panic") },
+            |_| panic!("injected notice panic"),
+        )
+        .await;
+
+        assert_eq!(*handled.lock().unwrap(), ["two", "three", "four"]);
+        let health = snapshot(&health);
+        assert_eq!(health.state, PumpState::Healthy);
+        assert_eq!(health.quarantined, 1, "the failure stays counted even when its record could not persist");
     }
 
     #[test]

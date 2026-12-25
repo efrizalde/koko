@@ -4,6 +4,7 @@ import { Busy } from "../../ui/Busy";
 import { Pressable, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import type { FileEntry } from "../../state/protocol";
+import { FileIcon } from "../../ui/FileIcon";
 import { Icon, T } from "../../ui/primitives";
 import { formatBytes } from "../../../../../packages/koko-client/src/textPreview";
 import { formatChangedAt } from "../../state/fileSortModel";
@@ -119,11 +120,15 @@ export function FileTreeRow({
           </Animated.View>
         )}
       </View>
-      <Icon
-        name={folder ? (expanded ? "folder.fill" : "folder") : "doc.plaintext"}
-        size={19}
-        color={folder ? colors.secondary : colors.muted}
-      />
+      {folder ? (
+        <Icon
+          name={expanded ? "folder.fill" : "folder"}
+          size={19}
+          color={colors.secondary}
+        />
+      ) : (
+        <FileIcon path={row.item.path} size={19} color={colors.muted} />
+      )}
       <View style={{ flex: 1, minWidth: 0 }}>
         <T variant="footnote" numberOfLines={1}>
           {row.item.name}

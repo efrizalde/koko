@@ -1,7 +1,7 @@
 // Usage: each agent's plan limits (live from the computer), then what turns cost.
 import { useEffect, useState } from "react";
 import type { ProviderLimits, UsageSummaryResult } from "../../state/protocol";
-import { PROVIDER_DISPLAY_NAME, providerDisplayName} from "../../state/protocol";
+import { PROVIDER_DISPLAY_NAME, providerDisplayName } from "../../state/protocol";
 import { useAccounts, loadAccounts } from "../../state/accounts";
 import { count } from "../../state/format";
 import { activeEnvironment, currentClient, errorText } from "../../state/runtime";
@@ -9,43 +9,48 @@ import { settingsRpc, useSettingsChoice, useSettingsLive } from "../../state/mac
 import { limitCards, loadUsageLimits, useUsageLimits } from "../../state/usage";
 import { updateSettings, useSettings } from "../../state/settings";
 import { Alert, confirm } from "../../ui/Alert";
-import { useLimitFillMode } from "../../state/usageFill";
 import { ListRow, SectionHeader } from "../../ui/List";
-import { Empty, ErrorBanner, Field } from "../../ui/primitives";
+import { T, Empty, ErrorBanner, Field } from "../../ui/primitives";
 import { ProviderMark } from "../../ui/ProviderMark";
 import { Segmented } from "../../ui/Segmented";
 import { View } from "react-native";
-import { space } from "../../ui/theme";
+import { space, radius, useTheme } from "../../ui/theme";
 import { Section } from "./common";
-import { limitDualLabel, limitLabel, limitScreenReaderText, resetsLabel, staleLabel, usedPercent, type LimitFillMode } from "./labels";
+import { limitLabel, resetsLabel, staleLabel, usageCostFooter, usageTokenLabel, usedPercent } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
-import {
-  exhaustedNote,
-  FORECAST_VIEW_LABELS,
-  forecastProviders,
-  headlineLabel,
-  headlineNextLabel,
-  poolBasisLabel,
-  poolLabel,
-  poolLevelLabel,
-  providerPools,
-  unlockLabel,
-  useBeforeResetLabel,
-  waveLabel,
-  type ForecastView,
-} from "../../../../../packages/koko-client/src/quotaForecast";
+import { unreadableTurnsLine } from "../../../../../packages/koko-client/src/usageUnreadable";
 
 type Group = "provider" | "model" | "day";
 
 export function UsageSettings() {
+  const [tab, setTab] = useState<"limits" | "usage">("limits");
+  return (
+    <>
+      <View style={{ marginBottom: space.md }}>
+        <Segmented
+          compact
+          label="Limit & usage"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "limits", label: "Limits" },
+            { value: "usage", label: "Usage" },
+          ]}
+        />
+      </View>
+      {tab === "usage" ? <Cost /> : <Limits />}
+    </>
+  );
+}
+
+function Limits() {
   const online = useSettingsLive();
   const choice = useSettingsChoice();
   const machine = choice?.machineId;
   // The computer these limits are read on: the one Settings shows, else the one the phone is at.
   const computer = choice?.name ?? activeEnvironment()?.name ?? currentClient()?.info?.hostname;
   const { limits, error, loading } = useUsageLimits();
-  const { fillMode, setFillMode } = useLimitFillMode();
   const { accounts } = useAccounts();
   useEffect(() => {
     if (!online) return;
@@ -71,22 +76,6 @@ export function UsageSettings() {
       : (staleLabel(card.stale, { agent: providerDisplayName(card.provider) ?? card.provider, computer }) ?? (card.updated_at ? `Updated ${new Date(card.updated_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : null));
     return [pooled, base].filter(Boolean).join(" · ") || null;
   };
-  // The daemon pools comparable windows across accounts; the per-account cards stay below.
-  const forecastTargets = forecastProviders(limits?.forecast);
-  const [forecastViews, setForecastViews] = useState<Partial<Record<string, ForecastView>>>({});
-  const hint = useBeforeResetLabel(
-    limits?.forecast?.use_before_reset,
-    (h) => {
-      const agent = providerDisplayName(h.provider) ?? h.provider;
-      const name =
-        accounts.find((a) => a.key && h.account_key && a.key === h.account_key)?.name ??
-        accounts.find((a) => a.provider.kind === h.provider && a.provider.instance === h.instance)?.name ??
-        h.account_key?.split(":").slice(1).join(":") ??
-        h.instance;
-      return name ? `${agent} · ${name}` : agent;
-    },
-    now,
-  );
   const redeem = (card: ProviderLimits) => {
     const window = card.limits[0];
     if (!window) return;
@@ -109,20 +98,7 @@ export function UsageSettings() {
   return (
     <>
       <ErrorBanner error={error} onRetry={() => void loadUsageLimits(true)} />
-      <SectionHeader title="Limit bars" inset first />
-      <View style={{ marginBottom: space.md }}>
-        <Segmented
-          compact
-          label="Limit bars fill by"
-          value={fillMode}
-          onChange={(value: LimitFillMode) => setFillMode(value)}
-          options={[
-            { value: "used", label: "Used" },
-            { value: "remaining", label: "Remaining" },
-          ]}
-        />
-      </View>
-      {cards.length === 0 ? (
+      {error && cards.length === 0 ? null : cards.length === 0 ? (
         <>
           <SectionHeader title="Plan limits" inset />
           <Empty
@@ -134,7 +110,7 @@ export function UsageSettings() {
         cards.map((card, index) => (
           <Section key={card.account_key ?? `${card.provider}:${card.instance ?? ""}`} title={title(card)} first={index === 0} footer={footer(card)}>
             {card.reset_credits && card.reset_credits.available > 0 ? (
-              <ListRow
+              <ListRow compact
                 title={`${card.reset_credits.available} reset ${card.reset_credits.available === 1 ? "credit" : "credits"}`}
                 subtitle="Banked with this account"
                 value={card.reset_credits.redeemable ? "Use reset" : undefined}
@@ -144,75 +120,25 @@ export function UsageSettings() {
             {card.limits.map((limit) => {
               const percent = usedPercent(limit);
               const pace = limitPace(limit, now);
-              const subtitle = [resetsLabel(limit.resets_at, now, limit.resets_text), pace?.label].filter(Boolean).join(" · ");
+              const subtitle = resetsLabel(limit.resets_at, now, limit.resets_text);
               return (
-                <ListRow
+                <ListRow compact
                   key={limit.name + limit.window_minutes}
                   title={limitLabel(limit)}
                   subtitle={subtitle || undefined}
-                  leading={<UsageRing percent={percent} evenLeft={pace?.evenLeft} mode={fillMode} />}
-                  meta={percent === null ? "—" : limitDualLabel(percent)}
-                  label={[`${limitLabel(limit)}, ${percent === null ? "unknown" : limitScreenReaderText(percent)}`, pace?.label].filter(Boolean).join(", ")}
+                  leading={<UsageRing percent={percent} evenLeft={pace?.evenLeft} mode="used" />}
+                  meta={percent === null ? "—" : `${percent}% used`}
+                  label={[`${limitLabel(limit)}, ${percent === null ? "unknown" : `${percent}% used`}`, subtitle].filter(Boolean).join(", ")}
                 />
               );
             })}
           </Section>
         ))
       )}
-      {forecastTargets.length === 0 && hint ? <Section title="Across accounts" footer={hint} /> : null}
-      {forecastTargets.map((target, index) => {
-        const agent = providerDisplayName(target.provider) ?? target.provider;
-        const view = forecastViews[target.provider] ?? "all_models";
-        const next = target.headline ? headlineNextLabel(target.headline, now) : null;
-        const last = index === forecastTargets.length - 1;
-        return (
-          <View key={target.provider}>
-            <SectionHeader title={`${agent} across accounts`} inset />
-            {target.split ? (
-              <View style={{ marginBottom: space.md }}>
-                <Segmented
-                  compact
-                  label={`${agent} limits`}
-                  value={view}
-                  onChange={(value: ForecastView) => setForecastViews((current) => ({ ...current, [target.provider]: value }))}
-                  options={(["all_models", "by_model"] as const).map((value) => ({ value, label: FORECAST_VIEW_LABELS[value] }))}
-                />
-              </View>
-            ) : null}
-            <Section first footer={last ? (hint ?? "Forecasts assume nothing else is used.") : null}>
-              {target.headline ? (
-                <ListRow
-                  key="headline"
-                  title={headlineLabel(target.headline)}
-                  subtitle={next ?? undefined}
-                  leading={<UsageRing percent={100 - target.headline.remaining_percent} mode={fillMode} />}
-                />
-              ) : null}
-              {providerPools(target, view).map((pool) => (
-                <ListRow
-                  key={`${pool.provider}:${pool.window_minutes}:${pool.window}`}
-                  title={poolLabel(pool)}
-                  subtitle={[
-                    poolLevelLabel(pool),
-                    poolBasisLabel(pool),
-                    pool.unlock ? unlockLabel(pool.unlock, pool, now) : null,
-                    ...(pool.waves ?? []).slice(0, 3).map((wave) => waveLabel(wave, pool, now)),
-                    exhaustedNote(pool),
-                  ]
-                    .filter(Boolean)
-                    .join("\n")}
-                  subtitleLines={8}
-                  leading={<UsageRing percent={100 - pool.remaining_percent} mode={fillMode} />}
-                />
-              ))}
-            </Section>
-          </View>
-        );
-      })}
       {(limits?.machines?.length ?? 0) > 1 ? (
         <Section title="Machines" footer="An away machine contributes its last reading, named stale, never counted as zero.">
           {limits!.machines!.map((machine) => (
-            <ListRow
+            <ListRow compact
               key={machine.machine_id}
               title={machine.name}
               meta={machine.stale ? "Stale" : "Live"}
@@ -224,7 +150,7 @@ export function UsageSettings() {
       {(limits?.quota_sources?.length ?? 0) > 0 ? (
         <Section title="Quota sources" footer="Managed on the desktop app.">
           {limits!.quota_sources!.map((source) => (
-            <ListRow
+            <ListRow compact
               key={source.id}
               title={source.name}
               subtitle={source.ok ? "Reading windows" : source.error ?? "Could not read this source."}
@@ -234,12 +160,12 @@ export function UsageSettings() {
           ))}
         </Section>
       ) : null}
-      <Cost />
     </>
   );
 }
 
 function Cost() {
+  const { colors } = useTheme();
   const online = useSettingsLive();
   const machine = useSettingsChoice()?.machineId;
   const [group, setGroup] = useState<Group>("provider");
@@ -250,25 +176,35 @@ function Cost() {
   useEffect(() => {
     if (!online) return;
     let live = true;
-    settingsRpc("usage.summary", { group_by: group, pooled: true })
+    setUsage(undefined);
+    setError("");
+    settingsRpc("usage.summary", { group_by: group, pooled: true, api_equivalent: true })
       .then((value) => {
         if (!live) return;
         setUsage(value);
         setError("");
       })
-      .catch((e) => live && setError(errorText(e, "load plan limits")));
+      .catch((e) => live && setError(errorText(e, "load usage")));
     return () => {
       live = false;
     };
   }, [online, machine, group, reload]);
-  if (!online) return null;
-  const tokens = (row: UsageSummaryResult["total"]) =>
-    count(row.usage.input_tokens + row.usage.output_tokens, "token");
+  if (!online) return <Empty variant="inline" title="Connect your computer to see usage." />;
   const rowTitle = (key: string) =>
     group === "provider" ? (providerDisplayName(key as keyof typeof PROVIDER_DISPLAY_NAME) ?? key) : key;
   return (
     <>
-      <SectionHeader title="Cost" inset />
+      {usage && (
+        <View style={{ padding: space.lg, borderRadius: radius.lg, backgroundColor: colors.surface, gap: space.xs, marginBottom: space.md }}>
+          <T variant="footnote" tone="secondary">{usage.total.cost_estimated ? "Estimated cost" : "Total cost"}</T>
+          <T variant="title" style={{ fontVariant: ["tabular-nums"] }}>
+            {usage.total.unpriced && usage.total.cost_usd === 0 && !usage.total.cost_estimated ? "—" : "$" + usage.total.cost_usd.toFixed(2)}
+          </T>
+          <T variant="subhead" tone="secondary">
+            {[count(usage.total.turns, "turn"), usageTokenLabel(usage.total), usage.total.partial_turns ? count(usage.total.partial_turns, "partial turn") : null].filter(Boolean).join(" · ")}
+          </T>
+        </View>
+      )}
       <View style={{ marginBottom: space.md }}>
         <Segmented
           compact
@@ -282,20 +218,16 @@ function Cost() {
           ]}
         />
       </View>
-      <ErrorBanner error={error} />
+      {!usage && !error && <Empty variant="inline" title="Loading usage…" />}
+      <ErrorBanner error={error} onRetry={() => setReload(n => n + 1)} />
       {usage ? (
-        <Section footer={usage.total.unpriced && usage.total.cost_usd === 0 && !usage.total.cost_estimated ? "No price known yet. Tap a model to set one; priced totals are API-equivalent estimates." : usage.total.unpriced ? "Known amount only; some models have no price yet. Tap a model to set one." : usage.total.cost_estimated ? "Includes API-equivalent estimates from your model prices." : "Estimated from each agent's reported tokens."}>
-          <ListRow
-            title="Total"
-            subtitle={`${count(usage.total.turns, "turn")} · ${tokens(usage.total)}`}
-            meta={usage.total.unpriced && usage.total.cost_usd === 0 && !usage.total.cost_estimated ? "—" : `$${usage.total.cost_usd.toFixed(2)}${usage.total.cost_estimated ? " est." : ""}`}
-          />
+        <Section footer={[unreadableTurnsLine(usage.unreadable_turns), usageCostFooter(usage.total)].filter(Boolean).join(" ")}>
           {usage.rows.map((row) => (
-            <ListRow
+            <ListRow compact
               key={row.key}
               title={rowTitle(row.key)}
               leading={group === "provider" && row.key in PROVIDER_DISPLAY_NAME ? <ProviderMark kind={row.key as keyof typeof PROVIDER_DISPLAY_NAME} size={20} /> : undefined}
-              subtitle={`${count(row.turns, "turn")} · ${tokens(row)}${row.unpriced ? " · no price yet" : ""}`}
+              subtitle={`${count(row.turns, "turn")} · ${usageTokenLabel(row)}${row.partial_turns ? ` · ${count(row.partial_turns, "partial turn")}` : ""}${row.unpriced ? " · no price yet" : ""}`}
               meta={row.unpriced && row.cost_usd === 0 && !row.cost_estimated ? "No price" : `$${row.cost_usd.toFixed(2)}${row.cost_estimated ? " est." : ""}`}
               value={group === "model" && row.unpriced ? "Set price" : undefined}
               onPress={group === "model" && row.unpriced ? () => setEditing(row.key) : undefined}
@@ -308,13 +240,14 @@ function Cost() {
   );
 }
 
-/** Set one model's price (USD per million tokens). Cache prices default to the input price. */
+/** Set one model's price (USD per million tokens). Cache prices default to the input price, one-hour writes to the cache write price. */
 function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
   const { settings } = useSettings();
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
   const [cacheRead, setCacheRead] = useState("");
   const [cacheWrite, setCacheWrite] = useState("");
+  const [cacheWrite1h, setCacheWrite1h] = useState("");
   const [error, setError] = useState("");
   const numeric = (value: string) => value.replace(/[^0-9.]/g, "");
   const parse = (value: string) => {
@@ -334,6 +267,7 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
       output_per_million: outputPrice,
       ...(parse(cacheRead) !== null ? { cache_read_per_million: parse(cacheRead)! } : {}),
       ...(parse(cacheWrite) !== null ? { cache_write_per_million: parse(cacheWrite)! } : {}),
+      ...(parse(cacheWrite1h) !== null ? { cache_write_1h_per_million: parse(cacheWrite1h)! } : {}),
     };
     updateSettings((current) => ({
       ...current,
@@ -351,6 +285,7 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
         <Field label="Output / 1M" value={output} onChangeText={(value) => setOutput(numeric(value))} keyboardType="decimal-pad" placeholder="15" />
         <Field label="Cache read / 1M (optional)" value={cacheRead} onChangeText={(value) => setCacheRead(numeric(value))} keyboardType="decimal-pad" placeholder="Input price" />
         <Field label="Cache write / 1M (optional)" value={cacheWrite} onChangeText={(value) => setCacheWrite(numeric(value))} keyboardType="decimal-pad" placeholder="Input price" />
+        <Field label="Cache write 1h / 1M (optional)" value={cacheWrite1h} onChangeText={(value) => setCacheWrite1h(numeric(value))} keyboardType="decimal-pad" placeholder="Cache write" />
         {error ? <ErrorBanner error={error} /> : null}
       </View>
       <ListRow title="Save price" onPress={save} />

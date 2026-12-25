@@ -850,6 +850,7 @@ fn apply_transcript_event(
                     output_omitted: false,
                     stream_omitted: false,
                     is_error: false,
+                    result_unknown: false,
                     complete: false,
                     at: ev.at,
                     mcp_app: None,
@@ -862,8 +863,8 @@ fn apply_transcript_event(
                     *mcp_app = Some(app.clone());
                 }
             }
-            EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted: omitted, is_error, .. } => {
-                if let Some(TranscriptEntry::ToolCall { output: o, output_omitted, is_error: e, complete, .. }) =
+            EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted: omitted, is_error, result_unknown, .. } => {
+                if let Some(TranscriptEntry::ToolCall { output: o, output_omitted, is_error: e, result_unknown: unknown, complete, .. }) =
                     out.iter_mut().rev().find(|e| matches!(e, TranscriptEntry::ToolCall { call, .. } if &call.id == tool_call_id))
                 {
                     if lookup.omit_tool_outputs && (*omitted || should_omit_tool_output(output)) {
@@ -874,6 +875,8 @@ fn apply_transcript_event(
                         *output_omitted = false;
                     }
                     *e = *is_error;
+                    // A later real result replaces an earlier unknown mark.
+                    *unknown = *result_unknown;
                     *complete = true;
                 }
             }
@@ -896,10 +899,11 @@ fn apply_transcript_event(
                     at: ev.at,
                     error: None,
                     problem: None,
+                    partial: false,
                 };
                 settle_summary(out, turn_id, summary);
             }
-            EventPayload::TurnFailed { error, problem } => {
+            EventPayload::TurnFailed { error, problem, usage, cost_usd } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
@@ -910,13 +914,17 @@ fn apply_transcript_event(
                     turn_id,
                     seq: ev.seq,
                     stop_reason: StopReason::Error,
-                    usage: Usage::default(),
-                    cost_usd: None,
+                    // What the attempt reported, when it reported any;
+                    // a failure with nothing reported stays zero and
+                    // unmarked, as before this field existed.
+                    usage: usage.clone().unwrap_or_default(),
+                    cost_usd: *cost_usd,
                     duration_ms,
                     terminal_message_id: None,
                     at: ev.at,
                     error: Some(error.clone()),
                     problem: problem.clone(),
+                    partial: usage.is_some() || cost_usd.is_some(),
                 };
                 settle_summary(out, turn_id, summary);
             }
@@ -1245,6 +1253,8 @@ fn apply_transcript_event(
             | EventPayload::MessageQueueMerged { .. }
             | EventPayload::MessagePinUpdated { .. }
             | EventPayload::ThreadNotesUpdated { .. }
+            // The goal is thread state the header shows, never a transcript row.
+            | EventPayload::ThreadGoalUpdated { .. }
             | EventPayload::ThreadMessageHeld { .. }
             | EventPayload::ThreadMessageResolved { .. }
             | EventPayload::ThreadMessageUpdated { .. }
@@ -1786,7 +1796,7 @@ mod tests {
         let message_id = Uuid::new_v4();
         let started =
             |id| EventPayload::TurnStarted { message_id: id, message: UserMessage::text("look"), interaction_mode: Default::default() };
-        let failed = |error: &str| EventPayload::TurnFailed { error: error.into(), problem: None };
+        let failed = |error: &str| EventPayload::TurnFailed { error: error.into(), problem: None, usage: None, cost_usd: None };
         let project = |events: &[(Uuid, EventPayload)]| {
             let events: Vec<_> = events
                 .iter()
@@ -1999,6 +2009,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
             ev(4, EventPayload::AssistantTextDelta { message_id, origin: EventOrigin::Root, delta: "Here is the answer.".into() }),
@@ -2023,6 +2034,38 @@ mod tests {
             .collect();
 
         assert_eq!(rendered, vec!["assistant:1:0:Let me look. :true", "tool:call-1", "assistant:4:1:Here is the answer.:true"]);
+    }
+
+    #[test]
+    fn a_result_unknown_mark_persists_until_a_real_result_replaces_it() {
+        let thread_id = Uuid::from_u128(1);
+        let turn_id = Uuid::from_u128(2);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let ev = |seq, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn_id), at, payload };
+        let started = EventPayload::ToolCallStarted {
+            call: ToolCall { id: "call-1".into(), name: "bash".into(), input: serde_json::Value::Null, parent_id: None },
+            origin: EventOrigin::Root,
+        };
+        let completed = |output: &str, is_error: bool, result_unknown: bool| EventPayload::ToolCallCompleted {
+            tool_call_id: "call-1".into(),
+            output: serde_json::Value::String(output.into()),
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+            result_unknown,
+        };
+        let unknown = vec![ev(1, started.clone()), ev(2, completed("The agent exited before finishing this tool call.", true, true))];
+        assert!(matches!(
+            project_transcript(&unknown).as_slice(),
+            [TranscriptEntry::ToolCall { is_error: true, result_unknown: true, complete: true, .. }]
+        ));
+        // A result arriving through replay clears the mark.
+        let mut replayed = unknown;
+        replayed.push(ev(3, completed("done", false, false)));
+        assert!(matches!(
+            project_transcript(&replayed).as_slice(),
+            [TranscriptEntry::ToolCall { is_error: false, result_unknown: false, complete: true, .. }]
+        ));
     }
 
     /// `"\n- Har"`, then `between`, then `"nesses that need sign-in"`, all one root message.
@@ -2125,6 +2168,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
             ev(
@@ -2284,6 +2328,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
             ev(
@@ -2301,6 +2346,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
         ];
@@ -2769,7 +2815,16 @@ mod rotation_tests {
                         problem: Some(problem.clone()),
                     },
                 ),
-                event(3, Some(turn), EventPayload::TurnFailed { error: format!("{kind:?} detail"), problem: Some(problem.clone()) }),
+                event(
+                    3,
+                    Some(turn),
+                    EventPayload::TurnFailed {
+                        error: format!("{kind:?} detail"),
+                        problem: Some(problem.clone()),
+                        usage: None,
+                        cost_usd: None,
+                    },
+                ),
             ];
             let rows = project_transcript(&events);
             let failed = rows.iter().find_map(|row| match row {
@@ -2794,8 +2849,42 @@ mod rotation_tests {
         let rows = project_transcript(&[event(1, Some(turn), old)]);
         assert!(matches!(&rows[..], [TranscriptEntry::TurnSummary { error: Some(error), problem: None, .. }] if error == "weekly quota"));
         // Absent on the wire when there is none, so old clients see the same JSON as before.
-        let json = serde_json::to_string(&EventPayload::TurnFailed { error: "x".into(), problem: None }).unwrap();
+        let json =
+            serde_json::to_string(&EventPayload::TurnFailed { error: "x".into(), problem: None, usage: None, cost_usd: None }).unwrap();
         assert!(!json.contains("problem"), "{json}");
+        assert!(!json.contains("usage"), "{json}");
+    }
+
+    #[test]
+    fn a_failed_turn_projects_the_usage_it_reported_marked_partial() {
+        let turn = TurnId::from_u128(4);
+        let usage = Usage { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 50, ..Default::default() };
+        let rows = project_transcript(&[event(
+            1,
+            Some(turn),
+            EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: Some(usage.clone()), cost_usd: Some(1.25) },
+        )]);
+        assert!(
+            matches!(
+                &rows[..],
+                [TranscriptEntry::TurnSummary { usage: found, cost_usd: Some(cost), partial: true, .. }]
+                    if *found == usage && *cost == 1.25
+            ),
+            "{rows:?}"
+        );
+        // A failure that reported nothing stays zero and unmarked.
+        let rows = project_transcript(&[event(
+            1,
+            Some(turn),
+            EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None },
+        )]);
+        assert!(
+            matches!(
+                &rows[..],
+                [TranscriptEntry::TurnSummary { usage, cost_usd: None, partial: false, .. }] if usage.is_zero()
+            ),
+            "{rows:?}"
+        );
     }
 
     #[test]
@@ -2969,7 +3058,11 @@ mod account_switch_tests {
                     interaction_mode: Default::default(),
                 },
             ),
-            event(2, Some(turn), EventPayload::TurnFailed { error: "You've hit your usage limit".into(), problem: None }),
+            event(
+                2,
+                Some(turn),
+                EventPayload::TurnFailed { error: "You've hit your usage limit".into(), problem: None, usage: None, cost_usd: None },
+            ),
             event(
                 3,
                 None,

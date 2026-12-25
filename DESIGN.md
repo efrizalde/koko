@@ -40,10 +40,10 @@ colors:
   dark:
     primary: "#D8F795"
     on-primary: "#141414"
-    accent: "#3386D6"
-    accent-mobile: "#339CFF"
-    accent-ink: "#8CC1F4"
-    accent-soft: "#203247"
+    accent: "#D8F795"
+    accent-mobile: "#D8F795"
+    accent-ink: "#D8F795"
+    accent-soft: "#363F27"
     brand-accent: "#D8F795"
     background: "#151515"
     grouped: "#111111"
@@ -339,20 +339,23 @@ Assistant prose is full-width text, not chat bubbles, on both platforms.
 
 ## Colors
 
-Two accent roles exist and must not be confused:
+The two accent roles share Koko lime in dark mode and differ in light mode.
 
 - **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
   `#526d28` in light. It seeds the desktop chrome theme (links, focus
   ring derivation, status colours) and appears as the dark-mode primary
-  fill on mobile (`prominent`). It is Koko's identity colour.
-- **Interaction accent** (`accent`): blue `#3386D6` dark / `#0169CC`
-  light. It drives interactive state in the desktop control system
-  (primary tint, selection, focus ring, switch, slider) and links /
-  selection on mobile (`#339CFF` dark / `#0969DA` light; mobile values
-  are recorded in the token table under the same role).
+  fill on mobile (`prominent`). It is Koko's identity colour. With any
+  other desktop color theme, transcript waves and compaction marks use
+  that theme's accent instead.
+- **Interaction accent** (`accent`) uses Koko lime `#D8F795` in dark
+  mode on desktop and mobile. Light mode keeps desktop blue `#0169CC`
+  and mobile blue `#0969DA`. Use these for primary tints, selection,
+  focus rings, switches, sliders and mobile links. Use dark marks on
+  solid lime and white marks on solid blue. Charts, code, status
+  indicators and user-selected colors keep their own palettes.
 
 **The Tinted State Rule.** On desktop, primary and selected states are
-translucent tints of the interaction accent (24% fill dark, 11% light,
+translucent tints of the interaction accent (16% fill dark, 11% light,
 with accent-ink labels), never solid slabs, so state reads identically
 over opaque and glass surfaces. Mobile is the deliberate exception: the
 one commit button per screen is a solid `primary` fill (carbon in light,
@@ -477,6 +480,24 @@ their trigger corner; sheets slide with the platform drawer curve.
 (new messages, live tool rows, opened folds) animate; scrolling back
 through a transcript is still. Live labels shimmer; settled ones stop.
 
+**The Loading Rule.** Desktop and phone share one set of marks, chosen
+by what is waiting. A busy control or slot shows the ring, a quarter arc
+in the accent. A wait with words shows three sparkles beside its label,
+with no trailing dots. An agent, tool, or task at work shows a sparkle
+breathing in a ring. A first load shows breathing blocks in the shape of
+what is coming; on desktop only the thread adds the ring above them. A
+refresh arrow turns into the pixel ring. Known progress is a thin accent
+line. Connecting shows the pixel logo with light running through it on
+desktop and the pixel TV on the phone. Desktop adds pixel marks where
+the drawing says something: beside "Working for", the mark is what the
+agent is doing (read, search, run, edit, web, agents), and compacting,
+setting up a worktree, and uploading each own one. A new mark needs a
+job of its own, never decoration. Marks in the conversation take the
+accent; status lists (sidebar, tasks, subagents) keep the running blue
+beside green, amber, and red. Do not add another spinner: on desktop
+the marks are `kit/Spinner`, `kit/Working`, `kit/PixelMark`,
+`kit/Skeleton`, and `kit/PixelRefresh`.
+
 **The Reduced-Motion Rule.** Under Reduce Motion, spatial motion
 (translate, scale, blur, slide) is replaced by a short opacity fade or
 nothing, on both platforms, read live from the OS setting. Mobile
@@ -563,7 +584,16 @@ reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. Mobile has one list anatomy
+28px with radius 8; menu rows 26px. A thread row's status glyph is never
+icon-only: the same status words show in its tooltip on hover or keyboard
+focus and ride the row as its accessible description, while the row's
+accessible name stays the thread title; a collapsed project's summary glyph
+carries the same words. One quiet header control, Show
+current thread, opens only the group holding the open thread, scrolls
+only the sidebar to its row, and outlines it briefly; it is absent with
+no current thread, while searching, or when the thread is outside the
+sidebar scope, and it never changes selection, filters, or machine
+scope. Mobile has one list anatomy
 everywhere: inset groups (radius 14) of 44pt-minimum rows, hairline
 starting at the title edge, section headers in sentence case with an
 optional count and one trailing action. The one gallery exception is
@@ -579,7 +609,11 @@ that becomes Stop while a turn runs. Every stop path (the control,
 Escape, a menu, a slash command) enters one pending state in that same
 control: disabled, labelled "Stopping…", repeats ignored, clearing on
 run end, failure, reconnect, or a timeout; no second control or banner
-announces it. Sent user messages reuse the composer
+announces it. An armed harness switch is one quiet row above the
+composer naming the target and its Cancel; while the send that executes
+it is in flight, that same row reads as switching with the handoff being
+written and Cancel is gone, since the delay is the handoff and there is
+nothing left to cancel. Sent user messages reuse the composer
 surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
@@ -591,8 +625,14 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. When the latest turn stops, fails,
-or hits a usage limit, the daemon pauses the queue: the tray summary reads
+they will send before anything merges. Steering is the one action that does
+not wait for hover when more than one follow-up is queued: while the running
+turn can take a steer, each queued row keeps its Steer control showing at
+rest, and edit, merge, remove, move and pause still reveal around it without
+moving it. A lone queued row with no images stays pinned and shows all its
+actions at rest, as before. A paused row, or a row on a turn
+that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
 carries the notice and Resume), and no extra banner repeats it. Resuming,
@@ -600,13 +640,17 @@ sending manually, or emptying the queue clears the pause. One follow-up
 can also pause on its own, from the same revealed actions on desktop
 (a quiet Pause/Resume beside Merge, no new glyph) and the long-press
 menu on mobile: dispatch skips it, later follow-ups send in their
-relative order, and the row stays in place with one Paused label in
-place of its detail line. The summary counts it ("3 queued · 1
+relative order, and the row stays in place with its detail beside
+one Paused label, the detail giving way first when the row narrows.
+The summary counts it ("3 queued · 1
 paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
 changes a row's pause, and rows whose pause states differ do not
-merge.
+merge. Editing an earlier message refuses while follow-ups are queued,
+including ones queued from another device: the daemon names the queue,
+the person handles it first, and no queued row is discarded or sent
+into the rewound conversation ahead of the edited message.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -621,7 +665,10 @@ structure (a list, table, quote, heading, link or code example), the
 native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
-rows. While a reply streams, completed blocks keep their rich layout and
+rows. In the edited-files card a long path keeps its file name whole: the
+muted directory takes the ellipsis, widening restores the full relative
+path, and hover plus the row's accessible label carry the complete path;
+the generated, discarded, and diff-stat marks keep their space. While a reply streams, completed blocks keep their rich layout and
 only the unfinished trailing line waits as plain prose in the same type,
 with no badge or extra chrome naming it; it swaps in once when the line
 completes, code inside an unclosed fence stays live, and a reply that stops
@@ -637,8 +684,13 @@ answers / Dismiss), never sent automatically and never duplicating
 text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
-Preview/Source switch, expand, and copy; the picture sits at its own
-size until it outgrows the column; a fence that cannot be drawn stays
+Preview/Source switch, expand, and copy. Diagrams keep their natural size inline, centered and shrunk only
+when wider than the column, so a narrow flowchart never stretches
+its labels past body size. Pinch or use modifier-scroll to zoom,
+double-click to toggle between fit and 200%, and drag to pan. Plain
+scrolling moves the conversation. The header shows zoom and reset
+buttons when space permits. Other pictures keep their own size until
+they outgrow the column. A fence that cannot be drawn stays
 source with a plain note, and a simplified picture names what was
 removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
@@ -654,11 +706,12 @@ and accessible names. A diagram's percentage reads against fit (100%
 is the whole diagram in view) over a 50–300% range, and the percentage
 itself is the reset-to-fit control, so no separate Fit toggle repeats
 it; while the picture overflows, dragging pans with a grab cursor
-clamped to the overflow. Zoom grows the layout size so the vector
-re-renders sharp instead of scaling a raster. Full screen is opaque
+clamped to the overflow. The native viewer uses a higher-resolution image
+for narrow diagrams and updates its transform once per gesture frame.
+Full screen is opaque
 and keeps its own zoom, so closing it returns to the tab view
 unchanged. Decision
-nodes read apart from steps by the interaction accent's soft tint and
+nodes read apart from steps by a soft blue tint and
 edge as well as their diamond shape, in both themes; branch labels sit
 on a canvas-coloured halo plate off their line; database nodes are
 cards the same height as step nodes.
@@ -679,7 +732,10 @@ line with a way back. Escape in a comment editor closes it like Save,
 keeping the comment on the chip. On mobile the long-press menu carries
 Quote and New chat for the whole message, including a reply still
 streaming; Quote holds the same citation chip above the composer, with
-its comment editor, remove, and a tap back to the source message. Unsent
+its comment editor, remove, and a tap back to the source message. Quote
+part opens the message in a sheet that cannot be edited, where the
+selection becomes the chip, or seeds a new chat; different parts of one
+message are separate chips, the same part twice is one. Unsent
 mobile chips and their comments persist on the device with the rest of
 the draft state and restore into the same draft after a restart, without
 stealing the keyboard on launch; sending, removing, or clearing the draft
@@ -702,7 +758,10 @@ the same display menu carries word-level changes: one checkbox, off by
 default, that picks out the changed words inside a paired removed/added
 line with a stronger tint and semibold (weight as well as hue) in both
 layouts; a rewrite with little in common stays a plain row tint, and
-toggling never resets per-file open state.
+toggling never resets per-file open state. The same menu carries rich
+Markdown preview, on by default: a changed Markdown file opens as its
+rendered document with a quiet Preview and Source switch on the file, and
+Source keeps the patch and line comments.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
@@ -721,9 +780,14 @@ the footnote) sits in the header and body, not on the button.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
-key moves, and return focus to the trigger on close. Desktop sheets
-dock to an edge with a 60% scrim; mobile sheets are native form sheets
-on iOS and a custom equivalent on Android with identical anatomy.
+key moves, and return focus to the trigger on close. Dismissal follows
+the input that dismissed: Escape, or Enter or Space choosing a menu
+item, unmounts a menu, context menu or dialog at once with no exit;
+a pointer dismissal (clicking an item, pressing outside, the close
+button, a dialog's own buttons) plays the exit. The last input decides,
+submenus follow their root, and a busy dialog that declines Escape
+stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
 page-load failure is never a toast. A copy that would land on a folder
@@ -807,13 +871,23 @@ Rows keep one rhythm: 16px above and below a 22px label line. The
 events are: new session (`/clear`), model or effort change, permission
 mode change, branch change, agent updated, fork boundary, rewind
 ("Reverted 2 turns" or "Rewound 2 turns · files kept", placed before
-the first turn it took out), context refresh, compaction while idle,
-background compaction, harness switch, account switch or wait,
-scheduled run, child agents finished, pull request merged or closed,
-a pause of three hours or more on one day ("3 hours later"), system
-rows, and "Where you left off". The last uses the stronger `mark` tone
-(80% dark, 70% light) and comes with a "N new since you left" pill
-that jumps to it. A row with more to say opens into a ticket: its
+the first turn it took out), context refresh, the agent's own
+compaction, compaction while idle, background compaction, harness
+switch, account switch or wait, scheduled run, child agents finished,
+pull request merged or closed, a pause of three hours or more on one
+day ("3 hours later"), system rows, and "Where you left off". The last
+uses the stronger `mark` tone (80% dark, 70% light) and comes with a
+"N new since you left" pill that jumps to it. Every compaction speaks
+one vocabulary (`transcript/Compaction.tsx`): the shrink glyph in the
+brand accent, its title, the sizes before → after ("312K → 38K", the
+old size quieter) and a saving pill in the brand accent ("−88%"); a
+card with room draws one bar on the model's context scale: the current
+context in the brand accent, the rest of the size before in a quiet
+fill, and the room left to the model's maximum as an empty outline,
+with a one-line key ("46K now · 241K before · 759K left of 1M"). The agent's own
+compaction is one row in a running turn's work, "Compacting context…"
+under a shimmer that settles in place into its sizes, and becomes an
+event line once the turn ends. A row with more to say opens into a ticket: its
 waves become the top edge, the sides drop from the waves' ends, and an
 outline card with square top corners and a 12px-radius foot hangs
 below. The ticket has no fill, because a fill would cut through the
@@ -938,7 +1012,7 @@ highlight, frost classes, readability floors), not a blur filter.
   bodies opt into selection.
 - **File editor.** Save state reads at a glance and stays quiet, in
   the one slot that already carries it: the tab's close slot holds
-  the unsaved dot, a spinner while a save or an explicit reload is
+  the unsaved dot, the busy ring while a save or an explicit reload is
   in flight (closing waits), and a brief check once a save lands
   (the slot stays clickable) before it clears — no extra badge, no
   success toast, no "Saved" banner. The file header still says
@@ -957,6 +1031,15 @@ highlight, frost classes, readability floors), not a blur filter.
   both), and a deleted file offers no save there. A refused save
   and an external change for the same file are one notice naming
   the file, never two stacked.
+- **Task strip.** While a turn runs, the agent's own checklist sits
+  directly above the composer, in the request stack's surface under the
+  activity tray: one 36px line with a progress ring, the step in hand
+  and a done count. It opens on request to every step (task status
+  glyphs, finished steps dimmed, long steps wrapped, seven and a half
+  rows before it scrolls, the current step kept in view). It shows only
+  a plan of two or more steps that this turn has touched, gives way to
+  a waiting request, and leaves with the turn; the thread details'
+  Tasks section keeps the plan.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin
@@ -970,12 +1053,25 @@ highlight, frost classes, readability floors), not a blur filter.
   "Reverted", and still jumps to the message as it reads now; pins are
   never silently dropped. Copy always says "Pin message" / "Unpin
   message" so it never collides with pinning a thread or a note.
+- **Thread goal.** A thread's persistent goal shows as one quiet header
+  chip carrying the goal text itself (truncated, muted with a "Paused"
+  prefix while paused), and only while a goal exists: no empty-state
+  chrome, no badge or icon repeating what the text already says. Clicking
+  the chip opens the one editor (text, per-turn token estimate, Pause or
+  Resume, Clear, Save); with no goal, "Set goal…" in the thread actions
+  menu is the entry point. The goal never appears as a transcript row.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Window title status.** Off by default, one switch in Settings ›
+  Notifications next to Spoken status. While on, the window title prefixes
+  the open thread's status (Working, Needs approval, Needs your input),
+  then the thread and project, ahead of "<machine> · Koko", and clears when
+  the turn ends. The row's description says the title shows in taskbars and
+  screen shares, because naming a thread there is the user's call.
 - **Generated source-control text.** Commit messages and pull request
   text are generated in the writing style chosen in Settings › General
   › Source control: repository conventions by default (inferred from
@@ -1009,11 +1105,11 @@ controls win where they are better; themed equivalents keep identical
 anatomy where stock controls would break the language.
 
 - **Navigation.** One stack. On the phone, the top-level section screens
-  carry a bottom bar: Home and Threads fixed, the reader's first enabled
-  sections beside them, and the rest in a More menu with Settings.
+  carry a bottom bar: Home and Search fixed, the reader's first two enabled
+  sections beside Home, and the rest in Menu with Settings.
   Settings › Bottom bar reorders and hides the customizable sections;
   the choice is kept on the phone, sections added later append at the
-  end, and hiding every section still leaves Home, Threads and More.
+  end, and hiding every section still leaves Home, Search and Menu.
   Large titles on library-style screens; detail screens push; forms and
   pickers present as sheets (native form sheets with grabber on iOS,
   custom sheets with the same anatomy on Android). Where a 224pt list and
@@ -1078,7 +1174,9 @@ anatomy where stock controls would break the language.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
-  surfaces announce politely; dialogs trap accessibility focus and
+  surfaces announce politely; agent turn status speaks through the
+  platform announcement, background threads named, with a per-device
+  off switch in Appearance settings; dialogs trap accessibility focus and
   dismiss on escape. Reduce Motion and Reduce Transparency are
   honoured globally.
 
@@ -1102,7 +1200,10 @@ the same values on both platforms.
   between read and unread is an assignable command in Settings ›
   Keyboard, unassigned by default beside the other thread commands; it
   flips the same marker under the menu action's permissions and never
-  clears another device's mark. A manual "mark unread" is
+  clears another device's mark. Settling or reopening the open thread
+  is the same kind of assignable command, unassigned by default; it
+  runs the row and palette action, so a running or waiting thread
+  cannot settle and the chord is not consumed. A manual "mark unread" is
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,
@@ -1142,11 +1243,8 @@ pull request.
 
 Proposed improvements (evidence-based):
 
-1. **Name the two accents in code.** The brand accent (lime/olive) and
-   the interaction accent (blue) both drive focus-adjacent surfaces on
-   desktop, so focus rings appear in two hues depending on component
-   family. Documenting both roles (done above) is the minimum;
-   unifying focus colour is a design decision for the owner.
+1. **Keep the two light-mode accents distinct in code.** Desktop chrome
+   uses olive and controls use blue. Both use lime in dark mode.
 2. **Adopt the token scales that already exist.** Desktop spacing and
    radius scales are defined but lightly used (hundreds of literal
    radii, including fractional ported values). A migration to the
@@ -1181,7 +1279,6 @@ Open questions (need an owner decision, not a guess):
   default in GPUIX; UI zoom is the only working size control.
 - Mobile bundles Geist fonts but renders the system font. Adopt Geist
   for brand consistency, or remove the bundled files?
-- Should the two accent roles unify, and if so, which one wins?
 - Is one shared DESIGN.md (this file) the right shape as the apps
   grow, or should per-platform documents split out later?
 

@@ -7,6 +7,7 @@ mod broker;
 mod command_history;
 mod command_ledger;
 mod find;
+mod goal;
 mod groups;
 mod mcp_app_context;
 mod mcp_gateway;
@@ -18,6 +19,7 @@ mod outbox;
 mod pins;
 mod pricing;
 mod projection;
+mod quarantine;
 mod reply_preview;
 mod roots;
 mod schedules;
@@ -48,7 +50,7 @@ pub use notes::{
 };
 pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
-pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
+pub use pricing::{CostEstimate, cache_saved as model_cache_saved, decode_cursor_selection, estimate_cost as estimate_model_cost};
 pub use roots::RootsApplyRefused;
 pub use schedules::{ScheduleClaim, ScheduleRunBlockEffect, ScheduleRunFinish};
 pub use secrets::{SecretMeta, SecretRow};
@@ -71,6 +73,7 @@ pub use projection::{
     LARGE_TOOL_OUTPUT_BYTES, TranscriptFold, json_payload_bytes, project_pending_questions, project_provider_usage, project_runtime_tasks,
     project_thread_activity, project_transcript, should_omit_tool_output,
 };
+pub use quarantine::{QUARANTINE_CAUSE_MAX_BYTES, QUARANTINE_RECORDS_PER_THREAD, QuarantinedEventRecord};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -169,6 +172,28 @@ fn approval_row(c: &Connection, id: ApprovalId) -> Result<Option<(ApprovalReques
     .transpose()?)
 }
 
+/// Write the thread's last-turn attention policy (#990). Only the turn
+/// lifecycle (and a deadline snooze wake) calls this; a thread upsert never
+/// touches the column, so a stale copy cannot undo it.
+fn set_last_turn_attention(c: &Connection, thread_id: ThreadId, policy: Option<TurnAttentionPolicy>) -> Result<()> {
+    c.execute(
+        "UPDATE threads SET last_turn_attention = ?2 WHERE id = ?1",
+        params![thread_id.to_string(), policy.map(TurnAttentionPolicy::as_str)],
+    )?;
+    Ok(())
+}
+
+/// Whether this turn is one Koko started to compact an idle thread: its end
+/// is not news, however the client that watched it start has since gone.
+fn idle_compaction_turn(c: &Connection, thread_id: ThreadId, turn_id: Option<TurnId>) -> Result<bool> {
+    let Some(turn_id) = turn_id else { return Ok(false) };
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE thread_id = ?1 AND turn_id = ?2 AND kind = 'idle_compaction_started')",
+        params![thread_id.to_string(), turn_id.to_string()],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
+
 /// Append within the caller's transaction so related state and its observable
 /// events share one commit boundary.
 fn append_event_in_transaction(
@@ -261,12 +286,40 @@ fn append_event_in_transaction(
                 "UPDATE queued_messages SET pending = 0 WHERE id = ?1 AND thread_id = ?2",
                 params![message_id.to_string(), thread_id.to_string()],
             )?;
+            // A new turn clears the last turn's attention policy (#990): while
+            // it runs there is no finished turn to group by, and its own end
+            // sets the policy again.
+            if matches!(payload, EventPayload::TurnStarted { .. }) {
+                set_last_turn_attention(c, thread_id, None)?;
+            }
+        }
+        EventPayload::TurnCompleted { stop_reason, quiet, .. } => {
+            // Persist how this turn asks for the reader (#990), in the same
+            // commit as the completion itself, so no disconnect or restart
+            // can lose the silent marker and resurface the thread.
+            let policy = if *quiet || idle_compaction_turn(c, thread_id, turn_id)? {
+                Some(TurnAttentionPolicy::Silent)
+            } else if matches!(stop_reason, StopReason::Completed | StopReason::MaxTurns) {
+                Some(TurnAttentionPolicy::Notify)
+            } else {
+                None
+            };
+            set_last_turn_attention(c, thread_id, policy)?;
+        }
+        EventPayload::TurnFailed { .. } => {
+            // A failure the reader must see clears any silent policy; an
+            // idle compaction's failure stays silent, like its completion.
+            let policy = idle_compaction_turn(c, thread_id, turn_id)?.then_some(TurnAttentionPolicy::Silent);
+            set_last_turn_attention(c, thread_id, policy)?;
         }
         EventPayload::ThreadArchived => {
             c.execute("UPDATE queued_messages SET pending = 0 WHERE thread_id = ?1", [thread_id.to_string()])?;
         }
         EventPayload::MessagePinUpdated { message_id, pinned, pin } => {
             pins::apply_pin_event(c, thread_id, *message_id, *pinned, pin.as_ref())?;
+        }
+        EventPayload::ThreadGoalUpdated { goal } => {
+            goal::apply_goal_event(c, thread_id, goal.as_ref())?;
         }
         _ => {}
     }
@@ -292,7 +345,7 @@ pub struct OlderRow {
     pub quiet_settled: bool,
 }
 
-/// A thread that could settle by being idle (`Store::settle_candidates`).
+/// A thread that could owe settle cleanup (`Store::settle_candidates`).
 #[derive(Debug, Clone)]
 pub struct SettleRow {
     pub thread_id: ThreadId,
@@ -302,6 +355,12 @@ pub struct SettleRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message or an unanswered request.
     pub waiting: bool,
+    pub pinned: bool,
+    pub keep_out_of_older: bool,
+    /// When it settled into the Settled group, by hand or by the auto-settle setting.
+    pub older_at: Option<DateTime<Utc>>,
+    /// A quiet scheduled check settled it; that alone owes no cleanup.
+    pub quiet_settled: bool,
 }
 
 /// What removing a project moved to Recently deleted.
@@ -311,6 +370,12 @@ pub struct ProjectRemoval {
     pub tasks: Vec<methods::TaskItemId>,
 }
 
+const ACTIVITY_SEQ_SQL: &str = "SELECT seq FROM events WHERE thread_id = ?1
+    AND kind IN ('runtime_task_started', 'runtime_task_updated', 'runtime_task_completed', 'provider_session_bound')
+    ORDER BY seq DESC LIMIT 1";
+
+type ActivityCache = std::collections::HashMap<ThreadId, (EventSeq, ThreadActivitySummary)>;
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -318,6 +383,7 @@ pub struct Store {
     media: Option<MediaDir>,
     /// The database file, for storage stats and compaction.
     path: Option<std::path::PathBuf>,
+    activity: Arc<Mutex<ActivityCache>>,
     storage: Arc<storage::StorageState>,
 }
 
@@ -345,6 +411,8 @@ pub struct TurnUsageRow {
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
     pub at: DateTime<Utc>,
+    /// The turn ended early or was refused: these figures are partial.
+    pub partial: bool,
 }
 
 /// The first page's side-state reads (`provider_usage_through`, `pending_questions_through`,
@@ -360,6 +428,15 @@ const PENDING_QUESTIONS_THROUGH_SQL: &str = "SELECT seq, thread_id, turn_id, at,
 const PROVIDER_COMMANDS_THROUGH_SQL: &str = "SELECT payload FROM events
      WHERE thread_id = ?1 AND seq <= ?2 AND kind = 'provider_commands_updated'
      ORDER BY seq DESC LIMIT 1";
+
+// Seed limits across all threads in event order. Collect only rowids from the partial
+// index above, so SQLite neither scans the whole log nor sorts full payloads by seq.
+const PROVIDER_LIMITS_SQL: &str = "SELECT t.provider_kind, e.payload, e.at FROM events e
+     JOIN threads t ON t.id = e.thread_id
+     WHERE e.seq IN (
+         SELECT seq FROM events INDEXED BY events_provider_usage
+         WHERE kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated')
+     ) AND e.kind = 'provider_usage_updated' ORDER BY e.seq";
 
 /// Backoff between `event_append` attempts: three retries, bounded so a
 /// locked database delays one event by well under a second before the
@@ -404,9 +481,59 @@ fn prepare_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // One connection shared by all Store clones. Let repeated maintenance and live
+    // thread reads retain up to 16 MiB of pages on demand (negative units are KiB).
+    if conn.path().is_some_and(|path| !path.is_empty()) {
+        conn.pragma_update(None, "cache_size", -16_384)?;
+    }
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     search_fold::register_search_functions(conn)?;
     Ok(())
+}
+
+/// SQL for a stored turn this build can read: a known agent kind, a real
+/// RFC 3339 timestamp, and canonical turn and thread ids. Anything else
+/// (a newer version's agent, a damaged row) is left out of every figure
+/// and counted apart, never credited to another agent. `prefix` is the
+/// table alias with its dot, or empty.
+fn readable_usage_sql(prefix: &str) -> String {
+    let kinds = ProviderKind::EVERY.iter().map(|kind| format!("'{}'", kind.as_str())).collect::<Vec<_>>().join(", ");
+    let id = |column: &str| {
+        format!(
+            "(length({prefix}{column}) = 36 AND substr({prefix}{column}, 9, 1) = '-' \
+              AND substr({prefix}{column}, 14, 1) = '-' AND substr({prefix}{column}, 19, 1) = '-' \
+              AND substr({prefix}{column}, 24, 1) = '-' AND {prefix}{column} NOT GLOB '*[^0-9a-fA-F-]*')"
+        )
+    };
+    format!(
+        "({prefix}provider_kind IN ({kinds}) AND {timestamp} AND {turn} AND {thread})",
+        timestamp = readable_timestamp_sql(prefix),
+        turn = id("turn_id"),
+        thread = id("thread_id"),
+    )
+}
+
+/// The timestamp half of [`readable_usage_sql`]: SQLite normalizes a day
+/// like February 30 instead of rejecting it, so the stored day must
+/// round-trip, and the stored shape is RFC 3339 with its `T`.
+fn readable_timestamp_sql(prefix: &str) -> String {
+    format!(
+        "(datetime({prefix}at) IS NOT NULL AND substr({prefix}at, 11, 1) = 'T' \
+          AND date(substr({prefix}at, 1, 10)) = substr({prefix}at, 1, 10))"
+    )
+}
+
+/// Why a stored turn cannot be read, for the daemon log.
+fn unreadable_reason(turn_id: &str, thread_id: &str, provider_kind: &str, at: &str) -> String {
+    if provider_kind.parse::<ProviderKind>().is_err() {
+        format!("unknown agent kind '{provider_kind}'")
+    } else if chrono::DateTime::parse_from_rfc3339(at).is_err() {
+        format!("unparseable timestamp '{at}'")
+    } else if turn_id.parse::<uuid::Uuid>().is_err() || turn_id.len() != 36 {
+        format!("malformed turn id '{turn_id}'")
+    } else {
+        format!("malformed thread id '{thread_id}'")
+    }
 }
 
 impl Store {
@@ -440,7 +567,7 @@ impl Store {
         prepare_connection(&conn)?;
         schema::migrate(&conn)?;
         tasks::ensure_project_prefixes(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() })
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() })
     }
 
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -917,7 +1044,19 @@ impl Store {
 
     /// Adopt a native conversation and its history in one transaction. Concurrent
     /// imports return the existing thread, including archived threads.
-    pub fn thread_import(&self, mut thread: Thread, mut history: Vec<ThreadEvent>) -> Result<(Thread, Vec<ThreadEvent>)> {
+    pub fn thread_import(&self, thread: Thread, history: Vec<ThreadEvent>) -> Result<(Thread, Vec<ThreadEvent>)> {
+        self.thread_import_publishing(thread, history, |_| {})
+    }
+
+    /// Import, then publish the stored batch before releasing the connection
+    /// that numbered it, so no later event can reach clients first. The
+    /// callback must stay cheap and must not read this store back.
+    pub fn thread_import_publishing(
+        &self,
+        mut thread: Thread,
+        mut history: Vec<ThreadEvent>,
+        publish: impl FnOnce(&[ThreadEvent]),
+    ) -> Result<(Thread, Vec<ThreadEvent>)> {
         for event in &mut history {
             self.externalize(&mut event.payload)?;
         }
@@ -973,6 +1112,7 @@ impl Store {
             thread.last_seq = events.last().map_or(0, |event| event.seq);
             write_thread(&tx, &thread)?;
             tx.commit()?;
+            publish(&events);
             Ok((thread, events))
         })
     }
@@ -1198,9 +1338,14 @@ impl Store {
     /// inbound or helper child, and no Coordinator. One row each, with the latest turn start read from the events.
     pub fn older_candidates(&self) -> Result<Vec<OlderRow>> {
         self.with(|c| {
+            // The message-id index contains only turn starts. Take the largest rowid
+            // there before fetching its timestamp, skipping long tails of deltas.
             let mut st = c.prepare(
                 "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
-                        (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
+                        (SELECT at FROM events WHERE seq = (
+                            SELECT MAX(seq) FROM events INDEXED BY events_turn_started_message_id
+                            WHERE thread_id = t.id AND kind = 'turn_started'
+                        )),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
                           OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
@@ -1230,7 +1375,7 @@ impl Store {
         })
     }
 
-    /// Threads of these projects that could settle by being idle: not archived, not a subagent or another machine's
+    /// Threads of these projects that could owe settle cleanup: not archived, not a subagent or another machine's
     /// stand-in. `active_at` is when its latest turn started or ended (else its creation), all of it read from the
     /// store, so the idle clock survives a restart.
     pub fn settle_candidates(&self, projects: &[ProjectId]) -> Result<Vec<SettleRow>> {
@@ -1244,7 +1389,10 @@ impl Store {
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind IN ('turn_started','turn_completed','turn_failed')
                           ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
-                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0)
+                          OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
+                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
+                        t.pinned, t.keep_out_of_older, t.older_at,
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.subagent IS NULL AND t.inbound IS NULL AND t.project_id IN ({list})"
             ))?;
@@ -1258,6 +1406,10 @@ impl Store {
                     status: serde_json::from_value(serde_json::Value::String(status)).map_err(other)?,
                     active_at: last_turn.map_or(created_at, |at| at.max(created_at)),
                     waiting: r.get(5)?,
+                    pinned: r.get(6)?,
+                    keep_out_of_older: r.get(7)?,
+                    older_at: r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?,
+                    quiet_settled: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1382,7 +1534,11 @@ impl Store {
     pub fn thread_wake_snooze(&self, id: ThreadId, woke_at: Option<DateTime<Utc>>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET snoozed_until = NULL, snoozed_indefinitely = 0, snooze_woke_at = ?2
+                // A deadline wake resurfaces the thread as unread, so it
+                // also lifts a silent last-turn policy (#990); an early or
+                // manual wake (no marker) leaves the policy as it stands.
+                "UPDATE threads SET snoozed_until = NULL, snoozed_indefinitely = 0, snooze_woke_at = ?2,
+                 last_turn_attention = CASE WHEN ?2 IS NOT NULL THEN 'notify' ELSE last_turn_attention END
                  WHERE id = ?1 AND (snoozed_until IS NOT NULL OR snoozed_indefinitely)",
                 params![id.to_string(), woke_at.map(|at| at.to_rfc3339())],
             )? > 0)
@@ -1668,16 +1824,33 @@ impl Store {
     /// payload (#149). Each attempt is its own transaction, so a failed
     /// attempt wrote nothing and a retry can neither duplicate nor
     /// mutate the event. Permanent failures return at once.
-    pub fn event_append(&self, thread_id: ThreadId, turn_id: Option<TurnId>, mut payload: EventPayload) -> Result<ThreadEvent> {
+    pub fn event_append(&self, thread_id: ThreadId, turn_id: Option<TurnId>, payload: EventPayload) -> Result<ThreadEvent> {
+        self.event_append_publishing(thread_id, turn_id, payload, |_| {})
+    }
+
+    /// Append, then publish before releasing the connection that numbered
+    /// the event, so the next event cannot be numbered and sent first.
+    /// The callback must stay cheap and must not read this store back.
+    pub fn event_append_publishing(
+        &self,
+        thread_id: ThreadId,
+        turn_id: Option<TurnId>,
+        mut payload: EventPayload,
+        publish: impl FnOnce(&ThreadEvent),
+    ) -> Result<ThreadEvent> {
         // Large media goes to `assets/` before the connection is taken: hashing
         // and flushing a 14 MB PDF must not hold up every other read and write.
         self.externalize(&mut payload)?;
+        let mut publish = Some(publish);
         retry_transient_write(&EVENT_APPEND_BACKOFF, is_transient_write_error, || {
             let payload = payload.clone();
             self.with(|c| {
                 let tx = c.unchecked_transaction()?;
                 let event = append_event_in_transaction(&tx, thread_id, turn_id, payload)?;
                 tx.commit()?;
+                if let Some(publish) = publish.take() {
+                    publish(&event);
+                }
                 Ok(event)
             })
         })
@@ -2035,6 +2208,23 @@ impl Store {
                      SELECT seq FROM events WHERE thread_id=?1 AND kind='turn_started' ORDER BY seq DESC LIMIT 1
                  ) AND kind IN ('turn_started','provider_usage_updated','turn_failed','turn_completed','turn_resumed','session_transitioned')
                  ORDER BY seq",
+            )?;
+            Ok(statement.query_map([thread_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// The newest events that show whether a limit wait's continuation was
+    /// refused again, in order. Bounded in SQL so counting a retry chain
+    /// never decodes the rest of the conversation.
+    pub fn limit_recovery_events(&self, thread_id: ThreadId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM (
+                     SELECT seq,thread_id,turn_id,at,payload FROM events
+                     WHERE thread_id=?1
+                       AND kind IN ('account_wait','account_wait_ended','turn_started','turn_failed','turn_completed')
+                     ORDER BY seq DESC LIMIT 64
+                 ) ORDER BY seq",
             )?;
             Ok(statement.query_map([thread_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
         })
@@ -2572,6 +2762,34 @@ impl Store {
         Ok(())
     }
 
+    /// Reuse counts while only unrelated events arrive. The partial index also
+    /// includes session bindings, which can hide a previously reported root agent.
+    /// Read the actual event sequence since a stale thread upsert can reset last_seq.
+    pub fn thread_activity(&self, thread_id: ThreadId) -> Result<ThreadActivitySummary> {
+        let seq: Option<EventSeq> = self.with(|c| {
+            let mut st = c.prepare_cached(ACTIVITY_SEQ_SQL)?;
+            Ok(st.query_row([thread_id.to_string()], |row| row.get(0)).optional()?)
+        })?;
+        let Some(seq) = seq else {
+            return Ok(project_thread_activity(thread_id, &[]));
+        };
+        let cache = || self.activity.lock().map_err(|_| anyhow::anyhow!("activity mutex poisoned"));
+        if let Some((cached, summary)) = cache()?.get(&thread_id)
+            && *cached == seq
+        {
+            return Ok(summary.clone());
+        }
+        let tasks = self.runtime_tasks_for_thread_through(thread_id, seq)?;
+        let summary = project_thread_activity(thread_id, &tasks);
+        // Keep only counts, never task payloads. Cap retained entries even as
+        // projects are deleted or archived. A miss only costs a fresh fold.
+        let mut entries = cache()?;
+        if entries.len() < 4096 || entries.contains_key(&thread_id) {
+            entries.insert(thread_id, (seq, summary.clone()));
+        }
+        Ok(summary)
+    }
+
     pub fn runtime_tasks_for_thread_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<Vec<RuntimeTask>> {
         self.with(|c| {
             let mut st = c.prepare_cached(
@@ -2797,17 +3015,35 @@ impl Store {
 
     // ---- usage ----
 
-    pub fn usage_insert(&self, u: &TurnUsageRow) -> Result<()> {
-        // A negative reported cost is bad data, not a refund: record it as
-        // no reported cost so the turn prices from its rate, or reads as
-        // unpriced, instead of subtracting from usage totals. A reported
-        // zero stays a measurement.
+    /// Add a later report onto a turn's existing row instead of replacing
+    /// it: usage that arrives after a turn settled, and a resent turn's
+    /// failed attempt, belong to that same row and must not be lost when
+    /// the turn's own completion lands, nor charged to the next turn.
+    pub fn usage_add(&self, u: &TurnUsageRow) -> Result<()> {
         let cost_usd = u.cost_usd.filter(|cost| *cost >= 0.0);
         self.with(|c| {
             c.execute(
-                "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
-                    cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
+                    reasoning_tokens, other_input_tokens, other_output_tokens,
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                 ON CONFLICT(turn_id) DO UPDATE SET
+                    input_tokens = input_tokens + excluded.input_tokens,
+                    output_tokens = output_tokens + excluded.output_tokens,
+                    cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                    cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+                    reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
+                    other_input_tokens = other_input_tokens + excluded.other_input_tokens,
+                    other_output_tokens = other_output_tokens + excluded.other_output_tokens,
+                    other_cache_read_tokens = other_cache_read_tokens + excluded.other_cache_read_tokens,
+                    other_cache_write_tokens = other_cache_write_tokens + excluded.other_cache_write_tokens,
+                    cache_write_1h_tokens = cache_write_1h_tokens + excluded.cache_write_1h_tokens,
+                    cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd
+                                    WHEN cost_usd IS NULL OR cost_usd < 0 THEN excluded.cost_usd
+                                    ELSE cost_usd + excluded.cost_usd END,
+                    duration_ms = duration_ms + excluded.duration_ms,
+                    partial = MAX(partial, excluded.partial)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -2820,6 +3056,51 @@ impl Store {
                     cost_usd,
                     u.duration_ms as i64,
                     u.at.to_rfc3339(),
+                    u.usage.reasoning_tokens as i64,
+                    u.usage.other_input_tokens as i64,
+                    u.usage.other_output_tokens as i64,
+                    u.usage.other_cache_read_tokens as i64,
+                    u.usage.other_cache_write_tokens as i64,
+                    u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn usage_insert(&self, u: &TurnUsageRow) -> Result<()> {
+        // A negative reported cost is bad data, not a refund: record it as
+        // no reported cost so the turn prices from its rate, or reads as
+        // unpriced, instead of subtracting from usage totals. A reported
+        // zero stays a measurement.
+        let cost_usd = u.cost_usd.filter(|cost| *cost >= 0.0);
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
+                    reasoning_tokens, other_input_tokens, other_output_tokens,
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    u.turn_id.to_string(),
+                    u.thread_id.to_string(),
+                    u.provider.as_str(),
+                    u.model,
+                    u.usage.input_tokens as i64,
+                    u.usage.output_tokens as i64,
+                    u.usage.cache_read_tokens as i64,
+                    u.usage.cache_write_tokens as i64,
+                    cost_usd,
+                    u.duration_ms as i64,
+                    u.at.to_rfc3339(),
+                    u.usage.reasoning_tokens as i64,
+                    u.usage.other_input_tokens as i64,
+                    u.usage.other_output_tokens as i64,
+                    u.usage.other_cache_read_tokens as i64,
+                    u.usage.other_cache_write_tokens as i64,
+                    u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
                 ],
             )?;
             Ok(())
@@ -2831,10 +3112,43 @@ impl Store {
     /// regroup them without losing the model split. `has_reported_cost`
     /// separates "the agent reported no cost" from "the cost was zero".
     pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
+        Ok(self.usage_detail_counted(since)?.0)
+    }
+
+    /// [`Store::usage_detail`] plus the turns left out as unreadable.
+    /// Each one is logged with its reason, so a damaged store or a newer
+    /// version's rows are diagnosable instead of silently missing.
+    pub fn usage_detail_counted(&self, since: Option<DateTime<Utc>>) -> Result<(Vec<methods::UsageDetailRow>, u64)> {
         self.with(|c| {
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
-            // Codex counts cached input inside `input_tokens`; normalize it to
-            // fresh input here so every pooled total uses the same token basis.
+            // A damaged timestamp cannot be placed in or out of the range,
+            // so it always counts; the rest count only inside the range.
+            let unreadable_sql = format!(
+                "SELECT turn_id, thread_id, provider_kind, at FROM turn_usage u \
+                 WHERE NOT {readable} AND (NOT {timestamp} OR u.at >= ?1)",
+                readable = readable_usage_sql("u."),
+                timestamp = readable_timestamp_sql("u."),
+            );
+            let mut unreadable_st = c.prepare(&unreadable_sql)?;
+            let unreadable_rows = unreadable_st
+                .query_map([&since], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (turn_id, thread_id, provider_kind, at) in &unreadable_rows {
+                tracing::warn!(
+                    target: "koko::store",
+                    turn_id = %turn_id,
+                    thread_id = %thread_id,
+                    reason = %unreadable_reason(turn_id, thread_id, provider_kind, at),
+                    "usage turn could not be read and is left out of totals"
+                );
+            }
+            let unreadable_turns = unreadable_rows.len() as u64;
+            // Codex, Cursor, and Grok Build count cache reads and writes inside
+            // `input_tokens`; normalize those rows to fresh input here so every
+            // pooled total uses the same token basis. The other agents either
+            // report fresh input apart from cache or are split at parse time.
             // Keep missing costs, reported zeroes and charges apart: pooling can price an agent's
             // zero-cost tokens separately without replacing or double-counting its reported charges.
             // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
@@ -2842,41 +3156,62 @@ impl Store {
             // Rows stored before the insert guard may hold a negative cost: they read as
             // unreported here too, grouped with missing costs so their tokens price from
             // the rate table instead of netting against real charges in the same bucket.
-            let mut st = c.prepare(
+            let detail_sql = format!(
                 "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
-                        SUM(CASE WHEN u.provider_kind = 'codex' THEN MAX(u.input_tokens - u.cache_read_tokens, 0) ELSE u.input_tokens END),
+                        SUM(CASE WHEN u.provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(u.input_tokens - u.cache_read_tokens - u.cache_write_tokens, 0) ELSE u.input_tokens END),
                         SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
                         COALESCE(SUM(CASE WHEN u.cost_usd >= 0 THEN u.cost_usd END), 0),
                         MAX(u.cost_usd IS NOT NULL AND u.cost_usd >= 0),
                         SUM((u.cost_usd IS NULL OR u.cost_usd < 0) AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
-                        (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id)
-                 FROM turn_usage u WHERE u.at >= ?1
+                        (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
+                        SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
+                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial),
+                        SUM(u.cache_write_1h_tokens)
+                 FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
                  ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)",
-            )?;
+                readable = readable_usage_sql("u."),
+            );
+            let mut st = c.prepare(&detail_sql)?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
                     day: r.get::<_, String>(0)?,
                     hour: r.get::<_, Option<i64>>(1)?.and_then(|hour| u8::try_from(hour).ok()).filter(|hour| *hour < 24),
-                    provider: r.get::<_, String>(2)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    provider: r
+                        .get::<_, String>(2)?
+                        .parse()
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                2,
+                                rusqlite::types::Type::Text,
+                                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+                            )
+                        })?,
                     model: r.get::<_, Option<String>>(3)?,
                     thread_id: r.get::<_, String>(4)?,
                     project: r.get::<_, Option<String>>(13)?,
                     turns: r.get::<_, i64>(5)? as u64,
                     unmeasured_turns: r.get::<_, i64>(12)? as u64,
+                    partial_turns: r.get::<_, i64>(19)? as u64,
                     usage: Usage {
                         input_tokens: r.get::<_, i64>(6)? as u64,
                         output_tokens: r.get::<_, i64>(7)? as u64,
                         cache_read_tokens: r.get::<_, i64>(8)? as u64,
                         cache_write_tokens: r.get::<_, i64>(9)? as u64,
+                        reasoning_tokens: r.get::<_, i64>(14)? as u64,
+                        other_input_tokens: r.get::<_, i64>(15)? as u64,
+                        other_output_tokens: r.get::<_, i64>(16)? as u64,
+                        other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
+                        other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
+                        cache_write_1h_tokens: r.get::<_, i64>(20)? as u64,
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
                 })
             })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            Ok((rows.collect::<Result<Vec<_>, _>>()?, unreadable_turns))
         })
     }
 
@@ -2895,11 +3230,13 @@ impl Store {
                 methods::UsageGroup::DayHour => "substr(at, 1, 13)",
             };
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
-            // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
-            // so Codex's is reduced to the uncached part here, for its stored rows old and new alike.
+            // Codex, Cursor, and Grok Build count cache reads and writes inside
+            // `input_tokens`; the other agents count fresh input apart or are split
+            // at parse time. Reduce the three to fresh input here, for stored rows
+            // old and new alike, so pricing never pays for a cached token twice.
             // A stored negative cost reads as unreported, as in `usage_detail`: excluded from
             // the reported sum, and its tokens join the rate-table estimate below.
-            const INPUT: &str = "CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END";
+            const INPUT: &str = "CASE WHEN provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0) ELSE input_tokens END";
             let sql = format!(
                 "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM({INPUT}), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
                     COALESCE(SUM(CASE WHEN cost_usd >= 0 THEN cost_usd END), 0),
@@ -2907,40 +3244,81 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN output_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_read_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_tokens ELSE 0 END),
-                    SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0)
-                 FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
+                    SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
+                    SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
+                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_1h_tokens ELSE 0 END),
+                    SUM(cache_write_1h_tokens)
+                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
+                readable = readable_usage_sql(""),
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
-                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)? };
+                let unpriced = Usage {
+                    input_tokens: n(9)?,
+                    output_tokens: n(10)?,
+                    cache_read_tokens: n(11)?,
+                    cache_write_tokens: n(12)?,
+                    cache_write_1h_tokens: n(20)?,
+                    ..Usage::default()
+                };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
+                // An encoded Cursor selection groups under the model it
+                // names, marked fast when it chose fast mode, so it merges
+                // with plain rows for the same model. Stored rows stay as
+                // recorded; only this read decodes.
+                let key = match (group, r.get_ref(2)?.as_str_or_null()?.and_then(pricing::decode_cursor_selection)) {
+                    (methods::UsageGroup::Model, Some((id, true))) => format!("{id} (fast)"),
+                    (methods::UsageGroup::Model, Some((id, false))) => id,
+                    _ => r.get::<_, String>(0)?,
+                };
+                let cache_saved_usd = pricing::cache_saved(
+                    r.get_ref(2)?.as_str_or_null()?,
+                    &Usage { cache_read_tokens: n(6)?, ..Usage::default() },
+                );
                 Ok(methods::UsageRow {
-                    key: r.get::<_, String>(0)?,
+                    key,
                     provider: None,
                     turns: n(3)?,
                     unmeasured_turns: n(13)?,
-                    usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
+                    partial_turns: n(19)?,
+                    usage: Usage {
+                        input_tokens: n(4)?,
+                        output_tokens: n(5)?,
+                        cache_read_tokens: n(6)?,
+                        cache_write_tokens: n(7)?,
+                        reasoning_tokens: n(14)?,
+                        other_input_tokens: n(15)?,
+                        other_output_tokens: n(16)?,
+                        other_cache_read_tokens: n(17)?,
+                        other_cache_write_tokens: n(18)?,
+                        cache_write_1h_tokens: n(21)?,
+                    },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
                     unpriced: estimate.unpriced,
+                    cache_saved_usd,
                 })
             })?;
             let mut rows: Vec<methods::UsageRow> = Vec::new();
             for part in parts {
                 let part = part?;
-                match rows.last_mut() {
-                    Some(row) if row.key == part.key => {
+                // Decoded labels need not sort next to the plain rows they
+                // merge with, so match any earlier row, not only the last.
+                match rows.iter_mut().find(|row| row.key == part.key) {
+                    Some(row) => {
                         row.turns += part.turns;
                         row.unmeasured_turns += part.unmeasured_turns;
-                        row.usage.input_tokens += part.usage.input_tokens;
-                        row.usage.output_tokens += part.usage.output_tokens;
-                        row.usage.cache_read_tokens += part.usage.cache_read_tokens;
-                        row.usage.cache_write_tokens += part.usage.cache_write_tokens;
+                        row.partial_turns += part.partial_turns;
+                        row.usage.add(&part.usage);
                         row.cost_usd += part.cost_usd;
                         row.cost_estimated |= part.cost_estimated;
                         row.unpriced |= part.unpriced;
+                        if let Some(saved) = part.cache_saved_usd {
+                            *row.cache_saved_usd.get_or_insert(0.0) += saved;
+                        }
                     }
                     _ => rows.push(part),
                 }
@@ -2956,11 +3334,7 @@ impl Store {
     pub fn latest_provider_limits(&self) -> Result<Vec<methods::ProviderLimits>> {
         use std::collections::BTreeMap;
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT t.provider_kind, e.payload, e.at FROM events e
-                 JOIN threads t ON t.id = e.thread_id
-                 WHERE e.kind = 'provider_usage_updated' ORDER BY e.seq ASC",
-            )?;
+            let mut st = c.prepare(PROVIDER_LIMITS_SQL)?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
             let mut by_provider: BTreeMap<String, BTreeMap<String, UsageLimit>> = BTreeMap::new();
             let mut reported_at: BTreeMap<String, String> = BTreeMap::new();
@@ -3044,7 +3418,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3201,6 +3575,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         snoozed_until: r.get::<_, Option<String>>(32)?.map(parse_time).transpose()?,
         snoozed_indefinitely: r.get(33)?,
         snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
+        last_turn_attention: TurnAttentionPolicy::from_stored(r.get::<_, Option<String>>(39)?.as_deref()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
@@ -3345,6 +3720,8 @@ struct BorrowedToolCompletion<'a> {
     #[serde(default)]
     output_omitted: bool,
     is_error: bool,
+    #[serde(default)]
+    result_unknown: bool,
 }
 
 fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> std::result::Result<EventPayload, serde_json::Error> {
@@ -3360,6 +3737,7 @@ fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> 
         output_omitted: (preserve_omission && raw.output_omitted) || raw.output.get().len() > LARGE_TOOL_OUTPUT_BYTES,
         stream_recoverable: false,
         is_error: raw.is_error,
+        result_unknown: raw.result_unknown,
     })
 }
 
@@ -3523,6 +3901,20 @@ mod tests {
             .collect();
         assert_eq!(texts, ["before", "middle", "after"]);
         assert!(appended.seq > 0);
+    }
+
+    #[test]
+    fn publishing_happens_while_the_numbering_connection_is_held() {
+        let (store, thread) = thread_fixture();
+        let notice = EventPayload::ProviderNotice { level: NoticeLevel::Info, text: "ordered".into(), data: None, problem: None };
+        let mut held = false;
+        let event = store
+            .event_append_publishing(thread.id, None, notice, |_| {
+                held = store.conn.try_lock().is_err();
+            })
+            .unwrap();
+        assert!(held, "the next event could be numbered before this one was published");
+        assert!(event.seq > 0);
     }
 
     #[test]
@@ -3925,6 +4317,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4013,6 +4406,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4165,6 +4559,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4239,6 +4634,9 @@ mod tests {
                 |row| row.get(3),
             )?;
             assert!(plan.contains("events_runtime_tasks"), "activity must not scan a thread's message/tool history: {plan}");
+            let plan: String =
+                connection.query_row(&format!("EXPLAIN QUERY PLAN {ACTIVITY_SEQ_SQL}"), [t.id.to_string()], |row| row.get(3))?;
+            assert!(plan.contains("events_runtime_tasks"), "activity cache lookup must use the task index: {plan}");
             Ok(())
         })
         .unwrap();
@@ -4319,6 +4717,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4374,6 +4773,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             )
             .unwrap();
@@ -4399,6 +4799,7 @@ mod tests {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -4476,6 +4877,7 @@ mod older_page_stream_tests {
             output_omitted: false,
             stream_recoverable: false,
             is_error: false,
+            result_unknown: false,
         }
     }
     fn marks(store: &Store, thread: ThreadId, through: EventSeq) -> Vec<(EventSeq, String, bool)> {
@@ -4635,12 +5037,18 @@ mod tool_output_allocation_tests {
                WHERE kind = 'tool_call_completed';",
         )
         .unwrap();
-        Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() }
+        Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() }
     }
 
     fn complete(store: &Store, thread: ThreadId, id: &str, output: serde_json::Value, is_error: bool) {
-        let payload =
-            EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error };
+        let payload = EventPayload::ToolCallCompleted {
+            tool_call_id: id.into(),
+            output,
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+            result_unknown: false,
+        };
         store.with(|c| {
             let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id=?1 AND kind='tool_call_started' AND json_extract(payload, '$.call.id')=?2)", params![thread.to_string(), id], |row| row.get(0))?;
             if !exists {
@@ -4676,7 +5084,8 @@ mod tool_output_allocation_tests {
             );",
         )
         .unwrap();
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         let thread = ThreadId::nil();
         let turn = TurnId::nil();
         let at = "2026-09-17T00:00:00Z";
@@ -4707,7 +5116,7 @@ mod tool_output_allocation_tests {
             },
         );
         append(3, EventPayload::ToolCallOutputDelta { tool_call_id: "interrupted".into(), delta: "partial output".into() });
-        append(4, EventPayload::TurnFailed { error: "interrupted".into(), problem: None });
+        append(4, EventPayload::TurnFailed { error: "interrupted".into(), problem: None, usage: None, cost_usd: None });
 
         let events = store.events_for_thread_through(thread, 4).unwrap();
         let stream: String = events
@@ -4856,6 +5265,7 @@ mod tool_output_allocation_tests {
             conn: Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
             media: None,
             path: None,
+            activity: Default::default(),
             storage: Default::default(),
         };
         assert!(store.hydrate_tool_outputs_through(ThreadId::nil(), &mut [], i64::MAX).is_ok());
@@ -4880,7 +5290,9 @@ mod transcript_scan_allocation_tests {
             interaction_mode: Default::default(),
         })
         .unwrap();
-        let failed = serde_json::to_string(&EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }).unwrap();
+        let failed =
+            serde_json::to_string(&EventPayload::TurnFailed { error: "weekly quota".into(), problem: None, usage: None, cost_usd: None })
+                .unwrap();
         let switched = serde_json::to_string(&EventPayload::SessionTransitioned {
             from: ProviderInstance::default_for(ProviderKind::Codex),
             to: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -4906,7 +5318,8 @@ mod transcript_scan_allocation_tests {
             )
             .unwrap();
         }
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         assert_eq!(store.latest_turn_quota_events(thread).unwrap().iter().map(|event| event.seq).collect::<Vec<_>>(), vec![3, 5, 6]);
         assert!(store.latest_turn_quota_events(ThreadId::new_v4()).unwrap().is_empty());
     }
@@ -4916,7 +5329,8 @@ mod transcript_scan_allocation_tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE event_output_stubs (seq INTEGER PRIMARY KEY, tool_call_id TEXT NOT NULL, is_error INTEGER NOT NULL, output_bytes INTEGER NOT NULL); CREATE TABLE events (seq INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT, at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
           CREATE INDEX events_thread ON events(thread_id, seq);").unwrap();
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         let thread = ThreadId::new_v4();
         let at = Utc::now();
         let mut events = Vec::new();
@@ -4965,6 +5379,7 @@ mod transcript_scan_allocation_tests {
                     output_omitted: i % 5 == 0,
                     stream_recoverable: false,
                     is_error: i % 3 == 0,
+                    result_unknown: false,
                 },
             );
             let message = MessageId::new_v4();
@@ -4999,6 +5414,7 @@ mod transcript_scan_allocation_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
         );
         store
@@ -5044,7 +5460,8 @@ mod transcript_scan_allocation_tests {
     fn filtered_sql_projection_matches_event_fold_at_every_snapshot() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE event_output_stubs (seq INTEGER PRIMARY KEY, tool_call_id TEXT NOT NULL, is_error INTEGER NOT NULL, output_bytes INTEGER NOT NULL); CREATE TABLE events (seq INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT, at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);").unwrap();
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         let thread = ThreadId::nil();
         let turn = TurnId::nil();
         let payloads = vec![
@@ -5134,6 +5551,46 @@ mod orchestration_tests {
         project
     }
 
+    #[test]
+    fn thread_activity_tracks_task_events_and_late_root_binding() {
+        let store = Store::open_in_memory().unwrap();
+        let thread = thread(&project(&store), None, None);
+        store.thread_upsert(&thread).unwrap();
+        let id = thread.id;
+        let turn = Uuid::now_v7();
+        let check = |agents| {
+            let expected = project_thread_activity(id, &store.runtime_tasks_for_thread(id).unwrap());
+            assert_eq!(expected.active_agents, agents);
+            assert_eq!(store.thread_activity(id).unwrap(), expected);
+            assert_eq!(store.clone().thread_activity(id).unwrap(), expected);
+        };
+        check(0);
+        let mut task: RuntimeTask = serde_json::from_value(serde_json::json!({
+            "id": "child", "thread_id": id, "origin_turn_id": turn, "provider_thread_id": "session",
+            "kind": "agent", "status": "running", "title": "agent", "started_at": Utc::now(), "updated_at": Utc::now()
+        }))
+        .unwrap();
+        store.event_append(id, Some(turn), EventPayload::RuntimeTaskStarted { task: task.clone() }).unwrap();
+        check(1);
+        store
+            .event_append(
+                id,
+                Some(turn),
+                EventPayload::AssistantTextDelta { message_id: Uuid::now_v7(), delta: "hello".into(), origin: Default::default() },
+            )
+            .unwrap();
+        check(1);
+        task.status = RuntimeTaskStatus::Completed;
+        store.event_append(id, Some(turn), EventPayload::RuntimeTaskCompleted { task: task.clone() }).unwrap();
+        store.thread_upsert(&thread).unwrap(); // stale last_seq
+        check(0);
+        task.status = RuntimeTaskStatus::Running;
+        store.event_append(id, Some(turn), EventPayload::RuntimeTaskStarted { task }).unwrap();
+        check(1);
+        store.event_append(id, None, EventPayload::ProviderSessionBound { session_id: "session".into(), model: None }).unwrap();
+        check(0);
+    }
+
     fn thread(project: &Project, parent: Option<ThreadId>, delegation: Option<DelegationInfo>) -> Thread {
         let now = Utc::now();
         Thread {
@@ -5163,6 +5620,7 @@ mod orchestration_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -5177,6 +5635,56 @@ mod orchestration_tests {
             members: Vec::new(),
             forked_from: None,
         }
+    }
+
+    #[test]
+    fn limits_follow_event_order_across_threads_and_ignore_session_events() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let mut threads = [thread(&project, None, None), thread(&project, None, None)];
+        threads.sort_by_key(|t| t.id);
+        for t in &threads {
+            store.thread_upsert(t).unwrap();
+        }
+        // Thread index order is the reverse of report order. A newer lower limit wins.
+        store
+            .with(|c| {
+                for (t, kind, percent) in [
+                    (&threads[1], "provider_usage_updated", 90),
+                    (&threads[0], "provider_usage_updated", 10),
+                    (&threads[0], "context_rotated", 50),
+                ] {
+                    let payload = serde_json::json!({"usage":{"limits":[{"name":"weekly","used_percent":percent}]}});
+                    c.execute(
+                        "INSERT INTO events(thread_id, at, kind, payload) VALUES (?1, ?2, ?3, ?4)",
+                        params![t.id.to_string(), t.created_at.to_rfc3339(), kind, payload.to_string()],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let reports = store.latest_provider_limits().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].limits[0].used_percent, 10.0);
+    }
+
+    #[test]
+    fn older_clock_uses_the_last_turn_by_sequence_even_for_imported_messages_without_ids() {
+        let store = Store::open_in_memory().unwrap();
+        let t = thread(&project(&store), None, None);
+        store.thread_upsert(&t).unwrap();
+        let latest = t.created_at + chrono::Duration::minutes(1);
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO events(thread_id, at, kind, payload) VALUES
+                     (?1, ?2, 'turn_started', '{}'), (?1, ?3, 'turn_started', '{}'), (?1, ?2, 'turn_completed', '{}')",
+                    params![t.id.to_string(), (latest + chrono::Duration::minutes(1)).to_rfc3339(), latest.to_rfc3339()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.older_candidates().unwrap()[0].active_at, latest);
     }
 
     #[test]
@@ -5466,6 +5974,87 @@ mod orchestration_tests {
         assert!(!store.thread_unarchive(id, Utc::now()).unwrap(), "only an archived thread is unarchived");
         assert_eq!(store.thread_get(id).unwrap().unwrap().status, ThreadStatus::Idle);
         assert!(store.archived_thread_counts(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_last_turn_attention_policy_persists_with_the_turn_lifecycle() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let thread = thread(&project, None, None);
+        store.thread_upsert(&thread).unwrap();
+        let policy = |store: &Store| store.thread_get(thread.id).unwrap().unwrap().last_turn_attention;
+        assert_eq!(policy(&store), None, "no turn has finished yet");
+
+        let started = |store: &Store, turn: TurnId| {
+            store
+                .event_append(
+                    thread.id,
+                    Some(turn),
+                    EventPayload::TurnStarted {
+                        message_id: MessageId::new_v4(),
+                        message: UserMessage::text("go"),
+                        interaction_mode: Default::default(),
+                    },
+                )
+                .unwrap();
+        };
+        let completed = |store: &Store, turn: TurnId, quiet: bool| {
+            store
+                .event_append(
+                    thread.id,
+                    Some(turn),
+                    EventPayload::TurnCompleted {
+                        stop_reason: StopReason::Completed,
+                        usage: Usage::default(),
+                        cost_usd: None,
+                        duration_ms: 1,
+                        terminal_message_id: None,
+                        quiet,
+                    },
+                )
+                .unwrap();
+        };
+
+        // A quiet turn ends silent, and a stale upsert cannot resurrect it.
+        let quiet_turn = TurnId::new_v4();
+        started(&store, quiet_turn);
+        completed(&store, quiet_turn, true);
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Silent));
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Silent), "an upsert of a stale copy keeps the policy");
+
+        // A new turn clears it; an ordinary completion sets notify.
+        let loud_turn = TurnId::new_v4();
+        started(&store, loud_turn);
+        assert_eq!(policy(&store), None, "a running turn has no finished-turn policy");
+        completed(&store, loud_turn, false);
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Notify));
+
+        // An idle compaction ends silent even though its completion is not quiet,
+        // and its failure stays silent too.
+        let compact_turn = TurnId::new_v4();
+        started(&store, compact_turn);
+        store
+            .event_append(
+                thread.id,
+                Some(compact_turn),
+                EventPayload::IdleCompactionStarted { context_tokens: 1, cache_expires_at: Utc::now(), cache_ttl_seconds: None },
+            )
+            .unwrap();
+        completed(&store, compact_turn, false);
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Silent));
+
+        // An ordinary failure clears the policy: it must ask for the reader.
+        let failed_turn = TurnId::new_v4();
+        started(&store, failed_turn);
+        store
+            .event_append(
+                thread.id,
+                Some(failed_turn),
+                EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None },
+            )
+            .unwrap();
+        assert_eq!(policy(&store), None);
     }
 
     #[test]
@@ -5946,6 +6535,7 @@ mod coordinator_upgrade_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),

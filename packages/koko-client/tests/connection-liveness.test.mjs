@@ -25,6 +25,7 @@ function fakeDaemon() {
   const daemon = {
     sockets,
     holdProbes: true,
+    hold: new Set(),
     createSocket() {
       const socket = {
         readyState: 1,
@@ -47,7 +48,7 @@ function fakeDaemon() {
           } else if (frame.method === "events.subscribe") {
             subs++;
             reply({ subscription_id: `s${subs}`, head_seq: 1000, replay_ready: true });
-          } else reply({});
+          } else if (!daemon.hold.has(frame.method)) reply({});
         },
         notify(method, params) {
           socket.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", method, params }) });
@@ -184,7 +185,7 @@ test("a heartbeat tick far late is a client stall: it probes, and queued frames 
   const daemon = fakeDaemon();
   let now = 1_000_000;
   const { client, logs, statuses } = connect(daemon, {
-    heartbeatMs: 50,
+    heartbeatMs: 400,
     probeTimeoutMs: 100,
     now: () => now,
   });
@@ -200,6 +201,26 @@ test("a heartbeat tick far late is a client stall: it probes, and queued frames 
   await wait(160); // past the probe timeout
   assert.equal(client.status, "open");
   assert.equal(statuses.includes("reconnecting"), false);
+  client.close();
+});
+
+test("a heartbeat tick far late after sleep routes to the resume probe and retries at once", async () => {
+  const daemon = fakeDaemon();
+  let now = 1_000_000;
+  const { client, logs, statuses } = connect(daemon, {
+    heartbeatMs: 50,
+    probeTimeoutMs: 120,
+    now: () => now,
+  });
+  const socket = await opened(client, daemon);
+  now += 60_000; // the machine slept; the tick arrives far late and the socket is silently dead
+  await until(
+    () => socket.sent.filter((f) => f.method === "daemon.info").length === 2,
+    "the wake probe to be sent at once",
+  );
+  await until(() => statuses.includes("reconnecting"), "silence to reconnect at the resume bound");
+  assert.match(logs.join("\n"), /resume silence bound fired/);
+  await until(() => daemon.sockets.length === 2, "the retry to start with no backoff wait");
   client.close();
 });
 
@@ -244,6 +265,62 @@ test("a live-only subscription expects no replay, so no progress bound cuts its 
   assert.equal(client.status, "open");
   assert.equal(statuses.includes("reconnecting"), false);
   assert.deepEqual(logs, []);
+  client.close();
+});
+
+test("a fast replay does not arm one timer per frame", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon, { replayProgressMs: 500, replayCapMs: 60_000 });
+  const socket = await opened(client, daemon);
+  const seen = [];
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1", after_seq: 0 }, (event) => seen.push(event.seq), () => subscribed++);
+  await until(() => subscribed === 1, "the subscribe answer");
+  const realSetTimeout = globalThis.setTimeout;
+  let armed = 0;
+  globalThis.setTimeout = (...args) => {
+    armed++;
+    return realSetTimeout(...args);
+  };
+  try {
+    for (let seq = 1; seq <= 1_000; seq++) socket.event("s1", seq);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.equal(seen.length, 1_000);
+  assert.ok(armed <= 1, `feeding 1,000 replay frames armed ${armed} timers`);
+  assert.equal(client.status, "open");
+  client.close();
+});
+
+test("a burst of lagged notifications reissues one subscription", async () => {
+  const daemon = fakeDaemon();
+  const { client, statuses } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => subscribed++);
+  await until(() => subscribed === 1, "the subscribe answer");
+  const before = socket.sent.length;
+  for (let i = 0; i < 50; i++) socket.notify("events.lagged", {});
+  await until(() => subscribed === 2, "the resubscribe answer");
+  const sent = socket.sent.slice(before);
+  assert.equal(sent.filter((f) => f.method === "events.subscribe").length, 1);
+  assert.equal(sent.filter((f) => f.method === "events.unsubscribe").length, 1);
+  assert.equal(client.status, "open");
+  assert.equal(statuses.includes("reconnecting"), false);
+  client.close();
+});
+
+test("a lag warning during subscribe retries once from the acknowledged cursor", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => subscribed++);
+  for (let i = 0; i < 50; i++) socket.notify("events.lagged", {});
+  await until(() => subscribed === 2, "the recovery subscribe answer");
+  const requests = socket.sent.filter((f) => f.method === "events.subscribe");
+  assert.deepEqual(requests.map((f) => f.params.after_seq), [undefined, 1000]);
   client.close();
 });
 
@@ -330,5 +407,56 @@ test("a resume keeps a socket attempt that only just began and restarts a suspen
   await client.checkConnection("resume");
   await until(() => sockets.length === 2, "the suspended attempt to restart at once");
   assert.equal(sockets[0].closeCalls, 1, "the suspended socket is dropped");
+  client.close();
+});
+
+test("a standard call with no first response probes at once instead of waiting for the heartbeat", async () => {
+  const daemon = fakeDaemon();
+  daemon.hold.add("projects.list");
+  const { client, logs, statuses } = connect(daemon, { firstResponseMs: 40, probeTimeoutMs: 40 });
+  const socket = await opened(client, daemon);
+  const call = client.callRaw("projects.list", {}, 5_000);
+  const settled = assert.rejects(call);
+  // The heartbeat is a minute away: only the stall watch can send this probe, and the
+  // silent socket then fails the probe and reconnects.
+  await until(() => statuses.includes("reconnecting"), "the stall probe to fail and reconnect");
+  assert.ok(socket.sent.filter((f) => f.method === "daemon.info").length >= 2);
+  assert.match(logs.join("\n"), /first response stall bound fired after 40ms with 0 frames received since projects\.list was sent/);
+  await settled;
+  client.close();
+});
+
+test("a slow call whose transfer started keeps its original timeout and never probes", async () => {
+  const daemon = fakeDaemon();
+  daemon.hold.add("git.status");
+  const { client, logs } = connect(daemon, { firstResponseMs: 40, probeTimeoutMs: 40 });
+  const socket = await opened(client, daemon);
+  const call = client.callRaw("git.status", {}, 5_000);
+  await until(() => socket.sent.some((f) => f.method === "git.status"), "the slow call to be sent");
+  // Frames arrive while the answer is still coming: the transfer has started.
+  socket.notify("settings.changed", {});
+  await wait(120);
+  assert.equal(socket.sent.filter((f) => f.method === "daemon.info").length, 1, "no stall probe");
+  assert.equal(client.status, "open");
+  assert.deepEqual(logs, []);
+  const frame = socket.sent.find((f) => f.method === "git.status");
+  socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { clean: true } }) });
+  assert.deepEqual(await call, { clean: true });
+  client.close();
+});
+
+test("a held control call arms no first response watch", async () => {
+  const daemon = fakeDaemon();
+  daemon.hold.add("approvals.list");
+  const { client, logs } = connect(daemon, { firstResponseMs: 40, probeTimeoutMs: 40 });
+  const socket = await opened(client, daemon);
+  const call = client.callRaw("approvals.list", {}, 5_000);
+  await wait(120);
+  assert.equal(socket.sent.filter((f) => f.method === "daemon.info").length, 1, "no stall probe");
+  assert.equal(client.status, "open");
+  assert.deepEqual(logs, []);
+  const frame = socket.sent.find((f) => f.method === "approvals.list");
+  socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: [] }) });
+  assert.deepEqual(await call, []);
   client.close();
 });

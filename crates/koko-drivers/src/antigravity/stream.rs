@@ -199,12 +199,15 @@ impl TurnMapper {
     }
 
     /// Per-step usage summed for this turn; `result.usage` is cumulative over the conversation.
+    /// Basis: `input_tokens` is fresh input and cache reads are apart; no cache
+    /// writes are reported on this path.
     fn count_usage(&mut self, update: &Value, index: u64) {
         let Some(usage) = update.get("usage").filter(|_| self.counted_usage.insert(index)) else { return };
         let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
         self.usage.input_tokens += number("input_tokens");
         // `agy`'s `output_tokens` already includes `thinking_tokens` (`input + output = total`).
         self.usage.output_tokens += number("output_tokens");
+        self.usage.reasoning_tokens += number("thinking_tokens").min(number("output_tokens"));
         self.usage.cache_read_tokens += number("cache_read_tokens");
     }
 
@@ -290,6 +293,7 @@ impl TurnMapper {
             cost_usd: None,
             duration_ms,
             anchors: Default::default(),
+            partial: false,
         };
         let outcome = self.outcome.take();
         match outcome {

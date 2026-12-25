@@ -48,7 +48,7 @@ import { DialogBody, DialogFooter, DialogHeader, Disclosure, ErrorText, Field, H
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { TextField } from '../kit/Field.tsx'
-import { Spinner } from '../shell/Connection.tsx'
+import { Spinner } from '../kit/Spinner.tsx'
 import { useMaskSensitive } from '../privacy/setting.ts'
 
 type Screen = { kind: 'add' | 'pair'; target?: string; name?: string }
@@ -117,7 +117,7 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
       <Hint>Koko signs in with your SSH keys, never a password, installs and starts the daemon there, and pairs this device through a tunnel it keeps open. Aliases from ~/.ssh/config and host:port work too.</Hint>
       <Disclosure testId="environment-advanced" label="Advanced" open={advanced} toggle={() => setAdvanced(!advanced)} />
       {advanced && <Field label="Data directory on that machine (optional)"><TextField size="lg" width="100%" testId="environment-data-dir" label="Data directory on that machine (optional)" value={dataDir} onChange={setDataDir} disabled={busy} placeholder="~/.koko" onSubmit={() => void submit()} /></Field>}
-      {!!Object.keys(steps).length && <div testId="environment-setup-progress" aria-label="Setup progress" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: ink(t, t.variant === 'dark' ? .06 : .08) }}>{BOOTSTRAP_STEPS.map(step => { const state = steps[step.id]?.state ?? 'pending'; return <div key={step.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, marginTop: 2 }}>{state === 'running' ? <Spinner size={13} color={t.text} /> : state === 'done' ? <Icon source={N.check} size={14} color="#10b981" /> : state === 'failed' ? <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: t.red }} /> : <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ink(t, .4 * .58) }} />}</div><div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}><Label color={state === 'pending' ? t.textSecondary : t.text} size={13} lineHeight={17.5}>{step.label}</Label>{steps[step.id]?.detail && state !== 'failed' && <Hint>{steps[step.id]!.detail!}</Hint>}</div></div> })}</div>}
+      {!!Object.keys(steps).length && <div testId="environment-setup-progress" aria-label="Setup progress" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: ink(t, t.variant === 'dark' ? .06 : .08) }}>{BOOTSTRAP_STEPS.map(step => { const state = steps[step.id]?.state ?? 'pending'; return <div key={step.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, marginTop: 2 }}>{state === 'running' ? <Spinner size={13} /> : state === 'done' ? <Icon source={N.check} size={14} color="#10b981" /> : state === 'failed' ? <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: t.red }} /> : <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ink(t, .4 * .58) }} />}</div><div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}><Label color={state === 'pending' ? t.textSecondary : t.text} size={13} lineHeight={17.5}>{step.label}</Label>{steps[step.id]?.detail && state !== 'failed' && <Hint>{steps[step.id]!.detail!}</Hint>}</div></div> })}</div>}
       {error && <SshProblem error={error} target={target.trim()} showKeyCommand={!!host} />}
     </DialogBody>
     <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready} busy={busy} onClick={() => void submit()}>{busy ? 'Setting up' : 'Set up and connect'}</Button></DialogFooter>
@@ -446,7 +446,7 @@ function DeviceAccess({ close }: { close: () => void }) {
             />
           </GroupRow>
           {supportsTailscaleModes(exposure) && exposure.tailscale_running && <>
-            <Segmented fill size="sm" testId="environment-tailscale-mode" aria-label="Connection mode" value={activeMode} options={modeOptions} busy={exposureBusy} onChange={next => void applyExposure(true, next as TailscaleAccessMode)} />
+            <Segmented fill size="sm" testId="environment-tailscale-mode" aria-label="Connection mode" value={activeMode} options={modeOptions} busy={exposureBusy || !access.writes} onChange={next => void applyExposure(true, next as TailscaleAccessMode)} />
             <Caption>{tailscaleModeCaption(exposure, activeMode)}</Caption>
           </>}
           {onboarding && <div testId={`tailscale-onboarding-${onboarding.kind}`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -467,7 +467,7 @@ function DeviceAccess({ close }: { close: () => void }) {
             <ProblemLine error={exposureError} action="change how this machine is reached" testId="environment-tailscale-error" />
             {(exposureActionUrl || canFallbackMagicDnsWs) && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {exposureActionUrl && <Button size="sm" variant="secondary" iconAfter={ARROW_UP_RIGHT} testId="tailscale-error-link" onClick={() => openUrl(exposureActionUrl)}>Open Tailscale link</Button>}
-              {canFallbackMagicDnsWs && <Button size="sm" variant="ghost" testId="tailscale-fallback-ws" disabled={exposureBusy} onClick={() => void applyExposure(true, 'magic_dns_ws')}>Switch to MagicDNS WS</Button>}
+              {canFallbackMagicDnsWs && <Button size="sm" variant="ghost" testId="tailscale-fallback-ws" disabled={exposureBusy || !access.writes} onClick={() => void applyExposure(true, 'magic_dns_ws')}>Switch to MagicDNS WS</Button>}
             </div>}
           </div>}
         </Group>
@@ -475,7 +475,7 @@ function DeviceAccess({ close }: { close: () => void }) {
 
       {invitation ? <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Invitation" detail={`${roleInfo.label} · token expires ${EXPIRY.find(e => e.value === expiry)?.label.toLowerCase() ?? 'never'}`}>
-          <Button size="sm" variant="ghost" testId="pairing-new" onClick={() => { setInvitation(null); setError(null) }}>Change access</Button>
+          {access.writes && <Button size="sm" variant="ghost" testId="pairing-new" onClick={() => { setInvitation(null); setError(null) }}>Change access</Button>}
         </GroupTitle>
         <Group testId="pairing-invitation">
           {masking ? <Caption>Pairing details are hidden while sensitive details are masked. Turn masking off in Settings to show the code.</Caption> : <>
@@ -496,7 +496,7 @@ function DeviceAccess({ close }: { close: () => void }) {
               <CodeDigits code={invitation.code} expired={expired} />
               <Caption testId="pairing-expiry-note" color={expired ? t.red : undefined}>{expired ? 'This code has expired.' : `Single use, valid until ${expiresAt}`}</Caption>
               {expired
-                ? <Button size="md" variant="primary" icon="plus" testId="pairing-create" busy={busy} onClick={createInvitation} style={{ alignSelf: 'flex-start' }}>New code</Button>
+                ? <Button size="md" variant="primary" icon="plus" testId="pairing-create" disabled={!access.writes} busy={busy} onClick={createInvitation} style={{ alignSelf: 'flex-start' }}>New code</Button>
                 : <Button size="md" variant="primary" icon="copy" testId="pairing-copy" disabled={!link} onClick={() => { if (link) { copyText(link); toast('Copied pairing invitation') } }} style={{ alignSelf: 'flex-start' }}>Copy invitation link</Button>}
             </div>
           </div>
@@ -508,7 +508,7 @@ function DeviceAccess({ close }: { close: () => void }) {
           </div>
           </>}
         </Group>
-      </div> : <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      </div> : access.writes ? <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Access" />
         <Group>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -531,7 +531,7 @@ function DeviceAccess({ close }: { close: () => void }) {
         </Group>
         <Button size="lg" block variant="primary" icon="plus" testId="pairing-create" disabled={needsApproval} busy={busy} onClick={createInvitation} style={{ marginTop: 4 }}>Create invitation</Button>
         {needsApproval && <Caption center>Approve elevated access above to create an invitation with this role.</Caption>}
-      </div>}
+      </div> : null}
 
       {!!error && <ProblemLine error={error.error} action={error.action} retry={error.action === 'create the invitation' ? createInvitation : undefined} testId="environment-access-error" />}
 

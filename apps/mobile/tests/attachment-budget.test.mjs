@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   admitFiles,
+  admitSeededParts,
   draftBudgetUsage,
 } from "../src/state/attachmentBudgetModel.ts";
 import {
@@ -56,6 +57,29 @@ test("a file with no reported size counts toward the count alone", () => {
   assert.deepEqual(admission.refused.map((f) => f.name), ["extra.jpg"]);
 });
 
+test("seeded attachments are admitted against the budget; other parts join as before", () => {
+  const current = { count: MAX_ATTACHMENTS_PER_MESSAGE - 1, bytes: 98 * MiB };
+  const admission = admitSeededParts(current, [
+    { type: "file_mention", path: "src/main.ts" },
+    { type: "attachment", name: "big.png", size: 4 * MiB },
+    { type: "attachment", name: "small.png", size: 1 * MiB },
+    { type: "attachment", name: "extra.png", size: 1 },
+  ]);
+  // The mention is not an attachment, big.png passes the byte budget,
+  // small.png takes the last slot, extra.png is one too many.
+  assert.deepEqual(
+    admission.accepted.map((part) => part.name ?? part.path),
+    ["src/main.ts", "small.png"],
+  );
+  assert.deepEqual(admission.refused.map((part) => part.name), ["big.png", "extra.png"]);
+  assert.match(admission.refused[0].reason, /100 MB/);
+  assert.match(admission.refused[1].reason, /20 attachments/);
+  assert.deepEqual(admission.usage, {
+    count: MAX_ATTACHMENTS_PER_MESSAGE,
+    bytes: 99 * MiB,
+  });
+});
+
 test("mobile tiles load thumbnails first and fall back to the original", () => {
   const requests = read("../src/state/machineRequests.ts");
   assert.match(requests, /\/thumb`/);
@@ -85,6 +109,9 @@ test("the mobile composer shows and enforces the shared budget", () => {
   assert.match(composer, /Attachments \$\{budgetLabel\(budget\)\}/);
   assert.match(composer, /admitFiles\(budget, named\)/);
   assert.match(composer, /refused\.name\}: \$\{refused\.reason\}/);
-  // Camera captures and menu picks are admitted through the same budget.
-  assert.equal(composer.match(/admitFiles\(/g).length, 3);
+  // Camera captures, menu picks, stale re-attach replacements, and
+  // pasted files are admitted through the same budget, and seeded
+  // context parts too.
+  assert.equal(composer.match(/admitFiles\(/g).length, 5);
+  assert.match(composer, /admitSeededParts\(/);
 });

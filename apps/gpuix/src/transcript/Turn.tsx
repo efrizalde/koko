@@ -1,3 +1,6 @@
+import { PixelMark } from '../kit/PixelMark.tsx'
+import type { PixelMarkKind } from '../kit/pixelMarks.ts'
+import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
@@ -37,10 +40,13 @@ import { isWindowVisible } from '../native/visibility.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Icon } from '../icons.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
-import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
 import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { useControls } from '../kit/controls.ts'
+import { liveMark, useHeld } from './liveMark.ts'
+import { SwapOnChange } from '../motion/kit.tsx'
+import { MessageAction } from './MessageAction.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
@@ -50,7 +56,6 @@ import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
 import { alpha, Chevron, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
-import { Shimmer } from './motion.tsx'
 import { agentName } from '../requests/model.ts'
 import { TurnProblem, TurnTextProblem } from './TurnProblem.tsx'
 import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
@@ -115,19 +120,21 @@ export function DateSeparator({ at }: { at: string }) {
   )
 }
 
-/** The orbit loader animates independently; elapsed labels update once a second. */
-function WorkingHeader({ since, lastAt, quiet, threadId }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId }) {
+/** The mark shows what the agent is doing (`liveMark`) and animates independently; elapsed labels update once a second. */
+function WorkingHeader({ since, lastAt, quiet, threadId, doing }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId; /** What the call in flight does; null while the agent thinks. */ doing: PixelMarkKind | null }) {
   const t = useTheme()
   const loop = useLoopVisibility()
   useLoaderSecond(loop.visible)
   const kind = useApp(s => s.open.thread?.provider.kind)
+  const c = useControls()
+  const mark = useHeld(doing)
   const [stopping, setStopping] = useState(false)
   // Nothing has arrived from the agent for a long time and nothing is running: say so, with a way out.
   const silence = quiet ? silenceNotice(Date.now() - lastAt, agentName(kind)) : null
   return (
     <div ref={loop.ref} testId="working-header" style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: -2 }}>
       <div style={{ display: 'flex', width: 16, justifyContent: 'center' }}>
-        <MatrixLoader alpha={0.7} />
+        <SwapOnChange kind="icon" active={mark ?? 'thinking'} style={{ width: 16, height: 16 }}>{mark ? <PixelMark kind={mark} /> : <WorkingGlyph size={16} color={c.accent} />}</SwapOnChange>
       </div>
       <Label color={muted(t)} lineHeight={TEXT.lineHeight}>
         {`Working for ${clockDuration(elapsedSince(since, Date.now()))}`}
@@ -181,7 +188,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         : null
   // A long live turn can start before the loaded page, so its user message (and
   // with it `running`) is missing; the thread's status still says it is live.
-  const running = !failed && (group.running || (threadRunning && isLast && !group.end))
+  // Older daemons could save late output without a second turn end.
+  // Keep that report readable without claiming the idle agent is working.
+  const lateReport = group.continuation && !group.end && !threadRunning
+  const running = !failed && isLast && !lateReport && (group.running || (threadRunning && !group.end))
   const tasksByToolCall = useMemo(() => tasksOf(group.work), [group.work])
   const hierarchy = useMemo(() => buildWorkHierarchy(group.work), [group.work])
   // A context refresh lands in the turn it followed but is its own row below the turn (`Transcript.tsx`), not part of its work;
@@ -211,6 +221,8 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     const disclosureBlocks: Block[] = []
     for (const block of roots) {
       if (
+        block.kind === 'user' ||
+        (lateReport && block.kind === 'assistant') ||
         (block.kind === 'tool' && isAgentLaunchBlock(block, tasksByToolCall.get(block.call.id))) ||
         (block.kind === 'runtime_task' && block.task.kind === 'agent') ||
         isOrchestrationBlock(block) ||
@@ -223,7 +235,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       else if (block.kind !== 'visual') disclosureBlocks.push(block)
     }
     return { agentBlocks, disclosureBlocks }
-  }, [roots, tasksByToolCall, group.answer])
+  }, [roots, tasksByToolCall, group.answer, lateReport])
   const [expanded, setExpanded] = useRowState(`work:${group.key}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
   const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)
@@ -269,6 +281,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     () => (palCalm ? settled.agentBlocks.filter((b) => b.kind === 'approval') : []),
     [palCalm, settled.agentBlocks],
   )
+  const doing = useMemo(() => running ? liveMark(group.work) : null, [running, group.work])
   const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
 
   return (
@@ -276,7 +289,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={source} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={edit} pinThreadId={subagent ? undefined : threadId} threadId={threadId} interactionMode={group.user.interactionMode} />
+          <UserBubble steered={group.user.steered} parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={source} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={edit} pinThreadId={subagent ? undefined : threadId} threadId={threadId} interactionMode={group.user.interactionMode} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} newChat={chat?.state === 'failed' && chat.messageId === send.id} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
@@ -291,7 +304,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {running && !palCalm && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
+          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} doing={doing} />
           {roots.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <WorkRows compact blocks={roots} ctx={ctx} tone="bright" liveTextId={group.liveTextId} liveThinkingId={group.liveThinkingId} waiting={endsInRun} />
@@ -301,7 +314,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {!hasLiveWork && !endsInRun && (
             <Rise kind="row" style={{ marginTop: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Shimmer text={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
+                <Working mark={preparing && !waiting ? 'setup' : undefined} size={14} label={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
                 {preparing && progress?.step === 'seeding' && (
                   <div testId="workspace-seed-skip" role="button" aria-label="Skip seeding dependencies" tabIndex={0}
                     onClick={() => void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {})}
@@ -412,7 +425,7 @@ export const AnswerImages = memo(function AnswerImages({ group, threadId }: { gr
 function RegenerateAction({ threadId }: { threadId: ThreadId }) {
   const [busy, setBusy] = useState(false)
   return (
-    <IconButton
+    <MessageAction
       testId="answer-regenerate"
       label="Regenerate"
       icon={T.rotateCcw}
@@ -437,7 +450,7 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   const [choosing, setChoosing] = useState(false)
   return (
     <>
-      <IconButton testId="answer-fork" label="Fork from here" icon={A.forkHere} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
+      <MessageAction testId="answer-fork" label="Fork from here" icon={A.forkHere} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
       {choosing && <ForkFromTurnDialog threadId={threadId} turnId={turnId} onClose={() => setChoosing(false)} />}
     </>
   )

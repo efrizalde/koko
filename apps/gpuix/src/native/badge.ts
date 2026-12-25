@@ -149,9 +149,13 @@ const backend = createBadgeBackend()
 /** The app's entry point: whether this platform can show a badge, and setting it. */
 export const osBadge = {
   get supported(): boolean { return backend.supported },
-  /** Put `count` on the app icon (0 clears). Silent on failure: the in-app list stays the truth. */
-  set(count: number): void {
-    if (recordBadge(count)) return
-    backend.set(count)
+  /**
+   * Put `count` on the app icon (0 clears). Silent in the UI on failure,
+   * but the caller learns whether the platform took the count, so a
+   * refused update can resync later instead of reading as applied.
+   */
+  set(count: number): boolean {
+    if (recordBadge(count)) return true
+    return backend.set(count)
   },
 }

@@ -7,6 +7,7 @@
 //! with `session/load`, which replays history as notifications we ignore.
 
 use koko_protocol::process::NoWindow;
+use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::acp::{self, AcpFlavor, Ask, Extension, ExtensionAsk, PermissionCard, Startup};
+use crate::acp::{self, AcpFlavor, Ask, Extension, ExtensionAsk, PermissionCard, Startup, rejects_arguments, stderr_text};
 use crate::binary::{resolve, version_of};
 use crate::{AgentDriver, DriverError, DriverEvent, ProbeContext, Result, SessionConfig, SpawnedSession};
 
@@ -82,9 +83,7 @@ async fn cursor_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Pro
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => parse_cursor_models(&output.stdout),
         _ => Vec::new(),
@@ -298,9 +297,12 @@ impl AgentDriver for CursorAcpDriver {
 pub(crate) struct Cursor;
 
 impl AcpFlavor for Cursor {
-    // Cursor always answers `session/load`, however long a big chat takes to replay.
+    // Cursor always answers `session/load`, however long a big chat takes to replay, so the
+    // load has no total bound and no quiet rule. Silence is still bounded: no replay
+    // progress for the stall bound means the agent wedged, not that the chat is big.
     const REPLAY_IDLE: Option<Duration> = None;
     const LOAD_TIMEOUT: Option<Duration> = None;
+    const LOAD_STALL: Option<Duration> = Some(crate::acp::LOAD_STALL);
     type Completion = std::convert::Infallible;
     const KIND: ProviderKind = ProviderKind::Cursor;
     const CLOSED: &'static str = "cursor session closed";
@@ -324,18 +326,22 @@ impl AcpFlavor for Cursor {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let mut cmd = crate::binary::command(bin).no_window();
         cmd.arg("acp");
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd
     }
 
-    fn startup_error(&self, _step: Startup, _detail: &str, _stderr: &str) -> DriverError {
-        DriverError::ProcessExited("cursor agent exited during startup".into())
+    fn startup_error(&self, step: Startup, detail: &str, stderr: &str) -> DriverError {
+        DriverError::problem(startup_problem(step, detail, stderr))
     }
 
-    fn exited_during_startup(&self, _stderr: &std::sync::Mutex<String>) -> DriverError {
-        DriverError::ProcessExited("cursor agent exited during startup".into())
+    fn exited_during_startup(&self, stderr: &std::sync::Mutex<String>) -> DriverError {
+        let stderr = stderr_text(stderr);
+        let detail = if stderr.is_empty() {
+            "cursor agent exited during startup".to_string()
+        } else {
+            format!("cursor agent exited during startup: {stderr}")
+        };
+        DriverError::problem(startup_problem(Startup::Launch, &detail, &stderr))
     }
 
     fn auth_method(&self) -> Option<&str> {
@@ -432,6 +438,36 @@ impl AcpFlavor for Cursor {
     }
 }
 
+/// What a failed start means: an agent that does not know an option needs an update, a cause
+/// `failure::classify` names (signed out, offline, a limit), or else the step that failed.
+/// `detail` is the technical text, kept for Show details; the generic exited line is only the
+/// fallback when there is no detail and no stderr to show.
+fn startup_problem(step: Startup, detail: &str, stderr: &str) -> Problem {
+    let kind = ProviderKind::Cursor;
+    let detail = match (detail.trim(), stderr.trim()) {
+        ("", "") => "cursor agent exited during startup".to_string(),
+        ("", stderr) => format!("cursor agent exited during startup: {stderr}"),
+        (detail, _) => detail.to_string(),
+    };
+    if matches!(step, Startup::Launch | Startup::Initialize) && rejects_arguments(stderr) {
+        return crate::failure::update_needed_problem(kind, &detail);
+    }
+    if let Some(problem) = crate::failure::classify(kind, &detail) {
+        return problem;
+    }
+    const CHECK: &str = "Check that Cursor is signed in, then try again.";
+    let (title, hint) = match step {
+        Startup::Launch => ("Cursor quit while starting", CHECK),
+        Startup::Initialize => ("Cursor didn't start", CHECK),
+        Startup::NewSession => ("Cursor couldn't start a conversation", CHECK),
+        Startup::Resume => ("Cursor couldn't reopen this conversation", "Try again, or start a new thread if it keeps happening."),
+        Startup::ResumeTimedOut => {
+            ("Cursor didn't reopen this conversation", "It didn't answer in time. Try again, or start a new thread if it keeps happening.")
+        }
+    };
+    Problem::new(ProblemKind::Internal, detail).with_subject("cursor").with_copy(title, hint).with_action(ProblemAction::retry("Try again"))
+}
+
 fn of_kind(options: &[PermissionOption], kind: PermissionOptionKind) -> Option<&PermissionOption> {
     options.iter().find(|option| option.kind == kind)
 }
@@ -504,6 +540,53 @@ mod tests {
             crate::AgentSession::steer(&handle, "s1", &UserMessage::text("nudge")).await,
             Err(crate::DriverError::SteerFallback)
         ));
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    fn title(error: &DriverError) -> Option<String> {
+        crate::failure::classify_error(ProviderKind::Cursor, error).and_then(|problem| problem.title)
+    }
+
+    #[test]
+    fn a_startup_failure_shows_the_agent_detail() {
+        let error = Cursor.startup_error(Startup::NewSession, "session/new: Internal error: boom", "");
+        assert_eq!(error.to_string(), "session/new: Internal error: boom");
+        assert_eq!(title(&error).as_deref(), Some("Cursor couldn't start a conversation"));
+    }
+
+    #[test]
+    fn a_startup_timeout_names_the_step_that_timed_out() {
+        let error = Cursor.startup_error(Startup::Initialize, "initialize: no answer in 60 seconds", "");
+        assert!(error.to_string().contains("initialize"), "{error}");
+        assert_eq!(title(&error).as_deref(), Some("Cursor didn't start"));
+
+        let error = Cursor.startup_error(Startup::ResumeTimedOut, "session/load abc: no answer or replay in 60 seconds", "");
+        assert!(error.to_string().contains("session/load abc"), "{error}");
+        assert_eq!(title(&error).as_deref(), Some("Cursor didn't reopen this conversation"));
+    }
+
+    #[test]
+    fn an_agent_that_quits_during_startup_shows_its_stderr_tail() {
+        let tail = std::sync::Mutex::new(String::new());
+        for line in 0..100 {
+            crate::acp::remember_stderr(&tail, &format!("error line {line}"));
+        }
+        let error = Cursor.exited_during_startup(&tail);
+        let message = error.to_string();
+        assert!(message.starts_with("cursor agent exited during startup: "), "{message}");
+        assert!(message.contains("error line 99") && !message.contains("error line 0\n"), "{message}");
+        assert_eq!(title(&error).as_deref(), Some("Cursor quit while starting"));
+    }
+
+    #[test]
+    fn no_detail_and_no_stderr_keeps_the_generic_exited_line() {
+        let tail = std::sync::Mutex::new(String::new());
+        assert_eq!(Cursor.exited_during_startup(&tail).to_string(), "cursor agent exited during startup");
+        assert_eq!(Cursor.startup_error(Startup::Initialize, "", "").to_string(), "cursor agent exited during startup");
     }
 }
 
@@ -628,7 +711,8 @@ mod flavor_tests {
         );
     }
 
-    // Cursor answers `session/load` however long a big chat takes to replay: no quiet rule, no limit.
+    // Cursor answers `session/load` however long a big chat takes to replay: no quiet rule
+    // and no total limit, so a late answer inside the stall bound still lands.
     #[tokio::test(start_paused = true)]
     async fn a_cursor_load_waits_through_long_replay_pauses_and_a_late_answer() {
         use crate::acp::{LoadOutcome, await_session_load};
@@ -637,8 +721,21 @@ mod flavor_tests {
             tokio::time::sleep(Duration::from_secs(600)).await;
             7
         };
-        let outcome = await_session_load(late, &last, Cursor::REPLAY_IDLE, Cursor::LOAD_TIMEOUT).await;
+        let outcome = await_session_load(late, &last, Cursor::REPLAY_IDLE, Cursor::LOAD_TIMEOUT, Cursor::LOAD_STALL).await;
         assert_eq!(outcome, LoadOutcome::Answered(7));
+    }
+
+    // Alive but silent through a resume is a wedge, not a big chat: with no replay progress
+    // at all, the load fails at the stall bound instead of holding the thread forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_cursor_load_with_no_replay_progress_fails_at_the_stall_bound() {
+        use crate::acp::{LoadOutcome, await_session_load};
+        let last = std::sync::Mutex::new(None);
+        let started = tokio::time::Instant::now();
+        let outcome =
+            await_session_load(std::future::pending::<()>(), &last, Cursor::REPLAY_IDLE, Cursor::LOAD_TIMEOUT, Cursor::LOAD_STALL).await;
+        assert_eq!(outcome, LoadOutcome::TimedOut);
+        assert!(started.elapsed() >= Cursor::LOAD_STALL.expect("cursor names a stall bound"));
     }
 }
 

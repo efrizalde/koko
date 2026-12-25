@@ -36,7 +36,7 @@ export async function beginElementPick(approval: ApprovalRequest, source: PickSo
   if (!hosts.length) { patchPickUi(approval.id, { phase: 'ask', error: NO_PAGE[source] }); return }
   patchPickUi(approval.id, { phase: 'picking', error: '', picked: null })
   const off = onPickMessage(message => {
-    if (!hosts.includes(message.hostId) || message.event === 'anchor') return
+    if (!hosts.includes(message.hostId) || message.event === 'anchor' || message.event === 'region') return
     if (message.event === 'cancelled') { endPick(approval.id); patchPickUi(approval.id, { phase: 'ask' }); return }
     const payload = message.payload
     if (!payload) return

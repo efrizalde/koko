@@ -576,7 +576,14 @@ impl Orchestrator {
         let _ = self.emit(
             thread.id,
             Some(turn_id),
-            EventPayload::ToolCallCompleted { tool_call_id: call_id, output, output_omitted: false, stream_recoverable: false, is_error },
+            EventPayload::ToolCallCompleted {
+                tool_call_id: call_id,
+                output,
+                output_omitted: false,
+                stream_recoverable: false,
+                is_error,
+                result_unknown: false,
+            },
         );
         let result = PeerToolCallResult { result: outcome?, inbound_thread_id: thread.id };
         self.inbound_remember(from, params.origin.operation_id, &result);
@@ -759,6 +766,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -823,6 +831,7 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
             })),
             continuation: AsyncMutex::new(None),
             turn_ready: tokio::sync::Notify::new(),

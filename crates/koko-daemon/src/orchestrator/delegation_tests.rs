@@ -267,22 +267,28 @@ impl Delegating {
     }
 }
 
-async fn eventually<T, F, Fut>(mut check: F) -> T
+#[track_caller]
+fn eventually<T, F, Fut>(mut check: F) -> impl std::future::Future<Output = T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Some(value) = check().await {
-                return value;
+    // Name the waiting call site: a bare timeout here says nothing about which
+    // condition never landed, and these tests have many waits in a row.
+    let caller = std::panic::Location::caller();
+    async move {
+        // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(value) = check().await {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("condition was not met in time")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("condition was not met in time (wait started at {caller})"))
+    }
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
@@ -413,6 +419,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
+        promote_side_chat: false,
     };
 
     // Cursor SDK refuses Supervised and AcceptEdits through direct update_thread_fields calls.
@@ -808,6 +815,33 @@ async fn results_queue_for_an_idle_parent_and_late_results_merge_into_the_queued
         1,
         "the earlier message was removed"
     );
+}
+
+#[tokio::test]
+async fn a_reopened_childs_second_result_replaces_its_first_still_queued_for_the_parent() {
+    let t = Delegating::new().await;
+    let started = t.delegate(json!({"task": "check both cases"})).await;
+    let agent = t.agent("check both cases").await;
+    let child = t.delegation(&started["task_id"]);
+    t.end_parent_turn().await;
+
+    // The first outcome queues for the idle parent and stays there, undrained.
+    agent.finish("first result").await;
+    let queued = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(queued[0].result.as_deref(), Some("first result"));
+
+    // A follow-up reopens the finished child, and it finishes again under the
+    // same task id. The new outcome replaces the queued first one instead of
+    // being dropped as already landed.
+    t.fixture.orchestrator.send(child.id, UserMessage::text("continue with the second case")).await.unwrap();
+    eventually(|| async { agent.transcript().await.contains("continue with the second case").then_some(()) }).await;
+    agent.finish("second result").await;
+    let replaced = eventually(|| async {
+        t.queued_results().into_iter().next().filter(|items| items[0].result.as_deref() == Some("second result"))
+    })
+    .await;
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(t.queued_results().len(), 1, "never a second queued results message");
 }
 
 /// A dev server started with the harness's own background shell (Claude Code's
@@ -1927,6 +1961,50 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
     // Settling again delivers nothing more.
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(t.queued_results().into_iter().flatten().count(), 2);
+}
+
+#[tokio::test]
+async fn a_classified_problem_names_the_receipt_reason_over_generic_text() {
+    let t = Delegating::new().await;
+    let quota = t.delegate(json!({"task": "coded quota job"})).await;
+    let model = t.delegate(json!({"task": "coded model job"})).await;
+    t.end_parent_turn().await;
+    // Structured harness codes name these endings; the text says neither.
+    t.agent("coded quota job")
+        .await
+        .tx
+        .send(DriverEvent::TurnFailed {
+            error: "Request failed".into(),
+            problem: koko_drivers::failure::classify_codex(Some(&json!("usageLimitExceeded")), "Request failed"),
+            accounting: None,
+        })
+        .await
+        .unwrap();
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        t.agent_attempt("coded model job", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed {
+                error: "Request failed".into(),
+                problem: Some(koko_drivers::failure::model_catalog_problem(ProviderKind::ClaudeCode, "Request failed")),
+                accounting: None,
+            })
+            .await
+            .unwrap();
+    }
+    let items = eventually(|| async {
+        let items: Vec<AgentResultItem> = t.queued_results().into_iter().flatten().collect();
+        (items.len() == 2).then_some(items)
+    })
+    .await;
+    let by_task = |result: &serde_json::Value| {
+        let task_id = Uuid::parse_str(result["task_id"].as_str().unwrap()).unwrap();
+        items.iter().find(|item| item.task_id == task_id).unwrap().clone()
+    };
+    assert_eq!(by_task(&quota).terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    assert_eq!(by_task(&model).terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 2, "each receipt lands once");
 }
 
 #[tokio::test]

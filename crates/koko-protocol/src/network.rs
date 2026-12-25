@@ -104,6 +104,11 @@ pub mod features {
     /// `threads.aside` (`/btw`): a side question answered from the thread's transcript by a helper
     /// model while the agent keeps working. A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_ASIDE_V1: &str = "thread.aside.v1";
+    pub const THREAD_SUGGEST_REPLIES_V1: &str = "thread.suggest_replies.v1";
+    /// `threads.goal.*` and the `thread_goal_updated` event (#114): a
+    /// persistent per-thread goal the daemon supplies on every turn.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
@@ -134,20 +139,58 @@ pub mod features {
     /// `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree) rather than the
     /// project root. A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const FILES_THREAD_ROOT_V1: &str = "files.thread_root.v1";
+    /// `files.search_content`: literal content search over a project, streamed in capped batches.
+    /// A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
+    pub const FILES_SEARCH_CONTENT_V1: &str = "files.search_content.v1";
     /// `projects.roots.preview` and `projects.roots.apply`: a project can hold additional folders
     /// anywhere on this machine (`Project.roots`, #997). Clients hide the Folders editor without it.
     pub const PROJECT_ROOTS_V1: &str = "projects.roots.v1";
     /// `files.list`, `files.search`, `files.read`, `files.write` and `terminals.create` take `root_id`,
     /// and `threads.files.read` opens files in a thread's additional folders (#997).
     pub const PROJECT_ROOTS_FILES_V1: &str = "projects.roots.files.v1";
-    /// `git.status`, `git.commit`, `git.commit_draft`, `git.push`, `git.stage`, `git.unstage` and
+    /// `git.status`, `git.commit`, `git.commit_draft`, `git.push`, `git.push_cancel`, `git.stage`, `git.unstage` and
     /// `git.discard` take `root_id`, and a worktree chat gets its own worktree of each read-write
     /// Git folder (#997).
     pub const PROJECT_ROOTS_GIT_V1: &str = "projects.roots.git.v1";
+    /// `projects.roots.apply` honors a kept folder id with a new path as Locate: the same folder
+    /// record points at the folder's new home (#997). Clients hide Locate without it, because an
+    /// older daemon ignores the new path and keeps the missing one.
+    pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
+    /// `projects.roots.preview` and `projects.roots.apply` refuse a folder that is another
+    /// project's main folder when that project already reaches this one through its own folders,
+    /// so choosing an existing project never grants access through a cycle (#997). Clients hide
+    /// the existing-project picker without it, because an older daemon would accept the cycle.
+    pub const PROJECT_ROOTS_EXISTING_PROJECT_V1: &str = "projects.roots.existing_project.v1";
+    /// `github.pr.create` takes `root_id`, so a pull request opens from one of a thread's
+    /// additional Git folders (#997). Clients hide that action for a folder without it, because
+    /// an older daemon ignores `root_id` there and would open the pull request from the main
+    /// checkout instead.
+    pub const PROJECT_ROOTS_PULL_REQUEST_V1: &str = "projects.roots.pull_request.v1";
+    /// `git.branches`, `git.switch_branch` and the `git.stash_*` methods take `root_id`, so branch
+    /// switching and stashes act on one of a thread's additional Git folders (#997). Clients hide
+    /// those actions for a folder without it, because an older daemon ignores `root_id` there and
+    /// would act on the main checkout instead.
+    pub const PROJECT_ROOTS_GIT_ACTIONS_V1: &str = "projects.roots.git_actions.v1";
+    /// `projects.locate_main`: a missing main folder can be pointed at its new home, keeping the
+    /// project. Clients hide that Locate without it, because an older daemon has no such method.
+    pub const PROJECT_ROOTS_LOCATE_MAIN_V1: &str = "projects.roots.locate_main.v1";
+    /// `git.log` and the commit source of `threads.diff` take `root_id`, so commit history
+    /// reads one of a thread's additional Git folders (#997). Clients hide the folder picker
+    /// without it, because an older daemon ignores `root_id` there and would show the main
+    /// checkout's history instead.
+    pub const PROJECT_ROOTS_GIT_HISTORY_V1: &str = "projects.roots.git_history.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const TERMINALS_ACTIVITY_V1: &str = "terminals.activity.v1";
+    /// `git.push_cancel` stops a running `git.push`, which then answers with
+    /// `cancelled` set. Clients only offer Cancel to daemons listing it.
+    pub const GIT_PUSH_CANCEL_V1: &str = "git.push_cancel.v1";
+    /// `git.switch_branch` switches or creates a branch in a thread's checkout,
+    /// refused while a thread is running in that checkout. Clients only offer
+    /// switching to daemons listing it, so an older daemon never gets an
+    /// unguarded switch.
+    pub const GIT_SWITCH_BRANCH_V1: &str = "git.switch_branch.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.
@@ -213,6 +256,9 @@ pub mod features {
     pub const SCHEDULES_PERMISSION_BLOCK_V1: &str = "schedules.permission_block.v1";
     /// The machine takes Pals moved from another member (`peer.pals.adopt`, #248).
     pub const PALS_TRANSFER_V1: &str = "pals.transfer.v1";
+    /// `peer.schedules.list`: another member can read the schedules this machine keeps, for its agent's
+    /// read-only list. A machine without it is named as unavailable in that list, never left out silently.
+    pub const SCHEDULES_LIST_V1: &str = "schedules.list.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [

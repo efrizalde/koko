@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { armedHarnessSwitch, armedHarnessSwitchLabel, harnessSwitchDetails, harnessSwitchNotice, pendingNextTurn, pendingNextTurnLabel } from "../src/harnessSwitch.ts";
+import { armedHarnessSwitch, armedHarnessSwitchLabel, harnessSwitchDetails, harnessSwitchExecuting, harnessSwitchNotice, harnessSwitchProgressLabel, pendingNextTurn, pendingNextTurnLabel } from "../src/harnessSwitch.ts";
 
 const thread = { provider: { kind: "claude-code", instance: "default" }, coordinator_project_id: null };
 const target = { provider: { kind: "codex", instance: "default" }, model: "gpt-x", effort: null };
@@ -45,4 +45,17 @@ test("the switch record parses only with a summary, and details name its source"
   assert.match(harnessSwitchDetails(notice), /Carried by Koko/);
   assert.equal(harnessSwitchNotice({ kind: "harness_switch", from: thread.provider, to: target.provider }), null);
   assert.equal(harnessSwitchNotice(null), null);
+});
+
+test("the switch reads as executing only while its send is in flight", () => {
+  assert.equal(harnessSwitchExecuting([{ delivery: "send", state: "sending" }]), true);
+  // A steer joins the running turn; it never executes the switch.
+  assert.equal(harnessSwitchExecuting([{ delivery: "steer", state: "sending" }]), false);
+  // Settled sends are done executing: the row goes back to armed or away.
+  for (const state of ["accepted", "waiting", "waiting_update", "failed"]) {
+    assert.equal(harnessSwitchExecuting([{ delivery: "send", state }]), false, state);
+  }
+  assert.equal(harnessSwitchExecuting([]), false);
+  assert.equal(harnessSwitchProgressLabel(target), "Switching to Codex (gpt-x). Writing the handoff…");
+  assert.equal(harnessSwitchProgressLabel({ ...target, model: null }), "Switching to Codex. Writing the handoff…");
 });

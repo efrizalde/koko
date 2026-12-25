@@ -7,10 +7,27 @@ export interface EdgeFadeState {
 
 const EPSILON = 1;
 
+/**
+ * How a cut edge reads. The dissolving ramp veils the rows it covers, so a
+ * solid material (Reduce Transparency or Increase Contrast, see
+ * `useMaterial`) swaps it for a defined hairline at the cut: the scroll
+ * affordance stays, the text keeps full contrast.
+ */
+export function edgeFadeTreatment(solid: boolean): "ramp" | "edge" {
+  return solid ? "edge" : "ramp";
+}
+
 export function edgeFadeState(offsetY: number, viewportHeight: number, contentHeight: number): EdgeFadeState {
   if (viewportHeight <= 0 || contentHeight <= viewportHeight + EPSILON) return { top: false, bottom: false };
   return {
     top: offsetY > EPSILON,
     bottom: offsetY + viewportHeight < contentHeight - EPSILON,
   };
+}
+
+// Transparent menus already have their own backdrop. Never compose invalid
+// hex stops from named colors, which Android can render as black bands.
+export function edgeFadeStops(fill: string): [string, string] | null {
+  if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(fill)) return null;
+  return [fill, fill.slice(0, 7) + "00"];
 }

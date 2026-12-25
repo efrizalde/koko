@@ -9,21 +9,61 @@ import {TranscriptSlot,useTranscriptRowLease,useTranscriptWindow} from './Window
 const entry=createRequire(import.meta.url).resolve('@gpuix/react')
 const {createRoot,flushSync}=await import(pathToFileURL(path.join(path.dirname(entry),'reconciler/reconciler.js')).href)
 
+test('a large transcript mounts the saved reading position or the tail before the first native observation', () => {
+  const keys = Array.from({ length: 10000 }, (_, i) => `turn-${i}`)
+  const renderer = { applyBatch: () => [], setWindowKeyEvents() {}, setWindowSelectionChange() {} }
+  const root = createRoot(renderer)
+  const initial: { start: number; end: number }[] = []
+  function List({ anchor }: { anchor: string }) {
+    const list = useRef<PublicInstance | null>(null)
+    const window = useTranscriptWindow(keys, list, 800, 'large', 0, [], undefined, anchor)
+    initial.push(window.range)
+    return null
+  }
+  try {
+    flushSync(() => root.render(<List key="tail" anchor={keys.at(-1)!} />))
+    expect(initial[0]!.end).toBe(keys.length)
+    expect(initial[0]!.start).toBeGreaterThan(9950)
+    flushSync(() => root.render(<List key="middle" anchor="turn-5000" />))
+    const middle = initial.at(-1)!
+    expect(middle.start).toBeLessThanOrEqual(5000)
+    expect(middle.end).toBeGreaterThan(5000)
+    expect(middle.end - middle.start).toBeLessThan(50)
+  } finally { root.unmount() }
+})
+
 test('native anchor changes dispose rich bodies, preserve selected/overlay owners with sparse slots',async()=>{
  let anchor=[1,0],selection:string|null=null,token=0,position=0,listId=0
  const targets=new Map<number,unknown>(),observers=new Map<number,(error:null,event:unknown)=>void>(),hosts=new Set<number>(),mounted=new Set<number>()
  const children=new Map<number,Set<number>>(),parents=new Map<number,number>()
  const overlays=new Map<number,(open:boolean)=>void>()
  const renderer={applyBatch(json:string){const destroyed:number[]=[];const drop=(id:number)=>{for(const child of children.get(id)??[])drop(child);children.delete(id);hosts.delete(id);destroyed.push(id)};for(const [op,id,value] of JSON.parse(json)){if(op==='createElement'){hosts.add(id);if(value==='virtual-list')listId=id};if(op==='destroyElement')drop(id);if(op==='appendChild'||op==='insertBefore'){children.get(parents.get(value)!)?.delete(value);parents.set(value,id);if(!children.has(id))children.set(id,new Set());children.get(id)!.add(value)}}return destroyed},setWindowKeyEvents(){},setWindowSelectionChange(){},getSelectedText(){return selection},getListScrollTop(){return anchor},addLayoutObserver(target:unknown,callback:(error:null,event:unknown)=>void){observers.set(++token,callback);targets.set(token,target);return token},removeLayoutObserver(id:number){observers.delete(id);targets.delete(id)},isLayoutObserverActive(id:number){return observers.has(id)}}
+ let reportRange: (start: number, end: number) => void = () => {}
  const keys=Array.from({length:3000},(_,i)=>String(i))
  function Body({index}:{index:number}){const[open,setOpen]=useState(false);useTranscriptRowLease(open);useEffect(()=>{mounted.add(index);overlays.set(index,setOpen);return()=>{mounted.delete(index);overlays.delete(index)}},[index]);return <text>{`Body ${index}`}</text>}
- function List(){const list=useRef<PublicInstance|null>(null),window=useTranscriptWindow(keys,list,800,'test',0,[],index=>{position=index}),native=useSparseList(keys,[],0),indices=sparseIndices(window.range.start,window.range.end,keys.length,[...native.retained,...window.selected].map(key=>native.indices.get(key)!));return <SparseRetention.Provider value={native.context}><virtual-list ref={list}>{indices.map(index=>{const key=keys[index]!;return <TranscriptSlot key={key} rowKey={key} height={window.height(key)} mounted={true} measure={window.measure} sync={window.sync}><Body index={index}/></TranscriptSlot>})}</virtual-list></SparseRetention.Provider>}
+ function List() {
+  const list = useRef<PublicInstance | null>(null)
+  const window = useTranscriptWindow(keys, list, 800, 'test', 0, [], index => { position = index })
+  const native = useSparseList(keys, [], 0)
+  const indices = sparseIndices(window.range.start, window.range.end, keys.length,
+    [...native.retained, ...window.pinned].map(key => native.indices.get(key)!))
+  reportRange = window.onRange
+  return <SparseRetention.Provider value={native.context}><virtual-list ref={list}>{indices.map(index=>{const key=keys[index]!;return <TranscriptSlot key={key} rowKey={key} height={window.height(key)} mounted={true} measure={window.measure} sync={window.sync}><Body index={index}/></TranscriptSlot>})}</virtual-list></SparseRetention.Provider>}
  const root=createRoot(renderer)
  const settle=async()=>{await Bun.sleep(1);flushSync(()=>{});await Bun.sleep(1)}
  const move=async(index:number,frame:number)=>{anchor=[index+1,0];const entry=[...observers].find(([token])=>targets.get(token)===listId);const callback=entry?.[1];expect(callback).toBeDefined();flushSync(()=>callback!(null,{elementId:1,rect:null,scrollTop:anchor,frame}));await settle()}
  try{
   flushSync(()=>root.render(<List/>));await settle()
   expect(mounted.size).toBeLessThan(40);expect(observers.size).toBeLessThan(40)
+  // A scrollbar jump reports its visible range before the layout observer
+  // supplies the new anchor. Neither viewport should be empty in between.
+  flushSync(() => reportRange(500, 506))
+  for (let index = 500; index < 506; index++) expect(mounted.has(index)).toBe(true)
+  expect(mounted.has(0)).toBe(true)
+  expect(mounted.size).toBeLessThan(40)
+  flushSync(() => reportRange(0, 6))
+  expect(mounted.has(500)).toBe(false)
+  flushSync(() => reportRange(500, 506))
   await move(500,1);expect(position).toBeGreaterThanOrEqual(500);expect(position).toBeLessThan(510);expect(mounted.has(500)).toBe(true);expect(mounted.has(0)).toBe(false)
   flushSync(()=>overlays.get(500)!(true));await settle()
   await move(700,2);expect(mounted.has(500)).toBe(true);expect(mounted.has(700)).toBe(true)

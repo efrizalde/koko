@@ -1124,6 +1124,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -1215,7 +1216,7 @@ impl Orchestrator {
         let repo = Repo::new(source_cwd);
         let _ = repo.worktree_remove(Path::new(&info.path), true).await;
         let _ = std::fs::remove_dir_all(&info.path);
-        let _ = repo.worktree_prune().await;
+        let _ = repo.worktree_forget_missing(Path::new(&info.path)).await;
         if let Some(base) = thread.delegation.as_ref().and_then(|delegation| delegation.base_commit.as_deref()) {
             repo.delete_created_branch(&info.branch, base, Some(Path::new(&info.path))).await;
         }
@@ -1657,14 +1658,16 @@ impl Orchestrator {
             TurnOutcome::Completed { stop_reason: StopReason::Error, terminal_message_id } => {
                 // The generic line stays, but the classification is read
                 // from the turn's own failure so it is not lost with it.
-                let reason = self
-                    .turn_failure_text(child.id, turn_id)
-                    .and_then(|text| koko_drivers::failure::terminal_reason(child.provider.kind, &text))
-                    .or_else(|| self.quota_reason(child));
+                let reason = self.turn_terminal_reason(child, turn_id).or_else(|| self.quota_reason(child));
                 (DelegationStatus::Failed, Some("The agent stopped with an error.".to_string()), terminal_message_id, reason)
             }
             TurnOutcome::Failed(error) => {
-                let reason = koko_drivers::failure::terminal_reason(child.provider.kind, &error).or_else(|| self.quota_reason(child));
+                // The turn's recorded problem first: it can name a quota or
+                // model ending the generic failure text never says.
+                let reason = self
+                    .turn_terminal_reason(child, turn_id)
+                    .or_else(|| koko_drivers::failure::terminal_reason(child.provider.kind, &error))
+                    .or_else(|| self.quota_reason(child));
                 (DelegationStatus::Failed, Some(cap_error(error)), None, reason)
             }
         };
@@ -1715,13 +1718,19 @@ impl Orchestrator {
         self.thread_quota_limited(child).ok().filter(|limited| *limited).map(|_| DelegationTerminalReason::QuotaExhausted)
     }
 
-    /// The failure text the turn itself recorded, for classification.
-    fn turn_failure_text(&self, thread_id: ThreadId, turn_id: TurnId) -> Option<String> {
-        let events = self.inner.store.events_for_thread_recent(thread_id, 600).ok()?;
-        events.into_iter().rev().find_map(|event| match event.payload {
-            EventPayload::TurnFailed { error, .. } if event.turn_id == Some(turn_id) => Some(error),
+    /// The terminal reason the turn itself recorded: its classified problem
+    /// first (structured harness codes can name what the text does not),
+    /// then its failure text.
+    fn turn_terminal_reason(&self, child: &Thread, turn_id: TurnId) -> Option<DelegationTerminalReason> {
+        let events = self.inner.store.events_for_thread_recent(child.id, 600).ok()?;
+        let (error, problem) = events.into_iter().rev().find_map(|event| match event.payload {
+            EventPayload::TurnFailed { error, problem, .. } if event.turn_id == Some(turn_id) => Some((error, problem)),
             _ => None,
-        })
+        })?;
+        problem
+            .as_ref()
+            .and_then(koko_drivers::failure::terminal_reason_for_problem)
+            .or_else(|| koko_drivers::failure::terminal_reason(child.provider.kind, &error))
     }
 
     /// Deliver a receipt a quota recovery wait was holding, exactly once:
@@ -1909,17 +1918,22 @@ impl Orchestrator {
         // time by steering or a duplicate queue entry.
         match self.inner.store.queue_list(Some(parent_id)) {
             Ok(queued) => {
-                let queued_tasks: HashSet<Uuid> = queued
+                // Match the whole outcome, not just the task: a reopened
+                // child finishes again under the same task id, and its new
+                // outcome must replace the earlier one still sitting in the
+                // queue (queue_agent_results merges by task) instead of
+                // being dropped as already landed.
+                let queued_items: Vec<&AgentResultItem> = queued
                     .iter()
                     .filter_map(|queued| match queued.message.parts.as_slice() {
-                        [ContentPart::AgentResults { items }] => Some(items.iter().map(|item| item.task_id)),
+                        [ContentPart::AgentResults { items }] => Some(items.iter()),
                         _ => None,
                     })
                     .flatten()
                     .collect();
                 let mut landed = Vec::new();
                 items.retain(|pending| {
-                    let is_queued = queued_tasks.contains(&pending.item.task_id);
+                    let is_queued = queued_items.contains(&&pending.item);
                     if is_queued {
                         landed.push(pending.item.task_id);
                     }
@@ -2307,8 +2321,8 @@ impl Orchestrator {
         if missing {
             // Drop the stale registration so git neither lists the dead worktree nor
             // refuses to touch the branch because it looks checked out there.
-            if let Err(error) = source.worktree_prune().await {
-                tracing::debug!(%error, "git worktree prune failed");
+            if let Err(error) = source.worktree_forget_missing(Path::new(&dir)).await {
+                tracing::debug!(%error, "forgetting the missing worktree failed");
             }
         }
         let branch_exists = source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
@@ -2360,8 +2374,8 @@ impl Orchestrator {
             let tree = &member.worktree.as_ref().unwrap().path;
             if Path::new(tree).exists() {
                 clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty();
-            } else if let Err(error) = source.worktree_prune().await {
-                tracing::debug!(%error, "git worktree prune failed");
+            } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
+                tracing::debug!(%error, "forgetting the missing worktree failed");
             }
             if source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok() {
                 branch_exists = true;
@@ -2417,8 +2431,8 @@ impl Orchestrator {
                         super::group_git::drop_copies(Path::new(tree), &copied).await;
                     }
                     source.worktree_remove(Path::new(tree), force).await?;
-                } else if let Err(error) = source.worktree_prune().await {
-                    tracing::debug!(%error, "git worktree prune failed");
+                } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
+                    tracing::debug!(%error, "forgetting the missing worktree failed");
                 }
                 if let Some(branch) = info.branch.as_deref().filter(|_| state.merged || state.no_work) {
                     // A merged member re-proves its landing per repository; a
@@ -2447,9 +2461,9 @@ impl Orchestrator {
             source.worktree_remove(Path::new(&state.dir), force).await?;
         }
         if state.missing
-            && let Err(error) = source.worktree_prune().await
+            && let Err(error) = source.worktree_forget_missing(Path::new(&state.dir)).await
         {
-            tracing::debug!(%error, "git worktree prune failed");
+            tracing::debug!(%error, "forgetting the missing worktree failed");
         }
         if let Some(branch) = info.branch.as_deref().filter(|_| state.branch_exists) {
             if state.merged {

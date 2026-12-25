@@ -316,6 +316,29 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "The thread's persistent goal was set, edited, paused, resumed or\ncleared (#114); `goal` is the whole current record, `None` after a\nclear. Emitted with no turn id: the goal is the person's objective\nfor the thread, never a transcript message, so clients fold it into\nthread state and render no row for it.",
+      "type": "object",
+      "properties": {
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGoal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "thread_goal_updated"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "A message another thread sent this one is waiting for the user to\ndeliver or dismiss. Emitted on the recipient thread.",
       "type": "object",
       "properties": {
@@ -837,6 +860,10 @@ expression: schema_for!(ThreadEvent)
         "is_error": {
           "type": "boolean"
         },
+        "result_unknown": {
+          "description": "No result was ever recorded for this call: the agent exited, the\ndaemon stopped or restarted, or the turn ended before the tool\nreturned, so whether it ran is unknown. `output` says which.\nA real result recorded later replaces this mark. Absent on\nordinary results and on events from before it existed.",
+          "type": "boolean"
+        },
         "kind": {
           "type": "string",
           "const": "tool_call_completed"
@@ -1090,6 +1117,24 @@ expression: schema_for!(ThreadEvent)
               "type": "null"
             }
           ]
+        },
+        "usage": {
+          "description": "What the failed attempt reported spending, in the same shape a\ncompleted turn carries. Absent when it reported nothing (and on\nevents from before it existed): no invented zero. The figures\nare partial, and the recorded usage row stays the total of\nrecord when late figures arrive after the turn settled.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         },
         "kind": {
           "type": "string",
@@ -2106,6 +2151,17 @@ expression: schema_for!(ThreadEvent)
           ],
           "format": "date-time"
         },
+        "last_turn_attention": {
+          "description": "The last finished turn's attention policy (#990), persisted on the\nthread so cached lists group the same as live ones. Only the turn\nlifecycle writes it (a turn starting clears it, a turn ending sets\nit, a failure clears it); a thread upsert never touches it, so a\nstale copy cannot resurrect a silent turn as needing attention.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnAttentionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "latest_reply_preview": {
           "description": "The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a\nword with \"…\"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on\n`threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread\ninside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.",
           "type": [
@@ -2420,6 +2476,39 @@ expression: schema_for!(ThreadEvent)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "cache_write_1h_tokens": {
+          "description": "The part of `cache_write_tokens` written with a one-hour cache\nlifetime, which prices above short-term writes. A subset, never an\naddition. Absent on usage recorded before the split was kept.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reasoning_tokens": {
+          "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_input_tokens": {
+          "description": "The part of each total spent beyond the main agent loop: subagents,\ncompaction, and side requests such as a refused model retry. Each\n`other_` count is a subset of its total, never an addition to it, so\ntotals count that work once and the main part is total minus other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -3191,6 +3280,14 @@ expression: schema_for!(ThreadEvent)
           "type": "string",
           "const": "local"
         }
+      ]
+    },
+    "TurnAttentionPolicy": {
+      "description": "How the last finished turn asks for the reader (#990). `silent` turns\n(a quiet scheduled check, an idle compaction) never enter the\nneeds-attention list, even after a disconnect or a cold start from a\ncached list; `notify` turns follow the ordinary unread rules. Absent\nmeans no policy: no turn has finished, a new turn is running, or the\nlast turn failed or was interrupted, and ordinary rules apply.",
+      "type": "string",
+      "enum": [
+        "silent",
+        "notify"
       ]
     },
     "QuotedFrom": {
@@ -4001,6 +4098,33 @@ expression: schema_for!(ThreadEvent)
       "required": [
         "text",
         "revision"
+      ]
+    },
+    "ThreadGoal": {
+      "description": "A thread's persistent goal (#114): the objective the person set for this\nthread, kept outside the message history. While `paused` is false the\ndaemon supplies it to the agent on every turn, for every harness, in the\nprovider's copy of the message only; a paused goal stays stored and is\nwithheld until resumed. It survives compaction, model and harness\nswitches, and session restarts because the daemon reads it from the\nstore at each turn, and a fork inherits a copy it can edit independently.\nCompletion stays the person's judgment: nothing here marks a goal done.\nDaemons that have it list `thread.goal.v1` in `daemon.info` features.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "paused": {
+          "description": "Stored but withheld from the agent until resumed.",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Bumped on every change; a set or clear naming a stale revision is\nrefused instead of overwriting another client's edit.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "text",
+        "revision",
+        "updated_at"
       ]
     },
     "ThreadMessageRecord": {

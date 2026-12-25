@@ -550,6 +550,7 @@ mod tests {
             cost_usd: None,
             duration_ms: 0,
             anchors: Default::default(),
+            partial: false,
         }
     }
 

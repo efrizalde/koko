@@ -2,7 +2,7 @@
 // menu (#47): presets, Custom… (the snooze dialog), and Wake / Change time
 // while snoozed. Every choice goes through `nav/actions.ts`, so Undo and
 // advance-to-next behave the same from every entry point.
-import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { snoozeThread, wakeThread } from '../nav/actions.ts'
@@ -29,7 +29,7 @@ export function SnoozeMenuItems({ thread }: { thread: Thread }) {
           testId={`thread-menu-snooze-${preset.id}`}
           icon={N.moon}
           motion="snooze"
-          label={preset.label}
+          label={snoozePresetLabel(preset)}
           onSelect={() => void snoozeThread(thread, preset.choice(new Date())).catch(fail('snooze the thread'))}
         />
       ))}

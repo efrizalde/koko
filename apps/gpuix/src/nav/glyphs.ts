@@ -13,6 +13,10 @@ export const N = {
   usage: glyph('chart-column-increasing'),
   settings: glyph('settings-01'),
   search: glyph('search-01'),
+  /** Show current thread: a crosshair on the row, not the search magnifier. */
+  revealCurrent: glyph('crosshair'),
+  /** Thread goal: a target with its arrow, not the Tasks check-list. */
+  goal: glyph('target-02'),
   bell: glyph('notification-03'),
   laptop: glyph('laptop'),
   server: glyph('server-stack-01'),
@@ -22,12 +26,16 @@ export const N = {
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph('edit-03'),
   clock: glyph('clock-01'),
+  /** Never auto-settle: the automatic cycle switched off. */
+  neverSettle: glyph('refresh-cw-off'),
   /** Thread events: an activity pulse, not another clock circle. */
   events: glyph('activity-01'),
   folder: glyph('folder-01',2),
   folderOpen: glyph('folder-open',2),
   /** Add project: a folder with a plus. */
   folderAdd: glyph('folder-add',2),
+  /** Migrate a thread to another project: data moving across, not the hand-off arrows. */
+  migrate: glyph('arrow-data-transfer-diagonal'),
   /** Group projects (several repositories under one folder): stacked folders. */
   folders: glyph('folders',2),
   /** Group project mark: stacked layers, not another folder. */
@@ -73,7 +81,7 @@ export const N = {
   /** `HandoffIcon`. */
   handoff: glyph('arrow-data-transfer-horizontal'),
   /** `EllipsisIcon`. */
-  ellipsis: glyph('more-horizontal'),
+  ellipsis: glyph('more'),
   /** `PanelRightCloseIcon` = SidebarRight. */
   panelRight: glyph('sidebar-right'),
   /** `WindowIcon` = AppWindowMac. */
@@ -94,7 +102,7 @@ export const N = {
   columns: glyph('layout-two-column'),
   command: glyph('command'),
   info: glyph('information-circle'),
-  refresh: glyph('refresh'),
+  refresh: glyph('rotate-clockwise'),
   loader: glyph('loading-03'),
   circleCheck: glyph('checkmark-circle-02'),
   sun: glyph('sun-03'),
@@ -109,8 +117,8 @@ export const N = {
   recap: glyph('history'),
   /** Find in thread: a searched file, not the palette magnifier. */
   find: glyph('file-search'),
-  /** Agent settings: a bot, not the app gear. */
-  agentSettings: glyph('bot'),
+  /** Agent settings: a robot, not the app gear or a brain. */
+  agentSettings: glyph('robot-01'),
   /** Remove project: a folder leaving, not archive. */
   removeProject: glyph('folder-remove',2),
   /** Fork to another machine: a laptop arriving. */
@@ -132,6 +140,12 @@ export const N = {
   statusFailed: glyph('octagon-x'),
   statusMonitoring: glyph('radar-02'),
   statusUnread: glyph('inbox-unread'),
+  /** Onboarding terminal login: code brackets, not the command palette mark. */
+  terminalLogin: glyph('terminal'),
+  /** Onboarding tell agents about Koko: a square info mark, not the agent robot. */
+  tellAgents: glyph('information-square'),
+  /** Onboarding auto-update agent CLIs: a package, not the export download. */
+  autoUpdateClis: glyph('package'),
   zoomIn: glyph('zoom-in'),
   zoomOut: glyph('zoom-out'),
   actualSize: glyph('search-focus'),

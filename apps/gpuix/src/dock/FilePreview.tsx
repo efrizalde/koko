@@ -1,4 +1,4 @@
-// Read-only previews for table and SVG files (#48), beside the Markdown preview.
+// Read-only previews for table, SVG, HTML and RTF files (#48), beside the Markdown preview.
 // A table sorts by its header and pages its rows, so a large dataset stays bounded;
 // the Raw switch in the file header returns to the editor. Cells select as a
 // rectangle (click, drag, Shift+click, arrows) and Ctrl/Cmd+C copies them as
@@ -18,7 +18,9 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { ProblemLine } from '../problems/Line.tsx'
 import { writeClipboardText } from '../platform/os.ts'
 import { DockEmpty } from './parts.tsx'
-import { parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection } from './previewFiles.ts'
+import { FONT_MONO } from '../theme.ts'
+import { markdownTheme } from '../transcript/kit.tsx'
+import { parseHtmlPreview, parseRtfPreview, parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection, type HtmlBlock, type RtfRun } from './previewFiles.ts'
 
 const ROW_HEIGHT = 28
 
@@ -195,5 +197,125 @@ export function SvgFilePreview({ source, path }: { source: string; path: string 
         ...(lightCanvas ? { backgroundColor: '#ffffff' } : {}) }} />
     <Label color={t.textTertiary} size={12}>{`${image.width} × ${image.height}`}</Label>
     {note && <Label color={t.textSecondary} size={12} style={{ whiteSpace: 'normal', textAlign: 'center' }}>{note}</Label>}
+  </div>
+}
+
+const HEADING_SIZES = [24, 20, 17, 15, 14, 13]
+
+function HtmlBlockView({ block }: { block: HtmlBlock }) {
+  const t = useTheme()
+  switch (block.kind) {
+    case 'heading': {
+      const size = HEADING_SIZES[block.level - 1] ?? 14
+      return <Label color={t.text} size={size} weight={600} lineHeight={Math.round(size * 1.3)} style={{ whiteSpace: 'normal' }}>{block.text}</Label>
+    }
+    case 'quote':
+      return <div style={{ borderLeftWidth: 3, borderColor: t.borderLight, paddingLeft: 12 }}>
+        <Label color={t.textSecondary} size={14} lineHeight={22} style={{ whiteSpace: 'normal' }}>{block.text}</Label>
+      </div>
+    case 'item':
+      return <div style={{ display: 'flex', gap: 8, paddingLeft: block.depth * 18 }}>
+        <Label color={t.textSecondary} size={14} lineHeight={22} style={{ width: 24, flexShrink: 0, textAlign: 'right' }}>{block.marker}</Label>
+        <Label color={t.text} size={14} lineHeight={22} style={{ whiteSpace: 'normal', flexGrow: 1, minWidth: 0 }}>{block.text}</Label>
+      </div>
+    case 'pre':
+      return <div style={{ backgroundColor: t.codeSurface, borderRadius: 8, padding: 12, overflowX: 'scroll' }}>
+        <text style={{ color: t.text, fontSize: 12, lineHeight: 19, fontFamily: FONT_MONO, userSelect: 'text', whiteSpace: 'pre' } as never}>{block.text}</text>
+      </div>
+    case 'table':
+      return <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 0.6, borderColor: t.borderLight, borderRadius: 8, overflowX: 'scroll' }}>
+        {block.rows.map((row, at) => <div key={at} testId="file-html-table-row" style={{ display: 'flex', flexShrink: 0, borderBottomWidth: at < block.rows.length - 1 ? 0.6 : 0, borderColor: t.borderLight, backgroundColor: row.header ? t.codeSurface : 'rgba(0, 0, 0, 0)' }}>
+          {row.cells.map((cell, column) => <div key={column} style={{ flexGrow: 1, flexBasis: 0, minWidth: 88, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, borderRightWidth: column < row.cells.length - 1 ? 0.6 : 0, borderColor: t.borderLight }}>
+            <Label color={row.header ? t.text : t.textSecondary} size={12} lineHeight={18} weight={row.header ? 600 : 400} style={{ whiteSpace: 'normal' }}>{cell}</Label>
+          </div>)}
+        </div>)}
+      </div>
+    case 'rule':
+      return <div style={{ height: 1, backgroundColor: t.borderLight, flexShrink: 0 }} />
+    default:
+      return <Label color={t.text} size={14} lineHeight={22} style={{ whiteSpace: 'normal' }}>{block.text}</Label>
+  }
+}
+
+/**
+ * An HTML report as inert text blocks (`previewFiles.ts` drops every attribute
+ * and embedded element), so previewing cannot run a script, load a resource or
+ * follow a link. The Source switch in the file header returns to the editor.
+ */
+export function HtmlPreview({ source }: { source: string }) {
+  const t = useTheme()
+  const parsed = useMemo(() => parseHtmlPreview(source), [source])
+  if (!parsed.ok) return <DockEmpty icon={N.alert} title="Couldn't preview this HTML" body={parsed.error} />
+  return <div testId="file-html-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    <div style={{ flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 780, alignSelf: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 24 }}>
+        {parsed.blocks.map((block, at) => <HtmlBlockView key={at} block={block} />)}
+      </div>
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderTopWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.textSecondary} size={12} truncate>
+        {parsed.truncated
+          ? `Showing the first ${parsed.blocks.length.toLocaleString()} blocks. Scripts, links and images are off. Switch to Source for the rest.`
+          : 'Read-only preview. Scripts, links and images are off.'}
+      </Label>
+    </div>
+  </div>
+}
+
+const escapeMarkdown = (text: string) => text.replace(/([\\`*_[\]<>#|~!])/g, '\\$1')
+
+/**
+ * One paragraph as Markdown built from the parsed runs. GPUIX text styles
+ * have no fontStyle and a Markdown run has no intrinsic width in a flex
+ * row, so the paragraph is the unit: bold, italic and strike are marks,
+ * and underline rides the link style in body ink with clicks inert, since
+ * Markdown has no underline mark. Super and subscript words stay at body
+ * size for the same reason.
+ */
+function RtfParagraph({ runs }: { runs: RtfRun[] }) {
+  const t = useTheme()
+  const base = markdownTheme(t)
+  const theme = {
+    ...base, text: t.text,
+    metrics: { ...base.metrics, mdTextSize: 14, mdLineHeight: 22, mdBlockGap: 0 },
+    markdown: { ...base.markdown, link: { color: t.text, underline: 'always' as const } },
+  }
+  const source = runs.map((run) => {
+    const [, lead = '', core = '', trail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(run.text) ?? []
+    if (!core) return run.text
+    let text = escapeMarkdown(core)
+    if (run.bold && run.italic) text = `***${text}***`
+    else if (run.bold) text = `**${text}**`
+    else if (run.italic) text = `*${text}*`
+    if (run.strike) text = `~~${text}~~`
+    if (run.underline) text = `[${text}](#)`
+    return lead + text + trail
+  }).join('')
+  return <markdown source={source} theme={theme} onLinkClick={() => {}} style={{ color: t.text, userSelect: 'text', minWidth: 0 } as never} />
+}
+
+/**
+ * An RTF document as inert paragraphs (`previewFiles.ts` drops pictures,
+ * embedded objects, field instructions and metadata), so previewing cannot
+ * run or load anything. The Source switch in the file header returns to
+ * the editor.
+ */
+export function RtfPreview({ source }: { source: string }) {
+  const t = useTheme()
+  const parsed = useMemo(() => parseRtfPreview(source), [source])
+  if (!parsed.ok) return <DockEmpty icon={N.alert} title="Couldn't preview this RTF" body={parsed.error} />
+  return <div testId="file-rtf-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    <div style={{ flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 780, alignSelf: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 24 }}>
+        {parsed.paragraphs.map((runs, at) => <RtfParagraph key={at} runs={runs} />)}
+      </div>
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderTopWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.textSecondary} size={12} truncate>
+        {parsed.truncated
+          ? `Showing the first ${parsed.paragraphs.length.toLocaleString()} paragraphs. Pictures and embedded objects are off. Switch to Source for the rest.`
+          : 'Read-only preview. Pictures and embedded objects are off.'}
+      </Label>
+    </div>
   </div>
 }

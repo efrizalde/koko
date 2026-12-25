@@ -28,7 +28,7 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
             prompt_cache: None,
         },
     };
-    let failed = EventPayload::TurnFailed { error: "Request could not complete".into(), problem: None };
+    let failed = EventPayload::TurnFailed { error: "Request could not complete".into(), problem: None, usage: None, cost_usd: None };
     let completed = |stop_reason| EventPayload::TurnCompleted {
         stop_reason,
         usage: Usage::default(),
@@ -68,12 +68,12 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
     assert!(!accounts::quota_limited_turn(ThreadStatus::Failed, &events(vec![start.clone(), failed.clone()]), now));
     assert!(accounts::quota_limited_turn(
         ThreadStatus::Failed,
-        &events(vec![start.clone(), EventPayload::TurnFailed { error: "5-hour usage limit reached".into(), problem: None }]),
+        &events(vec![start.clone(), EventPayload::TurnFailed { error: "5-hour usage limit reached".into(), problem: None, usage: None, cost_usd: None }]),
         now
     ));
     assert!(!accounts::quota_limited_turn(
         ThreadStatus::Failed,
-        &events(vec![start.clone(), EventPayload::TurnFailed { error: "Connection rate limit exceeded".into(), problem: None }]),
+        &events(vec![start.clone(), EventPayload::TurnFailed { error: "Connection rate limit exceeded".into(), problem: None, usage: None, cost_usd: None }]),
         now
     ));
 
@@ -108,13 +108,13 @@ fn target_quota_evidence_matches_full_history_after_each_transition() {
     let start = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() };
     for (owner, payload) in [
         (turn, start()),
-        (turn, EventPayload::TurnFailed { error: "5-hour usage limit reached".into(), problem: None }),
+        (turn, EventPayload::TurnFailed { error: "5-hour usage limit reached".into(), problem: None, usage: None, cost_usd: None }),
         (other_turn, EventPayload::ProviderNotice { level: NoticeLevel::Info, text: "unrelated".repeat(10_000), data: None, problem: None }),
         (turn, EventPayload::TurnResumed),
-        (turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }),
+        (turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None, usage: None, cost_usd: None }),
         (other_turn, start()),
-        (turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }),
-        (other_turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }),
+        (turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None, usage: None, cost_usd: None }),
+        (other_turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None, usage: None, cost_usd: None }),
         (turn, EventPayload::SessionTransitioned {
             from: thread.provider.clone(), to: thread.provider.clone(), native_resume: false, text: "transition".into(),
             handoff_summary: None, handoff_source: None, carried_facts: None,
@@ -321,7 +321,8 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
-})
+        promote_side_chat: false,
+    })
         .await
         .unwrap();
     assert_eq!(result.permission_mode, PermissionMode::Supervised);
@@ -356,6 +357,7 @@ async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
+            promote_side_chat: false,
         })
         .await
         .unwrap();
@@ -379,6 +381,7 @@ async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
+            promote_side_chat: false,
         })
         .await
         .unwrap();
@@ -613,7 +616,8 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
-})
+        promote_side_chat: false,
+    })
         .await;
     assert!(rejected.is_err());
     let state = fixture.orchestrator.thread_target(thread.id).unwrap();
@@ -671,7 +675,7 @@ async fn stale_quota_failure_cannot_switch_a_newer_turn() {
         .unwrap();
     fixture
         .orchestrator
-        .emit(thread.id, Some(failed_turn), EventPayload::TurnFailed { error: "weekly usage limit exceeded".into(), problem: None })
+        .emit(thread.id, Some(failed_turn), EventPayload::TurnFailed { error: "weekly usage limit exceeded".into(), problem: None, usage: None, cost_usd: None })
         .unwrap();
     fixture
         .orchestrator
@@ -741,7 +745,8 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
-})
+                promote_side_chat: false,
+            })
                 .await
                 .unwrap();
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, old_mode);
@@ -868,7 +873,8 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
-})
+        promote_side_chat: false,
+    })
         .await
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, PermissionMode::Auto);
@@ -1194,4 +1200,166 @@ async fn a_dead_pending_pick_queues_with_guidance_and_a_new_pick_releases_it() {
         fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()),
         "the releasing send consumed the new pick"
     );
+}
+
+#[tokio::test]
+async fn disabling_a_provider_interrupts_its_turn_and_holds_queued_work_after_reenable() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let other = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Codex);
+    let interrupts = Arc::new(AtomicUsize::new(0));
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let live = fixture
+        .active_session(&thread, TestSession { interrupts: interrupts.clone(), messages: messages.clone(), ..Default::default() })
+        .await;
+    let other_interrupts = Arc::new(AtomicUsize::new(0));
+    let _other_live = fixture
+        .active_session(&other, TestSession { interrupts: other_interrupts.clone(), ..Default::default() })
+        .await;
+    let queued = methods::QueuedMessage {
+        id: Uuid::now_v7(),
+        thread_id: thread.id,
+        message: UserMessage::text("queued before disable"),
+        paused: false,
+    };
+    fixture.orchestrator.enqueue(queued.clone()).unwrap();
+    for _ in 0..100 {
+        if messages.lock().await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(messages.lock().await.len(), 1, "the running turn was sent");
+
+    // The person disables the provider mid-turn.
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.disabled_providers.insert(thread.provider.kind);
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+    let orchestrator = fixture.orchestrator.clone();
+    let kind = thread.provider.kind;
+    let revoke = tokio::spawn(async move { orchestrator.revoke_provider(kind, "the provider was disabled").await });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while interrupts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("disabling interrupts the running turn");
+    assert_eq!(other_interrupts.load(Ordering::SeqCst), 0, "turns on other providers are untouched");
+    // The provider settles the interrupted turn, as after a user stop.
+    fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Interrupted)).await.unwrap();
+    revoke.await.unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle, "recoverable, like a user stop");
+
+    // Nothing queued sends while disabled, and the guidance says why.
+    fixture.orchestrator.drain_queues().await.unwrap();
+    assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
+    assert_eq!(messages.lock().await.len(), 1, "no further request was written");
+    let blocked = fixture.orchestrator.queue_blocked(std::slice::from_ref(&queued)).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].reason.contains("disabled"), "{}", blocked[0].reason);
+
+    // Re-enabling does not release work queued before the disable, but a
+    // fresh send on the same account works.
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.disabled_providers.clear();
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+    fixture
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("fresh after re-enable"),
+            message_id: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if messages.lock().await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(messages.lock().await.len(), 2, "the fresh send went out");
+    fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+
+    // Automatic dispatch still refuses the pre-disable row.
+    fixture.orchestrator.drain_queues().await.unwrap();
+    assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1, "the old row stays queued");
+    assert_eq!(messages.lock().await.len(), 2, "the old row was not sent after re-enable");
+    let blocked = fixture.orchestrator.queue_blocked(std::slice::from_ref(&queued)).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].reason.contains("turned off"), "{}", blocked[0].reason);
+
+    // Editing the row is a fresh decision to send it, and releases it.
+    fixture.orchestrator.update_queued(queued).unwrap();
+    fixture.orchestrator.drain_queues().await.unwrap();
+    assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "the edited row dispatched");
+    for _ in 0..100 {
+        if messages.lock().await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(messages.lock().await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_withdrawn_account_refuses_fresh_sends_and_queued_work_but_not_other_accounts() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    add_test_account(&fixture, thread.provider.kind, "work");
+    thread.provider.instance = "work".into();
+    fixture.store.thread_upsert(&thread).unwrap();
+    let work = thread.provider.clone();
+    let send = |text: &'static str| {
+        fixture.orchestrator.send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text(text),
+            message_id: None,
+            interaction_mode: None,
+        })
+    };
+
+    // Signed out, then disabled: a fresh send on the account the thread
+    // already runs refuses with the reason, and starts nothing.
+    fixture.orchestrator.mark_account_signed_out(&work, true).unwrap();
+    let error = send("while signed out").await.unwrap_err().to_string();
+    assert!(error.contains("signed out"), "{error}");
+    fixture.orchestrator.mark_account_signed_out(&work, false).unwrap();
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.disabled_providers.insert(work.kind);
+    fixture.orchestrator.inner.settings.set(settings.clone()).unwrap();
+    let error = send("while disabled").await.unwrap_err().to_string();
+    assert!(error.contains("disabled"), "{error}");
+    settings.disabled_providers.clear();
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+    assert_eq!(count(&fixture, thread.id, |p| matches!(p, EventPayload::TurnStarted { .. })), 0, "nothing was sent");
+
+    // Queued before the account is withdrawn, the row stays refused;
+    // a queued row on another provider dispatches as usual.
+    let queued = methods::QueuedMessage {
+        id: Uuid::now_v7(),
+        thread_id: thread.id,
+        message: UserMessage::text("queued before removal"),
+        paused: false,
+    };
+    fixture.orchestrator.enqueue(queued.clone()).unwrap();
+    let other = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Codex);
+    fixture
+        .orchestrator
+        .enqueue(methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: other.id,
+            message: UserMessage::text("other account work"),
+            paused: false,
+        })
+        .unwrap();
+    fixture.orchestrator.revoke_account(&work, "the account was removed").await;
+    fixture.orchestrator.drain_queues().await.unwrap();
+    assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1, "the withdrawn account's row stays queued");
+    assert!(fixture.store.queue_list(Some(other.id)).unwrap().is_empty(), "the other account's row dispatched");
+    let blocked = fixture.orchestrator.queue_blocked(&[queued]).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].reason.contains("turned off"), "{}", blocked[0].reason);
 }

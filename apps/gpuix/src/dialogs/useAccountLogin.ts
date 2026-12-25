@@ -2,7 +2,8 @@
 // starts it, follows it (the daemon's change notification, plus a poll every second while it is
 // live, whichever arrives first), opens the browser, takes a pasted code and cancels or finishes it.
 // A sign-in the machine no longer knows, or a machine that stops answering, is reported as lost: the
-// sheet never waits forever.
+// sheet never waits forever. A sign-in reported canceled when the user did not cancel it (it failed
+// before a page or code was issued, say) is a failure with retry, never a silent return to idle.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isBusyRefusal, RpcCallError, type KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { acceptLoginUpdate } from '../shared/lib/accounts.ts'
@@ -69,6 +70,9 @@ export function useAccountLogin(machine?: KokoClient | null, { openPage = true, 
   /** A code is on its way (`sent`), or the connection dropped while sending it (`unsure`: it may have arrived). */
   const submittedRef = useRef<false | 'sent' | 'unsure'>(false)
   const closedRef = useRef(false)
+  /** The attempt a restart is replacing: its cancellation is ours, so it stays silent. */
+  const replacedRef = useRef<string | null>(null)
+  const startingRef = useRef(false)
   const startRef = useRef<(params: AccountLoginStartParams) => Promise<void>>(async () => {})
 
   const adopt = useCallback((next: AccountLogin) => {
@@ -76,6 +80,15 @@ export function useAccountLogin(machine?: KokoClient | null, { openPage = true, 
     if (kept !== next) return
     loginRef.current = next
     setLogin(next)
+    // Canceled by nobody here: it failed, whatever the machine calls it. Koko's words only,
+    // never the provider's raw error.
+    if (next.phase === 'canceled' && !closedRef.current && replacedRef.current !== next.id) {
+      setFailure('The sign-in stopped before it finished. Try again.')
+    }
+    if (next.id !== replacedRef.current && isLive(next)) {
+      replacedRef.current = null
+      setFailure(null)
+    }
     // The browser has to open on this machine, so the client opens the page, not the daemon.
     if (opens.current && next.mode === 'browser' && next.url && next.phase !== 'failed' && openedRef.current !== next.id) {
       openedRef.current = next.id
@@ -99,7 +112,9 @@ export function useAccountLogin(machine?: KokoClient | null, { openPage = true, 
   }, [])
 
   const start = useCallback(async (params: AccountLoginStartParams) => {
-    if (!client) return
+    // One attempt at a time: a second Try again while one is starting starts nothing.
+    if (!client || startingRef.current) return
+    startingRef.current = true
     paramsRef.current = params
     setStarting(true)
     setFailure(null)
@@ -116,6 +131,7 @@ export function useAccountLogin(machine?: KokoClient | null, { openPage = true, 
     } catch (error) {
       if (!closedRef.current) setFailure(describe(error, { action: 'sign in' }).body)
     } finally {
+      startingRef.current = false
       setStarting(false)
     }
   }, [adopt, client])
@@ -168,6 +184,7 @@ export function useAccountLogin(machine?: KokoClient | null, { openPage = true, 
     const previous = paramsRef.current
     const current = loginRef.current
     if (!previous || !client) return
+    replacedRef.current = current?.id ?? null
     if (current) await client.call('providers.accounts.login.cancel', { id: current.id }).catch(() => {})
     submittedRef.current = false
     setCodeState('idle')

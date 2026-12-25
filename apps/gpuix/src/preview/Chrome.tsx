@@ -32,7 +32,7 @@ import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, 
 import { browserOwner } from './identity.ts'
 import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
 import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '../pick/hub.ts'
-import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
+import { APPEARANCES, appearanceDescription, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
 import { previewCommand, previewDocumentId } from './Surface.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { bookmarkForAddress, newBookmarkId, removeBookmark, saveBookmark, useBookmarks } from './bookmarks.ts'
@@ -87,7 +87,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
   const pageControls = embedded && !!entry && entry.kind !== 'external'
   const zoom = s.zoom ?? DEFAULT_ZOOM
   const bookmarks = useBookmarks(), bookmark = entry && address ? bookmarkForAddress(bookmarks, address.full) : undefined
-  const toggleBookmark = () => { if (!entry || !address) return; if (bookmark) removeBookmark(bookmark.id); else saveBookmark({ id: newBookmarkId(), title: entry.title || address.full, address: address.full }) }
+  const toggleBookmark = () => { if (!entry || !address) return; if (bookmark) removeBookmark(bookmark.id); else saveBookmark({ id: newBookmarkId(), title: s.pageTitle || entry.title || address.full, address: address.full }) }
   const clearData = (kind: 'cookies' | 'cache') => {
     webHost.clearData(previewDocumentId(threadId), kind)
     // Reload so the signed-out / fresh-assets state is what the preview shows, not the page it replaced.
@@ -101,13 +101,18 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
       <Dim on={!!entry}><ReloadButton loading={s.loading} onClick={() => entry && previewCommand(threadId, s.loading ? 'stop' : 'reload')} /></Dim>
     </div>
     <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, minWidth: 0, height: 28, gap: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 8, backgroundColor: editing ? t.v('--color-background-elevated-secondary') : undefined, borderWidth: editing ? 1 : 0, borderColor: t.variant === 'dark' ? 'rgba(115, 115, 115, 0.45)' : 'rgba(163, 163, 163, 0.45)', hover: { backgroundColor: t.buttonSecondary } }}>
-      <Icon source={s.load.phase === 'blocked' ? ICONS.shield : s.load.phase === 'waiting' || s.load.phase === 'error' ? warningIcon : entry?.kind === 'file' ? ICONS.file : N.globe} size={14} color={t.textSecondary} />
+      {/* The page's own site icon when the daemon probe found one; the state glyphs still win. */}
+      {entry?.favicon && s.load.phase !== 'blocked' && s.load.phase !== 'waiting' && s.load.phase !== 'error'
+        ? <img testId="preview-favicon" src={entry.favicon} alt="" objectFit="contain" style={{ width: 14, height: 14, flexShrink: 0, pointerEvents: 'none' }} />
+        : <Icon source={s.load.phase === 'blocked' ? ICONS.shield : s.load.phase === 'waiting' || s.load.phase === 'error' ? warningIcon : entry?.kind === 'file' ? ICONS.file : N.globe} size={14} color={t.textSecondary} />}
       {!editing && entry?.kind === 'server' && !environment.local && <Label color={t.textSecondary} size={10}>{environment.name}</Label>}
       {!editing && entry?.machine && <Label color={t.textSecondary} size={10}>{[`on ${entry.machine.name}`, routeText(forwardOf(ports.forwards, entry.machine))].filter(Boolean).join(' ')}</Label>}
       {/* Fast mode (HTTP/2 over Koko's own certificate): on, it says so here and one click goes back to plain HTTP. */}
       {!editing && entry?.fast?.on && <Tip label={`Loading over HTTP/2${entry.fast.rttMs !== undefined ? ` · ${entry.fast.rttMs} ms to ${entry.machine?.name ?? 'the machine'}` : ''}. Click to use plain HTTP.`}><div><Badge testId="preview-fast" variant="info" size="sm" icon={fastIcon} onClick={() => setPreviewFast(threadId, false)}>Fast</Badge></div></Tip>}
       {/* A user-muted page says so at rest; hidden pages are silenced on their own and restore on return. */}
       {!editing && s.muted && <Tip label="This page is muted. Click to unmute."><div><Badge testId="preview-muted" variant="secondary" size="sm" onClick={() => setPreview(threadId, { muted: false })}>Muted</Badge></div></Tip>}
+      {/* A page playing sound says so at rest; one click mutes it, the same choice as the menu. */}
+      {!editing && !s.muted && s.audible && <Tip label="This page is playing sound. Click to mute."><div><Badge testId="preview-audible" variant="secondary" size="sm" onClick={() => setPreview(threadId, { muted: true })}>Playing</Badge></div></Tip>}
       {editing ? <TextField bare mono size="sm" ref={el => { input.current = el; if (addressRef) addressRef.current = el }} testId="preview-address" label="Address" value={draft} placeholder="Enter a URL or file path" onChange={setDraft} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} shell={{ flexGrow: 1, height: 26 }} style={{ fontSize: 12 }} />
       : <div ref={addressRef} testId="preview-address-rest" role="button" aria-label="Address" tabIndex={0} onClick={start} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') start() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, overflow: 'hidden', alignItems: 'center', cursor: 'text', borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } }}>
         {address?.segments.length ? address.segments.map((part, i) => <Label key={i} color={part.emphasis && !s.navigatedAway ? t.text : t.textSecondary} size={12} truncate style={{ flexShrink: part.emphasis ? 0 : 1, pointerEvents: 'none' }}>{part.text}</Label>) : <Label color={t.textSecondary} size={12} truncate>Enter a URL or file path</Label>}
@@ -117,7 +122,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
       {entry && address && <IconButton testId="preview-bookmark" icon={bookmark ? starFilledIcon : starIcon} motion="bookmarkPage" size="md" label={bookmark ? 'Remove bookmark' : 'Bookmark this page'} active={!!bookmark} onClick={toggleBookmark} />}
-      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} motion="pickElement" size="md" label={picking ? 'Stop picking' : 'Pick an element for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
+      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} motion="pickElement" size="md" label={picking ? 'Stop picking' : 'Pick an element or region for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
       {entry && embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
       {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={A.devicePreview} motion="devicePreview" size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} motion="floatPreview" size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
       <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={A.menuPreview} motion="menuPreview" label="More" size="md" />}>
@@ -128,12 +133,12 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
         <MenuItem id="console" testId="preview-console-toggle" label="Console" checked={!!s.consoleOpen} disabled={!pageControls} onSelect={() => setPreview(threadId, { consoleOpen: !s.consoleOpen })} />
         <MenuItem id="mute" testId="preview-mute" label="Mute page" checked={!!s.muted} disabled={!pageControls} onSelect={() => setPreview(threadId, { muted: !s.muted })} />
         <MenuSub id="appearance" testId="preview-appearance" label="Appearance" icon={A.appearanceToggle} hint={APPEARANCES.find(a => a.id === (s.appearance ?? 'system'))?.label} disabled={!pageControls}>
-          {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
+          {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} description={appearanceDescription(process.platform, a.id)} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
         </MenuSub>
         <div testId="preview-zoom" role="group" aria-label="Zoom" onMouseDown={() => {}} style={{ display: 'flex', alignItems: 'center', gap: 2, minHeight: 26, paddingLeft: 8, paddingRight: 4, opacity: pageControls ? 1 : 0.64 }}>
           <Label color={t.text} style={{ flexGrow: 1 }}>Zoom</Label>
           <IconButton testId="preview-zoom-out" icon={zoomOutIcon} motion="zoomOut" size="sm" label="Zoom out" disabled={!pageControls || zoom <= 25} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, -1))} />
-          <div style={{ display: 'flex', minWidth: 44, justifyContent: 'center' }}><Label color={t.textSecondary} size={12} weight={500}>{zoomLabel(zoom)}</Label></div>
+          <div testId="preview-zoom-value" role="status" aria-live="polite" aria-label={`Zoom ${zoomLabel(zoom)}`} style={{ display: 'flex', minWidth: 44, justifyContent: 'center' }}><Label color={t.textSecondary} size={12} weight={500}>{zoomLabel(zoom)}</Label></div>
           <IconButton testId="preview-zoom-in" icon={A.zoomIn} motion="zoomIn" size="sm" label="Zoom in" disabled={!pageControls || zoom >= 500} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, 1))} />
           <IconButton testId="preview-zoom-reset" icon={zoomResetIcon} motion="zoomReset" size="sm" label="Reset zoom" disabled={!pageControls || zoom === DEFAULT_ZOOM} onClick={() => setPreviewZoom(threadId, DEFAULT_ZOOM)} />
         </div>

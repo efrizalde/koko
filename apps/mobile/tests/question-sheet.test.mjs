@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bodyPullCollapseDetent,
+  collapseQuestionDetent,
+  expandQuestionDetent,
   overscrollCollapseDetent,
   QUESTION_BAR_HEIGHT,
   questionSheetHeights,
@@ -74,4 +77,33 @@ test("pulling the body down past its top collapses; a small bounce does not", ()
   assert.equal(overscrollCollapseDetent("half", -20), null);
   assert.equal(overscrollCollapseDetent("half", 120), null);
   assert.equal(overscrollCollapseDetent("collapsed", -70), null);
+});
+
+test("an Android body pull at the top collapses past the commit distance only", () => {
+  assert.equal(bodyPullCollapseDetent("half", 56), "collapsed");
+  assert.equal(bodyPullCollapseDetent("full", 120), "collapsed");
+  // Travel spent scrolling back to the top is not counted, so a short pull
+  // once there settles back into the card.
+  assert.equal(bodyPullCollapseDetent("half", 20), null);
+  assert.equal(bodyPullCollapseDetent("half", 0), null);
+  assert.equal(bodyPullCollapseDetent("collapsed", 120), null);
+});
+
+test("a short card has no dead full detent to land in", () => {
+  const short = questionSheetHeights({ viewportHeight: 800, contentHeight: 260 });
+  // A long pull from the bar and a flick up at half land at half, the
+  // tallest the content gets, instead of a full the same height.
+  assert.equal(snapQuestionDetent({ from: "collapsed", translationY: -520, velocityY: 0, heights: short }), "half");
+  assert.equal(snapQuestionDetent({ from: "half", translationY: -12, velocityY: -1400, heights: short }), "half");
+  // One committed pull down from the merged height reaches the bar, and a
+  // tap from a full left behind by shrinking content does the same.
+  assert.equal(snapQuestionDetent({ from: "full", translationY: 90, velocityY: 0, heights: short }), "collapsed");
+  assert.equal(tapQuestionDetent("full", short), "collapsed");
+  // The accessibility steps skip the dead pair the same way.
+  assert.equal(expandQuestionDetent("collapsed", short), "half");
+  assert.equal(expandQuestionDetent("half", short), "half");
+  assert.equal(collapseQuestionDetent("full", short), "collapsed");
+  assert.equal(collapseQuestionDetent("half", short), "collapsed");
+  assert.equal(expandQuestionDetent("half", tall), "full");
+  assert.equal(collapseQuestionDetent("full", tall), "half");
 });

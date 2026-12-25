@@ -59,7 +59,7 @@ const FileTreeRow = memo(function FileTreeRow({ row, index, open, busy, selected
       ? <div style={{ position: 'absolute', top: 0, left: 13 + (row.depth - 1) * 14, width: 1, height: 28, backgroundColor: alpha(t.border, 0.7), pointerEvents: 'none' }} />
       : <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 28, opacity: 1 }} transition={TREE_BRANCH} style={{ position: 'absolute', top: 0, left: 13 + (row.depth - 1) * 14, width: 1, backgroundColor: alpha(t.border, 0.7), pointerEvents: 'none' }} />)}
     {!search && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flexShrink: 0, pointerEvents: 'none' }}>
-      {reading ? <Spinner size={12} color={alpha(t.text, 0.7)} />
+      {reading ? <Spinner size={12} />
       : reduce
         ? <div testId={`dock-chevron-${row.path}`} style={{ display: 'flex', opacity: folder ? 0.75 : 0, pointerEvents: 'none' }}><Icon source={open && !capability.rotate ? N.chevronDown : N.chevronRight} size={14} color={alpha(t.text, 0.85)} paintTransform={{ initial: false, animate: { rotate: capability.rotate && open ? 90 : 0 }, transition: { duration: 0 } }} /></div>
         : <TreeSvg testId={`dock-chevron-${row.path}`} source={open && !capability.rotate ? N.chevronDown : N.chevronRight} initial={false} animate={capability.rotate ? rotation : { opacity: folder ? 0.75 : 0 }} transition={treeSpring('swap', capability.physical)} style={{ width: 14, height: 14, color: alpha(t.text, 0.85), pointerEvents: 'none' }} />}
@@ -80,7 +80,7 @@ function FolderIcon({ folder, open, reduce, path }: { folder: boolean; open: boo
   const source = folder ? open ? N.folderOpen : N.folder : N.note
   const [swap, setSwap] = useState<{ open: boolean; previous: boolean | null }>({ open, previous: null })
   if (swap.open !== open) setSwap({ open, previous: reduce ? null : swap.open })
-  if (!folder) { const kind = getFileIconName(path); return <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']} size={14} color={fileIconColors[kind] ?? (kind === 'vercel' ? t.text : '#9ca3af')} /> }
+  if (!folder) { const kind = getFileIconName(path); return <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']} size={14} color={fileIconColors[kind] ?? t.text} /> }
   if (reduce || !capability.rotate) return <Icon source={source} size={14} color={open ? t.text : t.textSecondary} />
   // A single SVG is the entire scaled object. Interpolate its centred bounds
   // inside a fixed slot: exact 0.75↔1 glyph scale without a subtree-scale API.

@@ -4,6 +4,7 @@
 // Element picks are a choice card (rows, a status line while the page waits, a confirm with a crop); a file, image or window is a
 // closed form like `Secret.tsx`. All of them are built from the family's parts (`Card.tsx`). The overlay itself is drawn in the
 // page (`pick/pickerScript.ts`); this card only starts it and follows it (`pick/controller.ts`).
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import type { ChildProcess } from 'node:child_process'
@@ -32,10 +33,10 @@ import { forgetPickUi, patchPickUi, usePickUi } from '../pick/store.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { KOKO_SCREEN_RECORDING, screenRecordingGranted } from '../pick/screenRecording.ts'
 import { openSystemSettings, systemSettingsFailure } from '../settings/external.ts'
-import { permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
+import { permissionRecoveryLine, permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
 import { agentFor } from './choices.tsx'
 import { paneGlyph } from './glyphs.ts'
-import { AppWell } from './Permission.tsx'
+import { AppWell, usePermissionStale } from './Permission.tsx'
 import { PhaseIn } from './summoned.tsx'
 import { isPrimary } from '../platform/keys.ts'
 
@@ -57,7 +58,7 @@ function StatusLine({ glyph, spinner, label, trailing }: { glyph?: string; spinn
   const k = useCardTokens()
   return (
     <div testId="pick-status" role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
-      {spinner ? <Spinner size={14} color={k.t.textSecondary} /> : glyph ? <Icon source={glyph} size={14} color={k.t.textSecondary} /> : null}
+      {spinner ? <Spinner size={14} /> : glyph ? <Icon source={glyph} size={14} color={k.t.textSecondary} /> : null}
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{label}</Label>
       {trailing && <Label color={k.t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{trailing}</Label>}
     </div>
@@ -260,7 +261,7 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
           {rows.map(({ entry, depth }) => (
             <TreeRow key={entry.path} depth={depth + (folder && !query.trim() ? 1 : 0)} name={entry.name} glyph={entry.kind === 'directory' ? ICONS.folder : G.file} open={entry.kind === 'directory' ? expanded.has(entry.path) : undefined} selected={selected === entry.path} size={entry.kind === 'directory' ? undefined : entry.size ?? undefined} sub={query.trim() && !folder ? entry.path.slice(0, entry.path.length - entry.name.length).replace(/\/$/, '') : undefined} onClick={() => click(entry)} />
           ))}
-          {!rows.length && <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : listings[''] === 'loading' || listings[''] === undefined ? 'Loading…' : query.trim() ? 'No match' : 'Nothing here'}</Label>}
+          {!rows.length && (projectId && (listings[''] === 'loading' || listings[''] === undefined) ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : query.trim() ? 'No match' : 'Nothing here'}</Label>)}
         </div>
       </Well>
       <Hints
@@ -349,7 +350,7 @@ function ImagePick({ approval, input, badge }: { approval: ApprovalRequest; inpu
             {held.preview ? <Thumb src={held.preview} width={64} height={64} /> : <div style={{ display: 'flex', width: 64, height: 64, alignItems: 'center', justifyContent: 'center', borderRadius: 7, backgroundColor: k.chipBg }}><Icon source={G.file} size={22} color={k.t.textSecondary} /></div>}
             <KeyValues rows={[{ label: 'File', value: held.name }, { label: 'Size', value: formatSize(held.size) }]} />
           </>
-        ) : busy ? <Spinner size={16} color={k.t.textSecondary} /> : (
+        ) : busy ? <Spinner size={16} /> : (
           <>
             <Icon source={G.upload} size={18} color={over ? k.highlightFg : k.t.textSecondary} />
             <Label color={over ? k.highlightFg : k.t.text} size={13} lineHeight={18} weight={500}>{over ? 'Release to attach' : 'Drop the image here'}</Label>
@@ -391,6 +392,7 @@ function ScreenRecordingStep({ approval, input, badge, onReady }: { approval: Ap
   const [waiting, setWaiting] = useState(false)
   const [error, setError] = useState('')
   const permission = KOKO_SCREEN_RECORDING
+  const stale = usePermissionStale(waiting)
   useEffect(() => {
     if (!waiting) return
     const timer = setInterval(() => { if (screenRecordingGranted() !== false) onReady(false) }, 2000)
@@ -409,7 +411,7 @@ function ScreenRecordingStep({ approval, input, badge, onReady }: { approval: Ap
         <AppWell input={permission} />
         {waiting && <StatusRow testId="pick-permission-status" label={permissionWaitingLine(permission)} />}
         <Hints
-          left={<HintText>{waiting ? 'If macOS offers Quit & Reopen, this card is still here after.' : 'Koko checks every 2 s once System Settings is open.'}</HintText>}
+          left={<HintText>{stale ? permissionRecoveryLine(permission) : waiting ? 'If macOS offers Quit & Reopen, this card is still here after.' : 'Koko checks every 2 s once System Settings is open.'}</HintText>}
           right={
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <Button variant="ghost" size="sm" testId="pick-decline" onKeyboard={keyboardAnswer} onClick={() => void declinePick(approval)}>{DECLINE}</Button>

@@ -3,13 +3,14 @@
 // order, which children nest under them, and how projects are ordered. Pure, so
 // it runs in tests; callers pass what "working" means (runtime activity).
 import { nestedThreadRows } from "../../../../packages/koko-client/src/threadRows.ts";
-import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
+import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 import { isChildThread, visibleSubagentThreads } from "../../../../packages/koko-client/src/subagents.ts";
 import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
 import { reconcileRestoredPlaces, restoredSortTime } from "./restoredPlace.ts";
+import { isSideChat } from "./sideChatModel.ts";
 import { effectiveUpdatedAt, type LiveProgressOf } from "../../../../packages/koko-client/src/liveProgress.ts";
 import {
   isFreeChatProject,
@@ -33,7 +34,7 @@ export type ThreadFilter = {
   /** Show archived threads instead of the live ones. */
   archived: boolean;
   agent: ProviderKind | null;
-  /** Show only threads carrying this tag (#307), matched case-insensitively. */
+  /** Show only threads carrying this tag (#307), matched with case and accents folded. */
   tag: string | null;
   query: string;
 };
@@ -82,12 +83,15 @@ export function filterThreads({
   return threads
     .filter((t) => {
       if (isChildThread(t)) return false;
+      // Side chats live beside their parent, not in the main list (#51);
+      // a closed one stays findable under Archived.
+      if (!filter.archived && isSideChat(t)) return false;
       if (filter.archived ? t.status !== "archived" : t.status === "archived") return false;
       if (!inSpace(t.project_id, projects, spaceId)) return false;
       if (filter.agent && t.provider.kind !== filter.agent) return false;
       if (filter.scope === "pinned" && !t.pinned) return false;
       if (filter.scope === "working" && !isWorking(t)) return false;
-      if (filter.tag && !(t.tags ?? []).some((tag) => tag.toLowerCase() === filter.tag!.toLowerCase())) return false;
+      if (filter.tag && !(t.tags ?? []).some((tag) => foldSearchText(tag) === foldSearchText(filter.tag!))) return false;
       if (!query.folded) return true;
       const project = projects.find((p) => p.id === t.project_id)?.name ?? "";
       const match = matchSearchText(

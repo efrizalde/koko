@@ -6,11 +6,11 @@ export const METRICS = [
   { value: 'cost', label: 'Cost' }, { value: 'tokens', label: 'Tokens' }, { value: 'turns', label: 'Turns' },
 ] as const
 export type Metric = typeof METRICS[number]['value']
-export const cached = (r: UsageRow) => r.usage.cache_read_tokens + r.usage.cache_write_tokens
+export const inputTokens = (r: UsageRow) => r.usage.input_tokens + r.usage.cache_write_tokens
 export function amount(r: UsageRow, metric: Metric): number {
   switch (metric) {
     case 'cost': return r.cost_usd
-    case 'tokens': return r.usage.input_tokens + r.usage.output_tokens
+    case 'tokens': return inputTokens(r) + r.usage.output_tokens
     case 'turns': return r.turns
   }
 }
@@ -44,9 +44,11 @@ export function combine(rows: UsageRow[], provider: string, keyOf = (r: UsageRow
     if (sum.provider !== r.provider) sum.provider = undefined
     sum.turns += r.turns
     sum.unmeasured_turns = (sum.unmeasured_turns ?? 0) + (r.unmeasured_turns ?? 0)
+    sum.partial_turns = (sum.partial_turns ?? 0) + (r.partial_turns ?? 0)
     sum.cost_usd += r.cost_usd
     sum.cost_estimated ||= r.cost_estimated
     sum.unpriced ||= r.unpriced
+    if (r.cache_saved_usd !== undefined) sum.cache_saved_usd = (sum.cache_saved_usd ?? 0) + r.cache_saved_usd
     sum.usage.input_tokens += r.usage.input_tokens
     sum.usage.output_tokens += r.usage.output_tokens
     sum.usage.cache_read_tokens += r.usage.cache_read_tokens

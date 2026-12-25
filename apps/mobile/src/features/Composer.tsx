@@ -1,3 +1,5 @@
+import { MagicProgress } from "../ui/MagicLoading";
+import { recordReplyStyleText } from "../state/replySuggestions";
 import {
   buildStructuredTextParts,
   convertTypedSlashSkills,
@@ -18,6 +20,7 @@ import {
   Keyboard,
   Platform,
   ScrollView,
+  StyleSheet,
   TextInput,
   Text,
   View,
@@ -54,9 +57,13 @@ import {
 } from "../state/attachmentMentions";
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
+import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { openSideChat } from "./sideChatActions";
+import { sideChatRefusal } from "../state/sideChatModel";
 import { Alert } from "../ui/Alert";
-import { lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
+import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
+import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
 import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
@@ -111,6 +118,7 @@ import {
   adjustFoldedPastes,
   draftWithPasteSentinels,
   expandFoldedPastes,
+  foldableSeed,
   pastePreview,
   pastedTextName,
   scanLargePaste,
@@ -118,12 +126,23 @@ import {
   type FoldedPaste,
 } from "../state/largePaste";
 import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
-import { gutter, radius, useTextScale, useTheme, useType } from "../ui/theme";
+import {
+  gutter,
+  inputSelection,
+  maxScale,
+  radius,
+  space,
+  useTextScale,
+  useTheme,
+  useType,
+} from "../ui/theme";
+import { useMaterial } from "../ui/useMaterial";
 import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { providerDisplayName } from "../state/protocol";
 import { SendButton } from "./ComposerControls";
 import type { ThreadState } from "../state/transcript";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   FadeIn,
   FadeOut,
@@ -153,10 +172,11 @@ import {
   budgetLabel,
   formatBudgetBytes,
 } from "../../../../packages/koko-client/src/attachmentBudget";
-import { admitFiles, draftBudgetUsage } from "../state/attachmentBudgetModel";
+import { admitFiles, admitSeededParts, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { recordingCap, videoAttachment } from "../state/cameraRecordingModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
-import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { PdfPreviewModal } from "./PdfViewer";
+import { isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
 import {
   MorphingMenu,
@@ -177,6 +197,15 @@ import {
   type QuoteChip,
 } from "../state/quoteChipsModel";
 import { ensureQuoteChipsPersistence } from "../state/quoteChips";
+import { draftCarryTarget } from "../../../../packages/koko-client/src/continueOn";
+import { ensureMovedDraftCarry } from "../state/movedDraft";
+import {
+  carryMovedDraft,
+  hasMovedDraft,
+  mergeMovedDraft,
+  subscribeMovedDrafts,
+  takeMovedDraft,
+} from "../state/movedDraftModel";
 import {
   clearSentText,
   failedSendTextRestore,
@@ -185,6 +214,20 @@ import {
   withoutSentItems,
 } from "../state/composerDraftModel";
 import { requestPinJump } from "../state/pinsModel";
+import { claimFilePaste, releaseFilePasteFocus, type FilePasteEvent } from "../state/filePaste";
+import { problemText } from "../state/problems";
+import {
+  attachmentChipMaxWidth,
+  composerHeightCaps,
+  draftPartIcon,
+  draftPartOverlayIcon,
+  showAttachmentBudget,
+} from "../state/composerLayout";
+
+/** The composer plate radius (DESIGN.md); chips nest inside it at `radius.md`. */
+const COMPOSER_PLATE_RADIUS = 24;
+/** Attachment and upload thumbnails: compact enough for two rows in the tray. */
+const ATTACHMENT_THUMB = 64;
 
 const COMPOSER_REFLOW = LinearTransition.springify()
   .duration(300)
@@ -273,19 +316,27 @@ function UploadChip({
   onPreview: () => void;
 }) {
   const { colors } = useTheme();
+  const reportedType = entry.meta.mimeType ?? entry.result?.media_type ?? "";
   const isImage =
-    (entry.meta.mimeType ?? entry.result?.media_type ?? "").startsWith("image/") ||
-    /\.(png|jpe?g|gif|webp|heic|heif|jfif|bmp|tiff?)$/i.test(entry.meta.name);
+    reportedType.startsWith("image/") ||
+    (attachmentMediaType(entry.meta.name, reportedType).startsWith("image/") &&
+      /\.(png|jpe?g|gif|webp|heic|heif|jfif|bmp|tiff?)$/i.test(entry.meta.name));
   const isText =
     entry.state === "done" &&
     !!entry.result &&
     isTextAttachment(entry.result.name, entry.result.media_type);
+  const isPdf =
+    entry.state === "done" &&
+    !!entry.result &&
+    !!entry.meta.owner?.threadId &&
+    isPdfAttachment(entry.result.name, entry.result.media_type);
+  const canPreview = isText || isPdf;
   const mention = `@${entry.meta.label}`;
   const label =
     entry.state === "failed"
       ? `${entry.meta.name} (${mention}) couldn't attach. Tap to try again`
       : entry.state === "done"
-        ? isText
+        ? canPreview
           ? `Preview ${entry.meta.name} (${mention})`
           : `Remove ${entry.meta.name} (${mention})`
         : `Attaching ${entry.meta.name} (${mention})`;
@@ -300,12 +351,15 @@ function UploadChip({
         collapsable={false}
         ref={registerView}
         style={{
-          borderRadius: 16,
-          backgroundColor: colors.raised,
+          borderRadius: radius.md,
+          borderCurve: "continuous",
+          backgroundColor: entry.state === "failed" ? colors.surface : colors.raised,
+          borderWidth: entry.state === "failed" ? 1 : 0,
+          borderColor: colors.negative,
           overflow: "hidden",
           ...(isImage
-            ? { width: 72, height: 72 }
-            : { maxWidth: Math.min(300, windowWidth - 72) }),
+            ? { width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB }
+            : { maxWidth: attachmentChipMaxWidth(windowWidth) }),
         }}
       >
         <Tap
@@ -313,10 +367,14 @@ function UploadChip({
           disabled={busy || entry.state === "queued" || entry.state === "uploading"}
           onPress={() => {
             if (entry.state === "failed") onRetry();
-            else if (isText) onPreview();
+            else if (canPreview) onPreview();
             else if (entry.state === "done") onCancel();
           }}
-          style={isImage ? { width: 72, height: 72 } : { paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+          style={
+            isImage
+              ? { width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB }
+              : { paddingLeft: space.md, paddingRight: 36, paddingVertical: space.sm }
+          }
         >
           {isImage ? (
             <AuthedImage
@@ -325,15 +383,23 @@ function UploadChip({
               source={entry.state === "done" && entry.result ? (thumbnailSource(entry.result, entry.meta.owner) ?? imageSource(entry.result, undefined, entry.meta.owner)) : { uri: entry.meta.uri }}
               fallbackSource={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : undefined}
               accessibilityLabel={entry.meta.name}
-              style={{ width: 72, height: 72, borderRadius: 16, opacity: entry.state === "failed" ? 0.55 : 1 }}
+              style={{ width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB, borderRadius: radius.md, opacity: entry.state === "failed" ? 0.55 : 1 }}
               resizeMode="cover"
             />
           ) : (
             <View style={styles.line}>
               <Icon
-                name={entry.state === "failed" ? "exclamationmark.arrow.triangle.2.circlepath" : isText ? "doc.plaintext" : "paperclip"}
-                size={14}
-                color={entry.state === "failed" ? colors.negative : undefined}
+                name={
+                  entry.state === "failed"
+                    ? "exclamationmark.arrow.triangle.2.circlepath"
+                    : draftPartIcon({
+                        type: "attachment",
+                        name: entry.result?.name ?? entry.meta.name,
+                        media_type: entry.result?.media_type ?? entry.meta.mimeType,
+                      })
+                }
+                size={15}
+                color={entry.state === "failed" ? colors.negative : colors.secondary}
               />
               <T variant="footnote" numberOfLines={1} tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
                 {entry.meta.name}
@@ -365,10 +431,20 @@ function UploadChip({
                 top: 0, right: 0, bottom: 0, left: 0,
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 2,
               }}
             >
-              <Icon name="exclamationmark.arrow.triangle.2.circlepath" size={16} color={colors.negative} />
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: radius.full,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.surface,
+                }}
+              >
+                <Icon name="exclamationmark.arrow.triangle.2.circlepath" size={16} color={colors.negative} />
+              </View>
             </View>
           )}
           {isImage && (
@@ -378,7 +454,7 @@ function UploadChip({
                 position: "absolute",
                 left: 3,
                 bottom: 3,
-                borderRadius: 999,
+                borderRadius: radius.full,
                 paddingHorizontal: 6,
                 paddingVertical: 2,
                 backgroundColor: colors.surface,
@@ -390,9 +466,9 @@ function UploadChip({
           {entry.state === "uploading" && entry.progress !== undefined && (
             <View
               pointerEvents="none"
-              style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: colors.line }}
+              style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}
             >
-              <View style={{ height: 3, width: `${Math.round(entry.progress * 100)}%`, backgroundColor: colors.accent }} />
+              <MagicProgress compact fraction={entry.progress} />
             </View>
           )}
         </Tap>
@@ -401,16 +477,32 @@ function UploadChip({
           disabled={busy}
           onPress={onCancel}
           hitSlop={10}
-          style={{
-            position: "absolute",
-            right: 3,
-            top: 3,
-            borderRadius: 12,
-            padding: 5,
-            backgroundColor: isImage ? colors.surface : "transparent",
-          }}
+          style={
+            isImage
+              ? {
+                  position: "absolute",
+                  right: 2,
+                  top: 2,
+                  minWidth: 28,
+                  minHeight: 28,
+                  borderRadius: radius.full,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.surface,
+                }
+              : {
+                  position: "absolute",
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  minWidth: 32,
+                  paddingHorizontal: space.sm,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }
+          }
         >
-          <Icon name="xmark" size={11} />
+          <Icon name="xmark" size={12} color={colors.secondary} />
         </Tap>
       </View>
     </Animated.View>
@@ -442,7 +534,7 @@ function QuoteChipRow({
   editing: boolean;
   onEdit: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const type = useType();
   const jump = () => {
     requestPinJump(chip.sourceThreadId, {
@@ -459,36 +551,37 @@ function QuoteChipRow({
   return (
     <View
       style={{
-        borderRadius: 16,
+        borderRadius: radius.md,
+        borderCurve: "continuous",
         backgroundColor: colors.raised,
-        paddingHorizontal: 12,
-        paddingVertical: 6,
+        paddingHorizontal: space.md,
+        paddingVertical: space.xs,
         gap: 2,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="text.bubble" size={14} color={colors.muted} />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Icon name="quote.bubble" size={15} color={colors.secondary} />
         {sourceAvailable ? (
           <Tap
             label="Jump to the quoted message"
             onPress={jump}
-            style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
+            style={{ flex: 1, minHeight: 44, justifyContent: "center" }}
           >
             <T variant="footnote" numberOfLines={1}>
               {quoteChipPreview(chip.text)}
             </T>
-            <T variant="caption" tone="muted" numberOfLines={1}>
+            <T variant="caption" tone="secondary" numberOfLines={1}>
               {quoteChipLabel(chip)}
             </T>
           </Tap>
         ) : (
           // No jump to offer, so no control pretending at one: the face
           // stays plain readable text (a disabled Tap would dim the quote).
-          <View style={{ flex: 1, minHeight: 36, justifyContent: "center" }}>
+          <View style={{ flex: 1, minHeight: 44, justifyContent: "center" }}>
             <T variant="footnote" numberOfLines={1}>
               {quoteChipPreview(chip.text)}
             </T>
-            <T variant="caption" tone="muted" numberOfLines={1}>
+            <T variant="caption" tone="secondary" numberOfLines={1}>
               {quoteChipLabel(chip, false)}
             </T>
           </View>
@@ -497,35 +590,37 @@ function QuoteChipRow({
           label={chip.comment ? "Edit comment on this quote" : "Add a comment on this quote"}
           onPress={onEdit}
           hitSlop={8}
-          style={{ padding: 6 }}
+          style={{ minWidth: 36, minHeight: 36, alignItems: "center", justifyContent: "center" }}
         >
-          <Icon name="pencil" size={14} color={editing || chip.comment ? colors.accent : colors.muted} />
+          <Icon name="pencil" size={15} color={editing || chip.comment ? colors.accent : colors.secondary} />
         </Tap>
         <Tap
           label="Remove quote"
           onPress={() => removeQuoteChip(draftKey, chip.id)}
           hitSlop={8}
-          style={{ padding: 6 }}
+          style={{ minWidth: 36, minHeight: 36, alignItems: "center", justifyContent: "center" }}
         >
-          <Icon name="xmark" size={12} color={colors.muted} />
+          <Icon name="xmark" size={13} color={colors.secondary} />
         </Tap>
       </View>
       {!!chip.comment && !editing && (
-        <T variant="footnote" tone="secondary" style={{ paddingStart: 22 }}>
+        <T variant="footnote" tone="secondary" style={[{ paddingStart: 23 }, majorityDirection(chip.comment) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}>
           {chip.comment}
         </T>
       )}
       {editing && (
-        <View style={{ paddingStart: 22, gap: 4 }}>
+        <View style={{ paddingStart: 23, gap: space.xs }}>
           <TextInput
             accessibilityLabel="Comment on this quote"
             placeholder="Your comment on this quote…"
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.secondary}
+            keyboardAppearance={dark ? "dark" : "light"}
+            maxFontSizeMultiplier={maxScale("body")}
             value={chip.comment}
             onChangeText={(value) => setQuoteChipComment(draftKey, chip.id, value)}
             multiline
             autoFocus
-            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }]}
+            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }, majorityDirection(chip.comment) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}
           />
           <Tap
             label="Save comment"
@@ -550,12 +645,15 @@ export const Composer = memo(function Composer({
   stopping,
   disabled,
   prompt,
+  autoFocus,
   promptAttachments,
   onPromptConsumed,
   restoreLines,
   onRestoreConsumed,
   onTextChange,
   onTyped,
+  focusOnOpen,
+  onReveal,
   placeholder: placeholderOverride,
 }: {
   thread?: Thread | null;
@@ -566,6 +664,7 @@ export const Composer = memo(function Composer({
   stopping?: boolean;
   disabled?: boolean;
   prompt?: string;
+  autoFocus?: boolean;
   /** Attachments that come back with `prompt` (editing a message that was not sent). */
   promptAttachments?: ContentPart[];
   onPromptConsumed?: () => void;
@@ -578,11 +677,18 @@ export const Composer = memo(function Composer({
   onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
+  focusOnOpen?: boolean;
+  onReveal?: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const type = useType();
   const { textScale } = useTextScale();
-  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight, fontScale } = useWindowDimensions();
+  const keyboardHeight = useKeyboardState((state) =>
+    state.isVisible ? state.height : 0,
+  );
+  const caps = composerHeightCaps(windowHeight, keyboardHeight);
+  const { solid } = useMaterial();
   const reduced = useReducedMotion();
   const sendTransition = useSendTransition();
   const inputBounds = useRef<View>(null);
@@ -860,7 +966,8 @@ export const Composer = memo(function Composer({
   const highlightedText = (
     <Text
       key={`${fontScale}:${textScale}`}
-      style={[type.body, { letterSpacing: 0 }]}
+      maxFontSizeMultiplier={maxScale("body")}
+      style={[type.body, { letterSpacing: 0 }, majorityDirection(text) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}
     >
       {segments.map((segment, index) => {
         if (segment.kind !== "token")
@@ -897,13 +1004,26 @@ export const Composer = memo(function Composer({
     </Text>
   );
   const replaceTrigger = useRef(false);
+  const [error, setError] = useState<ErrorValue>("");
   const contextParts = useContextParts(thread?.id ?? "new");
   useEffect(() => {
     if (!contextParts.length) return;
+    // Seeded attachments count against the same budget as picked files:
+    // what fits joins the draft, the rest is refused by name.
+    const admission = admitSeededParts(
+      budget,
+      contextParts.filter((part) => !isInlinePart(part)),
+    );
+    if (admission.refused.length)
+      setError(
+        admission.refused
+          .map((refused) => `${refused.name}: ${refused.reason}`)
+          .join("\n"),
+      );
     setAttachments((prev) =>
       appendDraftAttachments(
         prev,
-        contextParts.filter((part) => !isInlinePart(part)),
+        admission.accepted,
         uploads.map((entry) => entry.meta.label),
       ),
     );
@@ -931,19 +1051,51 @@ export const Composer = memo(function Composer({
   }, [contextParts, thread?.id, text, selection, moveCaret]);
   const [busy, setBusy] = useState(false);
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
-  const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
-  // Text seeded from outside the composer (a file quote) lands above
-  // whatever is drafted, unsent, and takes the keyboard.
+  useEffect(() => {
+    if (focusOnOpen && !disabled) input.current?.focus();
+  }, [focusOnOpen, disabled]);
+  // Text seeded from outside the composer (a file quote, a shared prompt
+  // link) lands above whatever is drafted, unsent, and takes the keyboard.
+  // A seed at the large-paste threshold folds into the same chip a paste
+  // makes (#41), with the same notice and inline undo, instead of landing
+  // as a wall of inline text.
   const seed = useComposerSeed(thread?.id ?? "new");
   useEffect(() => {
     if (!seed) return;
+    onReveal?.();
     clearComposerSeed(thread?.id ?? "new");
-    // The seed lands above the draft, so folded pastes shift down with it.
-    setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
-    setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    const folded = foldableSeed(seed);
+    if (folded) {
+      const held = draftRef.current;
+      const paste: FoldedPaste = {
+        id: randomUUID(),
+        name: pastedTextName([
+          ...held.attachments.flatMap((entry) =>
+            entry.part.type === "attachment" ? [entry.part.name] : [],
+          ),
+          ...uploads.map((entry) => entry.meta.name),
+          ...held.foldedPastes.map((entry) => entry.name),
+        ]),
+        text: folded.text,
+        bytes: folded.bytes,
+        lines: folded.lines,
+        at: 0,
+      };
+      const separator = held.text.trim() ? 2 : 0;
+      setFoldedPastes((prev) => [
+        paste,
+        ...prev.map((entry) => ({ ...entry, at: entry.at + separator })),
+      ]);
+      setPasteNoticeId(paste.id);
+      setText((current) => (current.trim() ? `\n\n${current}` : ""));
+    } else {
+      // The seed lands above the draft, so folded pastes shift down with it.
+      setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
+      setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    }
     input.current?.focus();
-  }, [seed, thread?.id]);
+  }, [seed, thread?.id, uploads]);
   // Citation chips from long-pressed messages (#39): held in the draft
   // store, so they survive this composer remounting, and persisted on the
   // device, so they survive the app restarting; the restore is synchronous
@@ -970,19 +1122,140 @@ export const Composer = memo(function Composer({
   );
   const heldQuotes = useRef(quoteChips.length);
   useEffect(() => {
-    if (quoteChips.length > heldQuotes.current) input.current?.focus();
+    if (quoteChips.length > heldQuotes.current) {
+      onReveal?.();
+      input.current?.focus();
+    }
     heldQuotes.current = quoteChips.length;
   }, [quoteChips.length]);
+  // A thread that finished moving to another machine continues under a new
+  // id there; the unsent draft follows. Quote chips and staged uploads
+  // carry from their stores (`state/movedDraft.ts`), watched from here like
+  // the quote chip restore. This composer's own snapshot carries below, and
+  // the continued thread's composer merges what arrives beside its draft.
+  ensureMovedDraftCarry();
+  const moveTarget = draftCarryTarget(thread);
+  useEffect(() => {
+    if (!thread || !moveTarget) return;
+    const snapshot = draftRef.current;
+    if (
+      !snapshot.text.trim() &&
+      !snapshot.attachments.length &&
+      !snapshot.foldedPastes.length &&
+      !snapshot.selectedParts.length
+    )
+      return;
+    carryMovedDraft(moveTarget.threadId, moveTarget.operationId, {
+      fromThreadId: thread.id,
+      text: snapshot.text,
+      attachments: snapshot.attachments,
+      foldedPastes: snapshot.foldedPastes,
+      selectedParts: snapshot.selectedParts,
+      staleAttachments: [],
+    });
+  }, [thread?.id, moveTarget?.threadId, moveTarget?.operationId]);
+  const movedDraftWaiting = useSyncExternalStore(
+    subscribeMovedDrafts,
+    () => (thread ? hasMovedDraft(thread.id) : false),
+    () => false,
+  );
+  useEffect(() => {
+    if (!thread || !movedDraftWaiting) return;
+    const carried = takeMovedDraft(thread.id);
+    if (!carried) return;
+    const merged = mergeMovedDraft(draftRef.current, carried);
+    setText(merged.text);
+    setAttachments(merged.attachments);
+    setFoldedPastes(merged.foldedPastes);
+    setSelectedParts(merged.selectedParts);
+    const stale = new Set<string>();
+    for (const entry of carried.staleAttachments)
+      if (entry.part.type === "attachment") stale.add(entry.part.asset_id);
+    if (stale.size) {
+      setAttachments((current) => [
+        ...current,
+        ...carried.staleAttachments.filter((entry) => {
+          const part = entry.part;
+          return (
+            part.type !== "attachment" ||
+            !current.some(
+              (held) => held.part.type === "attachment" && held.part.asset_id === part.asset_id,
+            )
+          );
+        }),
+      ]);
+      setStaleAssets((current) => new Set([...current, ...stale]));
+    }
+    // Held attachments uploaded on the machine the thread left: move their
+    // bytes to this thread's machine, or flag each by name for re-attach.
+    void (async () => {
+      const from = { threadId: carried.fromThreadId };
+      const action = stashAttachmentAction(
+        resolvedOwnerMachine(from),
+        resolvedOwnerMachine(uploadOwner),
+      );
+      const movedParts = new Map<string, ContentPart>();
+      const failed: string[] = [];
+      for (const entry of carried.attachments) {
+        if (entry.part.type !== "attachment") continue;
+        if (action === "transfer") {
+          const result = await transferAsset(entry.part, from, uploadOwner);
+          if (result)
+            movedParts.set(entry.part.asset_id, {
+              type: "attachment",
+              asset_id: result.id,
+              name: result.name,
+              media_type: result.media_type,
+              size: result.size,
+            });
+          else failed.push(entry.part.name);
+        } else if (!(await assetExists(entry.part.asset_id, uploadOwner))) {
+          failed.push(entry.part.name);
+        }
+      }
+      if (movedParts.size)
+        setAttachments((current) =>
+          current.map((entry) =>
+            entry.part.type === "attachment" && movedParts.has(entry.part.asset_id)
+              ? { ...entry, part: movedParts.get(entry.part.asset_id)! }
+              : entry,
+          ),
+        );
+      const staleNames = [
+        ...carried.staleAttachments.flatMap((entry) =>
+          entry.part.type === "attachment" ? [entry.part.name] : [],
+        ),
+        ...failed,
+      ];
+      if (failed.length) {
+        const failedIds = new Set(
+          carried.attachments.flatMap((entry) =>
+            entry.part.type === "attachment" && failed.includes(entry.part.name)
+              ? [entry.part.asset_id]
+              : [],
+          ),
+        );
+        setStaleAssets((current) => new Set([...current, ...failedIds]));
+      }
+      if (staleNames.length)
+        setError(
+          staleNames.length === 1
+            ? `${staleNames[0]} could not move to the other machine. Tap it to re-attach it, or long-press to remove it before sending.`
+            : `${staleNames.join(", ")} could not move to the other machine. Tap each one to re-attach it, or long-press to remove it before sending.`,
+        );
+    })();
+  }, [thread?.id, movedDraftWaiting]);
 
   const lastPrompt = useRef("");
   useEffect(() => {
+    if (!prompt) lastPrompt.current = "";
     if (prompt && prompt !== lastPrompt.current) {
       lastPrompt.current = prompt;
       // An edited failed message comes back without overwriting what was typed meanwhile:
       // it appends after the draft, the way the desktop restore does, so folded
       // pastes anchored in that draft stay put. When it replaces the draft
       // whole instead, its folded pastes go with the draft they anchored in.
-      const next = text.trim() && !text.includes(prompt) ? `${text}\n\n${prompt}` : prompt;
+      const next = !text.trim() ? prompt : text.includes(prompt) ? text : [text, prompt].join("\n\n");
       if (next === prompt) {
         setFoldedPastes([]);
         setPasteNoticeId(null);
@@ -1067,6 +1340,10 @@ export const Composer = memo(function Composer({
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
     if (stashBusy) return;
+    // A pasted file still staging joins this send, not the next draft:
+    // wait for it, then adopt its upload with the rest.
+    if (pastePending.current) await pastePending.current.catch(() => {});
+    const queuedUploads = attachmentQueue(queueKey).entries();
     if (thread && text.trim() === "/fork" && !attachments.length && !quoteChips.length) {
       forkFromLastReply(() => setText(""));
       return;
@@ -1085,7 +1362,7 @@ export const Composer = memo(function Composer({
       busy ||
       (!text.trim() &&
         !attachments.length &&
-        !uploads.length &&
+        !queuedUploads.length &&
         !quoteChips.length &&
         !foldedPastes.length)
     )
@@ -1137,7 +1414,7 @@ export const Composer = memo(function Composer({
       });
       for (const id of sentAssetIds) attachmentUris.current.delete(id);
     };
-    const sentUploadIds = uploads.map((entry) => entry.id);
+    const sentUploadIds = queuedUploads.map((entry) => entry.id);
     // Send adopts the in-flight pre-uploads instead of restarting them; a
     // failed file keeps the message here and retries alone from its chip.
     let adoptedParts: ContentPart[];
@@ -1148,7 +1425,7 @@ export const Composer = memo(function Composer({
       sendLock.current = false;
       setBusy(false);
       if (e instanceof UploadFailedError) {
-        const name = uploads.find((entry) => entry.id === e.entryId)?.meta.name;
+        const name = queuedUploads.find((entry) => entry.id === e.entryId)?.meta.name;
         setError(
           name
             ? `${name} couldn't attach. Tap it to try again, then send.`
@@ -1163,7 +1440,7 @@ export const Composer = memo(function Composer({
       ...baseAttachments,
       ...adoptedParts.map((part, index) => ({
         part,
-        label: uploads[index]?.meta.label,
+        label: queuedUploads[index]?.meta.label,
       })),
     ];
     const sentRefs = attachmentReferences(sentDraft);
@@ -1258,11 +1535,12 @@ export const Composer = memo(function Composer({
         clearSentDraft();
         // The flight dismisses the keyboard when its destination is ready,
         // so detachment and keyboard movement begin together.
-        if (!reduced && !newerDraft)
+        // New threads already transition into the chat as the keyboard closes.
+        if (thread && !reduced && !newerDraft)
           recoil.set(
             withSequence(
-              withSpring(0.985, { duration: 100, dampingRatio: 1 }),
-              withSpring(1, { duration: 300, dampingRatio: 0.8 }),
+              withSpring(0.995, { duration: 85, dampingRatio: 1 }),
+              withSpring(1, { duration: 200, dampingRatio: 0.95 }),
             ),
           );
       }
@@ -1277,6 +1555,8 @@ export const Composer = memo(function Composer({
         : [];
       const message = buildMessage(skillItems);
       const receipt = await (steering ? onSteer! : onSend)(message);
+      // Learn only from the reader's own text, never serialized quotes or attachment data.
+      if (receipt && sentText.trim()) recordReplyStyleText(sentText);
       if (outgoingId !== undefined) {
         if (receipt) sendTransition.confirm(outgoingId, receipt, message);
         else sendTransition.cancel(outgoingId);
@@ -1378,6 +1658,58 @@ export const Composer = memo(function Composer({
       setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
     }
   }
+  // A file copied in another app and pasted here (#1595) attaches like a
+  // picked file: the same budget, the same staging queue send adopts, the
+  // same readable refusal. The native watch copies it to a temporary file
+  // first; that copy is deleted once it has staged or been refused.
+  const pastePending = useRef<Promise<void> | null>(null);
+  const releasePasteClaim = useRef<(() => void) | null>(null);
+  const attachPasted = async (event: FilePasteEvent) => {
+    const errors = event.error ? [event.error] : [];
+    if (event.files.length) {
+      const admission = admitFiles(budget, event.files);
+      const accepted = new Set(admission.accepted);
+      for (const refused of admission.refused)
+        errors.push(`${refused.name}: ${refused.reason}`);
+      for (const file of event.files) {
+        try {
+          if (accepted.has(file))
+            await stageAttachment(
+              queueKey,
+              { uri: file.uri, name: file.name, mimeType: file.mimeType, size: file.size },
+              uploadOwner,
+              attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
+            );
+        } catch (e) {
+          errors.push(
+            problemText(
+              problemFor(e, "attach that file", {
+                params: thread ? { thread_id: thread.id } : { project_id: draft.projectId },
+              }),
+            ),
+          );
+        } finally {
+          try {
+            const temporary = new File(file.uri);
+            if (temporary.exists) temporary.delete();
+          } catch {
+            // The caches folder is swept by the system.
+          }
+        }
+      }
+    }
+    if (errors.length) setError(errors.join("\n"));
+    else if (event.files.length) setError("");
+  };
+  const attachPastedRef = useRef(attachPasted);
+  attachPastedRef.current = attachPasted;
+  useEffect(
+    () => () => {
+      releasePasteClaim.current?.();
+      releaseFilePasteFocus();
+    },
+    [],
+  );
   const draftEmpty =
     !text.trim() &&
     !attachments.length &&
@@ -1529,6 +1861,19 @@ export const Composer = memo(function Composer({
         setError("Choose a file smaller than 25 MB.");
         return;
       }
+      // The replacement takes the stale file's place in the budget, so a
+      // larger pick is refused before it uploads when the draft is full.
+      const admission = admitFiles(
+        {
+          count: budget.count - 1,
+          bytes: budget.bytes - (held.part.size ?? 0),
+        },
+        [{ name: asset.name, size: asset.size }],
+      );
+      if (admission.refused.length) {
+        setError(`${asset.name}: ${admission.refused[0]!.reason}`);
+        return;
+      }
       setStashBusy(true);
       const uploaded = await uploadAsset(
         new File(asset.uri),
@@ -1574,8 +1919,7 @@ export const Composer = memo(function Composer({
   // `/clear` needs a daemon with `session.clear.v1` on the thread's machine.
   const canClear = !!thread && !thread.subagent && supportsSessionClear(thread.id);
   const canCompact =
-    !!thread?.provider_session_id &&
-    (["codex", "pi", "omp", "opencode", "cursor", "claude-code"].includes(thread.provider.kind));
+    !!thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, commands ?? []);
   const actions = [
     { name: "resume", description: "Continue a saved session" },
     { name: "sessions", description: "Browse saved sessions" },
@@ -1585,6 +1929,9 @@ export const Composer = memo(function Composer({
       ? [
           { name: "new", description: "Start a new thread in this project" },
           { name: "fork", description: "Fork from the last reply" },
+          ...(sideChatRefusal(thread) === null
+            ? [{ name: "side", description: "Ask a side question beside this thread" }]
+            : []),
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1613,7 +1960,33 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "side") {
+      // Same entry as the thread menu: most recent side chat, or a new
+      // read-only one. The draft stays exactly as typed.
+      if (trigger) {
+        const next = replaceComposerTrigger(text, trigger);
+        setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+        setText(next.text);
+        moveCaret(next.caret);
+      }
+      if (thread)
+        void openSideChat(thread, listedThreads).catch((e) =>
+          setError(problemFor(e, "open a side chat", { params: { thread_id: thread.id } })),
+        );
+      return;
+    }
     if (name === "fork") {
+      // Menu fork checks the draft like the typed command: attachments
+      // (including uploads still landing) or quotes would be stranded in
+      // this draft, so refuse and leave the draft untouched.
+      const refusal = forkDraftRefusal({
+        attachments: attachments.length + uploads.length,
+        quotes: quoteChips.length,
+      });
+      if (refusal) {
+        setError(refusal);
+        return;
+      }
       forkFromLastReply(() => {
         if (trigger) {
           const next = replaceComposerTrigger(text, trigger);
@@ -1644,8 +2017,9 @@ export const Composer = memo(function Composer({
     }
     if (!thread) return;
     if (name === "new") {
+      // Keep the draft's choices; the new-thread route reads them back.
       setDraft({ projectId: thread.project_id });
-      router.dismissTo("/");
+      router.dismissTo("/new-thread");
       return;
     }
     if (name === "activity") {
@@ -1793,12 +2167,12 @@ export const Composer = memo(function Composer({
     <View
       style={{
         paddingHorizontal: gutter(windowWidth),
-        paddingTop: 8,
-        paddingBottom: 8,
+        paddingTop: space.sm,
+        paddingBottom: space.sm,
         width: "100%",
         maxWidth: 760,
         alignSelf: "center",
-        gap: 6,
+        gap: space.sm,
       }}
     >
       <ErrorBanner error={error} />
@@ -1806,12 +2180,13 @@ export const Composer = memo(function Composer({
       {stashOpen && (
         <View
           style={{
-            borderRadius: 20,
+            borderRadius: radius.lg,
+            borderCurve: "continuous",
             backgroundColor: colors.surface,
-            borderWidth: 1,
+            borderWidth: StyleSheet.hairlineWidth,
             borderColor: colors.line,
-            padding: 12,
-            gap: 4,
+            padding: space.md,
+            gap: space.xs,
           }}
         >
           <View style={[styles.line, { gap: 8 }]}>
@@ -1832,7 +2207,10 @@ export const Composer = memo(function Composer({
           {stashEntries.length ? (
             <EdgeFadeScroll
               keyboardShouldPersistTaps="always"
-              style={{ maxHeight: 240, flexGrow: 0 }}
+              style={{
+                maxHeight: Math.min(240, caps.trayMaxHeight + 80),
+                flexGrow: 0,
+              }}
             >
               {stashEntries.map((entry) => {
                 const when = new Date(entry.at);
@@ -2011,18 +2389,19 @@ export const Composer = memo(function Composer({
         style={[
           composerMotion,
           {
-            borderRadius: 24,
+            borderRadius: COMPOSER_PLATE_RADIUS,
+            borderCurve: "continuous",
             overflow: "hidden",
-            backgroundColor: colors.surface,
+            backgroundColor: solid ? colors.raised : dark ? "#202B36ED" : "#FFFFFFEA",
             borderWidth: 1,
-            borderColor: colors.line,
-            padding: 6,
-            boxShadow: `0 3px 12px ${colors.backdrop.slice(0, 7)}08`,
+            borderColor: dark ? "#A1D8FF59" : colors.line,
+            padding: space.xs,
+            boxShadow: dark ? undefined : "0 2px 10px #00000012",
           },
         ]}
       >
         {!departed && quoteChips.length > 0 && (
-          <View style={{ gap: 6, padding: 4 }}>
+          <View style={{ gap: space.xs, padding: space.xs }}>
             {quoteChips.map((chip) => (
               <QuoteChipRow
                 key={chip.id}
@@ -2054,13 +2433,13 @@ export const Composer = memo(function Composer({
                 }
               }}
               keyboardShouldPersistTaps="always"
-              style={{ maxHeight: 160, flexGrow: 0 }}
+              style={{ maxHeight: caps.trayMaxHeight, flexGrow: 0 }}
               contentContainerStyle={{
                 flexDirection: "row",
                 flexWrap: "wrap",
                 alignItems: "center",
-                gap: 8,
-                padding: 4,
+                gap: space.sm,
+                padding: space.xs,
               }}
             >
               {attachments.map((entry, index) => {
@@ -2099,7 +2478,7 @@ export const Composer = memo(function Composer({
                       label={
                         stale && part.type === "attachment"
                           ? `Re-attach ${part.name}${mention ? ` (${mention})` : ""}. Its upload has expired`
-                          : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                          : part.type === "attachment" && (isTextAttachment(part.name, part.media_type) || (!!thread?.id && isPdfAttachment(part.name, part.media_type)))
                             ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
                             : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
                       }
@@ -2111,8 +2490,8 @@ export const Composer = memo(function Composer({
                           void reattachStale(index);
                           return;
                         }
-                        // A text attachment previews; removal lives in the preview. Other chips remove on tap, as before.
-                        if (part.type === "attachment" && isTextAttachment(part.name, part.media_type)) {
+                        // Text and PDF attachments preview; removal lives in the preview. Other chips remove on tap, as before.
+                        if (part.type === "attachment" && (isTextAttachment(part.name, part.media_type) || (!!thread?.id && isPdfAttachment(part.name, part.media_type)))) {
                           setPreviewingAttachment(index);
                           return;
                         }
@@ -2129,7 +2508,8 @@ export const Composer = memo(function Composer({
                           : undefined
                       }
                       style={{
-                        borderRadius: 16,
+                        borderRadius: radius.md,
+                        borderCurve: "continuous",
                         backgroundColor: stale ? colors.negativeSoft : colors.raised,
                         borderWidth: stale ? 1 : 0,
                         borderColor: colors.negative,
@@ -2144,12 +2524,12 @@ export const Composer = memo(function Composer({
                         }}
                         style={
                           source
-                            ? { width: 72, height: 72 }
+                            ? { width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB }
                             : {
                                 ...styles.line,
-                                paddingLeft: 12,
-                                paddingRight: 28,
-                                maxWidth: Math.min(300, windowWidth - 72),
+                                paddingLeft: space.md,
+                                paddingRight: 36,
+                                maxWidth: attachmentChipMaxWidth(windowWidth),
                               }
                         }
                       >
@@ -2159,30 +2539,18 @@ export const Composer = memo(function Composer({
                             fallbackSource={thumb ? original : undefined}
                             accessibilityLabel={contextLabel(part)}
                             style={{
-                              width: 72,
-                              height: 72,
-                              borderRadius: 16,
+                              width: ATTACHMENT_THUMB,
+                              height: ATTACHMENT_THUMB,
+                              borderRadius: radius.md,
                             }}
                             resizeMode="cover"
                           />
                         ) : (
                           <>
                             <Icon
-                              color={stale ? colors.negative : undefined}
-                              name={
-                                stale
-                                  ? "exclamationmark.triangle"
-                                  : part.type === "thread_reference"
-                                    ? "text.bubble"
-                                    : part.type === "pull_request_reference"
-                                      ? "arrow.triangle.pull"
-                                      : part.type === "skill"
-                                        ? "sparkles"
-                                        : part.type === "file_mention"
-                                          ? "doc.plaintext"
-                                          : "paperclip"
-                              }
-                              size={14}
+                              color={stale ? colors.negative : colors.secondary}
+                              name={draftPartIcon(part, stale)}
+                              size={15}
                             />
                             <T
                               variant="footnote"
@@ -2197,7 +2565,7 @@ export const Composer = memo(function Composer({
                               </T>
                             )}
                             {stale && (
-                              <T variant="footnote" tone="negative" numberOfLines={1}>
+                              <T variant="footnote" tone="secondary" numberOfLines={1}>
                                 Upload expired
                               </T>
                             )}
@@ -2211,13 +2579,13 @@ export const Composer = memo(function Composer({
                             position: "absolute",
                             left: 3,
                             bottom: 3,
-                            borderRadius: 999,
+                            borderRadius: radius.full,
                             paddingHorizontal: 6,
                             paddingVertical: 2,
-                            backgroundColor: stale ? colors.negative : colors.surface,
+                            backgroundColor: colors.surface,
                           }}
                         >
-                          <T variant="caption" tone={stale ? "onAccent" : undefined}>
+                          <T variant="caption" tone={stale ? "negative" : undefined}>
                             {stale ? "expired · re-attach" : mention}
                           </T>
                         </View>
@@ -2228,25 +2596,27 @@ export const Composer = memo(function Composer({
                           source
                             ? {
                                 position: "absolute",
-                                right: 3,
-                                top: 3,
-                                borderRadius: 12,
+                                right: 2,
+                                top: 2,
+                                borderRadius: radius.full,
                                 padding: 5,
                                 backgroundColor: colors.surface,
                               }
-                            : { position: "absolute", right: 3, top: 3 }
+                            : {
+                                position: "absolute",
+                                right: 0,
+                                top: 0,
+                                bottom: 0,
+                                width: 36,
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }
                         }
                       >
                         <Icon
-                          name={
-                            stale
-                              ? "exclamationmark.arrow.triangle.2.circlepath"
-                              : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                                ? "doc.plaintext"
-                                : "xmark"
-                          }
-                          color={stale ? colors.negative : undefined}
-                          size={11}
+                          name={draftPartOverlayIcon(part, stale)}
+                          color={stale ? colors.negative : colors.secondary}
+                          size={12}
                         />
                       </View>
                     </Tap>
@@ -2280,20 +2650,21 @@ export const Composer = memo(function Composer({
                 >
                   <View
                     style={{
-                      borderRadius: 16,
+                      borderRadius: radius.md,
+                      borderCurve: "continuous",
                       backgroundColor: colors.raised,
                       overflow: "hidden",
-                      maxWidth: Math.min(300, windowWidth - 72),
+                      maxWidth: attachmentChipMaxWidth(windowWidth),
                     }}
                   >
                     <Tap
                       label={`Preview folded paste ${paste.name}, ${formatBytes(paste.bytes)}`}
                       disabled={busy}
                       onPress={() => setPasteNoticeId(paste.id)}
-                      style={{ paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+                      style={{ paddingLeft: space.md, paddingRight: 36, paddingVertical: space.sm }}
                     >
                       <View style={styles.line}>
-                        <Icon name="doc.plaintext" size={14} />
+                        <Icon name="doc.plaintext" size={15} color={colors.secondary} />
                         <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
                           {paste.name}
                         </T>
@@ -2307,22 +2678,38 @@ export const Composer = memo(function Composer({
                       disabled={busy}
                       onPress={() => removeFoldedPaste(paste)}
                       hitSlop={10}
-                      style={{ position: "absolute", right: 3, top: 3, borderRadius: 12, padding: 5 }}
+                      style={{
+                        position: "absolute",
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        minWidth: 36,
+                        paddingHorizontal: space.sm,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
                     >
-                      <Icon name="xmark" size={11} />
+                      <Icon name="xmark" size={12} color={colors.secondary} />
                     </Tap>
                   </View>
                 </Animated.View>
               ))}
             </EdgeFadeScroll>
-            <T
-              variant="caption"
-              tone="muted"
-              accessibilityLabel={`Attachments ${budgetLabel(budget)}`}
-              style={{ paddingHorizontal: 4, paddingTop: 2 }}
-            >
-              {`Attachments ${budgetLabel(budget)}`}
-            </T>
+            {showAttachmentBudget(attachments.length, uploads.length) && (
+              <T
+                variant="caption"
+                tone="secondary"
+                accessibilityLabel={`Attachments ${budgetLabel(budget)}`}
+                style={{
+                  paddingHorizontal: space.sm,
+                  paddingTop: space["2xs"],
+                  paddingBottom: space["2xs"],
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {`Attachments ${budgetLabel(budget)}`}
+              </T>
+            )}
           </View>
         )}
 
@@ -2330,6 +2717,18 @@ export const Composer = memo(function Composer({
           (() => {
             const entry = uploads.find((e) => e.id === previewingUpload);
             if (!entry?.result) return null;
+            if (isPdfAttachment(entry.result.name, entry.result.media_type) && entry.meta.owner?.threadId) {
+              return (
+                <PdfPreviewModal
+                  threadId={entry.meta.owner.threadId}
+                  assetId={entry.result.asset_id}
+                  name={entry.result.name}
+                  owner={entry.meta.owner}
+                  onRemove={() => attachmentQueue(queueKey).cancel(entry.id)}
+                  onClose={() => setPreviewingUpload(null)}
+                />
+              );
+            }
             return (
               <AttachmentTextPreview
                 assetId={entry.result.asset_id}
@@ -2344,34 +2743,50 @@ export const Composer = memo(function Composer({
 
         {previewingAttachment !== null &&
           attachments[previewingAttachment]?.part.type === "attachment" && (
-            <AttachmentTextPreview
-              assetId={attachments[previewingAttachment].part.asset_id}
-              name={attachments[previewingAttachment].part.name}
-              size={attachments[previewingAttachment].part.size}
-              owner={{ threadId: thread?.id }}
-              onRemove={() =>
-                setAttachments((previous) =>
-                  previous.filter((_, i) => i !== previewingAttachment),
-                )
-              }
-              onClose={() => setPreviewingAttachment(null)}
-            />
+            isPdfAttachment(attachments[previewingAttachment].part.name, attachments[previewingAttachment].part.media_type) && thread?.id ? (
+              <PdfPreviewModal
+                threadId={thread.id}
+                assetId={attachments[previewingAttachment].part.asset_id}
+                name={attachments[previewingAttachment].part.name}
+                owner={{ threadId: thread.id }}
+                onRemove={() =>
+                  setAttachments((previous) =>
+                    previous.filter((_, i) => i !== previewingAttachment),
+                  )
+                }
+                onClose={() => setPreviewingAttachment(null)}
+              />
+            ) : (
+              <AttachmentTextPreview
+                assetId={attachments[previewingAttachment].part.asset_id}
+                name={attachments[previewingAttachment].part.name}
+                size={attachments[previewingAttachment].part.size}
+                owner={{ threadId: thread?.id }}
+                onRemove={() =>
+                  setAttachments((previous) =>
+                    previous.filter((_, i) => i !== previewingAttachment),
+                  )
+                }
+                onClose={() => setPreviewingAttachment(null)}
+              />
+            )
           )}
 
         {!departed && pasteNotice && (
           <View
             style={{
-              borderRadius: 16,
+              borderRadius: radius.md,
+              borderCurve: "continuous",
               backgroundColor: colors.raised,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              gap: 4,
-              marginHorizontal: 4,
-              marginBottom: 4,
+              paddingHorizontal: space.md,
+              paddingVertical: space.sm,
+              gap: space.xs,
+              marginHorizontal: space.xs,
+              marginBottom: space.xs,
             }}
           >
             <View style={styles.line}>
-              <Icon name="doc.plaintext" size={14} />
+              <Icon name="doc.plaintext" size={15} color={colors.secondary} />
               <T variant="footnote" style={{ flexShrink: 1 }}>
                 {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
               </T>
@@ -2420,6 +2835,7 @@ export const Composer = memo(function Composer({
           <TextInput
             underlineColorAndroid="transparent"
             ref={input}
+            autoFocus={autoFocus}
             accessibilityLabel={running ? "Follow-up message" : "Message"}
             placeholder={
               departed && sendTransition.flight
@@ -2433,9 +2849,21 @@ export const Composer = memo(function Composer({
                         ? `Reply to ${agentName(thread.provider.kind)}…`
                         : "Ask Koko to build something…"))
             }
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.secondary}
+            keyboardAppearance={dark ? "dark" : "light"}
+            maxFontSizeMultiplier={maxScale("body")}
             value={Platform.OS === "android" ? text : undefined}
             selection={requestedSelection}
+            onFocus={() => {
+              releasePasteClaim.current = claimFilePaste((event) => {
+                const run = attachPastedRef.current(event);
+                pastePending.current = run;
+                void run.finally(() => {
+                  if (pastePending.current === run) pastePending.current = null;
+                });
+              });
+            }}
+            onBlur={() => releaseFilePasteFocus()}
             onScroll={(event) =>
               inputScrollY.set(event.nativeEvent.contentOffset.y)
             }
@@ -2507,18 +2935,25 @@ export const Composer = memo(function Composer({
             }}
             multiline
             editable={!departed}
-            selectionColor={colors.accent}
+            {...inputSelection(colors)}
             style={[
               type.body,
               { letterSpacing: 0,
                 color: androidHighlight ? "transparent" : colors.ink,
                 textAlignVertical: "top",
-                minHeight: 44,
-                maxHeight: 180,
-                paddingHorizontal: 9,
-                paddingTop: 8,
-                paddingBottom: 8,
+                minHeight: 40,
+                maxHeight: caps.inputMaxHeight,
+                paddingHorizontal: 10,
+                paddingTop: space.sm,
+                paddingBottom: space.sm,
               },
+              // A mostly Arabic or Hebrew draft reads right to left, even
+              // when it opens with an English term; a fresh empty line
+              // after it keeps that side. One input carries one direction,
+              // so the draft as a whole decides, code and URLs aside.
+              majorityDirection(text) === "rtl"
+                ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+                : null,
             ]}
           >
             {Platform.OS === "android" ? undefined : highlightedText}
@@ -2534,8 +2969,8 @@ export const Composer = memo(function Composer({
                   top: 0,
                   left: 0,
                   right: 0,
-                  paddingHorizontal: 9,
-                  paddingVertical: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: space.sm,
                 },
                 highlightMotion,
               ]}
@@ -2559,6 +2994,7 @@ export const Composer = memo(function Composer({
                       : { ...current, [marker]: width },
                   );
                 }}
+                maxFontSizeMultiplier={maxScale("body")}
                 style={[
                   type.body,
                   {
@@ -2646,12 +3082,12 @@ export const Composer = memo(function Composer({
         />
       </Animated.View>
       {stashBusy && (
-        <T variant="footnote" tone="secondary">
+        <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
           Checking stashed attachments…
         </T>
       )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
-        <T variant="footnote" tone="secondary">
+        <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
           {busy && running
             ? steering
               ? "Steering…"

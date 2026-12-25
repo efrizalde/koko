@@ -2,7 +2,7 @@ import { InlineDiffHeader } from './InlineDiff.tsx'
 import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
-import { actOnThreadFile } from './threadFiles.ts'
+import { absoluteThreadFile, actOnThreadFile, threadFilesAreLocal } from './threadFiles.ts'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { osLabels } from '../platform/os.ts'
 import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
@@ -42,7 +42,7 @@ import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
 import { useTasks, openTask } from '../tasks/store.ts'
-import { goPage, openThread } from '../nav/history.ts'
+import { goPage } from '../nav/history.ts'
 import type { NoteSummary, TaskItem } from '../../../../packages/koko-client/src/types.ts'
 import type { MarkdownStream } from '../native/markdown.ts'
 import { StreamMarkdown } from './StreamMarkdown.tsx'
@@ -64,7 +64,7 @@ import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 import { A } from '../motion/actionGlyphs.ts'
-import { openPromptLink } from './promptLinkOpen.ts'
+import { openPromptLink, openThreadPromptLink } from './promptLinkOpen.ts'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -779,7 +779,17 @@ export async function openMarkdownHref(
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
     if (link.kind === 'prompt') { openPromptLink(link); return }
-    if (link.kind === 'thread') { openThread(link.threadId, link.machineId); return }
+    if (link.kind === 'thread') { openThreadPromptLink(link); return }
+    if (link.kind === 'folder') {
+      if (!threadId || !threadFilesAreLocal(threadId)) {
+        reportError('Unable to open folder', new Error('This folder is on another computer. Open the chat on that computer.'))
+        return
+      }
+      const target = absoluteThreadFile(threadId, link.path)
+      if (!target) throw Error('Open the conversation again, then retry.')
+      await openTarget(target)
+      return
+    }
     if (link.kind === 'koko') {
       if (link.target === 'note') { if (!paneId || !openTabFromPane(paneId, { kind: 'note', id: link.id })) openNote(link.id) }
       else if (!paneId || !openTabFromPane(paneId, { kind: 'task', id: link.id })) { goPage('tasks'); openTask(link.id) }
@@ -797,11 +807,14 @@ export async function openMarkdownHref(
       if (outside === 'cancelled') return
       resolved = outside ?? link.path
     }
-    if (/\.(?:pdf|mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(resolved)) { void actOnThreadFile(threadId, resolved, 'open'); return }
-    const header = await client.call('threads.files.read', { thread_id: threadId, path: resolved, max_bytes: 512 })
-    if (header.binary) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    if (/\.(?:mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(resolved)) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    const isPdf = /\.pdf$/i.test(resolved)
+    if (!isPdf) {
+      const header = await client.call('threads.files.read', { thread_id: threadId, path: resolved, max_bytes: 512 })
+      if (header.binary) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    }
     if (!paneId || !openTabFromPane(paneId, { kind: 'file', path: resolved, root: 'thread', ...(link.line ? { line: link.line } : {}) })) {
-      if (opts?.onPreview) {
+      if (!isPdf && opts?.onPreview) {
         const file = await client.call('threads.files.read', { thread_id: threadId, path: resolved })
         opts.onPreview({ title: link.line ? `${resolved}:${link.line}` : resolved, text: file.content, code: true, line: link.line, markdown: MARKDOWN_FILE.test(resolved) })
       } else {
@@ -875,6 +888,7 @@ function useChatLinkHandler() {
           onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
         <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
         <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
+        <MenuItem id="copy-file" testId="reply-file-copy-file" label="Copy file" icon={A.copyFile} motion="copyFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'copy')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}

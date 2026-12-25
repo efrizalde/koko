@@ -1,6 +1,6 @@
+import { LoadingPlaceholder } from "../../src/ui/MagicLoading";
 import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from "../../../../packages/koko-client/src/historyPaging";
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
-import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
 import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from "../../../../packages/koko-client/src/stopPending";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
@@ -12,12 +12,14 @@ import {
   type LegendListRef,
 } from "@legendapp/list/react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Keyboard, Platform, View, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, useSharedValue } from "react-native-reanimated";
 import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
 import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
+import { ProjectContextRow } from "../../src/features/ProjectContextRow";
 import { Composer } from "../../src/features/Composer";
 import { ArchivedBar } from "../../src/features/ArchivedBar";
 import { InspectorColumn } from "../../src/features/Inspector";
@@ -25,17 +27,16 @@ import { TranscriptRow } from "../../src/features/Transcript";
 import { ThreadPanels } from "../../src/features/ThreadPanels";
 import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
-import { WorkspaceMenu } from "../../src/features/WorkspaceMenu";
+import { ThreadGoalBar } from "../../src/features/ThreadGoal";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
-import { MachineGlyph } from "../../src/features/MachineGlyph";
+import { SideChatBar } from "../../src/features/SideChatBar";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
-import { machineParity } from "../../src/state/machineActions";
-import { threadMachineLine } from "../../src/state/threadMachineModel";
+import { clearQuestionRestore, usePendingQuestionRestore } from "../../src/state/questionDrafts";
 import { QueuedCapsule } from "../../src/features/QueuedPrompts";
 import { useLayout } from "../../src/state/layout";
 import {
@@ -50,16 +51,17 @@ import {
   rpc,
   threadMachine,
   useApp,
-  useMachineView,
   useNewChat,
   useThread,
   useThreadConnection,
+  listedThread,
+  warmPressedThread,
 } from "../../src/state/runtime";
 import type { ProblemModel } from "../../src/state/problems";
 import { ProblemState } from "../../src/ui/Problem";
 import { useLists } from "../../src/state/useLists";
 import { markThreadContent } from "../../src/state/devTiming";
-import { useSyncIndicator } from "../../src/state/useSyncIndicator";
+
 import { NEW_CHAT_FAILED, type NewChat } from "../../../../packages/koko-client/src/newChat";
 import { partToken } from "../../../../packages/koko-client/src/composerTokens";
 import { newThreadId } from "../../src/state/ids";
@@ -68,13 +70,20 @@ import {
   type TurnRow,
 } from "../../src/state/turnRows";
 import { useTranscriptDensity } from "../../src/state/transcriptDensity";
-import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { clearPinJump, jumpFallbackRowIndex, jumpTurnId, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { showToast } from "../../src/ui/Toast";
+import { FindInThread } from "../../src/features/FindInThread";
+import { FindHighlightProvider } from "../../src/ui/FindHighlight";
+import { findExpandTurnIds, findHitKey, findRowIndex, pendingSentEntries, sentEntries, type SentEntry } from "../../src/state/findModel";
+import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
 import type { ContentPart, Thread, UserMessage } from "../../src/state/protocol";
 import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../../src/ui/ChromeBar";
+import { usePageSettled } from "../../src/ui/usePageSettled";
+import { ThreadHeader } from "../../src/features/ThreadHeader";
 import {
   Empty,
   ErrorBanner,
@@ -140,115 +149,6 @@ function NewChatFailed({ chat, onEdit }: { chat: NewChat; onEdit: () => void }) 
   );
 }
 
-/** The topmost known ancestor. A broken chain ends at the last parent id the daemon reported. */
-function mainConversation(thread: Thread, threads: readonly Thread[]): { id: string; title?: string } | null {
-  const byId = new Map(threads.map((item) => [item.id, item]));
-  const seen = new Set<string>([thread.id]);
-  let id = thread.parent_thread_id ?? null;
-  let found: { id: string; title?: string } | null = null;
-  while (id && !seen.has(id)) {
-    seen.add(id);
-    const parent = byId.get(id);
-    found = { id, title: parent?.title };
-    id = parent?.parent_thread_id ?? null;
-  }
-  return found;
-}
-
-/**
- * Title + subtitle (or, for a thread another thread started, a breadcrumb back to the
- * main conversation), with a chevron that says the title opens the thread's details.
- */
-function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: string }) {
-  // Every machine's projects and threads: the computer the phone is at may be away (#245).
-  const lists = useLists(null);
-  const { colors } = useTheme();
-  const { regular, wide, sidebarOpen, toggleSidebar, inspectorOpen, inspectorTab, toggleInspector } = useLayout();
-  const main = thread?.parent_thread_id ? mainConversation(thread, lists.threads) : null;
-  const subtitle = [thread ? lists.projectLabelOf(thread) : "Workspace", thread?.worktree?.branch].filter(Boolean).join(" · ");
-  // With two or more machines the subtitle also says where the thread runs, the machine the phone is at included (ADE-99 §2.2).
-  const view = useMachineView();
-  const hostId = thread ? machineHub().machineOfThread(thread.id) : undefined;
-  const host = hostId && machineParity(hostId) ? view.machines.find((m) => m.machineId === hostId) : undefined;
-  const hostLine = threadMachineLine(view.machines.length, host);
-  const openDetails = () => router.push({ pathname: "/workspace", params: { threadId, tab: "More" } });
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm, paddingVertical: 6 }}>
-      {regular ? (
-        !sidebarOpen ? <IconButton name="sidebar.left" label="Show sidebar" onPress={toggleSidebar} /> : null
-      ) : (
-        <IconButton
-          name="chevron.left"
-          label="Back"
-          onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
-        />
-      )}
-      <View style={{ flex: 1, paddingHorizontal: space.xs }}>
-        <Tap
-          label={`${thread?.title || "New thread"}. Open thread details`}
-          feedback="none"
-          onPress={openDetails}
-          style={{ minHeight: main ? 24 : 44, alignItems: "flex-start" }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, maxWidth: "100%" }}>
-            <T variant="headline" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {thread?.title || "New thread"}
-            </T>
-            <Icon name="chevron.down" size={10} color={colors.muted} />
-          </View>
-          {!main && (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" }}>
-              <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-                {subtitle}
-              </T>
-              {hostLine && host ? (
-                <View accessible accessibilityLabel={`Runs ${hostLine}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 2 }}>
-                  <MachineGlyph glyph={host.glyph} size={14} />
-                  <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-                    {hostLine}
-                  </T>
-                </View>
-              ) : null}
-            </View>
-          )}
-        </Tap>
-        {main && (
-          <Tap
-            label={`Back to main conversation${main.title ? `, ${main.title}` : ""}`}
-            feedback="none"
-            hitSlop={{ top: 4, bottom: 8 }}
-            onPress={() => router.dismissTo({ pathname: "/thread/[id]", params: { id: main.id } })}
-            style={{ flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 20, alignSelf: "flex-start" }}
-          >
-            <Icon name="arrow.turn.up.left" size={12} color={colors.accent} />
-            <T variant="footnote" tone="accent" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {main.title || "Main conversation"}
-            </T>
-          </Tap>
-        )}
-      </View>
-      {isCoordinatorThread(thread) && thread && (
-        <IconButton
-          name="book.pages"
-          label="Project brief, setup and memory"
-          onPress={() =>
-            router.push({ pathname: "/project-space", params: { projectId: thread.coordinator_project_id! } })
-          }
-        />
-      )}
-      {wide && (
-        <IconButton
-          name="sidebar.right"
-          label={inspectorOpen ? "Hide inspector" : "Show inspector"}
-          color={inspectorOpen ? colors.accent : undefined}
-          onPress={() => toggleInspector(inspectorTab)}
-        />
-      )}
-      <WorkspaceMenu thread={thread} />
-    </View>
-  );
-}
-
 /** The only floating control: back to the end of the conversation. */
 function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void }) {
   const { colors } = useTheme();
@@ -282,16 +182,66 @@ function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void
   );
 }
 
+function ConversationSkeleton() {
+  const { colors } = useTheme();
+  return (
+    <LoadingPlaceholder label="Loading conversation">
+      <View style={{ gap: 12 }}>
+        <View style={{ alignSelf: "flex-end", width: "66%", height: 54, borderRadius: 20, backgroundColor: colors.raised }} />
+        {[86, 96, 58, 78, 90, 40].map((width, i) => (
+          <View key={width} style={{ width: `${width}%`, marginTop: i % 3 === 0 ? 18 : 0, height: 13, borderRadius: 7, backgroundColor: colors.raised }} />
+        ))}
+      </View>
+    </LoadingPlaceholder>
+  );
+}
+
+// Give the native stack a small first commit before mounting the transcript,
+// composer, inspector and their subscriptions. No network or transition-end gate.
+function FeedArrival({ id }: { id: string }) {
+  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      warmPressedThread(id);
+      startTransition(() => setReady(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [id]);
+  if (ready) return <ThreadScreenBody instantFeed={Platform.OS === "android"} />;
+  return (
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: colors.background }}>
+      <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.sm, paddingVertical: 6 }}>
+        <IconButton name="chevron.left" label="Back"
+          onPress={() => router.canGoBack() ? router.back() : router.replace("/")} />
+        <T variant="headline" numberOfLines={1} style={{ flex: 1, marginHorizontal: space.sm }}>
+          {listedThread(id)?.title || "Thread"}
+        </T>
+      </View>
+      <View style={{ paddingTop: 50, paddingHorizontal: gutter(width) }}>
+        <ConversationSkeleton />
+      </View>
+    </SafeAreaView>
+  );
+}
+
 export default function ThreadScreen() {
+  const { id, fromFeed, created } = useLocalSearchParams<{ id: string; fromFeed?: string; created?: string }>();
   return (
     <ChromeProvider>
-      <ThreadScreenBody />
+      {fromFeed === "1" && created !== "1" ? <FeedArrival key={id} id={id} /> : <ThreadScreenBody />}
     </ChromeProvider>
   );
 }
 
-function ThreadScreenBody() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
+  const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
+  // Android push: the first frame draws chrome plus the first screenful
+  // from the phone's copies. Rows past that and older transcript pages
+  // wait until the slide lands. A just-created thread arrives instantly
+  // (the send flight is its transition), so it starts settled.
+  const pageSettled = usePageSettled(instantFeed || created === "1" ? "instant" : "push");
   const app = useApp();
   const snapshot = useThread(id);
   // Pending questions hoist into one sheet above the composer (#599); other
@@ -358,6 +308,11 @@ function ThreadScreenBody() {
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findHit, setFindHit] = useState<ThreadFindHit | null>(null);
+  const [findQuery, setFindQuery] = useState("");
+  const findSaved = useRef<{ topKey: string; following: boolean; moved: boolean } | null>(null);
+  const findJumpGeneration = useRef(0);
   // The computer is away: it reconnects by itself, and Try again asks it to now.
   const disconnected = useMemo(
     () => problemFor(Object.assign(new Error(app.error ?? "Disconnected"), { name: "ConnectionClosedError" }), "reach your computer", { machineId: app.activeId ?? undefined }),
@@ -401,6 +356,11 @@ function ThreadScreenBody() {
     setSettledSendKey("");
     expansions.clear();
     setExpandedTurns(new Set());
+    setFindOpen(false);
+    setFindHit(null);
+    setFindQuery("");
+    findSaved.current = null;
+    findJumpGeneration.current++;
   }, [id, expansions]);
   const toggleWork = useCallback((turnId: string) => {
     userScrolled.current = true;
@@ -412,9 +372,10 @@ function ThreadScreenBody() {
       return next;
     });
   }, []);
-  // Jump to a pinned message (#282): page older history in until its row
-  // exists, unfold its turn's work if the message sits inside, then scroll
-  // it a third of the way down. Following stops, like any deliberate scroll.
+  // Jump to a pinned message (#282), or to a saved excerpt's message by seq
+  // (#312): page older history in until its row exists, unfold its turn's
+  // work if the message sits inside, then scroll it a third of the way down.
+  // Following stops, like any deliberate scroll.
   const pinJumpLive = useRef({ rows, snapshot });
   pinJumpLive.current = { rows, snapshot };
   useEffect(() => {
@@ -423,13 +384,29 @@ function ThreadScreenBody() {
       const request = pendingPinJump();
       if (!request || request.threadId !== id) return;
       const { pin, generation } = request;
+      const triedExpand = new Set<string>();
       for (let pages = 0; pages < 400 && !cancelled; pages++) {
         if (pinRowIndex(pinJumpLive.current.rows, pin) >= 0) break;
-        if (pinNeedsExpand(pinJumpLive.current.rows, pin)) {
-          setExpandedTurns((previous) => new Set(previous).add(pin.turn_id));
+        // Opening a saved link can land here before the thread loads: wait
+        // for its first page instead of dropping the jump.
+        if (!pinJumpLive.current.snapshot.loaded) {
           await new Promise((resolve) => setTimeout(resolve, 60));
           continue;
         }
+        const turnId = pin.message_id
+          ? pinNeedsExpand(pinJumpLive.current.rows, pin)
+            ? pin.turn_id
+            : undefined
+          : jumpTurnId(pinJumpLive.current.snapshot.blocks, pin);
+        if (turnId && !triedExpand.has(turnId)) {
+          triedExpand.add(turnId);
+          setExpandedTurns((previous) => new Set(previous).add(turnId));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        // The excerpt block is loaded but its row stays hidden: land on its
+        // turn below instead of paging the rest of the history in.
+        if (!pin.message_id && turnId) break;
         if (pinJumpLive.current.snapshot.nextBeforeSeq === null) break;
         const before = pinJumpLive.current.snapshot.blocks.length;
         await loadEarlier(id).catch(() => undefined);
@@ -437,9 +414,18 @@ function ThreadScreenBody() {
         if (pinJumpLive.current.snapshot.blocks.length === before) break;
       }
       if (cancelled) return;
-      const index = pinRowIndex(pinJumpLive.current.rows, pin);
+      let index = pinRowIndex(pinJumpLive.current.rows, pin);
+      if (index < 0 && !pin.message_id)
+        index = jumpFallbackRowIndex(pinJumpLive.current.rows, pinJumpLive.current.snapshot.blocks, pin);
       clearPinJump(generation);
-      if (index < 0) return;
+      if (index < 0) {
+        // Paged to the start and still absent: the source is gone (deleted or
+        // rewound away). Say so instead of leaving a dead click (#312). Only
+        // once that is proven, never while history is still unloaded.
+        if (!pin.message_id && pinJumpLive.current.snapshot.loaded && pinJumpLive.current.snapshot.nextBeforeSeq === null)
+          showToast("Source gone. That message is no longer in this thread.");
+        return;
+      }
       userScrolled.current = true;
       setFollowing(false);
       requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.33 }));
@@ -452,8 +438,96 @@ function ThreadScreenBody() {
   const thread = app.threads.find((t) => t.id === id) ?? snapshot.thread ?? lists.ownerOf(id)?.thread;
   // The thread's own machine: its connection drives loading, paging, the banner and the composer (#245).
   const connection = useThreadConnection(id);
+  // Find in thread: the panel searches the whole history on the thread's own
+  // machine; picking a result pages it in like a pin jump, unfolds its work
+  // or agent group, and highlights its row. Closing returns to the reading
+  // place the reader left, unless they picked a result, tapped a sent
+  // message, or scrolled meanwhile. The composer
+  // draft is separate state and stays untouched.
+  const [findTopRow, setFindTopRow] = useState(0);
+  const openFind = useCallback(() => {
+    findSaved.current = { topKey: reading.current.topKey, following, moved: false };
+    const top = readingLive.current.rows.findIndex((row) => row.key === reading.current.topKey);
+    setFindTopRow(top >= 0 ? top : readingLive.current.rows.length - 1);
+    setFindOpen(true);
+  }, [following]);
+  const jumpToSent = useCallback((entry: SentEntry) => {
+    if (findSaved.current) findSaved.current.moved = true;
+    userScrolled.current = true;
+    setFollowing(false);
+    requestAnimationFrame(() => list.current?.scrollToIndex({ index: entry.rowIndex, animated: false, viewPosition: 0.33 }));
+  }, []);
+  const jumpToPending = useCallback((entry: SentEntry) => {
+    // Queued rows open the queue sheet; held rows land on the held bubbles
+    // at the transcript end. Either way closing find stays where this went.
+    if (findSaved.current) findSaved.current.moved = true;
+    if (entry.pending === "queued") {
+      router.push({ pathname: "/queued", params: { threadId: id } });
+      return;
+    }
+    userScrolled.current = true;
+    setFollowing(false);
+    requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
+  }, [id]);
+  const closeFind = useCallback(() => {
+    findJumpGeneration.current++;
+    setFindOpen(false);
+    setFindHit(null);
+    setFindQuery("");
+    Keyboard.dismiss();
+    const saved = findSaved.current;
+    findSaved.current = null;
+    if (!saved || saved.moved) return;
+    if (saved.following) {
+      setFollowing(true);
+      setAway(false);
+      nearEnd.current = true;
+      requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
+      return;
+    }
+    const index = readingLive.current.rows.findIndex((row) => row.key === saved.topKey);
+    if (index >= 0) {
+      setFollowing(false);
+      requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
+    }
+  }, []);
+  const jumpToFindHit = useCallback((hit: ThreadFindHit, query: string) => {
+    // A deliberate pick stays put on close, same as a sent-message tap.
+    if (findSaved.current) findSaved.current.moved = true;
+    setFindHit(hit);
+    setFindQuery(query);
+    const generation = ++findJumpGeneration.current;
+    void (async () => {
+      for (let pages = 0; pages < 400 && findJumpGeneration.current === generation; pages++) {
+        const rowsNow = pinJumpLive.current.rows;
+        if (findRowIndex(rowsNow, hit) >= 0) break;
+        const expand = findExpandTurnIds(rowsNow, hit);
+        if (expand.length) {
+          setExpandedTurns((previous) => new Set([...previous, ...expand]));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        if (pinJumpLive.current.snapshot.nextBeforeSeq === null) break;
+        const before = pinJumpLive.current.snapshot.blocks.length;
+        await loadEarlier(id).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        if (pinJumpLive.current.snapshot.blocks.length === before) break;
+      }
+      if (findJumpGeneration.current !== generation) return;
+      const rowsNow = pinJumpLive.current.rows;
+      const index = findRowIndex(rowsNow, hit);
+      if (index < 0) return;
+      const row = rowsNow[index]!;
+      // Reasoning and tool output open with their row when it mounts.
+      if (row.kind === "block" && (row.block.kind === "assistant" || row.block.kind === "tool"))
+        expansions.set(`${row.block.kind}:${row.block.id}`, true);
+      userScrolled.current = true;
+      setFollowing(false);
+      requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.33 }));
+    })();
+  }, [id, expansions]);
   // Only a thread with no copy on the phone waits on screen, and only a load slower than 400 ms shows it (#248).
-  const syncing = useSyncIndicator(!snapshot.loaded && connection.open);
+  const showSkeleton = !snapshot.loaded && connection.open;
   // Reading position (#397): remember where the reader left this thread on
   // this device, scoped to the machine/account that owns it, and restore it
   // on return only while the tail is unchanged. Capture runs on scroll and
@@ -708,6 +782,13 @@ function ThreadScreenBody() {
     const carried = draftCarry.take(id);
     if (carried) setRestoreLines([carried]);
   }, [id]);
+  // A declined question's typed answer comes back as an unsent composer draft.
+  const pendingRestore = usePendingQuestionRestore(id);
+  useEffect(() => {
+    if (!pendingRestore?.length) return;
+    setRestoreLines((current) => (current?.length ? [...current, ...pendingRestore] : pendingRestore));
+    clearQuestionRestore(id);
+  }, [id, pendingRestore]);
   const fileContext = useMemo(() => ({ threadId: id, projectId: thread?.project_id }), [id, thread?.project_id]);
   const queued = app.queue.filter((q) => q.thread_id === id);
   const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
@@ -763,18 +844,36 @@ function ThreadScreenBody() {
     setHistoryError("");
     void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })));
   }, [id]);
+  const findRowKey = findHit ? rows[findRowIndex(rows, findHit)]?.key : undefined;
   const renderItem = useCallback(
     ({ item }: { item: TurnRow }) => (
-      <TranscriptRow
-        row={item}
-        threadId={id}
-        focused={focused}
-        expansions={expansions}
-        onToggleWork={toggleWork}
-        onLoadGap={loadGap}
-      />
+      <View
+        style={
+          item.key === findRowKey
+            ? {
+                backgroundColor: colors.accentSoft,
+                borderRadius: radius.md,
+                marginHorizontal: -space.sm,
+                paddingHorizontal: space.sm,
+                paddingVertical: space.xs,
+                marginVertical: -space.xs,
+              }
+            : undefined
+        }
+      >
+        <FindHighlightProvider query={item.key === findRowKey ? findQuery : ""}>
+          <TranscriptRow
+            row={item}
+            threadId={id}
+            focused={focused}
+            expansions={expansions}
+            onToggleWork={toggleWork}
+            onLoadGap={loadGap}
+          />
+        </FindHighlightProvider>
+      </View>
     ),
-    [id, focused, expansions, toggleWork, loadGap],
+    [id, focused, expansions, toggleWork, loadGap, findRowKey, findQuery, colors.accentSoft],
   );
   const jump = useCallback((anchor = false) => {
     userScrolled.current = false;
@@ -1011,7 +1110,7 @@ function ThreadScreenBody() {
   const prefetchEarlier = () => {
     const geometry = scrollGeometry.current;
     if (historyGate.claim(snapshot.nextBeforeSeq, geometry.distance, geometry.height,
-      focused && userScrolled.current && !snapshot.loadingEarlier && !historyError && connection.open)) earlier();
+      pageSettled && focused && userScrolled.current && !snapshot.loadingEarlier && !historyError && connection.open)) earlier();
   };
   const side = gutter(width);
   // Stable identities so a re-render from a sidebar/inspector toggle does not
@@ -1062,10 +1161,11 @@ function ThreadScreenBody() {
                 }}
               />
             ) : (
-              syncing && <Working label="Loading conversation" active={focused} />
+              showSkeleton && <ConversationSkeleton />
             )}
           </View>
         ) : (
+          <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(180)}>
           <LegendList
             key={id}
             ref={list}
@@ -1073,7 +1173,7 @@ function ThreadScreenBody() {
             keyExtractor={rowKey}
             getItemType={rowType}
             renderItem={renderItem}
-            extraData={focused}
+            extraData={[focused, findHit ? findHitKey(findHit) : "", findQuery]}
             viewabilityConfig={viewabilityConfig}
             onViewableItemsChanged={({ viewableItems }) => {
               const top = viewableItems
@@ -1087,7 +1187,7 @@ function ThreadScreenBody() {
             initialScrollAtEnd
             style={{ opacity: aligning ? 0 : 1 }}
             estimatedItemSize={170}
-            drawDistance={400}
+            drawDistance={pageSettled ? 400 : 0}
             recycleItems={false}
             maintainScrollAtEnd={maintainAtEnd(following, sendHold) ? followOptions : false}
             onItemSizeChanged={({ itemKey }) => releaseSendHold({ type: "sized", key: itemKey })}
@@ -1104,6 +1204,7 @@ function ThreadScreenBody() {
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={listContentStyle}
             onScrollBeginDrag={() => {
+              if (findSaved.current) findSaved.current.moved = true;
               // Reading the transcript yields the screen to it: the question
               // sheet collapses to its bar and the keyboard drops (#599).
               if (questionIds.length) setQuestionCollapseSignal((n) => n + 1);
@@ -1226,9 +1327,11 @@ function ThreadScreenBody() {
               </View>
             }
           />
+          </Animated.View>
         )}
-        <ChromeBar edge="top" scrollY={scrollY}>
-          <ThreadHeader thread={thread} threadId={id} />
+        <ChromeBar edge="top" scrollY={scrollY} style={{ backgroundColor: colors.background }}>
+          <ThreadHeader thread={thread} threadId={id} onFind={openFind} />
+          {!thread?.subagent && <ThreadGoalBar threadId={id} />}
           {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (
@@ -1245,8 +1348,31 @@ function ThreadScreenBody() {
             </View>
           )}
         </ChromeBar>
+        {findOpen && (
+          <View
+            pointerEvents="box-none"
+            style={{ position: "absolute", top: chrome.top + space.sm, start: 0, end: 0, zIndex: 20 }}
+          >
+            <FindInThread
+              threadId={id}
+              machineName={connection.name}
+              machineOpen={connection.open}
+              historySeq={snapshot.lastSeq}
+              onJump={jumpToFindHit}
+              onClose={closeFind}
+              sent={sentEntries(rows)}
+              pending={pendingSentEntries(queued, held, senderName)}
+              topRowIndex={findTopRow}
+              hasEarlier={snapshot.nextBeforeSeq !== null}
+              loadingEarlier={snapshot.loadingEarlier}
+              onLoadEarlier={() => void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })))}
+              onJumpSent={jumpToSent}
+              onJumpPending={jumpToPending}
+            />
+          </View>
+        )}
         {away && <JumpToLatest bottom={chrome.bottom} onPress={jump} />}
-        <ChromeBar edge="bottom">
+        <ChromeBar edge="bottom" floatingControls>
           <View
             style={{
               width: "100%",
@@ -1267,6 +1393,7 @@ function ThreadScreenBody() {
                 </QuestionSheet>
               )}
               <ChildThreadBar thread={thread} />
+              <SideChatBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
@@ -1283,6 +1410,13 @@ function ThreadScreenBody() {
                   <View style={{ flex: 1 }} />
                   {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} pausedCount={queued.filter((q) => q.paused).length} />}
                 </View>
+              )}
+              {thread && threadRunning && (
+                <ProjectContextRow
+                  project={lists.projectLabelOf(thread)}
+                  workspace={thread.worktree?.branch || (lists.projectOf(thread)?.is_git ? "This checkout" : undefined)}
+                  onDetails={() => router.push({ pathname: "/workspace", params: { threadId: id, tab: "More" } })}
+                />
               )}
             </View>
             {thread?.status === "archived" && !isChildThread(thread) && !thread.moved ? (

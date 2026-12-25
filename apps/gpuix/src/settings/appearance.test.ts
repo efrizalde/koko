@@ -13,8 +13,9 @@ delete process.env.KOKO_WINDOW_OPACITY
 delete process.env.KOKO_WINDOW_CONTENT_OPACITY
 delete process.env.KOKO_WINDOW_SURFACE_OPACITY
 delete process.env.KOKO_WINDOW_BLUR
-const { appearance, migrate, previewWindowMaterial, setAppearance, setWindowMaterial, resolveMaterialPatch } = await import('./appearance.ts')
+const { appearance, migrate, previewWindowMaterial, resolvedAppearance, setAppearance, setWindowMaterial, resolveMaterialPatch } = await import('./appearance.ts')
 const { DEFAULT_VARIANT_MATERIAL } = await import('../platform/translucency.ts')
+const { LAUNCH_VARIANT } = await import('../platform/launchVariant.ts')
 
 const files = () => readdirSync(dir).filter((f) => f.startsWith('appearance-'))
 const saved = () => JSON.parse(readFileSync(path.join(dir, files()[0]!), 'utf8'))
@@ -112,6 +113,11 @@ describe('writing', () => {
     setAppearance({ theme: 'light' })
     expect(saved()).toMatchObject({ version: 3, theme: 'light' })
     expect(appearance().theme).toBe('light')
+    expect(resolvedAppearance()).toBe('light')
+    setAppearance({ theme: 'dark' })
+    expect(resolvedAppearance()).toBe('dark')
+    setAppearance({ theme: 'system' })
+    expect(resolvedAppearance()).toBe(LAUNCH_VARIANT)
   })
 })
 
@@ -191,6 +197,7 @@ test('GNOME renders the Window note and hides blur controls with a saved radius'
 import ${JSON.stringify(import.meta.resolve('@gpuix/react'))}
 import { mock } from 'bun:test'
 Object.defineProperty(process, 'platform', { value: 'linux' })
+process.env.KOKO_APPEARANCE = 'dark'
 process.env.XDG_CURRENT_DESKTOP = 'GNOME'
 process.env.XDG_SESSION_TYPE = 'wayland'
 mock.module(${JSON.stringify(path.join(import.meta.dir, '../native/local-build.ts'))}, () => ({ INTERCEPT_CHORDS: false, chordKeys: chords => [...chords], PATCHED_NATIVE: false, BACKDROP_BLUR: false, EDGE_FADE: false, MARKDOWN_STREAM: false, EXTENDED_ARIA: false, WINDOW_MATERIALS: [], LINUX_DESKTOP_MATERIAL: { translucent: true, blur: false } }))
@@ -209,9 +216,18 @@ function walk(node) {
   if (Array.isArray(node)) { node.forEach(walk); return }
   all.push(node); walk(node.props?.children)
 }
-walk(Appearance())
-const order = all.filter(n => ['VariantSection', 'InterfaceSize'].includes(n.type?.name)).map(n => n.props.variant ?? 'size')
-const section = all.find(n => n.type?.name === 'VariantSection' && n.props.variant === 'dark')
+walk(Appearance({ page: 'theme' }))
+const themeOrder = all.filter(n => ['WindowMaterialSection', 'ThemePicker'].includes(n.type?.name)).map(n => n.type.name)
+const section = all.find(n => n.type?.name === 'WindowMaterialSection')
+const variantTab = (() => {
+  const local = []
+  function w(node) { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(w); return } local.push(node); w(node.props?.children); w(node.props?.titleAccessory) }
+  w(section.type(section.props))
+  return local.some(n => n.props?.testId === 'settings-window-variant')
+})()
+all.length = 0
+walk(Appearance({ page: 'interface' }))
+const hasInterfaceSize = all.some(n => n.type?.name === 'InterfaceSize')
 all.length = 0
 walk(section.type(section.props))
 const collapsed = !all.some(n => n.props?.testId === 'settings-contrast-dark')
@@ -226,7 +242,7 @@ const sliders = ['sidebar', 'content', 'surface'].map(key => {
 const row = all.find(n => n.props?.title === 'Window')
 const description = row.props.description
 walk(row.type(row.props))
-console.log(JSON.stringify({ fresh, order, collapsed, max, description, sliders, renderedNote: all.some(n => n.props?.children === description), ids: all.map(n => n.props?.testId).filter(Boolean), unavailable: (await import(${JSON.stringify(path.join(import.meta.dir, '../shell/windowMaterial.ts'))})).blurUnavailable() }))
+console.log(JSON.stringify({ fresh, themeOrder, variantTab, hasInterfaceSize, collapsed, max, description, sliders, renderedNote: all.some(n => n.props?.children === description), ids: all.map(n => n.props?.testId).filter(Boolean), unavailable: (await import(${JSON.stringify(path.join(import.meta.dir, '../shell/windowMaterial.ts'))})).blurUnavailable() }))
 `)
   // Isolated process: the platform and React dispatcher cannot leak to other tests.
   for (const f of files()) rmSync(path.join(dir, f))
@@ -234,8 +250,9 @@ console.log(JSON.stringify({ fresh, order, collapsed, max, description, sliders,
   if (result.exitCode) throw Error(result.stderr.toString())
   const shown = JSON.parse(result.stdout.toString().trim().split('\n').at(-1)!)
   expect(shown.fresh).toEqual(['solid', 'solid'])
-  expect(shown.order.slice(0, 2).sort()).toEqual(['dark', 'light'])
-  expect(shown.order[2]).toBe('size')
+  expect(shown.themeOrder).toEqual(['WindowMaterialSection', 'ThemePicker'])
+  expect(shown.variantTab).toBe(true)
+  expect(shown.hasInterfaceSize).toBe(true)
   expect(shown.collapsed).toBe(true)
   expect(shown.max).toBe(200)
   expect(shown.renderedNote).toBe(true)

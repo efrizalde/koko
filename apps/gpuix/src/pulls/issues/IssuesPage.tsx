@@ -1,6 +1,7 @@
 // The Issues tab of the Pull requests page (#217): one repository's issues in the pull request list's column, filtered by state
 // (Open / Closed), search, labels and assignee on GitHub's side and paged ("Show more"); the selected issue, with its comments and
 // the action that starts a thread from it, beside it. An issue link in a chat opens here (`openIssue.ts`).
+import { PixelRefresh } from '../../kit/PixelRefresh.tsx'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { repoKey } from '../../../../../packages/koko-client/src/actions.ts'
@@ -13,7 +14,6 @@ import { PickerChip } from '../../kit/PickerChip.tsx'
 import { ResizeHandle, useResize } from '../../kit/Resize.tsx'
 import { SearchField } from '../../kit/SearchField.tsx'
 import { Segmented } from '../../kit/Segmented.tsx'
-import { SpinIcon } from '../../kit/Spin.tsx'
 import { SwapOnChange } from '../../motion/kit.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '../../nav/overlay.tsx'
@@ -168,7 +168,7 @@ export function IssuesPage() {
     {showList && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
       <PullsHeader>
         <RepoPicker testId="issues-repo" choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ISSUES} />
-        <IconButton testId="issues-refresh" icon={A.refreshIssues} motion="refreshIssues" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon testId="issues-refresh-spinner" source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="issues-refresh" icon={A.refreshIssues} motion="refreshIssues" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh testId="issues-refresh-spinner" /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <div testId="issues-toolbar" style={{ ...row, gap: 6 }}>

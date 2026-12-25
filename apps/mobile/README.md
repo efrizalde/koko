@@ -1,146 +1,206 @@
-# Keep up with agents from your phone
+# Koko on your phone
 
-The Koko companion is an Expo SDK 58 and React Native client for Android and iOS. Your computer hosts the agents. From the phone you can watch a turn, respond to a request, open a diff, or queue the next prompt while that computer stays reachable.
+Your agents keep working on your computer. Your phone is where you answer them: approve a command, reply to a question, read a diff, queue the next job, and get on with your day.
 
-<p>
-  <img src="../../assets/readme/mobile-android.png" alt="Koko’s unpaired Android home screen" width="245">
-  <img src="../../assets/readme/mobile-pairing.png" alt="Android pairing sheet with QR and manual entry" width="245">
+The app is built with Expo SDK 58 and React Native, for Android and iOS. It is a client of your own computer. There is no Koko server in between and no Koko account.
+
+<p align="center">
+  <img src="../../assets/readme/mobile/activity.webp" alt="Home on a phone: suggested replies, a command waiting for approval and a running thread" width="240">
+  <img src="../../assets/readme/mobile/chat.webp" alt="A conversation with Codex, with the agent count, the queued message and the reply box" width="240">
+  <img src="../../assets/readme/mobile/workspace.webp" alt="Thread details: changes, files, terminal, agents, queue, notes, preview and hand off" width="240">
 </p>
 
-These captures show the first-use controls on a Pixel emulator with a local 0.1.1 build. The current screen keeps the same connection options. The address and code in the images are placeholders.
+<p align="center"><sub>Every picture on this page uses a demo computer and a demo project.</sub></p>
+
+**Jump to:** [Get the app](#run) · [Pair it](#pair-with-a-machine) · [Home](#home) · [Inside a thread](#workflows) · [Start something](#start) · [Notes and tasks](#notes) · [Several computers](#machines) · [Settings](#settings) · [Privacy on the device](#privacy) · [Develop](#develop) · [Release](#eas)
 
 <a id="run"></a>
 
-## Install a build or run your own
+## Get the app
 
-Pick the Android APK from [GitHub Releases](https://github.com/efrizalde/koko/releases/latest). The APK can carry a mobile-specific version. For local development install Node, pnpm 11.25.0, and Android Studio or Xcode for the target. Native builds support the `koko://` scheme and the project’s config plugins.
+| Your phone | How |
+| :--- | :--- |
+| Android | Download the APK from [GitHub Releases](https://github.com/efrizalde/koko/releases/latest), allow your browser to install it, then pair. |
+| iPhone and iPad | Build it yourself on a Mac with Xcode. It is not in the App Store. A physical device also needs Apple signing and has to be registered. |
+
+The app does not replace the desktop app or the daemon. You need [Koko on a computer](../../README.md) first.
+
+<a id="pair-with-a-machine"></a>
+
+## Pair it with your computer
+
+<p align="center">
+  <img src="../../assets/readme/mobile/welcome.webp" alt="First launch, with a Connect your computer button" width="220">
+  <img src="../../assets/readme/mobile/pair.webp" alt="Connect a computer: scan a QR code or enter the code by hand" width="220">
+</p>
+
+1. On the computer, open Koko's environment menu and create a pairing invitation.
+2. On the phone, tap **Connect your computer**. Scan the QR code, or enter the address and the six digits. A complete `koko://pair` link works too.
+3. Open Threads and pick a conversation from that computer.
+
+An invitation is single use and expires. Make a new one on the computer if it does.
+
+**Make sure the phone can reach the computer.** The computer has to be awake. On a real device use an address on your own network or your tailnet, since `127.0.0.1` on a phone means the phone itself. Prefer HTTPS. A private plain HTTP route has to be allowed on purpose. Do not expose the daemon to the public internet. [Network routes](../../NETWORK.md) explains the choices.
+
+**What a paired phone may do.** The default Agent role follows and answers threads and uses the agent's tools. Operator and Admin unlock more, including terminals and account settings, and need your explicit consent. The daemon checks every request, so the role is enforced on the computer and not only in the app.
+
+<a id="home"></a>
+
+## Home: what needs you, first
+
+Home is a feed of activity cards. Each thread that wants something shows the buttons for it, so you can often act without opening it.
+
+<p align="center">
+  <img src="../../assets/readme/mobile/approvals.webp" alt="Activity cards with Reject and Approve once on a pending command" width="220">
+  <img src="../../assets/readme/mobile/reply.webp" alt="Writing a reply directly on a card" width="220">
+  <img src="../../assets/readme/mobile/working.webp" alt="The Working filter with Stop and Send direction on a running thread" width="220">
+  <img src="../../assets/readme/mobile/minima.webp" alt="The Minima home: one question and the composer" width="220">
+</p>
+
+| On a card | What it does |
+| :--- | :--- |
+| **Approve once** and **Reject** | Answer a command request from the card. |
+| **Write a reply** | Answer the agent's last message without leaving Home. |
+| Suggested replies | Short one-tap answers. See [Suggested replies](#replies). |
+| **Stop** and **Send direction** | Interrupt a running turn, or tell it where to go next. |
+| **All**, **Pinned**, **Active**, **Working** | Narrow the feed. |
+
+Prefer a quiet start? Pick **Minima** under Settings, Appearance. It opens to a single prompt, with your threads one scroll away.
+
+<a id="workflows"></a>
+
+## Inside a thread
+
+| You want to | Use |
+| :--- | :--- |
+| Follow the work | The live transcript. Finished steps fold into one row, and requests that need you stay visible. |
+| Interrupt politely | **Queue** sends your message when the turn ends. **Steer now** joins the running turn, on Claude Code, Codex, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue. |
+| Fix a queued message | Edit it in place. It keeps its position and attachments. |
+| Change model or effort | The model picker. You can type an exact model ID that discovery does not list. |
+| Change how much it may do | **Ask first**, **Allow edits**, **Automatic** or **Full access**. Full access runs commands and edits without asking. |
+| Add context | Photos, files, camera, file and skill mentions, or another conversation. |
+| Find something | **Find in thread** from the header. |
+| Quote one part of a message | Long press the message and choose **Quote part**. |
+| Keep it on one objective | See and edit the thread goal. |
+| Review the code | **Changes** reads the thread's checkout. **Files** browses the project from the daemon's project root. |
+| Run a command yourself | **Terminal**, if your device role allows it. |
+| See helpers and processes | **Agents** and the agent count above the reply box. |
+| Open a result | **Preview** for a live page, plus artifacts, connectors and plugins from the thread menu. |
+| Change agent | **Hand off to another agent**. A new conversation starts with the context. The old process and uncommitted files stay where they are. |
+| Put it away | Pin, snooze for 30 minutes or an hour, or archive. |
+
+<p align="center">
+  <img src="../../assets/readme/mobile/models.webp" alt="Model picker with effort levels, Fast, UltraCode and the permission mode" width="220">
+  <img src="../../assets/readme/mobile/permissions.webp" alt="Permission modes: Ask first, Allow edits, Automatic and Full access" width="220">
+  <img src="../../assets/readme/mobile/queue.webp" alt="One queued message that sends when the current turn ends" width="220">
+</p>
+
+A send that fails keeps your draft. Stop is a separate button from send. Which actions appear depends on the agent and on the daemon's version, so if something is missing after updating the phone, update the computer too.
+
+<a id="start"></a>
+
+## Start something new
+
+<p align="center">
+  <img src="../../assets/readme/mobile/new-thread.webp" alt="New thread screen with Build, Explore and Review starters" width="220">
+  <img src="../../assets/readme/mobile/library.webp" alt="Thread list with search and pinned, running and recent sections" width="220">
+  <img src="../../assets/readme/mobile/limits.webp" alt="Plan limits for Codex and Claude Code with reset times" width="220">
+</p>
+
+- **New thread.** Choose the project or **Free chat**, the agent and the model, then type. Adding a folder that exists on the computer makes it visible on the desktop too.
+- **Threads.** Search everything, or look at Working and Pinned only.
+- **Menu.** Projects, pull requests, schedules, activity, limits and usage, and **Resume a session** for work you started in an agent's own CLI.
+- **Limits and usage.** Plan limits with their reset times, and estimated cost by agent, model or day. The cost is an estimate from list prices, not your bill.
+
+<a id="notes"></a>
+
+## Notes and tasks
+
+<p align="center">
+  <img src="../../assets/readme/mobile/notes.webp" alt="Notes grouped into Global and a project" width="220">
+  <img src="../../assets/readme/mobile/tasks.webp" alt="Tasks grouped by status" width="220">
+  <img src="../../assets/readme/mobile/task.webp" alt="A task with status, priority, project and Send to agent" width="220">
+</p>
+
+**Notes** are grouped as pinned, global, project, thread and deleted. Deleted notes can be restored for 30 days. Markdown saves about 600 ms after you stop typing, and again when you leave the app. If someone else changed the note first, your draft is kept and you choose **Keep mine** or **Load theirs**. A new note appears once it first saves. Thread notes reach an agent through its context tools. They are not added to every prompt.
+
+**Tasks** move through inbox, to do, running, needs review and done. A card holds the criteria, notes, runs and follow-ups. Long press to change simple properties, or to delete with undo. **Send to agent** picks the project, agent, model, isolation and prompt, then starts it in the background or opens it. A `koko://task/<id>` link inside a note shows the task's live status.
+
+<a id="machines"></a>
+
+## Several computers
+
+The first computer you pair is the phone's primary connection. Through it the phone finds your other machines, checks each one's Ed25519 identity, and gets a scoped grant for it. Then Home, Threads and the iPad sidebar show one combined list, with the computer's name on every thread. **All machines** narrows or widens it, and a computer that is offline shows what was last known.
+
+Changes, files, terminals, approvals, running turns and follow-ups always go to the computer that owns the conversation. Notes and tasks can be listed from everywhere, but a write goes to the computer that stores that record.
+
+<a id="settings"></a>
+
+## Settings
+
+<p align="center">
+  <img src="../../assets/readme/mobile/settings.webp" alt="Settings, split into this phone and the connected computer" width="220">
+  <img src="../../assets/readme/mobile/appearance.webp" alt="Appearance: theme, Home style and surface effects" width="220">
+  <img src="../../assets/readme/mobile/suggestions.webp" alt="Suggested replies settings with the on device model selected" width="220">
+</p>
+
+| On this phone | On the computer you pick |
+| :--- | :--- |
+| Appearance: light, dark or system, text size, Full or Minima Home, surface effects | General: permissions, worktrees, notifications |
+| Suggested replies | Agents, accounts and delegation |
+| Bottom bar: order and hide sections. Home and Search always stay | Limits and usage, connectors and plugins |
+| Machines and app updates | Computer use, system, paired devices and Tailscale |
+
+**Surface effects** are Adaptive Glass, Native Glass, Frosted or Solid. Native Glass blurs what is behind it on iOS and Android 12 or newer, and can slow scrolling.
+
+<a id="replies"></a>
+
+### Suggested replies
+
+By default they are written **on the device**, from local rules, and cost no tokens. You can choose a connected model instead: Codex, or OpenRouter with your own key. That model receives a preview of the latest reply, up to 600 characters, and may use your plan or credits. **Learn my style** keeps counts and common phrases on the phone, and only a casing preference goes to a model.
+
+<a id="privacy"></a>
+
+## What stays on the phone
+
+| Stored | Where | Protection |
+| :--- | :--- | :--- |
+| Paired computers and the current one | `koko.ink.machines`, `koko.ink.active` | SecureStore |
+| The token for each computer | `koko.ink.token.<id>` | SecureStore, one entry per computer |
+| Lists for offline reading | `koko-machine-cache.json`, `koko-list-cache.json` | Size limited. These are not covered by the transcript encryption |
+| Transcripts you opened | `koko-transcripts.db` | AES-GCM with a key in the Keychain or Keystore |
+
+Transcript snapshots are limited to 64 threads and 64 MB, and unused ones expire after seven days. Removing a computer clears its copies, and removing the last one clears the cache. Deleting on the phone cannot erase a copy already inside a backup. Upgrading from an older version moves the old `koko.ink.environments` record inside the app's own storage and drops old plain text snapshots.
+
+**No push while suspended.** The app does not register for background push notifications, so it will not wake your pocket. Your agents keep running on the computer, and the app catches up when you open it.
+
+<a id="develop"></a>
+
+## Develop it
+
+You need Node 22 or newer, pnpm 11.25.0, and Android Studio or Xcode.
 
 ```sh
 cd apps/mobile
 pnpm install --frozen-lockfile
-pnpm android
-pnpm start --lan
+pnpm android          # build and install on Android
+pnpm ios              # macOS only
+pnpm start --lan      # then serve JavaScript to the installed dev client
 ```
 
-Use `pnpm ios` on macOS. The ordinary start command targets an installed dev client. Use `pnpm start:go --lan` with an Expo Go version compatible with SDK 58 to test JS-level changes. Expo Go’s network policy and available plugins differ from the standalone binary. The development palette gallery is available at `exp://<host>:<port>/--/dev-kit`.
-
-<a id="pair-with-a-machine"></a>
-
-## Connect the first computer
-
-1. In the desktop environment menu, ask for a pairing invitation.
-2. On the phone, open **Connect your computer**. Scan the code or enter the address and six digits. You can also open a complete `koko://pair` link.
-3. Once connected, open Threads and inspect a conversation from that host. Renew an expired invitation at the computer.
-
-The computer must remain awake and reachable. For a real device use an address on your own reachable LAN or tailnet. The phone’s loopback is its own device unless a simulator shares the host network. Prefer HTTPS and explicitly acknowledge a permitted private cleartext route when needed. Keep the daemon out of public exposure.
-
-An Agent pairing can supervise threads and use configured agent tools. Elevated Operator or Admin credentials require explicit consent and expose additional RPCs. The daemon checks every request. Manual tokens are verified before saving. An invitation redeemed once stores a credential in device storage, so a failed live reconnect can be retried in Machines.
-
-<a id="machines"></a>
-
-## Read the right machine’s thread
-
-The first pair becomes the phone’s primary connection. The phone remains a client, while the shared MachineSet discovers peers, validates their Ed25519 identity evidence, and receives scoped device grants through the primary. With several machines, Home, Threads, and the iPad sidebar combine lists and label each thread’s host. **All machines** limits or expands the view. An offline item shows its last known state.
-
-Changes, files, terminal, approvals, active turns, and follow-ups route to the conversation’s owner. Notes and Tasks may list records across the network, but writes go to the machine that stores each record. The primary is preferred for network-wide operations when it is online.
-
-Device records and individual machine tokens are stored separately in SecureStore. Lists have bounded disk caches. Opened transcripts use AES-GCM with a device Keychain or Keystore key. Their 64-thread and 64 MB snapshot limits expire unused entries after seven days. Machine/thread IDs, cache cursors, and list metadata have separate storage semantics. Removing a machine clears its saved copies, and removing the final one clears the cache. Upgrades discard old plaintext snapshots. Local deletion does not erase copies in an existing backup.
-
-| Stored item | Key or file | Reader |
-| :--- | :--- | :--- |
-| Device machine records and current ID | `koko.ink.machines` and `koko.ink.active` | Runtime and machine switcher |
-| Machine bearer | `koko.ink.token.<id>` | Connection for that verified machine |
-| Offline lists | `koko-machine-cache.json` and `koko-list-cache.json` | Project and thread lists, Notes, and Tasks |
-| Transcript snapshots | `koko-transcripts.db` | The conversation opener, followed by live events from its stored cursor |
-
-Migration from the old `koko.ink.environments` record stays within the app sandbox. The hub holds cached lists until the current connection’s first refresh completes. This avoids showing an empty list while a remote machine is still reconnecting. Cross-application records require a fresh pairing.
-
-<a id="workflows"></a>
-
-## Do the next useful thing from the thread
-
-| If you need to… | Use |
+| Command | Use it for |
 | :--- | :--- |
-| Pick a place to work | The project chooser above the composer. Adding an existing host path makes it visible on desktop too. |
-| Change model or effort | The model picker. You can enter an exact model ID even if discovery does not list it. |
-| Read the agent’s progress | The live transcript. Completed work compresses into an expandable row and active requests stay visible. |
-| Add context | The attachment controls, file and skill mentions, or a referenced conversation. |
-| Review code | Changes reads the thread checkout. Files browses from the daemon’s project root. |
-| Run a shell or inspect agent processes | Terminal or Agents & processes, subject to the device role and installed provider. |
-| Hand off a conversation | Start a new agent conversation using source context. The original running process and uncommitted files do not move. |
-| Follow up during an active turn | Queue a later message, or choose Steer now for native in-turn input on supported Codex and Pi sessions. |
+| `pnpm start:go --lan` | Trying JavaScript changes in an Expo Go that supports SDK 58. Its network policy and plugins differ from a standalone build. |
+| `pnpm exec expo run:ios --configuration Release --device` | A release build on a connected iPhone. |
+| `pnpm typecheck` | TypeScript. |
+| `pnpm test` | The Node test suite. |
+| `pnpm exec expo-doctor` | Project health. |
+| `pnpm export` | A production iOS bundle. |
 
-Editing a queued prompt keeps its position and attachments. A failed submit keeps the draft. Stop is separate. Provider changes and daemon capabilities affect which actions appear. If updating the phone leaves a feature unavailable, check the daemon’s version too.
-
-## Notes, tasks, and attached output
-
-**Notes** are ordered by pinned, global, project, thread, and deleted groups. Deleted items stay recoverable for 30 days. Markdown editing saves after roughly 600 ms and when leaving the app. Revision conflicts preserve your local draft and offer **Keep mine** or **Load theirs**. A new note becomes visible at its first save. Thread notes are available through context tools rather than automatically added to every prompt.
-
-**Tasks** group inbox, to do, running, needs review, and completed state. Open a card to see criteria, notes, the associated runs, and follow-ups. Long-press changes simple properties or deletes with Undo. Run-owned state follows daemon events. **Send to agent** selects project, provider, model, isolation, and prompt, then can start in the background or open the run. A `koko://task/<id>` reference can show live task status in a note.
-
-Open **Connectors and plugins** or **Artifacts** from the thread’s menu. Claude uses its local plugin scopes and sign-in flow. Codex connects on its provider browser page. Local HTML/SVG previews have an isolated origin, short-lived access, and no external network requests. Hosted Claude publications require the native capability and its success receipt. **Share and versions** opens Claude’s own controls. See the [desktop field guide](../../GUIDE.md#reviews-and-visual-replies) for the corresponding desktop actions.
-
-## Develop the native screens and transport
-
-| Owner | Entry point |
-| :--- | :--- |
-| Routes and navigation | `app/` |
-| App state and reconnection | `src/state/runtime.ts` |
-| Composer, messages, approval, files, and terminal | `src/features/` |
-| Native UI kit and appearance | `src/ui/` |
-| Protocol and projection | `packages/koko-client` |
-
-Subscription acknowledgment gates hydration. The client folds all events and merges buffered events after the snapshot sequence. UI notifications for streams are coalesced around 32 ms. Recent history loads first, with earlier pages requested as you scroll. A bounded in-memory cache and encrypted disk snapshots improve opening speed without skipping fresh authorization checks.
-
-The terminal bundles xterm 6.0.0 and addon-fit 0.11.0 without a CDN. The terminal WebView handles terminal bytes without receiving the device credential. Rebuild the [generated bundle](src/generated/README.md) with its pinned packages when making a terminal asset change.
-
-Native sockets carry authorization headers and the existing trusted app origin `tauri://localhost`. Browser clients use single-use tickets. The Android release manifest explicitly enables expected private LAN and Tailscale networking through `plugins/withAndroidLocalNetworking.js`. Check declared route behavior in a standalone Android build as well as in Expo Go.
-
-The shared kit supports scalable text, both appearances, and reduced motion. iOS uses native controls and SF Symbols. Android draws Material Symbols and custom sheets, menus, and alerts. Respect keyboard, Back, dismissal, and focus restoration when changing a modal. iOS attachment actions must wait for native dismissal before opening camera, files, or photos. The camera patch requires building `expo-camera` from source for the iOS capture path, including iPad multitasking.
-
-### Mobile interaction cases to check
-
-Open a long transcript at the bottom, scroll far enough to fetch older history, then receive a streaming update while reading earlier content. The app should keep the reading anchor, and **Latest** should take you back without changing the lower inset. Stable row identities retain expanded tool blocks. Recent pages contain about 60 projected entries; compatible older daemons can return complete history.
-
-The app reveals incoming assistant text in bounded updates. A completed turn, off-screen row, or reduced-motion setting should catch up without waiting for decorative reveal. Cached closed threads may still receive live events, and a replay-complete signal lets the phone keep a valid cached page. Reconnects can fall back to a fresh snapshot. Rotate and resize on iPad with its sidebar open, and check Android Back and sheet dismissal with the keyboard and system chrome visible.
-
-The terminal uses its own keyboard controls and ordered PTY writes. Test Control, Unicode composition, tab switching, resizing, and restore. The terminal’s idle and open states use different layout assumptions. For camera verification include a real iPad multitasking layout, since a simulator or an already-open modal cannot prove AVFoundation’s native capture path.
-
-## Verify with a scratch host
-
-```sh
-cd apps/mobile
-pnpm typecheck
-pnpm test
-pnpm exec expo-doctor
-pnpm export
-```
-
-Re-run shared transcript tests when changing event projection. Verify pairing, permission requests, keyboard input, and closing a sheet on the actual platform when those behaviors change. Test foreground recovery on Android and iOS. Mobile does not register suspended push notifications. The agent can keep running on the computer, and the mobile client restores on foregrounding.
-
-<a id="eas"></a>
-
-## Prepare a native or OTA build
-
-The repository does not configure an active EAS project and keeps OTA disabled. To provision your own signed setup, configure `KOKO_OTA_ENABLED=1`, `KOKO_EAS_PROJECT_ID`, and `KOKO_OTA_CERTIFICATE` with the verified project and public certificate. Keep the private signing key elsewhere. Install a new native build to establish these settings. Expo’s runtime fingerprint checks compatibility. Older signed updates for that runtime can still be accepted or used by recovery.
-
-An SDK upgrade or native config change requires regenerating and rebuilding the ignored native project directories. Physical iOS builds require Apple signing and registered devices. Preview and production EAS profiles increment native build numbers. Match the daemon’s RPC support before publishing a phone-only feature. See the [release runbook](../../RELEASING.md#maintain-the-workflow-and-mobile-version) for release ordering.
-
-## Retained reference material
-
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+The design kit is at `koko://dev-kit` in a development build, or `exp://<host>:<port>/--/dev-kit` in Expo Go.
 
 <details>
-<summary>Run</summary>
-
-```sh
-pnpm exec expo run:ios --configuration Release --device
-```
-
-</details>
-
-<details>
-<summary>Pair with a machine</summary>
+<summary>Pair a physical iPhone to Expo Go from the command line</summary>
 
 ```sh
 xcrun devicectl device process launch --device <udid> --terminate-existing \
@@ -150,11 +210,47 @@ xcrun devicectl device capture screenshot --device <udid> --destination shot.png
 
 </details>
 
-<details>
-<summary>Implementation</summary>
+### Where the code lives
+
+| Area | Entry point |
+| :--- | :--- |
+| Screens and navigation | `app/` |
+| State and reconnection | `src/state/runtime.ts` |
+| Composer, messages, approvals, files and terminal | `src/features/` |
+| Settings screens | `src/features/settings/` |
+| Several computers | `src/machines/` |
+| Native UI kit and appearance | `src/ui/` |
+| Protocol and transcript projection | [`packages/koko-client`](../../packages/koko-client) |
+| Config plugins for native builds | `plugins/` |
+
+### How it behaves
+
+**Transcripts.** A subscription is acknowledged before the screen fills. The app folds every event and merges buffered ones after the snapshot's sequence number. Streaming updates are grouped about every 32 ms. Recent history loads first, about 60 entries, and older pages load as you scroll up. A memory cache and encrypted snapshots open threads faster without skipping the authorization check. An older daemon may send the whole history at once.
+
+**Terminal.** xterm 6.0.0 and addon-fit 0.11.0 are bundled, so nothing loads from a CDN. The web view that draws the terminal never receives the device credential. To change a terminal asset, rebuild the [generated bundle](src/generated/README.md) with its pinned packages:
 
 ```sh
 XTERM_PACKAGES=/path/to/scratch node apps/mobile/scripts/build-terminal.mjs
 ```
 
-</details>
+**Networking.** Native sockets send authorization headers and the trusted app origin `tauri://localhost`. Browser clients use single use tickets. `plugins/withAndroidLocalNetworking.js` turns on the private LAN and Tailscale traffic an Android release needs, so check route behavior in a standalone build and not only in Expo Go.
+
+**Platform details.** The kit supports scalable text, both appearances and reduced motion. iOS uses native controls and SF Symbols. Android draws Material Symbols and its own sheets, menus and alerts. When you change a modal, keep the keyboard, Back, dismissal and focus return working. On iOS, wait for a sheet to finish closing before opening camera, files or photos. The camera patch needs `expo-camera` built from source, which the package config already asks for, so test capture on a real iPad with multitasking.
+
+### Check these by hand
+
+- Open a long transcript, scroll up far enough to load history, then let new text stream in. Your reading place should hold, and **Latest** should return you to the end.
+- Rotate and resize on iPad with the sidebar open.
+- On Android, try Back and sheet dismissal with the keyboard showing.
+- In the terminal, try Control, composed Unicode input, tab switching, resizing and restore.
+- Return to the app from the background on both platforms.
+
+Run the shared transcript tests whenever you change event projection, and check pairing, permission requests, typing and closing a sheet on the real platform when you touch them.
+
+<a id="eas"></a>
+
+## Build for release or over the air
+
+The repository has no active EAS project, and over the air updates are off, so the app's own **App updates** screen says they are not configured. To set up your own signed updates, provide `KOKO_OTA_ENABLED=1`, `KOKO_EAS_PROJECT_ID` and `KOKO_OTA_CERTIFICATE` (the public certificate; keep the private key somewhere else), then install a new native build. Expo's runtime fingerprint decides compatibility. Older signed updates for the same runtime can still be accepted or used by recovery.
+
+An SDK upgrade or a native config change means regenerating and rebuilding the ignored native folders. The preview and production EAS profiles raise native build numbers on each build. Make sure the daemon supports an RPC before shipping a phone feature that needs it. The [release runbook](../../RELEASING.md#maintain-the-workflow-and-mobile-version) gives the order.

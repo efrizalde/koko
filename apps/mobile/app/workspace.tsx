@@ -1,4 +1,6 @@
 import { isChildThread } from "../../../packages/koko-client/src/subagents";
+import { autoCompactMark, canCompactThread } from "../../../packages/koko-client/src/compaction";
+import { useSettings } from "../src/state/settings";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ScrollView, View } from "react-native";
@@ -13,10 +15,10 @@ import { Files } from "../src/features/Files";
 import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
-import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, wakeThread } from "../src/features/threadActions";
+import { archiveThread, promptCustomSnooze, snoozeThread, togglePinThread, unarchiveThread, useThreadMachineItems, wakeThread } from "../src/features/threadActions";
 import { archiveConfirmMessage } from "../src/state/archiveConfirm";
 import { restoredSortTime } from "../src/state/restoredPlace";
-import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
+import { isSnoozed, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
 import {
   errorText,
@@ -27,9 +29,12 @@ import {
   useApp,
   useThread,
   useThreadLive,
+  useThreadConnection,
 } from "../src/state/runtime";
 import { useLists } from "../src/state/useLists";
-import { Button, Empty, ErrorBanner, Field, Page } from "../src/ui/primitives";
+import { MenuButton } from "../src/ui/ActionMenu";
+import type { IconName } from "../src/ui/icons";
+import { Button, Empty, ErrorBanner, Field, Page, Icon, IconButton, Tap, T } from "../src/ui/primitives";
 import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
 
 export default function Workspace() {
@@ -40,6 +45,8 @@ export default function Workspace() {
     login,
     tab: initialTab,
     reveal,
+    diffTurnId,
+    diffPath,
   } = useLocalSearchParams<{
     threadId?: string;
     projectId?: string;
@@ -48,9 +55,13 @@ export default function Workspace() {
     tab?: string;
     /** A folder Files opens expanded (the outside-change row's repository). */
     reveal?: string;
+    /** A chat file link's Open diff: that turn's changes, landed on this file. */
+    diffTurnId?: string;
+    diffPath?: string;
   }>();
   const app = useApp();
   const snapshot = useThread(threadId ?? "");
+  const { settings } = useSettings();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
@@ -69,6 +80,9 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const tasks = snapshot.tasks;
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
+  const machine = useThreadConnection(threadId);
+  const moves = useThreadMachineItems(thread);
+  const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(thread?.title ?? "");
   useEffect(() => {
     if (!threadId || !live) return;
@@ -104,22 +118,28 @@ export default function Workspace() {
     <KeyboardAvoidingView
       behavior="padding"
       automaticOffset
-      style={{ flex: 1, backgroundColor: colors.background }}
+      style={{ flex: 1, backgroundColor: colors.page }}
     >
       <Stack.Screen
         options={{
           title: tab === "More" ? "Thread details" : tab,
+          headerRight: tab === "More" && thread ? () => (
+            <IconButton name={editing ? "xmark" : "pencil"} label={editing ? "Cancel rename" : "Rename thread"} onPress={() => {
+              setTitle(thread.title ?? "");
+              setEditing(!editing);
+            }} />
+          ) : undefined,
           headerStyle: { backgroundColor: tab === "Changes" || tab === "Artifacts" || tab === "More" ? colors.grouped : colors.background },
         }}
       />
       {tab === "Changes" && threadId ? (
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
-          style={{ flex: 1, backgroundColor: colors.grouped }}
+          style={{ flex: 1, backgroundColor: colors.page }}
           contentContainerStyle={{ paddingTop: space.sm, paddingBottom: insets.bottom + space["2xl"], width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignSelf: "center" }}
           keyboardShouldPersistTaps="handled"
         >
-          <Changes threadId={threadId} />
+          <Changes threadId={threadId} turnId={diffTurnId} initialPath={diffPath} />
         </ScrollView>
       ) : tab === "Terminal" && threadId ? (
         <View style={{ flex: 1 }}>
@@ -134,20 +154,32 @@ export default function Workspace() {
           {tab === "Notes" && threadId && <ThreadNotes key={`${app.activeId}:${threadId}`} threadId={threadId} />}
           {tab === "More" && thread && (
             <>
-              <SectionHeader title="Title" first />
-              <View style={{ gap: space.md }}>
+              <T variant="title" style={{ fontSize: 25, lineHeight: 31, fontWeight: "700" }} accessibilityRole="header">{thread.title || "Untitled thread"}</T>
+              <T variant="footnote" tone="secondary" style={{ marginTop: 8, marginBottom: 20 }}>
+                {[project?.name, thread.worktree?.branch, machine.name].filter(Boolean).join("   ·   ")}
+              </T>
+              {editing && <View style={{ gap: space.md }}>
                 <Field label="Thread title" hideLabel value={title} onChangeText={setTitle} placeholder="Name this thread" />
                 <View style={{ alignSelf: "flex-start" }}>
                   <Button
                     size="medium"
                     busy={busy}
                     disabled={!title.trim() || title === thread.title}
-                    onPress={() => void run(() => rpc("threads.update", { thread_id: thread.id, title: title.trim() }), "Thread renamed")}
+                    onPress={() => void run(async () => {
+                      await rpc("threads.update", { thread_id: thread.id, title: title.trim() });
+                      setEditing(false);
+                    }, "Thread renamed")}
                   >
                     Rename
                   </Button>
                 </View>
-              </View>
+              </View>}
+              <WorkspaceLinks
+                threadId={thread.id}
+                queue={app.queue.filter(item => item.thread_id === thread.id).length}
+                agents={lists.activity.find(item => item.thread_id === thread.id)?.active_agents}
+                moves={moves}
+              />
               <SectionHeader title="Conversation" />
               <InsetGroup>
                 <ListRow
@@ -166,12 +198,28 @@ export default function Workspace() {
                   ? SNOOZE_PRESETS.map((preset) => (
                       <ListRow
                         key={preset.id}
-                        title={`Snooze ${preset.label.toLowerCase()}`}
+                        title={`Snooze ${snoozePresetLabel(preset).replace(/^./, (c) => c.toLowerCase())}`}
                         leading="moon"
                         onPress={() => void run(() => snoozeThread(thread, preset.choice(new Date())))}
                       />
                     ))
                   : null}
+                {thread.status !== "archived" ? (
+                  <ListRow
+                    title="Snooze custom time…"
+                    leading="moon"
+                    onPress={() =>
+                      promptCustomSnooze(
+                        thread,
+                        async () => {
+                          await refresh(threadMachine(threadId));
+                          if (threadId) await loadThread(threadId);
+                        },
+                        (e) => setError(errorText(e, "snooze the thread")),
+                      )
+                    }
+                  />
+                ) : null}
                 <ListRow
                   title="Agent, model and permissions"
                   leading="slider.horizontal.3"
@@ -190,12 +238,14 @@ export default function Workspace() {
                   chevron
                   onPress={() => router.push({ pathname: "/capabilities", params: { threadId: thread.id } })}
                 />
-                <ListRow
-                  title="Compact conversation"
-                  subtitle="The agent summarizes its context to make room"
-                  leading="arrow.down.right.and.arrow.up.left"
-                  onPress={() => void run(() => rpc("threads.compact", { thread_id: thread.id }), "Compacting the conversation")}
-                />
+                {canCompactThread(thread.provider.kind, !!thread.provider_session_id, snapshot.providerCommands ?? []) ? (
+                  <ListRow
+                    title="Compact conversation"
+                    subtitle="The agent summarizes its context to make room"
+                    leading="arrow.down.right.and.arrow.up.left"
+                    onPress={() => void run(() => rpc("threads.compact", { thread_id: thread.id }), "Compacting the conversation")}
+                  />
+                ) : null}
                 <ListRow
                   title="Release agent session"
                   subtitle="Frees resources; your next message resumes it"
@@ -249,12 +299,14 @@ export default function Workspace() {
               </InsetGroup>
               <SectionHeader title="Agent limits" />
               <InsetGroup>
-                {snapshot.providerUsage?.context && (
+                {snapshot.providerUsage?.context ? (
                   <ListRow
                     title="Context used"
-                    subtitle={`${snapshot.providerUsage.context.used_tokens.toLocaleString()} of ${snapshot.providerUsage.context.window_tokens.toLocaleString()} tokens`}
+                    subtitle={`${snapshot.providerUsage.context.used_tokens.toLocaleString()} of ${snapshot.providerUsage.context.window_tokens.toLocaleString()} tokens${(() => { const mark = snapshot.thread ? autoCompactMark(settings?.compaction?.auto_compact_tokens?.[snapshot.thread.provider.kind], snapshot.providerUsage.context.window_tokens) : null; return mark ? ` · ${mark.label}` : ""; })()}`}
                   />
-                )}
+                ) : snapshot.contextMeter ? (
+                  <ListRow title="Context used" subtitle={snapshot.contextMeter === "unknown" ? "Unknown after compaction. It updates on the next reply." : "Cleared. It updates on the next reply."} />
+                ) : null}
                 {snapshot.providerUsage?.limits?.map((limit) => (
                   <ListRow
                     key={limit.name}
@@ -311,5 +363,54 @@ export default function Workspace() {
         </Page>
       )}
     </KeyboardAvoidingView>
+  );
+}
+
+function WorkspaceLinks({ threadId, queue, agents, moves }: {
+  agents?: number;
+  threadId: string;
+  queue: number;
+  moves: ReturnType<typeof useThreadMachineItems>;
+}) {
+  const { colors, dark } = useTheme();
+  const open = (tab: string) => router.push({ pathname: "/workspace", params: { threadId, tab } });
+  const links: [string, IconName, string, () => void][] = [
+    ["Changes", "arrow.triangle.branch", "Review file changes", () => open("Changes")],
+    ["Files", "folder", "Browse the working tree", () => open("Files")],
+    ["Terminal", "terminal", "Shell sessions", () => open("Terminal")],
+    ["Agents", "person.2", agents ? `${agents} active` : "Agents and processes", () => router.push({ pathname: "/agents", params: { threadId } })],
+    ["Queue", "list.bullet", queue === 1 ? "1 message" : `${queue} messages`, () => queue ? router.push({ pathname: "/queued", params: { threadId } }) : showToast("No queued messages")],
+    ["Pins and notes", "pin", "Saved messages and notes", () => open("Notes")],
+    ["Preview", "safari", "Open live preview", () => router.push({ pathname: "/preview", params: { threadId } })],
+  ];
+  function row(label: string, icon: IconName, detail: string) {
+    const changes = icon === "arrow.triangle.branch";
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+        <View style={{ width: 38, height: 38, borderRadius: 13, backgroundColor: changes ? (dark ? "#123D34" : "#DBF4EB") : colors.raised, alignItems: "center", justifyContent: "center" }}>
+          <Icon name={icon} color={changes ? colors.positive : colors.secondary} size={18} />
+        </View>
+        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 68, paddingVertical: 10, borderBottomWidth: 1, borderColor: colors.line }}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <T variant="headline">{label}</T>
+            <T variant="footnote" tone="secondary">{detail}</T>
+          </View>
+          <Icon name="chevron.right" color={colors.secondary} size={14} />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View>
+      {links.map(([label, icon, detail, onPress]) => (
+        <Tap key={label} label={`${label}, ${detail}`} onPress={onPress}>{row(label, icon, detail)}</Tap>
+      ))}
+      <MenuButton label="Fork and hand off" items={[
+        ...moves,
+        { title: "Hand off to another agent", onPress: () => router.push({ pathname: "/configure", params: { threadId, handoff: "1" } }) },
+      ]}>
+        {row(moves.length ? "Fork and hand off" : "Hand off to another agent", "arrow.left.arrow.right", moves.length ? "Choose a machine" : "Choose an agent")}
+      </MenuButton>
+    </View>
   );
 }

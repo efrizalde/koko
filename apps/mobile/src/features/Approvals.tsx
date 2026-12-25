@@ -18,7 +18,8 @@ import {
   type AsyncQuestionRequest,
 } from "../state/protocol";
 import { errorText, loadThread, rpc } from "../state/runtime";
-import { ApprovalCard, QuestionChoices } from "../components/beui/ApprovalCard";
+import { ApprovalCard, QuestionChoices, type CardAnswer } from "../components/beui/ApprovalCard";
+import { answerValues, dismissesKeyboard } from "../state/questionAnswer";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
 import { isSecretElicitationField } from "../../../../packages/koko-client/src/elicitationSecrets";
 import { SecretRequestCard } from "./SecretRequest";
@@ -32,7 +33,9 @@ import {
   permissionRequestInput,
   promptRequestInput,
   questionDeadline,
+  replyInChatMessage,
 } from "../../../../packages/koko-client/src/requestCards";
+import { draftRestoreLines } from "../../../../packages/koko-client/src/questionDrafts";
 import { pickRequestInput } from "../../../../packages/koko-client/src/pickRequest";
 import { answerKind, answerStubTitle, visualAnswerInput, ANSWER_COPY } from "../../../../packages/koko-client/src/visualAnswer";
 import { displayCommand } from "../../../../packages/koko-client/src/displayCommand";
@@ -40,7 +43,7 @@ import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { approvalHeadline, toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import type { QuestionDeadline } from "../state/protocol";
 import { actOnRequest, useRequestProgress } from "../state/requestProgress";
-import { clearQuestionDraftIfUnchanged, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft, queueQuestionRestore, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
 import {
   agentFor,
   LoginRequestCard,
@@ -63,6 +66,7 @@ import {
   styles,
 } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 /** A card that asks the user something (not a tool approval or a summoned
  *  sign-in/secret/pick card): these hoist into the question sheet (#599). */
@@ -77,8 +81,8 @@ export function AsyncQuestions({
   request: AsyncQuestionRequest;
   threadId: string;
 }) {
-  const [answers, setAnswers] = useState<string[]>(
-    request.questions.map(() => ""),
+  const [answers, setAnswers] = useState<CardAnswer[]>(
+    request.questions.map(() => ({ selected: [], custom: "" })),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -90,7 +94,14 @@ export function AsyncQuestions({
     setDraftAdopted(true);
     setAnswers(request.questions.map((_, i) => {
       const a = keptAsync.answers.find((x) => x.id === String(i));
-      return a?.touched ? a.custom || a.selected[0] || "" : "";
+      // A kept draft restores both halves: the pick and its note.
+      return a?.touched
+        ? {
+            selected: a.selected,
+            custom: a.custom,
+            explicitPick: a.selected.length > 0,
+          }
+        : { selected: [], custom: "" };
     }));
   }
   useEffect(() => {
@@ -99,9 +110,14 @@ export function AsyncQuestions({
       threadId,
       updatedAt: Date.now(),
       answers: request.questions.map((q, i) => {
-        const value = answers[i] ?? "";
-        const picked = q.options.includes(value);
-        return { id: String(i), title: q.title, selected: picked ? [value] : [], custom: picked ? "" : value, touched: value !== "" };
+        const answer = answers[i] ?? { selected: [], custom: "" };
+        return {
+          id: String(i),
+          title: q.title,
+          selected: answer.selected,
+          custom: answer.custom,
+          touched: answer.selected.length > 0 || answer.custom !== "",
+        };
       }),
     });
   }, [answers, request.id, threadId]);
@@ -112,7 +128,10 @@ export function AsyncQuestions({
       await rpc("threads.answer", {
         thread_id: threadId,
         request_id: request.id,
-        answers,
+        // One string per question, option first and note second, as desktop sends.
+        answers: answers.map((answer) =>
+          answerValues({ custom: true }, answer).join(", "),
+        ),
       });
       clearQuestionDraftIfUnchanged(`async:${request.id}`, sentDraft);
       await loadThread(threadId);
@@ -135,19 +154,12 @@ export function AsyncQuestions({
           custom: true,
         }))}
         answers={Object.fromEntries(
-          answers.map((value, i) => [
-            String(i),
-            request.questions[i]?.options.includes(value)
-              ? { selected: [value], custom: "" }
-              : { selected: [], custom: value },
-          ]),
+          answers.map((answer, i) => [String(i), answer]),
         )}
-        onChange={(id, answer) => {
-          if (answer.selected.length) Keyboard.dismiss();
+        onChange={(id, answer, source) => {
+          if (dismissesKeyboard(source)) Keyboard.dismiss();
           setAnswers((prev) =>
-            prev.map((v, i) =>
-              String(i) === id ? answer.custom || answer.selected[0] || "" : v,
-            ),
+            prev.map((v, i) => (String(i) === id ? answer : v)),
           );
         }}
         onSubmit={() => void send()}
@@ -237,13 +249,8 @@ function usePauseController(approvalId: string, enabled: boolean) {
 function DeadlineLine({ approvalId, deadline, chosen }: { approvalId: string; deadline: QuestionDeadline; chosen: string | null }) {
   const { colors } = useTheme();
   const progress = useRequestProgress(approvalId);
-  const [now, setNow] = useState(Date.now());
+  const now = useForegroundNow(progress?.phase === "held" ? null : 1000);
   const [holding, setHolding] = useState(false);
-  useEffect(() => {
-    if (progress?.phase === "held") return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [progress?.phase]);
   const state = deadlineState(deadline, progress, now);
   if (state.phase === "held")
     return (
@@ -321,6 +328,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     });
   }, [approval.id, approval.thread_id, selected, custom, touched]);
   const [value, setValue] = useState(string(input.prefill ?? input.value));
+  const [valueTouched, setValueTouched] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>({});
   // Secret form fields show masked with a Show/Hide toggle; their values are
   // cleared from state once the answer is sent or declined.
@@ -338,8 +346,19 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     setBusy(true);
     setError("");
     const sentDraft = questionDraft(approval.id)?.answers;
+    // Declining returns what was typed to the composer as an unsent draft, the
+    // same words an expired question offers back. Secret answers are never in
+    // the saved draft, so they never return.
+    const declined = decision.decision === "deny" ? questionDraft(approval.id) : undefined;
+    const returned = [
+      ...(declined ? draftRestoreLines(declined) : []),
+      ...(decision.decision === "deny" && valueTouched && value.trim() && (approval.tool_name === "ui_input" || approval.tool_name === "ui_editor")
+        ? [replyInChatMessage(approval.summary || "Question", value.trim())]
+        : []),
+    ];
     try {
       await respondApproval(approval, decision);
+      if (returned.length) queueQuestionRestore(approval.thread_id, returned);
       clearQuestionDraftIfUnchanged(approval.id, sentDraft);
       setFields((current) =>
         Object.fromEntries(
@@ -363,12 +382,10 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
         response = questionResponse(
           approval,
           questions.map((q) =>
-            custom[q.id]?.trim()
-              ? [
-                  ...(q.multiple ? (selected[q.id] ?? []) : []),
-                  custom[q.id]!.trim(),
-                ]
-              : (selected[q.id] ?? []),
+            answerValues(q, {
+              selected: selected[q.id] ?? [],
+              custom: custom[q.id] ?? "",
+            }),
           ),
         );
       else if (elicitation) {
@@ -440,13 +457,15 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
                   {
                     selected: selected[q.id] ?? [],
                     custom: custom[q.id] ?? "",
+                    // Only a touched question can hold an explicit pick;
+                    // an untouched deadline default stays unpicked, so
+                    // its label offers the written answer instead.
+                    explicitPick: !!touched[q.id],
                   },
                 ]),
               )}
-              onChange={(id, answer) => {
-                // Choosing an option drops the keyboard; typing a custom
-                // answer (selected unchanged) keeps it.
-                if (JSON.stringify(answer.selected) !== JSON.stringify(selected[id] ?? [])) Keyboard.dismiss();
+              onChange={(id, answer, source) => {
+                if (dismissesKeyboard(source)) Keyboard.dismiss();
                 touch();
                 setTouched((t) => (t[id] ? t : { ...t, [id]: true }));
                 setSelected((s) => ({ ...s, [id]: answer.selected }));
@@ -469,7 +488,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
             <Field
               label="Your answer"
               value={value}
-              onChangeText={setValue}
+              onChangeText={(text) => { setValueTouched(true); setValue(text); }}
               multiline
               placeholder={string(input.placeholder)}
             />

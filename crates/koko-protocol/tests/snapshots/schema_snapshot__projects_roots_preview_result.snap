@@ -19,6 +19,10 @@ expression: schema_for!(ProjectsRootsPreviewResult)
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "main_missing": {
+      "description": "The main folder is gone from this machine, so the editor offers Locate for it\n(`projects.locate_main`). Absent from an older daemon means unknown, not present.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -182,6 +186,11 @@ expression: schema_for!(ProjectsRootsPreviewResult)
           "description": "A root id that is not one of the project's folders.",
           "type": "string",
           "const": "unknown_root"
+        },
+        {
+          "description": "The folder is another project's main folder, and that project already reaches this one\nthrough its own folders, so adding it would grant access through a cycle.",
+          "type": "string",
+          "const": "project_cycle"
         }
       ]
     }

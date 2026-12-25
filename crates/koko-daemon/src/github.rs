@@ -2,11 +2,12 @@
 //! already holds their credentials.
 
 use koko_protocol::process::{NoWindow, SpawnError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use koko_git::{Repo, RepoState};
+use koko_git::{Repo, RepoState, scrub_git_env};
 use koko_protocol::methods::*;
+use koko_protocol::model::{ProjectRootId, Thread, ThreadId, ThreadStatus};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use serde_json::Value;
 use tokio::process::Command;
@@ -18,8 +19,13 @@ use tokio::process::Command;
 pub(crate) fn spawn(cwd: &Path, program: &str, args: &[&str], stdin: std::process::Stdio) -> Result<tokio::process::Child> {
     let mut stdin = Some(stdin);
     let mut start = || {
-        Command::new(program)
-            .no_window()
+        // Git goes through the macOS stub check; `gh` spawns as named.
+        let mut command =
+            if koko_protocol::process::tool_name(program) == "git" { koko_git::git_command()? } else { Command::new(program).no_window() };
+        if matches!(koko_protocol::process::tool_name(program).as_str(), "git" | "gh") {
+            scrub_git_env(&mut command);
+        }
+        command
             .current_dir(cwd)
             .args(args)
             .stdin(stdin.take().unwrap_or_else(std::process::Stdio::null))
@@ -54,6 +60,89 @@ pub(crate) async fn run(cwd: &Path, program: &str, args: &[&str]) -> Result<Stri
         return Err(failed(cwd, program, args, &out.stderr).await);
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Pushes running now, keyed by thread and folder, so `git.push_cancel`
+/// can stop the one its row started. A guard removes only its own entry:
+/// a second push for the same thread replaces the entry (cancel then
+/// reaches the newest) without the first guard evicting it on the way out.
+type LivePushes = std::collections::HashMap<(ThreadId, Option<ProjectRootId>), (u64, tokio_util::sync::CancellationToken)>;
+
+#[derive(Clone, Default)]
+pub struct Pushes {
+    live: std::sync::Arc<std::sync::Mutex<LivePushes>>,
+    next: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub struct PushGuard {
+    pushes: Pushes,
+    key: (ThreadId, Option<ProjectRootId>),
+    generation: u64,
+    token: tokio_util::sync::CancellationToken,
+}
+
+impl Pushes {
+    pub fn begin(&self, thread_id: ThreadId, root_id: Option<ProjectRootId>) -> PushGuard {
+        let generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = tokio_util::sync::CancellationToken::new();
+        let key = (thread_id, root_id);
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key, (generation, token.clone()));
+        PushGuard { pushes: self.clone(), key, generation, token }
+    }
+
+    /// Tell the running push for this thread and folder to stop. False when
+    /// none is running, so the push that already finished keeps its result.
+    pub fn cancel(&self, thread_id: ThreadId, root_id: Option<ProjectRootId>) -> bool {
+        let live = self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match live.get(&(thread_id, root_id)) {
+            Some((_, token)) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl PushGuard {
+    pub fn token(&self) -> &tokio_util::sync::CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for PushGuard {
+    fn drop(&mut self) {
+        let mut live = self.pushes.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if live.get(&self.key).is_some_and(|(generation, _)| *generation == self.generation) {
+            live.remove(&self.key);
+        }
+    }
+}
+
+/// `run`, but a cancelled token stops the child instead of waiting it out.
+/// Dropping the wait drops the child, and `spawn` sets kill-on-drop, so the
+/// git process ends. Its transport may already have handed the push to the
+/// remote, which is why a cancelled push never claims the remote is clean.
+/// `Ok(None)` is the cancelled outcome, not a failure.
+pub(crate) async fn run_cancellable(
+    cwd: &Path,
+    program: &str,
+    args: &[&str],
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<String>> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let child = spawn(cwd, program, args, std::process::Stdio::null())?;
+    let out = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Ok(None),
+        out = child.wait_with_output() => out.with_context(|| format!("run {program}"))?,
+    };
+    if !out.status.success() {
+        return Err(failed(cwd, program, args, &out.stderr).await);
+    }
+    Ok(Some(String::from_utf8_lossy(&out.stdout).trim_end().to_string()))
 }
 
 /// A failed call's error: the usual "{program} {args}: {stderr}" text. A `gh` call GitHub answered
@@ -193,6 +282,7 @@ pub(crate) async fn run_stdin(cwd: &Path, program: &str, args: &[&str], input: &
 pub(crate) enum GhErrorKind {
     GhMissing,
     GhAuth,
+    RateLimited,
     Forbidden,
     NotFound,
     NoRemote,
@@ -208,7 +298,12 @@ pub(crate) fn gh_problem(kind: GhErrorKind, detail: String) -> Problem {
 /// and offers the sign-in recovery. Without an account the copy stays generic.
 pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account: Option<&str>) -> Problem {
     let action = |id: &str, label: &str, params: Value| Some(ProblemAction { id: id.into(), label: label.into(), params: Some(params) });
-    let retry = Some(ProblemAction { id: "retry".into(), label: "Check again".into(), params: None });
+    let (rate_hint, rate_params) = rate_limit_wait(&detail);
+    let retry = Some(ProblemAction {
+        id: "retry".into(),
+        label: "Check again".into(),
+        params: if kind == GhErrorKind::RateLimited { rate_params } else { None },
+    });
     let not_found_hint = match account {
         Some(name) => format!(
             "GitHub couldn't find this for the account `{name}`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access."
@@ -232,6 +327,10 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
             action("sign_in", "Sign in to GitHub", serde_json::json!({ "provider": "gh" })),
             retry,
         ),
+        // Its own subject, not "gh": the fix is waiting, never signing in or
+        // checking repository access. The kind stays Permission, the shape
+        // provider rate limits already use, so no protocol change is needed.
+        GhErrorKind::RateLimited => (ProblemKind::Permission, "gh_rate_limit", "GitHub rate limit reached", "", retry, None),
         GhErrorKind::Forbidden => (
             ProblemKind::Permission,
             "gh",
@@ -265,7 +364,11 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
         kind: problem_kind,
         subject: Some(subject.into()),
         title: Some(title.into()),
-        hint: Some(if kind == GhErrorKind::NotFound { not_found_hint } else { hint.into() }),
+        hint: Some(match kind {
+            GhErrorKind::NotFound => not_found_hint,
+            GhErrorKind::RateLimited => rate_hint,
+            _ => hint.into(),
+        }),
         action,
         secondary,
         detail: Some(detail),
@@ -277,6 +380,173 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
 pub(crate) const GH_MISSING: &str =
     "The GitHub CLI (gh) isn't installed. Install it from cli.github.com, run gh auth login, and try again.";
 
+/// Whether lowercased `gh` failure text names a GitHub rate limit. Narrow
+/// phrases only, so a real permission or sign-in failure keeps its guidance:
+/// GitHub answers a primary limit with a 403 "API rate limit exceeded" and a
+/// secondary limit with "exceeded a secondary rate limit", either of which
+/// can also mention the sign-in command.
+pub(crate) fn is_gh_rate_limit(lower: &str) -> bool {
+    [
+        "api rate limit",
+        "rate limit exceeded",
+        "rate limit reached",
+        "secondary rate limit",
+        "rate-limited",
+        "rate limited",
+        "http 429",
+        "too many requests",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// The wait a rate-limit failure names: the hint saying when to check again,
+/// and the retry action's params (`retry_at_ms` for a reset time the text
+/// gives as a timestamp, `retry_after_seconds` for a named wait), so
+/// background polling can pause until then instead of spending more budget.
+fn rate_limit_wait(detail: &str) -> (String, Option<Value>) {
+    let lower = detail.to_ascii_lowercase();
+    // A named wait: "retry after 60 seconds", "try again in 5 minutes".
+    for marker in ["retry after ", "try again in ", "wait "] {
+        let Some(rest) = lower.split(marker).nth(1) else { continue };
+        let mut words = rest.split_whitespace();
+        let Some(Ok(amount)) = words.next().map(str::parse::<u64>) else { continue };
+        let unit = words.next().unwrap_or_default().trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let (seconds, label) = match unit {
+            "second" | "seconds" | "sec" | "secs" | "s" => (amount, "second"),
+            "minute" | "minutes" | "min" | "mins" | "m" => (amount.saturating_mul(60), "minute"),
+            "hour" | "hours" | "hr" | "hrs" | "h" => (amount.saturating_mul(3600), "hour"),
+            _ => continue,
+        };
+        if seconds == 0 {
+            continue;
+        }
+        let plural = if amount == 1 { "" } else { "s" };
+        return (
+            format!("Wait {amount} {label}{plural} for the limit to reset, then check again."),
+            Some(serde_json::json!({ "retry_after_seconds": seconds })),
+        );
+    }
+    // A named reset: "rate limit will reset at 2026-12-20T23:00:00Z", "resets at 23:00 UTC".
+    for marker in ["reset at ", "resets at ", "reset time is ", "reset time: "] {
+        let Some(at) = lower.find(marker) else { continue };
+        let rest = &detail[at + marker.len()..];
+        let when = rest.split(['.', ')', ';', '\n']).next().unwrap_or_default().trim().trim_end_matches(',');
+        if !when.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let params = when
+            .split_whitespace()
+            .next()
+            .and_then(|token| chrono::DateTime::parse_from_rfc3339(token).ok())
+            .map(|reset| serde_json::json!({ "retry_at_ms": reset.timestamp_millis() }));
+        return (format!("Wait until {when} for the limit to reset, then check again."), params);
+    }
+    if lower.contains("a few minutes") {
+        return ("Wait a few minutes for the limit to reset, then check again.".into(), None);
+    }
+    ("Wait for the limit to reset, then check again.".into(), None)
+}
+
+/// One GitHub API quota pool (`core` or `graphql`) as `gh api rate_limit`
+/// reports it. That endpoint itself spends no quota.
+#[derive(Debug, Clone, Copy)]
+struct QuotaPool {
+    limit: u64,
+    remaining: u64,
+    /// Unix seconds when the pool refills.
+    reset: i64,
+}
+
+/// The last slice of a pool background reads may not spend: two percent of
+/// the limit, at least 25 and at most 250, so a manual read (a handful of
+/// calls) still works after polling has spent everything else.
+fn quota_reserve(limit: u64) -> u64 {
+    (limit / 50).clamp(25, 250)
+}
+
+/// What one detail read is charged against the cached pools. The real cost
+/// is a few core calls and a few GraphQL points; charging ten of each keeps
+/// concurrent background reads from all passing on the same stale reading.
+const BACKGROUND_READ_COST: u64 = 10;
+
+/// The pools in a `gh api rate_limit` answer, or `None` when the answer
+/// names neither pool (an older or self-hosted host): the guard then stays
+/// out of the way rather than blocking reads it cannot measure.
+fn parse_quota_pools(json: &str) -> Option<Vec<QuotaPool>> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let resources = value.get("resources")?;
+    let pools: Vec<QuotaPool> = ["core", "graphql"]
+        .into_iter()
+        .filter_map(|name| {
+            let pool = resources.get(name)?;
+            Some(QuotaPool {
+                limit: pool.get("limit")?.as_u64()?,
+                remaining: pool.get("remaining")?.as_u64()?,
+                reset: pool.get("reset")?.as_i64()?,
+            })
+        })
+        .collect();
+    (!pools.is_empty()).then_some(pools)
+}
+
+/// Charge one background read against `pools`, or refuse it when a pool is
+/// down to its reserve. The refusal reads as a rate limit naming the reset,
+/// so background polling pauses until then and nothing announces. A pool
+/// whose reset has passed is stale, never a reason to refuse.
+fn charge_background_read(pools: &mut [QuotaPool], now: i64) -> Result<()> {
+    for pool in pools.iter() {
+        if pool.reset > now && pool.remaining.saturating_sub(BACKGROUND_READ_COST) < quota_reserve(pool.limit) {
+            let reset = chrono::DateTime::from_timestamp(pool.reset, 0)
+                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_default();
+            bail!("API rate limit exceeded for background checks. Rate limit will reset at {reset}.");
+        }
+    }
+    for pool in pools.iter_mut() {
+        pool.remaining = pool.remaining.saturating_sub(BACKGROUND_READ_COST);
+    }
+    Ok(())
+}
+
+/// How long a quota reading stands. Polling runs about once a minute, and
+/// each allowed read charges the cached pools, so a minute-old reading
+/// still bounds what background reads spend between probes.
+const QUOTA_READING_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keep a background GitHub read out of the last slice of API quota. The
+/// reading is cached per folder for a minute; a probe that fails or cannot
+/// be read lets the read through, because the read itself will surface the
+/// real failure (a missing or signed-out `gh`) in its own words.
+pub(crate) async fn background_quota_guard(cwd: &Path) -> Result<()> {
+    type Cache = std::collections::HashMap<PathBuf, (std::time::Instant, Option<Vec<QuotaPool>>)>;
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let now = chrono::Utc::now().timestamp();
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        let cache = cache.get_or_insert_with(Cache::new);
+        if let Some((at, pools)) = cache.get_mut(cwd)
+            && at.elapsed() < QUOTA_READING_TTL
+        {
+            return match pools {
+                Some(pools) => charge_background_read(pools, now),
+                None => Ok(()),
+            };
+        }
+    }
+    let pools = run(cwd, "gh", &["api", "rate_limit"]).await.ok().and_then(|json| parse_quota_pools(&json));
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let cache = cache.get_or_insert_with(Cache::new);
+    // Bound the cache: folders are few, and a stale entry is worthless.
+    cache.retain(|_, (at, _)| at.elapsed() < QUOTA_READING_TTL);
+    cache.insert(cwd.to_path_buf(), (std::time::Instant::now(), pools));
+    let Some(entry) = cache.get_mut(cwd) else { return Ok(()) };
+    match &mut entry.1 {
+        Some(pools) => charge_background_read(pools, now),
+        None => Ok(()),
+    }
+}
+
 /// What a `gh` failure means and the words that say what to do next, or `None` when it is none
 /// of the cases Koko knows. A known case with no client recovery has no kind.
 pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)> {
@@ -286,6 +556,10 @@ pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)>
     }
     Some(if lower.contains("program not found") || lower.contains("no such file") || lower.contains("run gh:") {
         (Some(GhErrorKind::GhMissing), GH_MISSING)
+    } else if is_gh_rate_limit(&lower) {
+        // Before sign-in and permission: a rate-limit answer can carry the
+        // sign-in command or arrive as a 403, and neither fix helps.
+        (Some(GhErrorKind::RateLimited), "GitHub rate limit reached. Wait for the limit to reset, then check again.")
     } else if lower.contains("gh auth login") || lower.contains("not logged in") || lower.contains("http 401") {
         (Some(GhErrorKind::GhAuth), "gh isn't signed in. Run gh auth login and try again.")
     } else if lower.contains("workflow_dispatch") {
@@ -524,6 +798,87 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     })
 }
 
+/// The canonical repository root of the checkout `path` sits in, or `None`
+/// when `path` is missing or not in a repository. Canonicalizing resolves
+/// symlinked aliases, and the root (not the folder itself) is what makes a
+/// subfolder or a sibling subfolder count as the same checkout while a
+/// nested repository or a thread's own worktree does not.
+async fn checkout_root(path: &Path) -> Option<PathBuf> {
+    if !path.is_dir() {
+        return None;
+    }
+    let top = Repo::new(path).toplevel().await.ok()?;
+    std::fs::canonicalize(top).ok()
+}
+
+/// Every folder a running thread is working in: its cwd, its additional
+/// folders, and its group members' checkouts (a member's own worktree when
+/// it has one, else the shared source checkout).
+fn running_paths(thread: &Thread) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(&thread.cwd)];
+    paths.extend(thread.roots.iter().map(|root| PathBuf::from(&root.effective_path)));
+    paths.extend(
+        thread
+            .members
+            .iter()
+            .map(|member| PathBuf::from(member.worktree.as_ref().map(|worktree| &worktree.path).unwrap_or(&member.source_path))),
+    );
+    paths
+}
+
+/// Switch `cwd`'s checkout to `branch`, creating it first when `create` is
+/// set, and answer the fresh status. Refused while any thread in `threads`
+/// is running in the same checkout: switching would move that thread's
+/// files mid-turn. Also refused on a dirty tree, matching the desktop
+/// switcher, which only offers switching from a clean tree.
+pub async fn switch_branch(cwd: &Path, branch: &str, create: bool, threads: &[Thread]) -> Result<GitStatus> {
+    if branch.is_empty() || branch.trim() != branch || branch.starts_with('-') {
+        bail!("That is not a valid branch name.");
+    }
+    let root = checkout_root(cwd).await.ok_or_else(|| anyhow!("This folder is not a git repository."))?;
+    let mut running: Vec<String> = Vec::new();
+    for thread in threads {
+        if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            continue;
+        }
+        let mut in_checkout = false;
+        for path in running_paths(thread) {
+            if checkout_root(&path).await.as_ref() == Some(&root) {
+                in_checkout = true;
+                break;
+            }
+        }
+        if in_checkout {
+            let title = thread.title.trim();
+            running.push(if title.is_empty() { "An untitled thread".to_string() } else { title.to_string() });
+        }
+    }
+    if !running.is_empty() {
+        let (names, verb, pronoun) = match running.as_slice() {
+            [only] => (only.clone(), "is", "it"),
+            [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are", "them"),
+            [] => unreachable!("checked non-empty above"),
+        };
+        bail!("Cannot switch branches while {names} {verb} running in this checkout. Wait for {pronoun} to finish first.");
+    }
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
+    }
+    if status(cwd).await?.dirty_files > 0 {
+        bail!("Commit or stash your changes before switching branches.");
+    }
+    let repo = Repo::new(cwd);
+    if create {
+        if !repo.is_valid_branch_name(branch).await {
+            bail!("That is not a valid branch name.");
+        }
+        repo.create_branch(branch, None).await?;
+    } else {
+        repo.switch(branch).await?;
+    }
+    status(cwd).await
+}
+
 pub(crate) fn parse_pr(v: &Value) -> Option<PullRequest> {
     Some(PullRequest {
         number: v.get("number")?.as_u64()?,
@@ -691,13 +1046,14 @@ pub(crate) fn parse_pr_extended(v: &Value) -> Option<PullRequest> {
 }
 
 pub async fn commit_all(cwd: &Path, message: &str) -> Result<String> {
-    run(cwd, "git", &["add", "-A", "--", "."]).await?;
-    run(cwd, "git", &["commit", "-q", "-m", message]).await?;
-    run(cwd, "git", &["rev-parse", "HEAD"]).await
+    commit_all_excluding(cwd, message, &[]).await
 }
 
 pub async fn has_changes(cwd: &Path) -> bool {
-    run(cwd, "git", &["status", "--porcelain"]).await.map(|s| !s.trim().is_empty()).unwrap_or(false)
+    // A guard check, not display: settings that hide untracked files or
+    // submodule changes must not make a dirty checkout read as clean.
+    let args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+    run(cwd, "git", &args).await.map(|s| !s.trim().is_empty()).unwrap_or(false)
 }
 
 /// `has_changes`, leaving out `exclude` (the nested members of a group folder).
@@ -707,6 +1063,11 @@ pub async fn has_changes_excluding(cwd: &Path, exclude: &[String]) -> bool {
 
 /// `commit_all`, never adding `exclude` (the nested members of a group folder).
 pub async fn commit_all_excluding(cwd: &Path, message: &str, exclude: &[String]) -> Result<String> {
+    // Before staging: `git add -A` would mark a conflicted file resolved
+    // with its markers still inside, and the commit would keep them.
+    if let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::All, exclude).await {
+        bail!(blocker);
+    }
     let excludes = koko_git::exclude_pathspecs(exclude);
     let mut add = vec!["add", "-A", "--", "."];
     add.extend(excludes.iter().map(String::as_str));
@@ -734,12 +1095,178 @@ pub async fn operation_in_progress(cwd: &Path) -> Option<String> {
     None
 }
 
+/// Which files a commit would include, for the conflict marker check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitScope {
+    /// Every tracked change, as `git add -A` would stage it.
+    All,
+    /// Only what is already staged.
+    Staged,
+    /// Any dirty tracked file, staged or not (the shared write blocker).
+    AnyDirty,
+}
+
+/// Counts of conflict marker lines by kind: start, base, end. The separator
+/// line is not counted, so a lone separator in ordinary content stays valid.
+fn marker_counts(content: &[u8], size: usize) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for line in content.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        for (index, mark) in (*b"<|>").into_iter().enumerate() {
+            // Exactly `size` marks, then a space or the end of the line.
+            // A longer run is a different size, not this file's marker.
+            if line.len() >= size && line[..size].iter().all(|byte| *byte == mark) && line.get(size).is_none_or(|byte| *byte == b' ') {
+                counts[index] += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// The `conflict-marker-size` attribute for each path, defaulting to 7.
+/// Read from attributes directly, so a file marked binary for diffs (where
+/// no diff ever showed the markers) is still checked by its content.
+async fn marker_sizes(cwd: &Path, paths: &[String]) -> std::collections::HashMap<String, usize> {
+    let mut sizes = std::collections::HashMap::new();
+    if paths.is_empty() {
+        return sizes;
+    }
+    let mut args = vec!["check-attr", "-z", "conflict-marker-size", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    if let Ok(out) = run(cwd, "git", &args).await {
+        let mut fields = out.split('\0');
+        while let (Some(path), Some(_attr), Some(value)) = (fields.next(), fields.next(), fields.next()) {
+            if let Ok(size) = value.parse::<usize>()
+                && size > 0
+            {
+                sizes.insert(path.to_string(), size);
+            }
+        }
+    }
+    sizes
+}
+
+/// Marker counts the file already had before the merge: the most any one
+/// pre-merge version held (HEAD, the incoming head, the index stages).
+/// Marker lines already there, such as documentation about merges, are
+/// not the unresolved merge's doing and must not block the commit.
+async fn baseline_marker_counts(cwd: &Path, path: &str, size: usize) -> [usize; 3] {
+    let mut baseline = [0; 3];
+    for source in [
+        format!("HEAD:{path}"),
+        format!("MERGE_HEAD:{path}"),
+        format!("CHERRY_PICK_HEAD:{path}"),
+        format!("REVERT_HEAD:{path}"),
+        format!(":1:{path}"),
+        format!(":2:{path}"),
+        format!(":3:{path}"),
+    ] {
+        if let Ok(content) = run(cwd, "git", &["show", &source]).await {
+            let counts = marker_counts(content.as_bytes(), size);
+            for index in 0..3 {
+                baseline[index] = baseline[index].max(counts[index]);
+            }
+        }
+    }
+    baseline
+}
+
+/// Why this commit must pause: a file it would include is still unmerged,
+/// or holds more conflict markers than it had before the merge. `None`
+/// when clear, and always `None` outside a merge-like operation, so
+/// marker-like content written on purpose commits normally.
+async fn conflict_marker_blocker(cwd: &Path, scope: CommitScope, exclude: &[String]) -> Option<String> {
+    let porcelain = run(cwd, "git", &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await.ok()?;
+    let files = parse_porcelain_z(&porcelain);
+    if operation_in_progress(cwd).await.is_none() && !files.iter().any(|file| file.conflicted) {
+        return None;
+    }
+    let excluded = |path: &str| {
+        exclude.iter().any(|entry| {
+            let entry = entry.trim_end_matches('/');
+            path == entry || path.strip_prefix(entry).is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let candidates: Vec<&GitFileStatus> = files
+        .iter()
+        .filter(|file| !file.untracked && !excluded(&file.path))
+        .filter(|file| match scope {
+            CommitScope::All | CommitScope::AnyDirty => true,
+            CommitScope::Staged => file.staged,
+        })
+        .collect();
+    // An unmerged file included in a commit-everything would be staged as
+    // if resolved, whatever its content now holds.
+    if scope == CommitScope::All {
+        let unmerged: Vec<&str> = candidates.iter().filter(|file| file.conflicted).map(|file| file.path.as_str()).collect();
+        if !unmerged.is_empty() {
+            return Some(format!(
+                "{} still {} unresolved merge conflicts. Resolve them before committing.",
+                unmerged.join(", "),
+                if unmerged.len() == 1 { "has" } else { "have" }
+            ));
+        }
+    }
+    let paths: Vec<String> = candidates.iter().map(|file| file.path.clone()).collect();
+    let sizes = marker_sizes(cwd, &paths).await;
+    let mut blocked: Vec<&str> = Vec::new();
+    for file in candidates {
+        let size = sizes.get(&file.path).copied().unwrap_or(7);
+        let mut contents: Vec<Vec<u8>> = Vec::new();
+        if scope != CommitScope::Staged
+            && let Ok(content) = tokio::fs::read(cwd.join(&file.path)).await
+        {
+            contents.push(content);
+        }
+        if scope != CommitScope::All
+            && (file.staged || file.conflicted)
+            && let Ok(content) = run(cwd, "git", &["show", &format!(":{}", file.path)]).await
+        {
+            contents.push(content.into_bytes());
+        }
+        let mut baseline: Option<[usize; 3]> = None;
+        for content in &contents {
+            let counts = marker_counts(content, size);
+            if counts == [0; 3] {
+                continue;
+            }
+            let baseline = match baseline {
+                Some(baseline) => baseline,
+                None => {
+                    let found = baseline_marker_counts(cwd, file.old_path.as_deref().unwrap_or(&file.path), size).await;
+                    baseline = Some(found);
+                    found
+                }
+            };
+            if (0..3).any(|index| counts[index] > baseline[index]) {
+                blocked.push(&file.path);
+                break;
+            }
+        }
+    }
+    if blocked.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} still {} unresolved conflict markers. Resolve them before committing.",
+            blocked.join(", "),
+            if blocked.len() == 1 { "contains" } else { "contain" }
+        ))
+    }
+}
+
 /// Why committing or pushing must pause here, named for the person: a detached
 /// HEAD, unresolved conflicts, or a git operation in progress. `None` when clear.
 pub async fn write_blocker(cwd: &Path) -> Option<String> {
     let status = status(cwd).await.ok()?;
     if !status.is_git {
         return Some("This folder is not a git repository.".to_string());
+    }
+    // Name the file still holding conflict markers, not just a count.
+    if (status.conflicted_files > 0 || status.operation.is_some())
+        && let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::AnyDirty, &[]).await
+    {
+        return Some(blocker);
     }
     if status.conflicted_files > 0 {
         return Some(format!(
@@ -775,17 +1302,28 @@ pub async fn unpushed_count(cwd: &Path) -> u32 {
 
 /// Whether anything is staged (the index differs from HEAD).
 pub async fn has_staged(cwd: &Path) -> bool {
-    run(cwd, "git", &["diff", "--cached", "--name-only"]).await.is_ok_and(|names| !names.trim().is_empty())
+    // A staged submodule update counts even when submodule changes are
+    // hidden by setting; git itself would commit it.
+    let args = ["diff", "--cached", "--name-only", "--ignore-submodules=none"];
+    run(cwd, "git", &args).await.is_ok_and(|names| !names.trim().is_empty())
 }
 
 /// Commit with the exact `message`: every change when `include_unstaged`, else
 /// the staged changes only (unstaged and untracked files stay in the tree).
 pub async fn commit_changes(cwd: &Path, message: &str, include_unstaged: bool, exclude: &[String]) -> Result<String> {
-    if let Some(blocker) = write_blocker(cwd).await {
+    if include_unstaged {
+        if let Some(blocker) = write_blocker(cwd).await {
+            bail!(blocker);
+        }
+        return commit_all_excluding(cwd, message, exclude).await;
+    }
+    // Staged only: the marker check covers exactly the staged files, and
+    // runs first so it can name the file instead of a generic blocker.
+    if let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::Staged, exclude).await {
         bail!(blocker);
     }
-    if include_unstaged {
-        return commit_all_excluding(cwd, message, exclude).await;
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
     }
     if !has_staged(cwd).await {
         bail!("Nothing is staged. Stage files first, or include unstaged changes.");
@@ -893,47 +1431,281 @@ pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
     status(cwd).await
 }
 
+/// Validate one renderer-built hunk patch for `path` (#109): both file
+/// headers name that same safe relative path, read whole so a path with
+/// spaces or non-ASCII bytes matches the form git wrote, or `/dev/null` on
+/// one side for an added file. Exactly one hunk, and the body is bounded by the `@@`
+/// header counts rather than prefix sniffing, so a deleted line whose text
+/// starts with `--` cannot pose as a header. Rename, copy, mode and binary
+/// patches fall back to whole-file staging.
+/// One path as git quotes it in a patch header when it holds non-ASCII or
+/// control bytes: C-style escapes inside double quotes, UTF-8 bytes as octal.
+fn quoted_git_path(path: &str) -> String {
+    let mut out = String::from("\"");
+    for byte in path.bytes() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Whether one `---`/`+++` header names `path` on its side. Git writes the
+/// plain path, the plain path with a trailing tab when the path holds a
+/// space, or the quoted path; `/dev/null` is the added or deleted side.
+fn hunk_header_names(header: Option<&str>, prefix: &str, path: &str) -> bool {
+    let Some(header) = header else { return false };
+    if header == "/dev/null" {
+        return true;
+    }
+    let plain = format!("{prefix}{path}");
+    header == plain || header.strip_suffix('\t') == Some(plain.as_str()) || header == quoted_git_path(&plain)
+}
+
+fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
+    if patch.len() > 1024 * 1024 {
+        bail!("That hunk is too large to stage on its own. Stage the whole file instead.");
+    }
+    let mut lines = patch.lines();
+    let first = lines.next().unwrap_or_default();
+    let plain_first = format!("diff --git a/{path} b/{path}");
+    let quoted_first = format!("diff --git {} {}", quoted_git_path(&format!("a/{path}")), quoted_git_path(&format!("b/{path}")));
+    if first != plain_first && first != quoted_first {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let mut old_header: Option<&str> = None;
+    let mut new_header: Option<&str> = None;
+    let mut counts: Option<(usize, usize)> = None;
+    for line in lines.by_ref() {
+        if let Some(rest) = line.strip_prefix("--- ") {
+            if old_header.is_some() || new_header.is_some() {
+                bail!("That hunk carries more than one change. Refresh the changes and try again.");
+            }
+            old_header = Some(rest);
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            if new_header.is_some() || old_header.is_none() {
+                bail!("That hunk carries more than one change. Refresh the changes and try again.");
+            }
+            new_header = Some(rest);
+        } else if line.starts_with("@@ ") {
+            // @@ -oldStart[,oldCount] +newStart[,newCount] @@
+            let mut parts = line.split_whitespace();
+            let _ = parts.next();
+            let parse = |part: Option<&str>, sign: char| -> Option<usize> {
+                let part = part?.strip_prefix(sign)?;
+                match part.split_once(',') {
+                    Some((_, count)) => count.parse().ok(),
+                    None => Some(1),
+                }
+            };
+            let old = parse(parts.next(), '-');
+            let new = parse(parts.next(), '+');
+            counts = match (old, new) {
+                (Some(old), Some(new)) => Some((old, new)),
+                _ => None,
+            };
+            if counts.is_none() || parts.next() != Some("@@") {
+                bail!("That hunk header is not readable. Refresh the changes and try again.");
+            }
+            break;
+        } else if line.starts_with("index ") || line.starts_with("new file mode ") {
+            continue;
+        } else {
+            bail!("That change cannot be staged by hunk. Stage the whole file instead.");
+        }
+    }
+    if !hunk_header_names(old_header, "a/", path)
+        || !hunk_header_names(new_header, "b/", path)
+        || (old_header == Some("/dev/null") && new_header == Some("/dev/null"))
+    {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let Some((mut old_left, mut new_left)) = counts else {
+        bail!("That hunk is empty. Refresh the changes and try again.");
+    };
+    for line in lines {
+        if old_left == 0 && new_left == 0 {
+            if line.starts_with("\\") {
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            bail!("That hunk carries more than one change. Refresh the changes and try again.");
+        }
+        match line.chars().next() {
+            Some(' ') | None => {
+                old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+                new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+            }
+            Some('-') => old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('+') => new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('\\') => continue,
+            _ => bail!("That hunk does not match its header. Refresh the changes and try again."),
+        }
+    }
+    if old_left != 0 || new_left != 0 {
+        bail!("That hunk is incomplete. Refresh the changes and try again.");
+    }
+    Ok(())
+}
+
+/// Stage or unstage one hunk: apply its patch to the index only, leaving the
+/// working tree untouched. A hunk that no longer matches the index (part of
+/// it already staged, or the file moved since the diff was read) fails
+/// whole, with nothing applied.
+pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Result<GitStatus> {
+    let paths = safe_paths(&[path.to_string()])?;
+    let path = &paths[0];
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    validate_hunk_patch(patch, path)?;
+    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
+    run_stdin(cwd, "git", &args, &text).await.map_err(|_| {
+        anyhow!(
+            "That hunk does not match the {} version anymore. Refresh the changes and try again.",
+            if reverse { "staged" } else { "index" }
+        )
+    })?;
+    status(cwd).await
+}
+
+/// Clear the read-only flag on `root` and, for a folder, everything inside
+/// it. Windows refuses to delete a read-only file, so clearing the flag is
+/// part of the confirmed deletion of a named untracked path, and it never
+/// reaches past that path: symlinks are left alone, so a link inside the
+/// folder cannot clear flags on its target outside it.
+fn clear_readonly_tree(root: &Path) -> std::io::Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            // On Unix, clearing read-only the plain way would make the
+            // file world writable. Add owner write instead, plus owner
+            // execute on folders so their contents can be removed.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = permissions.mode() | if metadata.is_dir() { 0o300 } else { 0o200 };
+                permissions = std::fs::Permissions::from_mode(mode);
+            }
+            #[cfg(not(unix))]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&path, permissions)?;
+        }
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                stack.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why a confirmed untracked deletion failed, in plain words. A file held
+/// open by another program, or refused by the system, is named as locked or
+/// refused, never as a path problem.
+fn delete_error(path: &str, error: &std::io::Error) -> anyhow::Error {
+    // Windows sharing and lock violations (32, 33) mean another program
+    // holds the file. The same numbers mean other things elsewhere.
+    let locked = error.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)));
+    if locked {
+        anyhow!("{path} could not be deleted. It may be open in another program, or the system refused. Close it there, then try again.")
+    } else {
+        anyhow!("delete {path}: {error}")
+    }
+}
+
+/// Delete one confirmed untracked path, file or folder.
+fn delete_untracked(full: &Path, path: &str) -> Result<()> {
+    let delete = || -> std::io::Result<()> {
+        clear_readonly_tree(full)?;
+        if full.is_dir() && !full.is_symlink() {
+            std::fs::remove_dir_all(full)
+        } else if full.exists() || full.is_symlink() {
+            std::fs::remove_file(full)
+        } else {
+            Ok(())
+        }
+    };
+    delete().map_err(|error| delete_error(path, &error))
+}
+
 /// Discard whole files. A tracked file returns to HEAD, staged and unstaged
 /// changes both; a file only staged (never committed) and an untracked file
 /// are deleted. A staged rename restores the original and removes the new
 /// name. The client has already confirmed, naming each file.
+///
+/// Paths are handled one by one and the first failure stops the rest, so a
+/// multi-file failure names what was discarded and what is still there. A
+/// path whose deletion only partly completed, such as a folder that fails
+/// midway, is listed as still there, never as discarded.
 pub async fn discard_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
     let paths = safe_paths(paths)?;
     if let Some(blocker) = staging_blocker(cwd, true).await {
         bail!(blocker);
     }
     let before = status(cwd).await?;
-    for path in &paths {
+    let mut discarded: Vec<&str> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
         let entry = before.files.iter().find(|f| &f.path == path);
-        match entry {
-            Some(entry) if entry.untracked => {
-                let full = cwd.join(path);
-                if full.is_dir() && !full.is_symlink() {
-                    std::fs::remove_dir_all(&full).with_context(|| format!("delete {path}"))?;
-                } else if full.exists() || full.is_symlink() {
-                    std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
-                }
+        if let Err(error) = discard_one(cwd, path, entry).await {
+            if paths.len() == 1 {
+                return Err(error);
             }
-            Some(entry) => {
-                if let Some(old) = &entry.old_path {
-                    // A staged rename: bring the original back, drop the new name.
-                    run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
-                    let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
-                    let full = cwd.join(path);
-                    if full.exists() || full.is_symlink() {
-                        std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
-                    }
-                } else if run(cwd, "git", &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
-                    run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(path)]).await?;
-                } else {
-                    // Staged but never committed: removing it is the discard.
-                    run(cwd, "git", &["rm", "-q", "-f", "--", &literal(path)]).await?;
-                }
-            }
-            None => bail!("{path} has no changes to discard."),
+            let message = error.to_string();
+            let message = message.trim_end();
+            let message = if message.ends_with(['.', '!', '?']) { message.to_string() } else { format!("{message}.") };
+            let done = if discarded.is_empty() { "none".to_string() } else { discarded.join(", ") };
+            bail!("{message} Discarded: {done}. Still there: {}.", paths[index..].join(", "));
         }
+        discarded.push(path);
     }
     status(cwd).await
+}
+
+async fn discard_one(cwd: &Path, path: &str, entry: Option<&GitFileStatus>) -> Result<()> {
+    match entry {
+        Some(entry) if entry.untracked => delete_untracked(&cwd.join(path), path),
+        Some(entry) => {
+            if let Some(old) = &entry.old_path {
+                // A staged rename: bring the original back, drop the new name.
+                run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
+                let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
+                let full = cwd.join(path);
+                if full.exists() || full.is_symlink() {
+                    std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
+                }
+                Ok(())
+            } else if run(cwd, "git", &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
+                run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(path)]).await.map(|_| ())
+            } else {
+                // Staged but never committed: removing it is the discard.
+                run(cwd, "git", &["rm", "-q", "-f", "--", &literal(path)]).await.map(|_| ())
+            }
+        }
+        None => bail!("{path} has no changes to discard."),
+    }
 }
 
 /// Stash the working tree (staged and unstaged), optionally with untracked
@@ -1008,7 +1780,13 @@ pub async fn stash_action(cwd: &Path, action: &str, index: u32) -> Result<GitSta
 /// Push the current branch as its own action. A force push uses
 /// `--force-with-lease` and only when the confirmation names this exact
 /// branch and remote. A non-fast-forward rejection is explained, not raw.
-pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, confirm_remote: Option<&str>) -> Result<GitPushResult> {
+pub async fn push_branch(
+    cwd: &Path,
+    force: bool,
+    confirm_branch: Option<&str>,
+    confirm_remote: Option<&str>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<GitPushResult> {
     if let Some(blocker) = write_blocker(cwd).await {
         bail!(blocker);
     }
@@ -1024,14 +1802,37 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
     if force {
         // Refresh the remote-tracking branch so the lease guards the remote
         // tip as it stands now, the one the confirmation agreed to overwrite.
-        run(cwd, "git", &["fetch", &remote, &branch]).await?;
+        // The fetch talks to the remote too, so cancel stops it as well.
+        let fetched = match cancel {
+            Some(token) => run_cancellable(cwd, "git", &["fetch", &remote, &branch], token).await?,
+            None => Some(run(cwd, "git", &["fetch", &remote, &branch]).await?),
+        };
+        if fetched.is_none() {
+            return Ok(GitPushResult {
+                branch,
+                remote,
+                ahead: unpushed_count(cwd).await,
+                forced: force,
+                cancelled: true,
+                repos: Vec::new(),
+            });
+        }
     }
     let mut args = vec!["push", "-u"];
     if force {
         args.push("--force-with-lease");
     }
     args.extend([remote.as_str(), branch.as_str()]);
-    if let Err(error) = run(cwd, "git", &args).await {
+    // The checks above are local and quick. Stopping before the push
+    // starts is the same cancelled result with nothing sent.
+    let pushed = match cancel {
+        Some(token) => run_cancellable(cwd, "git", &args, token).await,
+        None => run(cwd, "git", &args).await.map(Some),
+    };
+    if let Ok(None) = pushed {
+        return Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, cancelled: true, repos: Vec::new() });
+    }
+    if let Err(error) = pushed {
         let text = error.to_string();
         if text.contains("non-fast-forward") || text.contains("[rejected]") || text.contains("fetch first") {
             bail!(
@@ -1040,7 +1841,7 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
         }
         return Err(error);
     }
-    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, repos: Vec::new() })
+    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, cancelled: false, repos: Vec::new() })
 }
 
 /// Whether the repository has any remote at all.
@@ -1423,6 +2224,35 @@ mod tests {
     }
 
     #[test]
+    fn background_reads_stay_out_of_the_last_quota_slice() {
+        let json = r#"{"resources":{"core":{"limit":5000,"remaining":120,"reset":2000000000},"graphql":{"limit":5000,"remaining":4000,"reset":2000000000},"search":{"limit":30,"remaining":30,"reset":2000000000}}}"#;
+        let mut pools = parse_quota_pools(json).unwrap();
+        assert_eq!(pools.len(), 2, "search is not a pool a detail read spends");
+        // Reserve for a 5000 limit is 100. At 120 remaining one read is
+        // charged down to 110, the next to 100, and the one after refuses:
+        // what is left belongs to a person asking.
+        assert!(charge_background_read(&mut pools, 1_900_000_000).is_ok());
+        assert!(charge_background_read(&mut pools, 1_900_000_000).is_ok());
+        let refused = charge_background_read(&mut pools, 1_900_000_000).unwrap_err().to_string();
+        assert!(refused.contains("reset at 2033-05-18T03:33:20Z"), "{refused}");
+        // The refusal reaches clients as the rate-limit problem background
+        // polling already pauses on, with the reset as its retry time.
+        let (_, problem) = friendly_problem(anyhow!("{refused}"));
+        let problem = problem.unwrap();
+        assert_eq!(problem.subject.as_deref(), Some("gh_rate_limit"));
+        assert_eq!(problem.action.unwrap().params.unwrap()["retry_at_ms"], 2_000_000_000_000_i64);
+        // A stale reading whose reset has passed never refuses.
+        assert!(charge_background_read(&mut pools, 2_000_000_001).is_ok());
+        // An answer naming no pool cannot be measured and stays out of the way.
+        assert!(parse_quota_pools("{}").is_none());
+        assert!(parse_quota_pools("not json").is_none());
+        // The reserve is two percent, floored and capped.
+        assert_eq!(quota_reserve(5000), 100);
+        assert_eq!(quota_reserve(60), 25);
+        assert_eq!(quota_reserve(100_000), 250);
+    }
+
+    #[test]
     fn pr_errors_get_a_problem_and_next_steps() {
         let kind = |text: &str| friendly_problem(anyhow!("{text}")).1.map(|p| (p.kind, p.subject.unwrap_or_default()));
         let (missing, problem) = friendly_problem(anyhow!("run gh: program not found"));
@@ -1440,6 +2270,41 @@ mod tests {
         assert_eq!(problem.kind, ProblemKind::SignedOut);
         assert_eq!(problem.action.unwrap().params, Some(serde_json::json!({"provider": "gh"})));
         assert_eq!(kind("gh pr view 3: HTTP 403: Resource not accessible by integration"), Some((ProblemKind::Permission, "gh".into())));
+        // A 403 rate limit is its own problem, not a permission problem, and
+        // the reset the text names rides in the hint and the retry params.
+        let (message, problem) = friendly_problem(anyhow!(
+            "gh pr list: HTTP 403: API rate limit exceeded for user ID 7. Rate limit will reset at 2026-12-20T23:00:00Z."
+        ));
+        assert!(message.starts_with("GitHub rate limit reached."), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!(
+            (problem.kind, problem.subject.as_deref(), problem.title.as_deref()),
+            (ProblemKind::Permission, Some("gh_rate_limit"), Some("GitHub rate limit reached"))
+        );
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("2026-12-20T23:00:00Z")), "{:?}", problem.hint);
+        let action = problem.action.unwrap();
+        assert_eq!(action.id, "retry");
+        assert!(
+            action.params.as_ref().is_some_and(|params| params["retry_at_ms"].as_i64().is_some_and(|ms| ms > 0)),
+            "{:?}",
+            action.params
+        );
+        assert!(problem.secondary.is_none());
+        // A rate limit mentioning the sign-in command is not signed out, and
+        // a named wait is carried the same way.
+        let (message, problem) = friendly_problem(anyhow!(
+            "gh api x: You have exceeded a secondary rate limit. Please wait 5 minutes before you try again, or run gh auth login."
+        ));
+        assert!(message.starts_with("GitHub rate limit reached."), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!(problem.subject.as_deref(), Some("gh_rate_limit"));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("Wait 5 minutes")), "{:?}", problem.hint);
+        assert_eq!(problem.action.unwrap().params, Some(serde_json::json!({ "retry_after_seconds": 300 })));
+        // No reset named: the hint still says wait, with no invented time.
+        let (_, problem) = friendly_problem(anyhow!("gh pr list: HTTP 429: Too many requests"));
+        let problem = problem.unwrap();
+        assert_eq!(problem.hint.as_deref(), Some("Wait for the limit to reset, then check again."));
+        assert_eq!(problem.action.unwrap().params, None);
         assert_eq!(kind("gh api x: HTTP 404: Not Found"), Some((ProblemKind::NotFound, "gh".into())));
         assert_eq!(
             kind("gh pr list: none of the git remotes configured for this repository point to a known GitHub host"),
@@ -1715,6 +2580,37 @@ mod commit_push_tests {
     }
 
     #[tokio::test]
+    async fn staged_and_change_checks_ignore_settings_that_hide_changes() {
+        let sub = repo("hide-sub");
+        let dir = repo("hide-main");
+        let sub_path = sub.to_str().unwrap().to_owned();
+        git(&dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_path, "sub"]);
+        git(&dir, &["commit", "-q", "-m", "add sub"]);
+        git(&dir, &["config", "status.showUntrackedFiles", "no"]);
+        git(&dir, &["config", "diff.ignoreSubmodules", "all"]);
+        git(&dir, &["config", "submodule.sub.ignore", "all"]);
+        assert!(!has_changes(&dir).await, "genuinely clean");
+        assert!(!has_staged(&dir).await);
+
+        std::fs::write(dir.join("new.txt"), "hi\n").unwrap();
+        assert!(has_changes(&dir).await, "hidden untracked file is still a change");
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+
+        // Stage a submodule update: it counts as staged even though the
+        // setting hides it from a plain diff.
+        std::fs::write(dir.join("sub/a.txt"), "two\n").unwrap();
+        git(&dir.join("sub"), &["config", "user.name", "Test"]);
+        git(&dir.join("sub"), &["config", "user.email", "test@example.com"]);
+        git(&dir.join("sub"), &["commit", "-q", "-am", "edit"]);
+        git(&dir, &["add", "sub"]);
+        assert!(has_staged(&dir).await, "staged submodule update counts as staged");
+        assert!(has_changes(&dir).await);
+        commit_changes(&dir, "bump sub", false, &[]).await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&sub).unwrap();
+    }
+
+    #[tokio::test]
     async fn blockers_name_detached_head_conflicts_and_operations() {
         let dir = repo("blockers");
         git(&dir, &["checkout", "-q", "--detach"]);
@@ -1777,6 +2673,142 @@ mod commit_push_tests {
     }
 
     #[tokio::test]
+    async fn discarding_readonly_untracked_files_and_folders_works() {
+        let dir = repo("discard-readonly");
+        let readonly = |path: &Path| {
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(path, permissions).unwrap();
+        };
+        // One read-only untracked file, and read-only files inside a folder.
+        // Windows refuses to delete these until the flag is cleared.
+        std::fs::write(dir.join("locked-flag.txt"), "scratch\n").unwrap();
+        readonly(&dir.join("locked-flag.txt"));
+        std::fs::create_dir_all(dir.join("folder/sub")).unwrap();
+        std::fs::write(dir.join("folder/one.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("folder/sub/two.txt"), "two\n").unwrap();
+        readonly(&dir.join("folder/one.txt"));
+        readonly(&dir.join("folder/sub/two.txt"));
+        discard_paths(&dir, &["locked-flag.txt".into(), "folder/one.txt".into(), "folder/sub/two.txt".into()]).await.unwrap();
+        assert!(!dir.join("locked-flag.txt").exists());
+        assert!(!dir.join("folder/one.txt").exists());
+        assert!(!dir.join("folder/sub/two.txt").exists());
+        // The folder itself, read-only files and all, deletes as one path.
+        std::fs::write(dir.join("folder/three.txt"), "three\n").unwrap();
+        readonly(&dir.join("folder/three.txt"));
+        delete_untracked(&dir.join("folder"), "folder").unwrap();
+        assert!(!dir.join("folder").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_multi_file_discard_failure_accounts_for_every_file() {
+        let dir = repo("discard-partial");
+        std::fs::write(dir.join("gone.txt"), "scratch\n").unwrap();
+        std::fs::write(dir.join("later.txt"), "scratch\n").unwrap();
+        // a.txt is clean, so it fails after gone.txt was discarded and
+        // before later.txt is touched. The error accounts for all three.
+        let error = discard_paths(&dir, &["gone.txt".into(), "a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("Discarded: gone.txt. Still there: a.txt, later.txt."), "{error}");
+        assert!(!dir.join("gone.txt").exists());
+        assert!(dir.join("later.txt").exists());
+        let status = status(&dir).await.unwrap();
+        assert!(!status.files.iter().any(|f| f.path == "gone.txt"), "refreshed status matches the report");
+        assert!(status.files.iter().any(|f| f.path == "later.txt"), "refreshed status matches the report");
+        // Failing on the first file still accounts for the rest.
+        let error = discard_paths(&dir, &["a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("Discarded: none. Still there: a.txt, later.txt."), "{error}");
+        assert!(dir.join("later.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_locked_file_is_named_as_locked_not_as_a_path_problem() {
+        let locked = delete_error("held.txt", &std::io::Error::from(std::io::ErrorKind::PermissionDenied)).to_string();
+        assert!(locked.contains("held.txt could not be deleted"), "{locked}");
+        assert!(locked.contains("open in another program"), "{locked}");
+        assert!(locked.contains("system refused"), "{locked}");
+        let other = delete_error("held.txt", &std::io::Error::from(std::io::ErrorKind::NotFound)).to_string();
+        assert!(other.starts_with("delete held.txt:"), "{other}");
+    }
+
+    #[tokio::test]
+    async fn stage_and_unstage_one_hunk_leave_the_rest_unstaged() {
+        let dir = repo("hunk");
+        let before: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "lines"]);
+        let after = before.replace("line 2\n", "line two\n").replace("line 19\n", "line nineteen\n");
+        std::fs::write(dir.join("a.txt"), &after).unwrap();
+        let patch = git(&dir, &["diff", "--", "a.txt"]);
+        // The first hunk only, bounded by its header counts.
+        let mut fragment: Vec<&str> = Vec::new();
+        let mut hunks = 0;
+        for line in patch.lines() {
+            if line.starts_with("@@ ") {
+                hunks += 1;
+                if hunks == 2 {
+                    break;
+                }
+            }
+            fragment.push(line);
+        }
+        let fragment = fragment.join("\n");
+        let status = stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(file.staged && file.unstaged, "one hunk staged, one left: {file:?}");
+        assert!(git(&dir, &["diff", "--cached"]).contains("line two"));
+        assert!(!git(&dir, &["diff", "--cached"]).contains("nineteen"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), after, "working tree untouched");
+        // Applying the same hunk again fails whole and changes nothing.
+        assert!(stage_patch(&dir, "a.txt", &fragment, false).await.is_err());
+        // A patch naming another path is refused before git sees it.
+        let foreign = fragment.replace("a.txt", "b.txt");
+        let error = stage_patch(&dir, "a.txt", &foreign, false).await.unwrap_err().to_string();
+        assert!(error.contains("does not name a.txt"), "{error}");
+        // Unstage the hunk in reverse: back to fully unstaged.
+        let status = stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(!file.staged && file.unstaged, "{file:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn hunk_staging_names_space_and_quoted_paths_and_refuses_a_second_file() {
+        let dir = repo("hunk-paths");
+        for path in ["my file.txt", "café.txt", "evil.txt"] {
+            std::fs::write(dir.join(path), "one\n").unwrap();
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "paths"]);
+        // Git ends the file headers of a space path with a tab and quotes a
+        // non-ASCII path. Both real fragments stage their own file only.
+        for path in ["my file.txt", "café.txt"] {
+            std::fs::write(dir.join(path), "two\n").unwrap();
+            let fragment = git(&dir, &["diff", "--", path]);
+            let status = stage_patch(&dir, path, &fragment, false).await.unwrap();
+            assert!(status.files.iter().find(|f| f.path == path).unwrap().staged, "{path}: {status:?}");
+            stage_patch(&dir, path, &fragment, true).await.unwrap();
+            std::fs::write(dir.join(path), "one\n").unwrap();
+        }
+        // A second file section after the hunk is refused whole: nothing is
+        // staged, for the named file or the smuggled one.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("evil.txt"), "two\n").unwrap();
+        let fragment = git(&dir, &["diff", "--", "a.txt"]);
+        let smuggled = format!("{fragment}\n{}", git(&dir, &["diff", "--", "evil.txt"]));
+        let error = stage_patch(&dir, "a.txt", &smuggled, false).await.unwrap_err().to_string();
+        assert!(error.contains("more than one change"), "{error}");
+        assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
+        // A repeated file header is refused the same way.
+        let repeated = fragment.replacen("+++ b/a.txt", "--- a/evil.txt\n+++ b/a.txt", 1);
+        let error = stage_patch(&dir, "a.txt", &repeated, false).await.unwrap_err().to_string();
+        assert!(error.contains("more than one change"), "{error}");
+        assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn stash_create_list_apply_pop_and_drop() {
         let dir = repo("stash");
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
@@ -1820,6 +2852,86 @@ mod commit_push_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A repository mid-merge: `a.txt` conflicted between main and side.
+    /// `before` is the file content both branches started from, with the
+    /// word `line` in it for each branch to change its own way.
+    fn conflicted_repo(name: &str, attributes: Option<&str>, before: &str) -> std::path::PathBuf {
+        let dir = repo(name);
+        if let Some(attributes) = attributes {
+            std::fs::write(dir.join(".gitattributes"), attributes).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        git(&dir, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(dir.join("a.txt"), before.replace("line", "side")).unwrap();
+        git(&dir, &["commit", "-q", "-a", "-m", "side"]);
+        git(&dir, &["checkout", "-q", "main"]);
+        std::fs::write(dir.join("a.txt"), before.replace("line", "main")).unwrap();
+        git(&dir, &["commit", "-q", "-a", "-m", "main"]);
+        let merge = std::process::Command::new("git").current_dir(&dir).args(["merge", "side"]).output().unwrap();
+        assert!(!merge.status.success(), "merge should conflict");
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "UU a.txt");
+        dir
+    }
+
+    #[tokio::test]
+    async fn committing_everything_refuses_unresolved_conflict_markers() {
+        for (name, attributes) in [("markers", None), ("markers-binary", Some("a.txt -diff\n"))] {
+            let dir = conflicted_repo(name, attributes, "line\n");
+            assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("<<<<<<<"), "{name}");
+            let head = git(&dir, &["rev-parse", "HEAD"]);
+            let error = commit_all(&dir, "Merge side").await.unwrap_err().to_string();
+            assert!(error.contains("a.txt") && error.contains("unresolved"), "{name}: {error}");
+            assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "{name}: no commit created");
+            // Refused before staging, so the conflict is still visible as one.
+            assert_eq!(git(&dir, &["status", "--porcelain"]), "UU a.txt", "{name}");
+            // Staged-only gets the same check for the files it includes.
+            git(&dir, &["add", "a.txt"]);
+            let error = commit_changes(&dir, "Merge side", false, &[]).await.unwrap_err().to_string();
+            assert!(error.contains("a.txt") && error.contains("conflict markers"), "{name}: {error}");
+            assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "{name}: still no commit");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn preexisting_markers_and_a_lone_separator_commit_normally() {
+        let before = "<<<<<<< example\nold\n=======\nolder\n>>>>>>> example\nline\n";
+        let dir = conflicted_repo("markers-before", None, before);
+        // Resolve the real conflict, keeping the marker example that was
+        // already in the file, plus a lone separator in ordinary content.
+        std::fs::write(dir.join("a.txt"), format!("{}resolved\n=======\n", before.replace("line\n", ""))).unwrap();
+        git(&dir, &["add", "a.txt"]);
+        commit_all(&dir, "Merge side").await.unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+        assert!(git(&dir, &["show", "HEAD:a.txt"]).contains("<<<<<<< example"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Outside a merge, marker-like content written on purpose is fine.
+        let dir = repo("markers-docs");
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        commit_all(&dir, "Document merges").await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_custom_conflict_marker_size_is_honored() {
+        let dir = conflicted_repo("markers-size", Some("a.txt conflict-marker-size=11\n"), "line\n");
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("<<<<<<<<<<<"), "11-wide markers");
+        git(&dir, &["add", "a.txt"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let error = commit_all(&dir, "Merge side").await.unwrap_err().to_string();
+        assert!(error.contains("a.txt") && error.contains("conflict markers"), "{error}");
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        // Seven-wide marker lines are not this file's markers, so a
+        // resolved file holding them as content commits normally.
+        std::fs::write(dir.join("a.txt"), "<<<<<<< example\nold\n=======\nolder\n>>>>>>> example\nresolved\n").unwrap();
+        commit_all(&dir, "Merge side").await.unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn push_is_separate_explains_non_fast_forward_and_force_needs_confirmation() {
         let bare = std::env::temp_dir().join(format!("koko-bare-{}", uuid::Uuid::now_v7()));
@@ -1827,7 +2939,7 @@ mod commit_push_tests {
         git(&bare, &["init", "-q", "--bare"]);
         let dir = repo("push");
         git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
-        let pushed = push_branch(&dir, false, None, None).await.unwrap();
+        let pushed = push_branch(&dir, false, None, None, None).await.unwrap();
         assert_eq!((pushed.branch.as_str(), pushed.remote.as_str(), pushed.ahead), ("main", "origin", 0));
 
         // Another clone advances the remote; this branch diverges.
@@ -1843,16 +2955,141 @@ mod commit_push_tests {
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-q", "-m", "mine"]);
 
-        let error = push_branch(&dir, false, None, None).await.unwrap_err().to_string();
+        let error = push_branch(&dir, false, None, None, None).await.unwrap_err().to_string();
         assert!(error.contains("non-fast-forward") && error.contains("origin/main"), "{error}");
         // Force without the exact confirmation names what it would overwrite.
-        let error = push_branch(&dir, true, Some("main"), Some("upstream")).await.unwrap_err().to_string();
+        let error = push_branch(&dir, true, Some("main"), Some("upstream"), None).await.unwrap_err().to_string();
         assert!(error.contains("main on origin") && error.contains("Nothing was pushed"), "{error}");
-        let forced = push_branch(&dir, true, Some("main"), Some("origin")).await.unwrap();
+        let forced = push_branch(&dir, true, Some("main"), Some("origin"), None).await.unwrap();
         assert!(forced.forced && forced.ahead == 0);
         assert_eq!(git(&bare, &["log", "-1", "--format=%s", "main"]), "mine");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&other).unwrap();
         std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_push_stops_the_child_and_reports_cancelled() {
+        // The registry reaches the running push by thread and folder, and
+        // only that one.
+        let pushes = Pushes::default();
+        let thread = uuid::Uuid::now_v7();
+        let guard = pushes.begin(thread, None);
+        assert!(!pushes.cancel(uuid::Uuid::now_v7(), None));
+        assert!(pushes.cancel(thread, None));
+        assert!(guard.token().is_cancelled());
+        drop(guard);
+        assert!(!pushes.cancel(thread, None), "a finished push is not there to cancel");
+
+        // A cancelled token ends the child instead of waiting it out.
+        let dir = repo("push-cancel-run");
+        let token = tokio_util::sync::CancellationToken::new();
+        let stop = token.clone();
+        let started = std::time::Instant::now();
+        let waiting = run_cancellable(&dir, "sleep", &["30"], &token);
+        tokio::pin!(waiting);
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => stop.cancel(),
+            _ = &mut waiting => panic!("sleep finished on its own"),
+        }
+        assert_eq!(waiting.await.unwrap(), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "cancel waited {:?}", started.elapsed());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_push_cancelled_before_it_sends_leaves_the_commit_local() {
+        let bare = std::env::temp_dir().join(format!("koko-bare-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare"]);
+        let dir = repo("push-cancelled");
+        git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let result = push_branch(&dir, false, None, None, Some(&token)).await.unwrap();
+        assert!(result.cancelled && result.ahead > 0, "{result:?}");
+        // Nothing reached the remote, and the commit is still here.
+        assert!(git(&bare, &["branch", "--list"]).trim().is_empty());
+        assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "init");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[tokio::test]
+    async fn switching_branches_is_refused_while_a_thread_runs_in_the_checkout() {
+        use serde_json::json;
+        fn thread(title: &str, status: &str, cwd: &Path) -> Thread {
+            serde_json::from_value(json!({
+                "id": uuid::Uuid::now_v7(), "project_id": uuid::Uuid::now_v7(), "title": title,
+                "provider": {"kind": "claude-code", "instance": "default"},
+                "permission_mode": "supervised", "status": status, "cwd": cwd.to_string_lossy(),
+                "pinned": false, "created_at": "2026-12-12T00:00:00Z",
+                "updated_at": "2026-12-12T00:00:00Z", "last_seq": 1
+            }))
+            .unwrap()
+        }
+        let dir = repo("switch-guard");
+        for sub in ["sub/a", "sub/b"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("keep.txt"), "keep\n").unwrap();
+        }
+        std::fs::write(dir.join(".gitignore"), "nested/\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "subs"]);
+        git(&dir, &["branch", "other"]);
+        // A nested repository and the thread's own worktree are other checkouts.
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        let worktree = std::env::temp_dir().join(format!("koko-switch-guard-wt-{}", uuid::Uuid::now_v7()));
+        git(&dir, &["worktree", "add", "-q", "-b", "own", worktree.to_str().unwrap()]);
+        let unrelated = repo("switch-guard-unrelated");
+
+        // Root, subfolder, and sibling subfolder all refuse, naming the work,
+        // for a switch and for a branch creation alike.
+        for (from, running) in [(&dir, &dir), (&dir, &dir.join("sub/a")), (&dir.join("sub/a"), &dir.join("sub/b"))] {
+            let threads = [thread("Busy work", "running", running)];
+            let error = switch_branch(from, "other", false, &threads).await.unwrap_err().to_string();
+            assert!(error.contains("Busy work is running in this checkout"), "{error}");
+            assert_eq!(git(&dir, &["branch", "--show-current"]), "main");
+        }
+        let threads = [thread("Busy work", "awaiting-approval", &dir)];
+        let error = switch_branch(&dir, "created", true, &threads).await.unwrap_err().to_string();
+        assert!(error.contains("Busy work is running"), "{error}");
+        assert!(git(&dir, &["branch", "--list", "created"]).is_empty());
+        #[cfg(unix)]
+        {
+            let alias = std::env::temp_dir().join(format!("koko-switch-guard-link-{}", uuid::Uuid::now_v7()));
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            let threads = [thread("Busy work", "running", &alias.join("sub/a"))];
+            let error = switch_branch(&dir, "other", false, &threads).await.unwrap_err().to_string();
+            assert!(error.contains("Busy work is running"), "{error}");
+            std::fs::remove_file(&alias).unwrap();
+        }
+
+        // Nested, unrelated, missing, own-worktree, and idle threads allow it.
+        for running in [
+            thread("Nested", "running", &nested),
+            thread("Elsewhere", "running", &unrelated),
+            thread("Gone", "running", &dir.join("sub/missing")),
+            thread("Own worktree", "running", &worktree),
+            thread("Idle here", "idle", &dir),
+        ] {
+            let status = switch_branch(&dir, "other", false, &[running]).await.unwrap();
+            assert_eq!(status.branch.as_deref(), Some("other"));
+            switch_branch(&dir, "main", false, &[]).await.unwrap();
+        }
+
+        // Creating works when nothing runs here, and a dirty tree refuses.
+        let status = switch_branch(&dir, "created", true, &[]).await.unwrap();
+        assert_eq!(status.branch.as_deref(), Some("created"));
+        switch_branch(&dir, "main", false, &[]).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+        let error = switch_branch(&dir, "other", false, &[]).await.unwrap_err().to_string();
+        assert!(error.contains("Commit or stash"), "{error}");
+        git(&dir, &["checkout", "--", "a.txt"]);
+        git(&dir, &["worktree", "remove", worktree.to_str().unwrap()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&unrelated).unwrap();
     }
 }

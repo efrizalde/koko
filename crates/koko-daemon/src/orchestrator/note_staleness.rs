@@ -15,10 +15,9 @@
 //! leaves the claims alone (most autosaves) costs one `rev-parse` per repository,
 //! and the latest result per note is kept for readers that must not run git.
 
-use koko_protocol::process::NoWindow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::Result;
@@ -113,22 +112,17 @@ pub(super) fn project_repos(project: &Project) -> Vec<RepoRef> {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .no_window()
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let mut command = koko_git::git_command_std().ok()?;
+    koko_git::scrub_git_env_std(&mut command);
+    let out =
+        command.arg("-C").arg(repo).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
 
 fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
-    Command::new("git")
-        .no_window()
+    let Ok(mut command) = koko_git::git_command_std() else { return false };
+    koko_git::scrub_git_env_std(&mut command);
+    command
         .arg("-C")
         .arg(repo)
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
@@ -193,7 +187,8 @@ fn check_claims(claims: &[Claim], heads: &[(RepoRef, String)]) -> Option<StaleIn
                         .and_then(|prefix| plain.strip_prefix(prefix))
                         .and_then(|r| r.strip_prefix('/'))
                         .unwrap_or(plain);
-                    let commit = git(&repo.path, &["log", "-1", "--format=%h", &range, "--", inside]).filter(|id| !id.is_empty());
+                    let commit = git(&repo.path, &["log", "--no-show-signature", "-1", "--format=%h", &range, "--", inside])
+                        .filter(|id| !id.is_empty());
                     return Some(StaleInfo { path: path.to_owned(), commit: commit.unwrap_or_else(|| head.chars().take(7).collect()) });
                 }
             }
@@ -363,6 +358,7 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::process::Command;
 
     use chrono::Utc;
     use koko_protocol::methods::{NoteChecklist, NoteSummary};

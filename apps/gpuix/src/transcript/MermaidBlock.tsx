@@ -6,12 +6,12 @@
 // arrows), zooms about the pointer (pinch, modifier-scroll, double click, buttons, keys), fits
 // again on reset, and can go full screen, with its source and copies in the same grouped toolbar.
 import { readFileSync } from 'node:fs'
-import { memo, useEffect, useRef, useState } from 'react'
-import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { glyph } from '../icons.tsx'
+import { memo, useEffect, useState } from 'react'
+import { useGpuixRequired } from '@gpuix/react'
 import { N } from '../nav/glyphs.ts'
-import { observeElementBounds } from '../native/layout.ts'
-import { ZoomPane, useZoomController } from '../motion/ZoomSurface.tsx'
+import { glyph } from '../icons.tsx'
+import { onFrame } from '../native/frame.ts'
+import { ZoomPane, ZoomSurface, useZoomController, useZoomOrigin } from '../motion/ZoomSurface.tsx'
 import { PopupLayer } from '../composer/Menu.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
@@ -30,13 +30,11 @@ import { T } from './glyphs.ts'
 import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { mermaidAvailable, renderMermaid, type DiagramImage } from './mermaid.ts'
-import { diagramBody, diagramImageHeight, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize, type DiagramStatus } from './mermaidFallback.ts'
+import { diagramBody, diagramDisplaySize, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize, type DiagramStatus } from './mermaidFallback.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
-/** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
-const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
+const CANVAS = { top: 8, side: 16, bottom: 16, estimateMaxHeight: 384 }
 const FULL_SCREEN = glyph('full-screen'), EXIT_FULL = glyph('arrow-shrink-02')
-const PLUS = glyph('plus-sign'), MINUS = glyph('minus-sign')
 const SOURCE = glyph('source-code'), IMAGE = glyph('image-01')
 
 /** Copy the diagram as a PNG in the theme it was rendered in: its SVG already carries that theme's
@@ -77,22 +75,10 @@ function Segment({ source, onChange }: { source: boolean; onChange: (source: boo
 
 export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource }: { code: string; source: boolean; onSource: (source: boolean) => void }) {
   const t = useTheme()
-  const renderer = useGpuixRequired()
   const dark = t.variant === 'dark'
   const diagram = useDiagram(code, dark)
   const pane = usePaneAccess()
   const [width, setWidth] = useState(640)
-  const widthRef = useRef(640)
-  const [mounted, setMounted] = useState<PublicInstance | null>(null)
-  useEffect(() => {
-    if (!mounted) return
-    return observeElementBounds(renderer, mounted.id, event => {
-      if (event.rect && Math.abs(event.rect.width - widthRef.current) >= 1) {
-        widthRef.current = event.rect.width
-        setWidth(event.rect.width)
-      }
-    })
-  }, [renderer, mounted])
   const image = diagram.status === 'ready' ? diagram.image : null
   const copyDiagramImage = useCopyDiagramImage(image, dark)
   const body = diagramBody(diagram.status, source)
@@ -104,25 +90,40 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
     return () => clearTimeout(timer)
   }, [body])
   const inner = Math.max(40, width - 2 * CANVAS.side)
-  const imageHeight = image ? diagramImageHeight(inner, CANVAS.maxHeight, image) : 0
+  // Inline fit is the natural size, capped at the column: a narrow diagram is
+  // centered at its own scale instead of stretched to fill, labels staying
+  // near body size. Zoom still scales from this fit.
+  const display = image ? diagramDisplaySize(inner, image) : { width: inner, height: 0 }
+  const showImage = body === 'image'
+  const viewport = display
+  const { node, origin } = useZoomOrigin(showImage)
+  const controller = useZoomController({ image: image ? viewport : null, viewport, origin, scaleFactor: 1, fitRange: { min: 1, max: 3 }, reduced: REDUCED_MOTION, scheduleFrame: onFrame })
+  useEffect(() => controller.reset(), [controller, code])
   const outline = ink(t, 0.1)
   const chunks = lineChunks(code)
-  return <div ref={setMounted} testId="mermaid-block" data-state={diagram.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
+  return <div onLayout={e => { if (e.width && e.width > 0) setWidth(e.width) }} testId="mermaid-block" data-state={diagram.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
     <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingTop: 6, paddingBottom: 6, paddingLeft: 8, paddingRight: 8 }}>
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{diagramLabel(diagram.status)}</Label>}
       </div>
+      {showImage && width >= 344 && <>
+        <Tip label="Zoom out" side="top" size={24}><IconButton testId="diagram-zoom-out" label="Zoom out" icon={N.zoomOut} motion="zoomOut" size="sm" onClick={() => controller.step(-1)} /></Tip>
+        <Tip label="Reset zoom" side="top" size={24}><IconButton testId="diagram-fit" label="Reset zoom" icon={N.actualSize} motion="zoomReset" size="sm" onClick={() => controller.fit()} /></Tip>
+        <Tip label="Zoom in" side="top" size={24}><IconButton testId="diagram-zoom-in" label="Zoom in" icon={A.zoomIn} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
+      </>}
       {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={A.openDiagram} motion="openDiagram" size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
       {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>}
       <CopyAction code text={code} testId="code-copy" />
     </div>
     {body === 'image'
-      ? <div testId="diagram-canvas" role="img" aria-label="Mermaid diagram" style={{ display: 'flex', flexDirection: 'column', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
-        <img testId="diagram-image" src={image!.path} alt="Mermaid diagram" objectFit="contain" style={{ width: inner, height: imageHeight, borderRadius: 6, borderWidth: 1, borderColor: outline }} />
+      ? <div testId="diagram-canvas" role="img" aria-label="Mermaid diagram" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
+        <div ref={node} style={{ position: 'relative', width: display.width, height: display.height, flexShrink: 0, overflow: 'hidden', borderRadius: 6 }}>
+          <ZoomSurface inline testId="diagram-image" controller={controller} src={image!.path} label="Mermaid diagram" radius={6} outline={outline} />
+        </div>
       </div>
       : body === 'placeholder'
         ? <div testId="diagram-placeholder" role="status" aria-label="Rendering diagram" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: inner, height: diagramPlaceholderHeight(inner, CANVAS.maxHeight, knownDiagramSize(code)), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: knownDiagramSize(code) ? diagramDisplaySize(inner, knownDiagramSize(code)!).width : inner, height: diagramPlaceholderHeight(inner, CANVAS.estimateMaxHeight, knownDiagramSize(code)), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
             {labelled && <Label color={muted(t)}>{diagramLabel('loading')}</Label>}
           </div>
         </div>
@@ -140,8 +141,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
  * the picture overflows, clamped to that overflow; pinch and modifier-scroll zoom about the
  * pointer, double click toggles fit/200%, and while the tab holds the keyboard +/-/0 and the
  * arrows work plain as well as with the primary modifier (`ZoomController.key`); motion follows
- * Reduce Motion through the controller. Zoom grows the layout size, so the vector re-renders sharp
- * instead of scaling a raster. Full screen is the same pane edge to edge on an opaque surface
+ * Reduce Motion through the controller. Full screen is the same pane edge to edge on an opaque surface
  * (Escape leaves) with its own zoom, so closing it returns to the tab view unchanged. */
 export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((event: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }) => boolean) | null } | null }) {
   const t = useTheme()

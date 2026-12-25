@@ -9,7 +9,7 @@ import { ACTION_PULLS, actionRun, actionRuns, bitbucketPipeline, gitlabPipeline 
 import { issueDetail, issueList } from './verify.issues-fixture.ts'
 import type { PrDetailResult, PrFile, PrReviewEntry, PrTimelineEvent, PullRequest, UsageRow } from '../../../../packages/koko-client/src/types.ts'
 
-export function actionFixture(options: { /** A TypeScript and a Rust file with real source, for the Changes view's syntax colours. */ syntax?: boolean; /** A TypeScript file with long lines, for the Changes view's Wrap lines. */ wrap?: boolean; /** With `wrap`: a second hunk of this many long added lines, for scroll timing. */ wrapLines?: number; long?: boolean; horizontal?: boolean; picker?: boolean; paged?: boolean; slowFiles?: boolean; /** Extra running checks beyond the one in the base fixture. */ running?: number; /** A group project of three repositories (ADE-79): api and docs both have #108, web fails, infra is skipped. */ group?: boolean; /** ADE-85 list and Timeline: a group project of three repositories with pull requests in every readiness group, and a timeline history. */ readiness?: boolean; /** 65 distinct files in folders, with short patches (30 a page), for the Changes tab. */ changes?: boolean; /** A verdict state of the detail page (`verify.states.ts`). */ state?: PrState; /** ADE-97: 100 runs over 24 branches and a 40-job run, for the Actions performance check. */ actionsBig?: boolean; /** ADE-112: the linked thread is the project's Coordinator, so the dock has its Project panel. */ coordinator?: boolean; /** #247: the pull request is on github.com/acme/api and its checks link to Actions jobs and to another app's page. */ checkLinks?: boolean; /** `github.pr.list` fails this way until `problem(null)`. */ problem?: 'missing' | 'auth' | 'auth-text' | 'not-found' | 'not-found-generic' | 'other'; /** The timeline's last comment holds an image (`/github/image`). */ images?: boolean; /** #297 §6: the linked conversation's turns each carry a pull request card (open and ready, merged, failing checks, gh missing, draft, running checks, closed, no checks, conflicts). */ prCards?: boolean; gitlab?: boolean; bitbucket?: boolean; remote?: string } = {}) {
+export function actionFixture(options: { /** A TypeScript and a Rust file with real source, for the Changes view's syntax colours. */ syntax?: boolean; /** A TypeScript file with long lines, for the Changes view's Wrap lines. */ wrap?: boolean; /** With `wrap`: a second hunk of this many long added lines, for scroll timing. */ wrapLines?: number; long?: boolean; horizontal?: boolean; picker?: boolean; paged?: boolean; slowFiles?: boolean; /** Extra running checks beyond the one in the base fixture. */ running?: number; /** A group project of three repositories (ADE-79): api and docs both have #108, web fails, infra is skipped. */ group?: boolean; /** ADE-85 list and Timeline: a group project of three repositories with pull requests in every readiness group, and a timeline history. */ readiness?: boolean; /** 65 distinct files in folders, with short patches (30 a page), for the Changes tab. */ changes?: boolean; /** A verdict state of the detail page (`verify.states.ts`). */ state?: PrState; /** ADE-97: 100 runs over 24 branches and a 40-job run, for the Actions performance check. */ actionsBig?: boolean; /** ADE-112: the linked thread is the project's Coordinator, so the dock has its Project panel. */ coordinator?: boolean; /** #247: the pull request is on github.com/acme/api and its checks link to Actions jobs and to another app's page. */ checkLinks?: boolean; /** `github.pr.list` fails this way until `problem(null)`. */ problem?: 'missing' | 'auth' | 'auth-text' | 'not-found' | 'not-found-generic' | 'rate-limit' | 'other'; /** The timeline's last comment holds an image (`/github/image`). */ images?: boolean; /** #297 §6: the linked conversation's turns each carry a pull request card (open and ready, merged, failing checks, gh missing, draft, running checks, closed, no checks, conflicts). */ prCards?: boolean; gitlab?: boolean; bitbucket?: boolean; remote?: string; /** Extra background worker threads listed alongside the linked thread for concurrent synthetic live event workloads. */ workers?: number; /** Daemon-accurate live routing: global subscriptions receive every thread's events, thread subscriptions only their own, and opted-in live tool output deltas group into one frame. Default off keeps the original single-thread fixture behavior. */ liveRouting?: boolean } = {}) {
   const pipeline = options.gitlab ? gitlabPipeline() : options.bitbucket ? bitbucketPipeline() : null
   const actionRunList = pipeline ? [pipeline.run] : actionRuns(options.actionsBig)
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-pages-'))
@@ -20,14 +20,63 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
     : { id: 'pages-fixture', name: 'Koko fixture', path: '/tmp/koko-pages-fixture', is_git: true, created_at: now, updated_at: now, ...(options.remote || options.prCards ? { repo: { remote: options.remote ?? 'github.com/acme/app' } } : {}) }
   const lead = options.coordinator ? { coordinator_project_id: project.id } : {}
   const thread = { id: 'linked', project_id: project.id, title: 'Linked conversation', provider: { kind: 'codex', instance: 'default' }, status: 'idle', permission_mode: 'supervised', last_seq: 0, created_at: now, updated_at: now, ...lead }
+  const workerIds = Array.from({ length: options.workers ?? 0 }, (_, i) => `worker-${i + 1}`)
+  const workerThreads = workerIds.map((id, i) => ({ id, project_id: project.id, title: `Background worker ${i + 1}`, provider: { kind: 'codex', instance: 'default' }, status: 'running', permission_mode: 'supervised', last_seq: 0, created_at: now, updated_at: now }))
   if (options.horizontal) writeFileSync(path.join(scratch, 'gpuix-ui.json'), JSON.stringify({ 'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId: thread.id }, focusedPaneId: 'main', groups: { main: { threadId: thread.id, tabs: [{kind:'chat'}, {kind:'pr', projectId: project.id, number:108, ...(options.group ? {repo:'api'}:{})}], active: `pr:${project.id}${options.group ? '/api':''}:108`, preview: null } } } }))
   if (options.prCards) writeFileSync(path.join(scratch, 'gpuix-ui.json'), JSON.stringify({ 'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId: thread.id }, focusedPaneId: 'main', groups: { main: { threadId: thread.id, tabs: [{ kind: 'chat' }], active: 'chat', preview: null } } } }))
   const subscribers = new Map<string, (event: object) => void>()
+  type RoutedSub = { send: (data: string) => void; threadId?: string; includeToolOutput: boolean; shared: boolean; floorSeq: number }
+  const routedSubs = new Map<string, RoutedSub>()
+  const liveStats = { emitted: 0, notifications: 0, deliveries: 0, grouped: 0, sendFailures: 0, droppedNoSubscriber: 0 }
   let streamSeq=0
   let turn = 0
+  const dispatch = (event: object, route: { threadId: string; seq: number; kind?: string }) => {
+    liveStats.emitted++
+    if (!options.liveRouting) {
+      for (const send of subscribers.values()) { send(event); liveStats.notifications++; liveStats.deliveries++ }
+      return
+    }
+    const targets = [...routedSubs.entries()].filter(([, sub]) => (sub.threadId === undefined || sub.threadId === route.threadId) && route.seq > sub.floorSeq)
+    if (!targets.length) { liveStats.droppedNoSubscriber++; return }
+    const notify = (id: string, sub: RoutedSub, additional: string[] = []) => {
+      const params: Record<string, unknown> = { subscription_id: id, event }
+      if (additional.length) params.additional_subscription_ids = additional
+      try {
+        sub.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params }))
+        liveStats.notifications++
+        liveStats.deliveries += 1 + additional.length
+        if (additional.length) liveStats.grouped++
+      } catch { liveStats.sendFailures++ }
+    }
+    // Only live tool output deltas share a frame, and only among opted-in
+    // subscriptions that would receive the exact same payload shape.
+    if (targets.length < 2 || route.kind !== 'tool_call_output_delta') {
+      for (const [id, sub] of targets) notify(id, sub)
+      return
+    }
+    const groups: { includeToolOutput: boolean; members: [string, RoutedSub][] }[] = []
+    for (const [id, sub] of targets) {
+      if (!sub.shared) { notify(id, sub); continue }
+      let group = groups.find(g => g.includeToolOutput === sub.includeToolOutput)
+      if (!group) { group = { includeToolOutput: sub.includeToolOutput, members: [] }; groups.push(group) }
+      group.members.push([id, sub])
+    }
+    for (const { members } of groups) {
+      const [first, ...rest] = members
+      if (!first) continue
+      notify(first[0], first[1], rest.map(([id]) => id))
+    }
+  }
   const emit = (payload: object) => {
-    const event = { thread_id: thread.id, turn_id: 'stream-turn-' + turn, seq: ++streamSeq, at: new Date().toISOString(), ...payload }
-    for (const send of subscribers.values()) send(event)
+    const seq = ++streamSeq
+    const kind = 'kind' in payload && typeof payload.kind === 'string' ? payload.kind : undefined
+    dispatch({ thread_id: thread.id, turn_id: 'stream-turn-' + turn, seq, at: new Date().toISOString(), ...payload }, { threadId: thread.id, seq, kind })
+  }
+  const emitEvent = (threadId: string, payload: object) => {
+    const seq = ++streamSeq
+    const kind = 'kind' in payload && typeof payload.kind === 'string' ? payload.kind : undefined
+    dispatch({ thread_id: threadId, turn_id: 'stream-turn-' + turn, seq, at: new Date().toISOString(), ...payload }, { threadId, seq, kind })
+    return seq
   }
   const params: { method: string; params: Record<string, unknown> }[] = []
   const pr: PullRequest = { number: 108, title: 'Preserve reading position while streaming', url: options.bitbucket ? 'https://bitbucket.org/team/api/pull-requests/108' : options.checkLinks ? 'https://github.com/acme/api/pull/108' : 'https://example.com/pull/108', state: 'OPEN', head: 'fix/reading-position', base: 'main', is_draft: false, author: 'reviewer', updated_at: now, created_at: now, additions: 240, deletions: 28, mergeable: 'MERGEABLE', review_decision: 'APPROVED', checks_summary: options.bitbucket ? { total: 2, passed: 0, failed: 2, pending: 0, skipped: 0 } : { total: 3, passed: 2, failed: 0, pending: 1, skipped: 0 }, labels: [{ name: 'performance', color: '4285f4' }] }
@@ -44,13 +93,14 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
   const entries: PrReviewEntry[] = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, author: i % 2 ? 'teammate' : 'reviewer', body: `### Finding ${i + 1}\n\nKeep this row stable while streaming.\n\n\`row.id\` should survive a refresh.\n\n- Preserve focus\n- Preserve selection\n- Recheck wrapping`, state: i % 2 ? 'COMMENTED' : 'APPROVED', path: i % 3 ? null : 'src/components/Transcript.tsx', line: i % 3 ? null : i + 1, side: 'RIGHT', url: '', updated_at: now }))
   const usage = (key: string, n: number): UsageRow => ({ key, turns: n, usage: { input_tokens: n * 2400, output_tokens: n * 1200, cache_read_tokens: n * 8000, cache_write_tokens: n * 300 }, cost_usd: n * .52 })
   // `missing`/`auth`: a daemon's `data.problem` (`signed-out` text alone, as older daemons sent it, is `auth-text`); `other`: a plain gh failure.
-  let problem: 'missing' | 'auth' | 'auth-text' | 'not-found' | 'not-found-generic' | 'other' | null = options.problem ?? null
+  let problem: 'missing' | 'auth' | 'auth-text' | 'not-found' | 'not-found-generic' | 'rate-limit' | 'other' | null = options.problem ?? null
   const GH_PROBLEMS = {
     missing: { message: "The GitHub CLI (gh) isn't installed. Install it from cli.github.com, run gh auth login, and try again. (run gh: program not found)", data: { problem: { kind: 'tool_missing', subject: 'gh', action: { id: 'install_tool', label: 'Install GitHub CLI', params: { tool: 'gh' } }, secondary: { id: 'retry', label: 'Check again' }, detail: 'run gh: program not found', retryable: true } } },
     auth: { message: "gh isn't signed in. Run gh auth login and try again. (gh pr list: To get started with GitHub CLI, please run:  gh auth login)", data: { problem: { kind: 'signed_out', subject: 'gh', action: { id: 'sign_in', label: 'Sign in to GitHub', params: { provider: 'gh' } }, secondary: { id: 'retry', label: 'Check again' }, detail: 'gh pr list: To get started with GitHub CLI, please run:  gh auth login', retryable: true } } },
     // `not-found`: a 404 whose daemon read the active account at failure time; `not-found-generic`: the same 404 with no account read.
     'not-found': { message: "GitHub couldn't find this for the account `work-account`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access. (gh pr list: HTTP 404: Not Found)", data: { problem: { kind: 'not_found', subject: 'gh', title: "GitHub couldn't find this", hint: "GitHub couldn't find this for the account `work-account`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access.", action: { id: 'sign_in', label: 'Sign in to GitHub', params: { provider: 'gh' } }, secondary: { id: 'retry', label: 'Check again' }, detail: 'gh pr list: HTTP 404: Not Found', retryable: true } } },
     'not-found-generic': { message: "GitHub couldn't find this. GitHub answers the same way for a private repository the signed-in gh account can't see, so check that origin points at GitHub and that the account can see the repository. (gh pr list: HTTP 404: Not Found)", data: { problem: { kind: 'not_found', subject: 'gh', title: "GitHub couldn't find this", detail: 'gh pr list: HTTP 404: Not Found', retryable: true } } },
+    'rate-limit': { message: "GitHub rate limit reached. Wait for the limit to reset, then check again. (gh pr list: HTTP 403: API rate limit exceeded for user ID 7)", data: { problem: { kind: 'permission', subject: 'gh_rate_limit', title: 'GitHub rate limit reached', hint: 'Wait until 23:00 UTC for the limit to reset, then check again.', action: { id: 'retry', label: 'Check again', params: { retry_after_seconds: 1800 } }, detail: 'gh pr list: HTTP 403: API rate limit exceeded for user ID 7', retryable: true } } },
   } as const
   const calls: string[] = []
   const actions: Record<string, unknown>[] = []
@@ -94,7 +144,7 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
           case 'daemon.info': result = { protocol_version: PROTOCOL_VERSION, environment_id: 'pages-fixture', version: 'fixture', scopes: [] }; break
           case 'projects.list': result = { projects: [project, ...(options.picker ? [{...project,id:'other-known',kind:'single',members:[],is_git:true,name:'Other known project',space_id:'other-space',repo:{remote:'github.com/acme/other'}}]:[])] }; break
           case 'projects.members.status': result = { members: members.map(m=>({...m,dirty_files:0,remote_url:`git@github.com:acme/${m.path}.git`})), agents_md:false,claude_md:false }; break
-          case 'threads.list': result = { threads: [{id:'linked',project_id:project.id,title:'Linked conversation',provider:{kind:'codex',instance:'default'},status:'idle',permission_mode:'supervised',worktree:{branch:pr.head,path:project.path},created_at:now,updated_at:now,...lead}], activity: [] }; break
+          case 'threads.list': result = { threads: [{id:'linked',project_id:project.id,title:'Linked conversation',provider:{kind:'codex',instance:'default'},status:'idle',permission_mode:'supervised',worktree:{branch:pr.head,path:project.path},created_at:now,updated_at:now,...lead}, ...workerThreads], activity: [] }; break
           case 'notes.list': if (options.coordinator) result = { notes: [] }; else error = 'Fixture rejects notes.list'; break
           case 'threads.get': result = { thread, transcript: options.prCards ? prCardTranscript(now) : [], pending_approvals: [] }; break
           case 'queue.list':
@@ -105,7 +155,15 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
           case 'events.subscribe': {
             const id = `fixture-${message.id}`
             const ready = { subscription_id: id, head_seq: streamSeq }
-            if (message.params.thread_id === thread.id) {
+            if (options.liveRouting) {
+              routedSubs.set(id, {
+                send: data => { ws.send(data) },
+                threadId: typeof message.params.thread_id === 'string' ? message.params.thread_id : undefined,
+                includeToolOutput: message.params.include_tool_output !== false,
+                shared: message.params.shared_live_tool_output_deltas === true,
+                floorSeq: streamSeq,
+              })
+            } else if (message.params.thread_id === thread.id) {
               subscribers.set(id, event => ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { subscription_id: id, event } })))
             }
             // The client starts a replay deadline when resuming from a cursor.
@@ -114,7 +172,7 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
             ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'events.ready', params: ready }))
             return
           }
-          case 'events.unsubscribe': subscribers.delete(String(message.params.subscription_id)); break
+          case 'events.unsubscribe': subscribers.delete(String(message.params.subscription_id)); routedSubs.delete(String(message.params.subscription_id)); break
           case 'usage.limits': result = { providers: [], accounts: [], refreshing: [] }; break
           case 'usage.summary': {
             const rows = message.params.group_by === 'day' ? Array.from({ length: 30 }, (_, i) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 29 + i); return usage(d.toISOString().slice(0, 10), 5 + (i * 17) % 50) }) : [usage(message.params.group_by === 'model' ? 'claude-opus-5-5' : 'claude-code', 420), usage(message.params.group_by === 'model' ? 'gpt-6' : 'codex', 260)]
@@ -122,7 +180,7 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
           }
           case 'github.pr.list':
             if(options.picker && message.params.project_id==='other-known') {result={pull_requests:[{...pr,url:'https://github.com/acme/other/pull/108',title:'PR from another Space'}]};break}
-            if (problem === 'missing' || problem === 'auth' || problem === 'not-found' || problem === 'not-found-generic') { error = GH_PROBLEMS[problem].message; errorData = GH_PROBLEMS[problem].data }
+            if (problem === 'missing' || problem === 'auth' || problem === 'not-found' || problem === 'not-found-generic' || problem === 'rate-limit') { error = GH_PROBLEMS[problem].message; errorData = GH_PROBLEMS[problem].data }
             else if (problem) error = problem === 'auth-text' ? 'authentication required; run gh auth login' : 'gh pr list: Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host'
             else if(empty) result = {pull_requests:[]}
             else if (options.readiness) result = { pull_requests: readinessPulls(now, String(message.params.state ?? 'open')) }
@@ -199,7 +257,17 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
     },
     calls, params, actions, fail: (value:boolean)=>{failAction=value}, empty:(value:boolean)=>{empty=value},
     problem: (kind: typeof problem) => { problem = kind },
+    threadId: thread.id,
+    workers: workerIds,
+    emitEvent,
+    liveStats: () => ({ ...liveStats }),
+    resetLiveStats: () => { liveStats.emitted = liveStats.notifications = liveStats.deliveries = liveStats.grouped = liveStats.sendFailures = liveStats.droppedNoSubscriber = 0 },
+    subscriptions: () => options.liveRouting
+      ? [...routedSubs.entries()].map(([id, sub]) => ({ id, threadId: sub.threadId, includeToolOutput: sub.includeToolOutput, sharedLiveToolOutputDeltas: sub.shared }))
+      : [...subscribers.keys()].map(id => ({ id, threadId: undefined, includeToolOutput: undefined, sharedLiveToolOutputDeltas: undefined })),
     close: () => {
+      subscribers.clear()
+      routedSubs.clear()
       server.stop(true)
       rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
       // Call after closing the app so its deferred preferences cannot recreate files.

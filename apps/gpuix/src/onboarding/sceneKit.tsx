@@ -6,10 +6,13 @@ import { onFrame } from '../native/frame.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { isWindowVisible } from '../native/visibility.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
+import type { Theme } from '../theme.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { useFlow, type SceneId } from './flow.ts'
 import { skippedOpen } from './SkippedDialog.tsx'
+
+export const canvasColor = (t: Theme) => (t.variant === 'dark' ? '#0b0b0c' : '#f1f0ea')
 
 /**
  * After the arriving scene's entrance has settled (620 ms, Reduce Motion 180 ms; `sceneEnter` in `Welcome.tsx`). On macOS

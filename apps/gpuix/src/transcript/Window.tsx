@@ -19,6 +19,7 @@ const buffers = {
 
 /** Whether the reader is at the tail, as a ref the transcript keeps current (reading it never re-renders a row). */
 export const TranscriptTail = createContext<{ current: boolean }>({ current: false })
+export const TranscriptScrolling = createContext(false)
 const FirstBodyMount = createContext(true)
 export const useTranscriptFirstMount = () => useContext(FirstBodyMount)
 const RowLease = createContext<(() => () => void) | null>(null)
@@ -41,7 +42,7 @@ export function useTranscriptEntranceLease(milliseconds: number) {
 
 /** Mount ownership is separate from GPUI List's stable logical slots/heights.
  * No clock or polling: native paint/scroll observations advance the window. */
-export function useTranscriptWindow(keys: readonly string[], list: React.RefObject<PublicInstance | null>, viewport: number, identity: string | null, width = 0, estimates: readonly number[] = [], onReadPosition?: (index: number) => void) {
+export function useTranscriptWindow(keys: readonly string[], list: React.RefObject<PublicInstance | null>, viewport: number, identity: string | null, width = 0, estimates: readonly number[] = [], onReadPosition?: (index: number) => void, initialKey?: string) {
   const renderer = useGpuixRequired()
   const buffered = process.env.KOKO_TRANSCRIPT_WINDOW_BUFFER !== '0'
   const [, refreshMeasurements] = useState(0)
@@ -49,7 +50,10 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
   useEffect(() => () => clearTimeout(measureTimer.current), [])
   const heights = useRef(new Map<string, number>())
   const selected = useRef(new Set<string>())
-  const [anchor, setAnchor] = useState({ key: '', index: 0, offset: 0, buffer: buffers.center })
+  const [anchor, setAnchor] = useState(() => ({
+    key: initialKey ?? '',
+    index: 0, offset: 0, buffer: buffers.center,
+  }))
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   const previousWidth = useRef(width)
@@ -163,7 +167,11 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     // The range event often arrives before this frame's list observation.
     // Running sync with the previous painted anchor can undo a pending refill.
     if (!OBSERVED_ANCHOR || !observedAnchor.current) sync()
-    if(buffered && start >= rangeRef.current.start && end <= rangeRef.current.end) return
+    if (end <= start || (buffered && start >= rangeRef.current.start && end <= rangeRef.current.end)) {
+      // A reversal can return to the current window before the jump's anchor arrives.
+      setRangeHint(old => old && (end <= start || old.end < start || old.start > end) ? null : old)
+      return
+    }
     setRangeHint(old => old?.start === start && old.end === end ? old : { start, end })
   }, [sync, buffered])
   useEffect(() => {
@@ -181,7 +189,13 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     : transcriptWindowRange(keys.map((key,index) => heights.current.get(key) ?? estimates[index] ?? 160), at < 0 ? anchor.index : at, anchor.offset, viewport || 820)
   // The native callback can cover more rows than estimates while zero-height
   // slots normalize. Keep every reported row until the next native range.
-  if (rangeHint && rangeHint.start <= range.end && rangeHint.end >= range.start) {
+  let pinned = selected.current
+  if (rangeHint && (rangeHint.start > range.end || rangeHint.end < range.start)) {
+    // The visible range can outrun the painted anchor during a fast scroll.
+    // Mount the destination alongside the old window without rendering the gap.
+    pinned = new Set(selected.current)
+    for (const key of keys.slice(rangeHint.start, rangeHint.end)) pinned.add(key)
+  } else if (rangeHint) {
     range.start = Math.min(range.start, rangeHint.start)
     range.end = Math.max(range.end, rangeHint.end)
   }
@@ -190,7 +204,7 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     () => (OBSERVED_ANCHOR ? observedAnchor.current : null) ?? (list.current ? listScrollTop(renderer, list.current.id) : null),
     [list, renderer],
   )
-  return { range, onRange, sync, measure, reveal: (index: number) => { setRangeHint(null); setAnchor({key:keys[index] ?? '',index,offset:0,buffer:buffers.center}) }, height: (key: string, estimate = 160) => heights.current.get(key) ?? estimate, selected: selected.current, currentAnchor }
+  return { range, onRange, sync, measure, reveal: (index: number) => { setRangeHint(null); setAnchor({key:keys[index] ?? '',index,offset:0,buffer:buffers.center}) }, height: (key: string, estimate = 160) => heights.current.get(key) ?? estimate, pinned, currentAnchor }
 }
 
 /** Mounted bodies own bounds subscriptions and active row leases. Native

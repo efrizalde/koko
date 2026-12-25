@@ -280,6 +280,7 @@ fn measure_transcript_page() {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
                 _ => EventPayload::AssistantTextDelta { message_id: uuid::Uuid::now_v7(), origin: Default::default(), delta: chunk(1) },
             };

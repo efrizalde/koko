@@ -208,6 +208,17 @@ expression: schema_for!(Thread)
       ],
       "format": "date-time"
     },
+    "last_turn_attention": {
+      "description": "The last finished turn's attention policy (#990), persisted on the\nthread so cached lists group the same as live ones. Only the turn\nlifecycle writes it (a turn starting clears it, a turn ending sets\nit, a failure clears it); a thread upsert never touches it, so a\nstale copy cannot resurrect a silent turn as needing attention.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TurnAttentionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "latest_reply_preview": {
       "description": "The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a\nword with \"…\"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on\n`threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread\ninside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.",
       "type": [
@@ -522,6 +533,39 @@ expression: schema_for!(Thread)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "cache_write_1h_tokens": {
+          "description": "The part of `cache_write_tokens` written with a one-hour cache\nlifetime, which prices above short-term writes. A subset, never an\naddition. Absent on usage recorded before the split was kept.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reasoning_tokens": {
+          "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_input_tokens": {
+          "description": "The part of each total spent beyond the main agent loop: subagents,\ncompaction, and side requests such as a refused model retry. Each\n`other_` count is a subset of its total, never an addition to it, so\ntotals count that work once and the main part is total minus other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -1293,6 +1337,14 @@ expression: schema_for!(Thread)
           "type": "string",
           "const": "local"
         }
+      ]
+    },
+    "TurnAttentionPolicy": {
+      "description": "How the last finished turn asks for the reader (#990). `silent` turns\n(a quiet scheduled check, an idle compaction) never enter the\nneeds-attention list, even after a disconnect or a cold start from a\ncached list; `notify` turns follow the ordinary unread rules. Absent\nmeans no policy: no turn has finished, a new turn is running, or the\nlast turn failed or was interrupted, and ordinary rules apply.",
+      "type": "string",
+      "enum": [
+        "silent",
+        "notify"
       ]
     },
     "QuotedFrom": {

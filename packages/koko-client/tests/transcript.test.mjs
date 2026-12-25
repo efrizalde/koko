@@ -334,6 +334,12 @@ test("a tiny partial token keeps the live thinking state instead of flashing a s
   assert.equal(shouldRevealLiveText("I", false), false)
   assert.equal(shouldRevealLiveText("The sub", false), true)
   assert.equal(shouldRevealLiveText("Done.", true), true)
+  assert.equal(shouldRevealLiveText("🌿".repeat(11), false), false)
+  assert.equal(shouldRevealLiveText("🌿".repeat(11) + "a", false), true)
+  assert.equal(shouldRevealLiveText("🌿".repeat(10) + "ab", false), true)
+  assert.equal(shouldRevealLiveText("a".repeat(11), false), false)
+  assert.equal(shouldRevealLiveText("a".repeat(12), false), true)
+  assert.equal(shouldRevealLiveText(" ".repeat(100), false), false)
 })
 
 test("subagent tools stay beneath the delegated task that ran them", () => {
@@ -530,6 +536,52 @@ test("incremental grouping falls back exactly across settlement, edits, and rewi
   blocks = [{ ...prompt, id: "rewound-user", turnId: "rewound" }]
   assert.deepEqual(group(blocks), groupTurns(blocks), "rewind and turn identity changes reset the cache exactly")
   assert.deepEqual(group([]), [])
+})
+
+test("incremental appends regroup only their own turn and keep settled turns stable", () => {
+  const group = createTurnGrouper()
+  const older = { kind: "user", id: "old-user", turnId: "old", at: AT, seq: 1, message: { parts: [{ type: "text", text: "Earlier" }] } }
+  const olderEnd = { kind: "turn_end", id: "end:old", turnId: "old", at: AT, seq: 2, stopReason: "completed", usage: USAGE, costUsd: null, durationMs: 5, terminalMessageId: null, error: null }
+  const prompt = { kind: "user", id: "current-user", turnId: "current", at: AT, seq: 3, message: { parts: [{ type: "text", text: "Current" }] } }
+  const tail = { kind: "assistant", id: "current#0", messageId: "current", turnId: "current", at: AT, seq: 4, origin: ROOT, segment: 0, text: "Hi", thinking: "", complete: false }
+  let blocks = [older, olderEnd, prompt, tail]
+  const first = group(blocks)
+
+  const tool = { kind: "tool", id: "tool:current", turnId: "current", at: AT, seq: 5, origin: ROOT, call: readTool("current"), stream: "", output: null, isError: false, complete: false }
+  blocks = [...blocks, tool]
+  let actual = group(blocks)
+  assert.equal(actual[0], first[0], "the settled turn stays referentially stable")
+  assert.deepEqual(actual, groupTurns(blocks), "appending to the live turn matches a full regroup")
+
+  const changed = { ...tail, text: "Replacement" }
+  const combined = [older, olderEnd, prompt, changed, tool, { ...tool, id: "more", call: readTool("more") }]
+  assert.deepEqual(group(combined), groupTurns(combined), "prefix edits and an append in the same update")
+  group(blocks)
+
+  const late = { kind: "notice", id: "late", turnId: "old", at: AT, seq: 6, level: "info", text: "Late" }
+  blocks = [...blocks, late]
+  actual = group(blocks)
+  assert.equal(actual[0].turnId, "old")
+  assert.deepEqual(actual, groupTurns(blocks), "a late event for an earlier turn keeps its position")
+
+  const blank = { kind: "assistant", id: "blank#0", messageId: "blank", turnId: "blank", at: AT, seq: 7, origin: ROOT, segment: 0, text: "", thinking: "", complete: true }
+  blocks = [...blocks, blank]
+  assert.deepEqual(group(blocks), groupTurns(blocks), "a turn with no visible group matches a full regroup")
+  blocks = [...blocks, { kind: "notice", id: "blank-note", turnId: "blank", at: AT, seq: 8, level: "info", text: "Note" }]
+  assert.deepEqual(group(blocks), groupTurns(blocks), "appending after an empty turn still regroups exactly")
+
+  const reverted = { kind: "reverted", id: "revert:old", turnId: "old", at: AT, seq: 9, commit: "c", filesRestored: true, conversation: "forked" }
+  blocks = [...blocks, reverted]
+  actual = group(blocks)
+  assert.deepEqual(actual, groupTurns(blocks), "appended rewinds still flip cross-turn flags")
+  const whileRewound = [...blocks, { ...late, id: "rewound-note", turnId: "current", seq: 10 }]
+  assert.deepEqual(group(whileRewound), groupTurns(whileRewound), "appends preserve existing rewind flags")
+  blocks = blocks.slice(0, -1)
+  assert.deepEqual(group(blocks), groupTurns(blocks), "removing a rewind clears the cached flags")
+  blocks = [...blocks, { kind: "notice", id: "after-clear", turnId: "current", at: AT, seq: 10, level: "info", text: "After" }]
+  actual = group(blocks)
+  assert.equal(actual[1].discarded, false, "the append fast path stays disabled until a full regroup clears stale flags")
+  assert.deepEqual(actual, groupTurns(blocks))
 })
 
 test("turn grouping updates late events, follows ordering, and drops rewound turns", () => {
@@ -949,7 +1001,7 @@ test("a turn without visuals has no visual position", () => {
 })
 
 
-test("omp /handoff keeps its compaction notices without an empty assistant reply", () => {
+test("omp /handoff keeps its compaction, as one row, without an empty assistant reply", () => {
   const events = [
     { ...start, message: { parts: [{ type: "text", text: "/handoff" }] } },
     { kind: "provider_notice", level: "info", text: "compacting context" },
@@ -960,7 +1012,8 @@ test("omp /handoff keeps its compaction notices without an empty assistant reply
   const state = fold(events);
   for (const group of [groupTurns(state.blocks)[0], createTurnGrouper()(state.blocks)[0]]) {
     assert.equal(group.answer, null);
-    assert.deepEqual(group.work.map(block => block.text), ["compacting context", "Context compacted"]);
+    // The start and the finish are one row that settled in place.
+    assert.deepEqual(group.work.map(block => block.text), ["Context compacted"]);
   }
   const reloaded = seedFromGet({ thread: { last_seq: 5 }, notes: [], pending_approvals: [], transcript: [
     { role: "user", id: "u1", turn_id: T, at: AT, seq: 1, message: events[0].message },
@@ -1354,6 +1407,17 @@ test("a plan-approved mode change leaves Plan only from a Plan composer", () => 
   assert.equal(fold([thread("plan")]).thread.interaction_mode, "plan", "no flip without the daemon's reason")
 })
 
+test("a thread goal folds into state, never a transcript row, and clears", () => {
+  const goal = { text: "Ship it", revision: 1, updated_at: "2026-12-17T00:00:00Z" }
+  const set = fold([{ kind: "thread_goal_updated", goal }])
+  assert.deepEqual(set.goal, goal)
+  assert.deepEqual(set.blocks, [], "no row for the goal")
+  const paused = fold([{ kind: "thread_goal_updated", goal }, { kind: "thread_goal_updated", goal: { ...goal, paused: true, revision: 2 } }])
+  assert.equal(paused.goal.paused, true)
+  const cleared = fold([{ kind: "thread_goal_updated", goal }, { kind: "thread_goal_updated" }])
+  assert.equal(cleared.goal, null)
+})
+
 test("a retried message supersedes its old copy and intervening errors", () => {
   const shape = (state) =>
     state.blocks.map((block) =>
@@ -1389,4 +1453,23 @@ test("numbered provider retries distinguish capacity from a dropped link without
   assert.equal(notice({ codexErrorInfo: "serverOverloaded" }), "Provider is overloaded. Retrying (2/5)")
   assert.equal(notice(disconnected), text)
   assert.equal(notice(capacity, false), text)
+})
+
+test("a result unknown mark folds live, seeds from history, and a real result clears it", () => {
+  const live = fold([
+    start,
+    { kind: "tool_call_started", call: readTool("read-1"), origin: ROOT },
+    { kind: "tool_call_completed", tool_call_id: "read-1", output: "The agent exited before finishing this tool call.", is_error: true, result_unknown: true },
+  ])
+  assert.equal(live.blocks.find((block) => block.kind === "tool").resultUnknown, true)
+  const replayed = applyEvent(live, { seq: 99, turn_id: T, at: AT, kind: "tool_call_completed", tool_call_id: "read-1", output: "done", is_error: false })
+  assert.equal(replayed.blocks.find((block) => block.kind === "tool").resultUnknown, false)
+  const seeded = seedFromGet({
+    thread: { id: "t", last_seq: 2 },
+    transcript: [
+      { role: "tool_call", turn_id: T, seq: 2, origin: ROOT, call: readTool("read-1"), output: "unknown", is_error: true, result_unknown: true, complete: true, at: AT },
+    ],
+    pending_approvals: [],
+  })
+  assert.equal(seeded.blocks[0].resultUnknown, true)
 })

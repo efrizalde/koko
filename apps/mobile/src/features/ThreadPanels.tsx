@@ -7,14 +7,16 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { AccountSummary, Thread, ThreadTargetState } from "../state/protocol";
 import { hasSignIn } from "../../../../packages/koko-client/src/machineAgents";
-import { armedHarnessSwitchLabel, pendingNextTurn, pendingNextTurnLabel } from "../../../../packages/koko-client/src/harnessSwitch";
+import { armedHarnessSwitchLabel, harnessSwitchExecuting, harnessSwitchProgressLabel, pendingNextTurn, pendingNextTurnLabel } from "../../../../packages/koko-client/src/harnessSwitch";
 import { errorText, loadThread, rpc, threadMachine } from "../state/runtime";
 import { MenuButton } from "../ui/ActionMenu";
 import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 import { limitPanelActive, recoveryTimeLabel, waitingUntil } from "../state/errorCardModel";
 import { setLimitPanelActive } from "../state/limitPanel";
-import { rememberArmedSwitch, takeArmedSwitch } from "../state/armedSwitch";
+import { forgetArmedSwitch, rememberArmedSwitch, staleArmedSwitch, takeArmedSwitch } from "../state/armedSwitch";
+import { usePendingSends } from "../state/pendingSends";
+import { Busy } from "../ui/Busy";
 
 const PERMISSION_NAMES: Record<string, string> = {
   supervised: "Ask before acting",
@@ -55,7 +57,23 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     fetchedAt.current = now;
     let alive = true;
     rpc("threads.target.get", { thread_id: id })
-      .then((result) => {
+      .then(async (result) => {
+        // An arm this phone picked before the app was killed lapses on
+        // reopen instead of reviving (#218); the lapse answers with the
+        // settled target, so the row never flashes. A failed lapse keeps
+        // the arm shown, and leaving the thread retries it.
+        const stale = await staleArmedSwitch(id, result);
+        if (stale) {
+          try {
+            const settled = await rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: stale });
+            forgetArmedSwitch(id, stale);
+            rememberArmedSwitch(id, settled);
+            if (alive) setTarget(settled);
+            return;
+          } catch {
+            // Fall through: the arm stays shown with its Cancel.
+          }
+        }
         rememberArmedSwitch(id, result);
         if (alive) setTarget(result);
       })
@@ -72,7 +90,10 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     if (!id) return;
     return () => {
       const armedId = takeArmedSwitch(id);
-      if (armedId) void rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: armedId }).catch(() => {});
+      if (armedId)
+        void rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: armedId })
+          .then(() => forgetArmedSwitch(id, armedId))
+          .catch(() => {});
     };
   }, [id]);
   const panelActive = limitPanelActive(target);
@@ -91,18 +112,23 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
   );
 }
 
-/** The pending next-turn pick (#496, armed harness switch #218): nothing has changed yet; the next send uses it, Cancel leaves it untouched. */
+/** The pending next-turn pick (#496, armed harness switch #218): nothing has changed yet; the next send uses it, Cancel leaves it untouched. Once that send is in flight the switch is executing inside it, so the same panel says the handoff is being written and Cancel goes away until the send settles. */
 function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: ThreadTargetState; onApplied: (next: ThreadTargetState | null) => void }) {
   const { colors } = useTheme();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const harnessSwitch = target.target.provider.kind !== thread.provider.kind;
+  const executing = harnessSwitch && harnessSwitchExecuting(usePendingSends(thread.id));
   return (
     <Panel>
       <View style={{ flexDirection: "row", gap: space.sm, alignItems: "center" }}>
         <Icon name="arrow.triangle.swap" size={16} color={colors.secondary} />
         <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
-          {target.target.provider.kind !== thread.provider.kind ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target)}
+          {executing ? harnessSwitchProgressLabel(target.target) : harnessSwitch ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target)}
         </T>
+        {executing ? (
+          <Busy size="small" color={colors.secondary} accessibilityLabel="Switching harness" />
+        ) : (
         <Button
           size="medium"
           busy={busy}
@@ -123,8 +149,9 @@ function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: Th
         >
           Cancel
         </Button>
+        )}
       </View>
-      <ErrorBanner error={error} />
+      {!executing && <ErrorBanner error={error} />}
     </Panel>
   );
 }

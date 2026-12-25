@@ -92,6 +92,100 @@ struct MessageRow {
     attribution: ThreadMessageAttribution,
 }
 
+/// One parsed thread-search query. The phrase is the whole query (quotes
+/// stripped when the whole query is quoted); terms are its separate words,
+/// and parts are the underscore pieces of a lone identifier, so the spaced
+/// lookalike can rank below the identifier itself. Terms are capped so a
+/// long query cannot turn into an unbounded scan.
+#[derive(Debug)]
+struct SearchQuery {
+    phrase: String,
+    exact_phrase: String,
+    terms: Vec<String>,
+    exact_terms: Vec<String>,
+    parts: Vec<String>,
+}
+
+const MAX_SEARCH_TERMS: usize = 8;
+
+fn search_terms(folded_phrase: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for word in folded_phrase.split_whitespace() {
+        let term = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        if !term.is_empty() && !terms.iter().any(|seen| seen == term) {
+            terms.push(term.to_owned());
+        }
+        if terms.len() == MAX_SEARCH_TERMS {
+            break;
+        }
+    }
+    terms
+}
+
+impl SearchQuery {
+    fn parse(raw: &str) -> Self {
+        let unquoted =
+            raw.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).map(str::trim).filter(|inner| !inner.is_empty()).unwrap_or(raw);
+        let phrase = super::search_fold::fold_search_text(unquoted);
+        let exact_phrase = super::search_fold::exact_search_text(unquoted);
+        let terms = search_terms(&phrase);
+        let exact_terms = search_terms(&exact_phrase);
+        let mut parts: Vec<String> = Vec::new();
+        if terms.len() == 1 && terms[0].contains('_') {
+            for part in terms[0].split('_') {
+                if !part.is_empty() && !parts.iter().any(|seen| seen == part) {
+                    parts.push(part.to_owned());
+                }
+                if parts.len() == MAX_SEARCH_TERMS {
+                    break;
+                }
+            }
+            if parts.len() < 2 {
+                parts.clear();
+            }
+        }
+        Self { phrase, exact_phrase, terms, exact_terms, parts }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.phrase.is_empty()
+    }
+
+    /// The title alone carries the phrase or every term, so the hit is a
+    /// title hit and its snippet stays the latest message.
+    fn title_matches(&self, title: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let folded = super::search_fold::fold_search_text(title);
+        folded.contains(&self.phrase) || (!self.terms.is_empty() && self.terms.iter().all(|term| folded.contains(term.as_str())))
+    }
+
+    /// Dynamic named binds for the term and part placeholders in the SQL.
+    fn binds(&self) -> Vec<(String, String)> {
+        let mut binds = Vec::new();
+        for (index, term) in self.terms.iter().enumerate() {
+            binds.push((format!(":term{index}"), term.clone()));
+        }
+        for (index, term) in self.exact_terms.iter().enumerate() {
+            binds.push((format!(":exact_term{index}"), term.clone()));
+        }
+        for (index, part) in self.parts.iter().enumerate() {
+            binds.push((format!(":part{index}"), part.clone()));
+        }
+        binds
+    }
+}
+
+/// `term` present in the title or in any settled message of thread `t`.
+fn present_sql(fold_function: &str, param: &str) -> String {
+    format!("(instr({fold_function}(t.title),{param})>0 OR {})", message_match_sql("t.id", fold_function, param))
+}
+
+fn joined_sql(fragments: Vec<String>, joiner: &str, empty: &str) -> String {
+    if fragments.is_empty() { empty.to_owned() } else { format!("({})", fragments.join(joiner)) }
+}
+
 impl Store {
     /// Search titles and all settled user/assistant text without projecting
     /// transcripts. `project_id=None` searches every project. A preferred
@@ -110,9 +204,12 @@ impl Store {
             bail!("preferred_project_id is only valid for an all-project search");
         }
         let raw_query = query.unwrap_or_default().trim();
-        let query = super::search_fold::fold_search_text(raw_query);
-        let exact_query = super::search_fold::exact_search_text(raw_query);
-        let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, &format!("{query}\u{1}{exact_query}"));
+        let parsed = SearchQuery::parse(raw_query);
+        let query = &parsed.phrase;
+        let exact_query = &parsed.exact_phrase;
+        // The fingerprint keeps the raw spelling, so a quoted query never
+        // reuses a plain query cursor even when both parse alike.
+        let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, raw_query);
         self.with(|connection| {
             let decoded = cursor.map(decode_cursor).transpose()?;
             if let Some(decoded) = &decoded {
@@ -120,39 +217,45 @@ impl Store {
             }
             let (snapshot_second, snapshot_id) = match decoded.as_ref() {
                 Some(cursor) => (cursor.snapshot_second, cursor.snapshot_id.clone()),
-                None => search_snapshot(connection, project_id, filters, &query)?,
+                None => search_snapshot(connection, project_id, filters, &parsed)?,
             };
             if snapshot_id.is_empty() {
                 return Ok(ThreadHistorySearchPage { threads: Vec::new(), next_cursor: None });
             }
 
-            let mut statement = connection.prepare(&search_sql())?;
+            let mut statement = connection.prepare(&search_sql(&parsed))?;
             let project = project_id.map(|id| id.to_string());
             let preferred = preferred_project_id.map(|id| id.to_string());
             let cursor_rank = decoded.as_ref().map(|value| value.last_rank);
             let cursor_second = decoded.as_ref().map(|value| value.last_second);
             let cursor_id = decoded.as_ref().map(|value| value.last_id.as_str());
-            let mut rows = statement.query(named_params! {
-                ":project": project,
-                ":preferred": preferred,
-                ":include_archived": filters.include_archived,
-                ":archived_only": filters.archived_only,
-                ":updated_after": filters.updated_after.map(|at| at.to_rfc3339()),
-                ":updated_before": filters.updated_before.map(|at| at.to_rfc3339()),
-                ":has_changes": filters.has_changes,
-                ":query": query,
-                ":exact_query": exact_query,
-                ":snapshot_second": snapshot_second,
-                ":snapshot_id": snapshot_id,
-                ":cursor_rank": cursor_rank,
-                ":cursor_second": cursor_second,
-                ":cursor_id": cursor_id,
-                ":row_limit": limit + 1,
-            })?;
+            let updated_after = filters.updated_after.map(|at| at.to_rfc3339());
+            let updated_before = filters.updated_before.map(|at| at.to_rfc3339());
+            let row_limit = limit + 1;
+            let dynamic = parsed.binds();
+            let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
+                (":project", &project),
+                (":preferred", &preferred),
+                (":include_archived", &filters.include_archived),
+                (":archived_only", &filters.archived_only),
+                (":updated_after", &updated_after),
+                (":updated_before", &updated_before),
+                (":has_changes", &filters.has_changes),
+                (":query", query),
+                (":exact_query", exact_query),
+                (":snapshot_second", &snapshot_second),
+                (":snapshot_id", &snapshot_id),
+                (":cursor_rank", &cursor_rank),
+                (":cursor_second", &cursor_second),
+                (":cursor_id", &cursor_id),
+                (":row_limit", &row_limit),
+            ];
+            binds.extend(dynamic.iter().map(|(name, value)| (name.as_str(), value as &dyn rusqlite::ToSql)));
+            let mut rows = statement.query(binds.as_slice())?;
             let mut found = Vec::with_capacity(limit as usize + 1);
             while let Some(row) = rows.next()? {
                 // The thread columns end at roots (38); the search rank and snapshot second follow it.
-                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(39)?, created_second: row.get(40)? });
+                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(40)?, created_second: row.get(41)? });
             }
             let has_more = found.len() > limit as usize;
             found.truncate(limit as usize);
@@ -172,13 +275,19 @@ impl Store {
             };
             let mut hits = Vec::with_capacity(found.len());
             for row in found {
-                let title_matches = !query.is_empty() && super::search_fold::fold_search_text(&row.thread.title).contains(&query);
-                let message_match = !query.is_empty() && !title_matches;
-                let found = message_snippet(connection, row.thread.id, &query, message_match)?;
+                let message_match = !parsed.is_empty() && !parsed.title_matches(&row.thread.title);
+                let mut found = message_snippet(connection, row.thread.id, &parsed, message_match)?;
+                // A thread can match on title words alone at the widest tier;
+                // then no message carries the words, and the snippet falls
+                // back to the latest message with no jump identity.
+                let matched_message = message_match && found.snippet.is_some();
+                if message_match && !matched_message {
+                    found = message_snippet(connection, row.thread.id, &parsed, false)?;
+                }
                 // The identity only travels with a snippet that is the matched
                 // message; a title hit's snippet is the latest message, and
                 // opening it must not jump there.
-                let (matched_seq, matched_item_id) = if message_match { (found.seq, found.item_id) } else { (None, None) };
+                let (matched_seq, matched_item_id) = if matched_message { (found.seq, found.item_id) } else { (None, None) };
                 hits.push(ThreadSearchHit {
                     thread: row.thread,
                     snippet: found.snippet,
@@ -277,22 +386,40 @@ fn filter_sql() -> &'static str {
      AND (:has_changes=0 OR EXISTS (SELECT 1 FROM checkpoints c WHERE c.thread_id=t.id AND c.after_commit IS NOT NULL AND c.after_commit!=c.before_commit))"
 }
 
-fn search_sql() -> String {
+/// Rank tiers inside the preferred-project partition: exact phrase first,
+/// then every word somewhere in the thread, then an identifier's spaced
+/// parts, then any single word. Exact-accent spelling breaks ties inside a
+/// tier, as before. The rank is one integer so the cursor paging stays a
+/// plain keyset comparison with no repeats or gaps.
+fn search_sql(parsed: &SearchQuery) -> String {
+    let phrase = present_sql("search_fold", ":query");
+    let exact_phrase = present_sql("search_exact", ":exact_query");
+    let all_terms =
+        joined_sql((0..parsed.terms.len()).map(|index| present_sql("search_fold", &format!(":term{index}"))).collect(), " AND ", "0");
+    let all_exact_terms = joined_sql(
+        (0..parsed.exact_terms.len()).map(|index| present_sql("search_exact", &format!(":exact_term{index}"))).collect(),
+        " AND ",
+        "0",
+    );
+    let all_parts =
+        joined_sql((0..parsed.parts.len()).map(|index| present_sql("search_fold", &format!(":part{index}"))).collect(), " AND ", "0");
+    let candidate = candidate_sql(parsed);
     format!(
         "WITH candidates AS (
            SELECT t.*,
-             (CASE WHEN :preferred IS NOT NULL AND t.project_id=:preferred THEN 0 ELSE 1 END) * 2
-               + CASE WHEN :query='' OR instr(search_exact(t.title),:exact_query)>0 OR {exact_message_match} THEN 0 ELSE 1 END AS preference_rank,
+             ((CASE WHEN :preferred IS NOT NULL AND t.project_id=:preferred THEN 0 ELSE 1 END) * 4
+               + CASE WHEN :query='' OR {phrase} THEN 0 WHEN {all_terms} THEN 1 WHEN {all_parts} THEN 2 ELSE 3 END) * 2
+               + CASE WHEN :query='' OR {exact_phrase} OR {all_exact_terms} THEN 0 ELSE 1 END AS preference_rank,
              CAST(strftime('%s',t.created_at) AS INTEGER) AS created_second
            FROM threads t
            WHERE (:project IS NULL OR t.project_id=:project)
              AND t.subagent IS NULL AND t.inbound IS NULL
              {filters}
-             AND (:query='' OR instr(search_fold(t.title),:query)>0 OR {message_match})
+             AND (:query='' OR {candidate})
          )
          SELECT id,project_id,title,provider_kind,provider_instance,model,effort,permission_mode,status,
                 worktree_path,worktree_branch,cwd,provider_session_id,pinned,created_at,updated_at,last_seq,
-                parent_thread_id,coordinator_project_id,subagent,delegation,members,origin,inbound,moved,older_at,keep_out_of_older,forked_from,diff_layout,quoted_from,tags,branch,snoozed_until,snoozed_indefinitely,snooze_woke_at,interaction_mode,comparison_group_id,archived_with,roots,preference_rank,created_second
+                parent_thread_id,coordinator_project_id,subagent,delegation,members,origin,inbound,moved,older_at,keep_out_of_older,forked_from,diff_layout,quoted_from,tags,branch,snoozed_until,snoozed_indefinitely,snooze_woke_at,interaction_mode,comparison_group_id,archived_with,roots,last_turn_attention,preference_rank,created_second
          FROM candidates
          WHERE (created_second<:snapshot_second OR (created_second=:snapshot_second AND id<=:snapshot_id))
            AND (:cursor_rank IS NULL OR preference_rank>:cursor_rank
@@ -300,41 +427,52 @@ fn search_sql() -> String {
                OR (created_second=:cursor_second AND id<:cursor_id))))
          ORDER BY preference_rank,created_second DESC,id DESC LIMIT :row_limit",
         filters = filter_sql(),
-        message_match = message_match_sql("t.id", "search_fold", ":query"),
-        exact_message_match = message_match_sql("t.id", "search_exact", ":exact_query")
     )
+}
+
+/// Any word (or identifier part) in the thread makes it a candidate; the
+/// rank tiers above decide how far down it sits.
+fn candidate_sql(parsed: &SearchQuery) -> String {
+    let mut fragments: Vec<String> = (0..parsed.terms.len()).map(|index| present_sql("search_fold", &format!(":term{index}"))).collect();
+    fragments.extend((0..parsed.parts.len()).map(|index| present_sql("search_fold", &format!(":part{index}"))));
+    // A query of pure punctuation has no terms; the phrase itself is the needle.
+    joined_sql(fragments, " OR ", &present_sql("search_fold", ":query"))
 }
 
 fn search_snapshot(
     connection: &Connection,
     project_id: Option<ProjectId>,
     filters: &ThreadSearchFilters,
-    query: &str,
+    parsed: &SearchQuery,
 ) -> Result<(i64, String)> {
     let sql = format!(
         "SELECT CAST(strftime('%s',t.created_at) AS INTEGER),t.id FROM threads t
          WHERE (:project IS NULL OR t.project_id=:project) AND t.subagent IS NULL AND t.inbound IS NULL {}
-           AND (:query='' OR instr(search_fold(t.title),:query)>0 OR {})
+           AND (:query='' OR {})
          ORDER BY CAST(strftime('%s',t.created_at) AS INTEGER) DESC,t.id DESC LIMIT 1",
         filter_sql(),
-        message_match_sql("t.id", "search_fold", ":query")
+        candidate_sql(parsed)
     );
-    Ok(connection
-        .query_row(
-            &sql,
-            named_params! {
-                ":project": project_id.map(|id| id.to_string()),
-                ":include_archived": filters.include_archived,
-                ":archived_only": filters.archived_only,
-                ":updated_after": filters.updated_after.map(|at| at.to_rfc3339()),
-                ":updated_before": filters.updated_before.map(|at| at.to_rfc3339()),
-                ":has_changes": filters.has_changes,
-                ":query": query
-            },
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .unwrap_or((0, String::new())))
+    let project = project_id.map(|id| id.to_string());
+    let updated_after = filters.updated_after.map(|at| at.to_rfc3339());
+    let updated_before = filters.updated_before.map(|at| at.to_rfc3339());
+    let dynamic = parsed.binds();
+    let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
+        (":project", &project),
+        (":include_archived", &filters.include_archived),
+        (":archived_only", &filters.archived_only),
+        (":updated_after", &updated_after),
+        (":updated_before", &updated_before),
+        (":has_changes", &filters.has_changes),
+        (":query", &parsed.phrase),
+    ];
+    binds.extend(
+        dynamic
+            .iter()
+            .filter(|(name, _)| !name.starts_with(":exact_term"))
+            .map(|(name, value)| (name.as_str(), value as &dyn rusqlite::ToSql)),
+    );
+    Ok(connection.query_row(&sql, binds.as_slice(), |row| Ok((row.get(0)?, row.get(1)?))).optional()?.unwrap_or((0, String::new())))
 }
 
 fn message_match_sql(thread_column: &str, fold_function: &str, query_param: &str) -> String {
@@ -378,44 +516,88 @@ struct MessageSnippet {
     item_id: Option<MessageId>,
 }
 
-fn message_snippet(connection: &Connection, thread_id: ThreadId, query: &str, require_match: bool) -> Result<MessageSnippet> {
+fn message_snippet(connection: &Connection, thread_id: ThreadId, parsed: &SearchQuery, require_match: bool) -> Result<MessageSnippet> {
     let user_text = user_text_sql("e.payload", false);
     let assistant_text = corrected_assistant_text_sql("e", "9223372036854775807");
+    // The snippet follows the same tiers as retrieval: a phrase message
+    // first, then the message carrying the most query words, newest first
+    // inside a tier. The window starts near the first matched word so the
+    // snippet shows the matched region, not just the message head. Folded
+    // offsets can drift a little from the original where folding expands a
+    // letter; the 80 character lead absorbs that.
+    let mut needles: Vec<String> = vec![":query".to_owned()];
+    needles.extend((0..parsed.terms.len()).map(|index| format!(":term{index}")));
+    needles.extend((0..parsed.parts.len()).map(|index| format!(":part{index}")));
+    let positions =
+        needles.iter().map(|param| format!("SELECT instr(search_fold(text),{param}) AS pos")).collect::<Vec<_>>().join(" UNION ALL ");
+    let word_hits = needles[1..].iter().map(|param| format!("(instr(search_fold(text),{param})>0)")).collect::<Vec<_>>().join("+");
+    let word_hits = if word_hits.is_empty() { "0".to_owned() } else { word_hits };
+    let any_match = needles.iter().map(|param| format!("instr(search_fold(text),{param})>0")).collect::<Vec<_>>().join(" OR ");
     let sql = format!(
         "WITH texts AS (SELECT e.at,e.seq,json_extract(e.payload,'$.message_id') AS message_id,
            CASE WHEN e.kind='assistant_message_completed'
            THEN CASE WHEN :require_match THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {assistant_text} END ELSE {user_text} END AS text
-         FROM events e WHERE e.thread_id=:thread_id AND e.kind IN ('turn_started','assistant_message_completed'))
-         SELECT CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB),length(CAST(text AS BLOB)),at,seq,message_id
-         FROM texts WHERE NOT :require_match OR instr(search_fold(text),:query)>0 ORDER BY seq DESC LIMIT 1"
+         FROM events e WHERE e.thread_id=:thread_id AND e.kind IN ('turn_started','assistant_message_completed')),
+         scored AS (SELECT at,seq,message_id,text,
+           (SELECT min(pos) FROM ({positions}) WHERE pos>0) AS match_pos,
+           (instr(search_fold(text),:query)>0) AS phrase_hit,
+           ({word_hits}) AS word_hits
+         FROM texts WHERE NOT :require_match OR ({any_match}))
+         SELECT CASE WHEN :require_match THEN CAST(substr(text,CASE WHEN match_pos>81 THEN match_pos-80 ELSE 1 END,240) AS BLOB)
+                     ELSE CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB) END,
+           length(CAST(text AS BLOB)),
+           CASE WHEN :require_match AND match_pos>81 THEN match_pos-80 ELSE 1 END,
+           length(text),at,seq,message_id
+         FROM scored ORDER BY phrase_hit DESC,word_hits DESC,seq DESC LIMIT 1"
+    );
+    let thread = thread_id.to_string();
+    let bytes = MAX_SNIPPET_BYTES as i64 + 4;
+    let dynamic = parsed.binds();
+    let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> =
+        vec![(":thread_id", &thread), (":bytes", &bytes), (":require_match", &require_match), (":query", &parsed.phrase)];
+    // Exact-term binds are not referenced here; SQLite rejects surplus named
+    // binds only when they are unknown to the statement, so pass just the
+    // term and part binds this SQL names.
+    binds.extend(
+        dynamic
+            .iter()
+            .filter(|(name, _)| !name.starts_with(":exact_term"))
+            .map(|(name, value)| (name.as_str(), value as &dyn rusqlite::ToSql)),
     );
     let row = connection
-        .query_row(
-            &sql,
-            named_params! { ":thread_id": thread_id.to_string(), ":bytes": MAX_SNIPPET_BYTES as i64 + 4, ":require_match": require_match, ":query": query },
-            |row| {
-                Ok((
-                    row.get::<_, Option<Vec<u8>>>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, EventSeq>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            },
-        )
+        .query_row(&sql, binds.as_slice(), |row| {
+            Ok((
+                row.get::<_, Option<Vec<u8>>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, EventSeq>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })
         .optional()?;
     // `substr` of a zero-length blob is NULL: a thinking-only or media-only message has no text.
     let empty = MessageSnippet { snippet: None, at: None, seq: None, item_id: None };
-    let Some((Some(bytes), total, at, seq, message_id)) = row else { return Ok(empty) };
+    let Some((Some(bytes), total, start, total_chars, at, seq, message_id)) = row else { return Ok(empty) };
     if total <= 0 || bytes.is_empty() {
         return Ok(empty);
     }
     let mut snippet = valid_utf8_prefix(&bytes, MAX_SNIPPET_BYTES)?.to_owned();
-    if snippet.len() < usize::try_from(total.max(0)).unwrap_or(usize::MAX) {
+    let windowed = require_match && start > 1;
+    let cut_tail = if require_match {
+        start - 1 + (snippet.chars().count() as i64) < total_chars
+    } else {
+        snippet.len() < usize::try_from(total.max(0)).unwrap_or(usize::MAX)
+    };
+    if cut_tail {
         while snippet.len() + '…'.len_utf8() > MAX_SNIPPET_BYTES {
             snippet.pop();
         }
         snippet.push('…');
+    }
+    if windowed {
+        snippet = format!("…{snippet}");
     }
     Ok(MessageSnippet {
         snippet: Some(snippet),
@@ -652,6 +834,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -819,6 +1002,71 @@ mod tests {
         assert_eq!(page.threads.len(), 1);
         let page = store.search_thread_history(Some(project), None, Some("कताब"), &ThreadSearchFilters::default(), None, 10).unwrap();
         assert!(page.threads.is_empty());
+    }
+
+    #[test]
+    fn search_ranks_phrase_then_all_words_then_some_words() {
+        let store = Store::open_in_memory().unwrap();
+        let project = uuid::Uuid::now_v7();
+        let now = Utc::now();
+        insert_project(&store, project, now);
+        // Newest first in creation order, so ranking has to beat recency.
+        let some = thread(project, "alpha only", now);
+        let spaced = thread(project, "deploy script notes", now - chrono::Duration::seconds(1));
+        let identifier = thread(project, "the deploy_script flag", now - chrono::Duration::seconds(2));
+        let scattered = thread(project, "beta first", now - chrono::Duration::seconds(3));
+        let phrase = thread(project, "alpha beta together", now - chrono::Duration::seconds(4));
+        for item in [&some, &spaced, &identifier, &scattered, &phrase] {
+            store.thread_upsert(item).unwrap();
+        }
+        // The scattered thread carries the second word only in a message,
+        // far into a long answer, so its snippet must window to the match.
+        let filler = "padding ".repeat(60);
+        store
+            .event_append(
+                scattered.id,
+                Some(uuid::Uuid::now_v7()),
+                EventPayload::AssistantMessageCompleted {
+                    message_id: uuid::Uuid::now_v7(),
+                    origin: EventOrigin::default(),
+                    text: format!("{filler}alpha turns up late"),
+                    thinking: None,
+                },
+            )
+            .unwrap();
+
+        let titles = |page: &ThreadHistorySearchPage| page.threads.iter().map(|hit| hit.thread.title.clone()).collect::<Vec<_>>();
+        let page = store.search_thread_history(Some(project), None, Some("alpha beta"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(titles(&page), vec!["alpha beta together", "beta first", "alpha only"]);
+        let scattered_hit = &page.threads[1];
+        assert!(scattered_hit.snippet.as_deref().unwrap().contains("alpha turns up late"));
+        assert!(scattered_hit.matched_seq.is_some());
+
+        // A quoted phrase keeps exact phrase hits first and still falls back
+        // to all-words and some-words threads after them, no mode toggle.
+        let page =
+            store.search_thread_history(Some(project), None, Some("\"alpha beta\""), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(titles(&page), vec!["alpha beta together", "beta first", "alpha only"]);
+
+        // The identifier itself outranks its parts separated by spaces.
+        let page =
+            store.search_thread_history(Some(project), None, Some("deploy_script"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(titles(&page), vec!["the deploy_script flag", "deploy script notes"]);
+
+        // Paging across tiers stays stable: every hit once, in rank order.
+        let mut seen: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = store
+                .search_thread_history(Some(project), None, Some("alpha beta"), &ThreadSearchFilters::default(), cursor.as_deref(), 1)
+                .unwrap();
+            seen.extend(titles(&page));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, vec!["alpha beta together", "beta first", "alpha only"]);
     }
 
     #[test]

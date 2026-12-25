@@ -78,7 +78,7 @@ export default function MachineDetail() {
       <Stack.Screen options={{ title: connection.record.name, headerStyle: { backgroundColor: colors.grouped } }} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ paddingHorizontal: gutter(width), paddingTop: space.lg, paddingBottom: space["3xl"] }}
       >
         <ErrorBanner error={error} />
@@ -88,7 +88,7 @@ export default function MachineDetail() {
             subtitle={status}
             subtitleLines={3}
             leading={summary ? <MachineGlyph glyph={summary.glyph} size={28} /> : "laptopcomputer"}
-            trailing={<StatusDot status={connection.status} connecting={connection.connecting} />}
+            trailing={<StatusDot status={connection.status} connecting={connection.connecting} phase={connection.phase} />}
             label={`${connection.record.name}, ${status}`}
           />
           {connection.info?.version ? <ListRow title="Koko" value={connection.info.version} /> : null}

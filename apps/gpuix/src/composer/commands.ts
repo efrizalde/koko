@@ -5,6 +5,7 @@ import { openTab } from '../tabs/open.ts'
 import { useMemo } from 'react'
 import { threadCommandSpecs, type ThreadCommandId } from '@/lib/threadCommands'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
+import { canCompactThread } from '../../../../packages/koko-client/src/compaction.ts'
 import { chooseTab, setDock, type DockTab } from '../dock/store.ts'
 import { N } from '../nav/glyphs.ts'
 import { goPage, newThread } from '../nav/history.ts'
@@ -17,6 +18,7 @@ import { callThread, getState, threadClientOrNull, useApp, type StateThread } fr
 import { showDialog } from '../dialogs/store.ts'
 import { lastReplyFork } from '../../../../packages/koko-client/src/forkCommand.ts'
 import { toastProblem } from '../problems/toast.ts'
+import { autoFollowPull } from '../pulls/follow.ts'
 import { SESSION_CLEAR_FEATURE, THREAD_ASIDE_FEATURE, type MethodName, type ParamsOf } from '../../../../packages/koko-client/src/types.ts'
 import { G } from './glyphs.ts'
 import { interruptThread } from './store.ts'
@@ -27,7 +29,7 @@ const EMPTY: never[] = []
 export function useThreadCommands(thread: StateThread | null, attach: () => void, requestStop?: () => void): SlashCommand[] {
   const nativeCommands = useApp(s => (thread && s.open.thread?.id === thread.id ? s.open.providerCommands : undefined) ?? EMPTY)
   const freeChat = !!thread && isFreeChatProject(thread.project_id)
-  const canCompact = !!thread?.provider_session_id && (['codex', 'pi', 'omp', 'opencode', 'cursor', 'claude-code'].includes(thread!.provider.kind))
+  const canCompact = !!thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, nativeCommands)
   // `/clear` needs a daemon that has it (`session.clear.v1`) on the thread's machine.
   const canClear = !!thread && !thread.subagent && !!threadClientOrNull(thread.id, thread.machineId)?.info?.features?.includes(SESSION_CLEAR_FEATURE)
   // `/btw` needs `threads.aside` (`thread.aside.v1`) there too.
@@ -82,7 +84,7 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
       environment: { icon: N.branch, run: panel('changes') },
       pr: { icon: N.pullRequest, run: () => {
         void call('github.pr.create', { thread_id: thread.id })
-          .then(pr => toast('Pull request opened', { description: pr.title, action: { label: 'Open', onClick: () => void launchBrowser(pr.url) } }))
+          .then(pr => { autoFollowPull(thread.project_id, pr); toast('Pull request opened', { description: pr.title, action: { label: 'Open', onClick: () => void launchBrowser(pr.url) } }) })
           .catch(error => toastProblem(error, { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }))
       } },
       archive: { icon: N.archive, run: () => void archiveThread(thread.id) },

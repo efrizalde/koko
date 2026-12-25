@@ -1,9 +1,10 @@
 //! Per-machine terminal command history (#113).
 //!
 //! Rows live only in this machine's database: nothing here is read by the
-//! sync, sharing, or export paths. `command` is the text as typed (the local
-//! user needs it to re-run the command); `display_command` is the masked form
-//! lists show when `secret_like` is set. Retention is bounded by
+//! sync, sharing, or export paths. `command` is the text as typed, except
+//! secret-like rows, which store only the masked `display_command` form in
+//! both fields: the raw secret-looking text is never persisted. Retention
+//! is bounded by
 //! [`COMMAND_HISTORY_CAP`]: inserting past the cap drops the oldest rows.
 
 use anyhow::Result;
@@ -56,6 +57,9 @@ fn escape_like(query: &str) -> String {
 impl Store {
     /// Record a started command and prune past the retention cap. Returns the row id.
     pub fn command_history_insert(&self, row: &NewCommandHistory) -> Result<i64> {
+        // Defense in depth beside the daemon sink: a secret-like row can
+        // only ever persist its masked form, whoever built the row.
+        let command = if row.secret_like { &row.display_command } else { &row.command };
         self.with(|c| {
             c.execute(
                 "INSERT INTO terminal_command_history(terminal_id, thread_id, project_id, project_name, cwd, command, display_command, secret_like, exit_code, started_at, finished_at)
@@ -66,7 +70,7 @@ impl Store {
                     row.project_id.map(|id| id.to_string()),
                     row.project_name,
                     row.cwd,
-                    row.command,
+                    command,
                     row.display_command,
                     i64::from(row.secret_like),
                     row.started_at.to_rfc3339(),
@@ -92,7 +96,8 @@ impl Store {
         })
     }
 
-    /// Search newest first. `query` matches the command text case-insensitively;
+    /// Search newest first. `query` matches the display text case-insensitively,
+    /// so a secret value is never a search oracle;
     /// `project_id` narrows to one project; `allowed_projects` (when set) also
     /// drops rows outside it, for project-attenuated callers.
     pub fn command_history_search(
@@ -111,7 +116,7 @@ impl Store {
             );
             let mut binds: Vec<rusqlite::types::Value> = Vec::new();
             if !query.trim().is_empty() {
-                sql.push_str(" AND command LIKE ? ESCAPE '\\'");
+                sql.push_str(" AND display_command LIKE ? ESCAPE '\\'");
                 binds.push(format!("%{}%", escape_like(query.trim())).into());
             }
             if let Some(project) = project_id {
@@ -235,6 +240,35 @@ mod tests {
         assert_eq!(store.command_history_clear(Some(&[other])).unwrap(), 1);
         assert_eq!(store.command_history_clear(None).unwrap(), 2);
         assert_eq!(store.command_history_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn secret_like_rows_never_store_or_match_the_raw_text() {
+        let store = Store::open_in_memory().unwrap();
+        let mut secret = row("API_TOKEN=sample-value make", None);
+        secret.display_command = "API_TOKEN=•••• make".into();
+        secret.secret_like = true;
+        let id = store.command_history_insert(&secret).unwrap();
+        let stored = store.command_history_get(id).unwrap().unwrap();
+        assert_eq!(stored.command, stored.display_command);
+        assert!(!stored.command.contains("sample-value"));
+        assert!(store.command_history_search("sample-value", None, false, None, 10).unwrap().is_empty());
+        assert_eq!(store.command_history_search("API_TOKEN", None, false, None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_scrub_migration_masks_rows_recorded_with_raw_secret_text() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::schema::migrate_to(&conn, crate::schema::migration_count() - 1).unwrap();
+        conn.execute(
+            "INSERT INTO terminal_command_history(terminal_id, cwd, command, display_command, secret_like, started_at)
+             VALUES (?1, '/work', 'API_TOKEN=sample-value make', 'API_TOKEN=•••• make', 1, '2026-12-25T00:00:00Z')",
+            [Uuid::now_v7().to_string()],
+        )
+        .unwrap();
+        crate::schema::migrate(&conn).unwrap();
+        let command: String = conn.query_row("SELECT command FROM terminal_command_history", [], |r| r.get(0)).unwrap();
+        assert_eq!(command, "API_TOKEN=•••• make");
     }
 
     #[test]

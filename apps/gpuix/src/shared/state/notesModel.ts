@@ -245,15 +245,17 @@ export function blockquote(text: string): string {
     .join("\n")
 }
 
-/** The "From <thread>" link "Save to note" ends with; the app opens it in place. */
-export function threadLink(title: string, threadId: ThreadId): string {
+/** The "From <thread>" link "Save to note" ends with; the app opens it in place.
+ *  With `seq` it names the message the excerpt came from, so opening it jumps there (#312). */
+export function threadLink(title: string, threadId: ThreadId, seq?: number): string {
   const label = title.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&").trim() || "Untitled thread"
-  return `[From ${label}](koko://thread/${threadId})`
+  const anchor = seq && Number.isSafeInteger(seq) && seq > 0 ? `?seq=${seq}` : ""
+  return `[From ${label}](koko://thread/${threadId}${anchor})`
 }
 
 /** What "Save to note" adds to a note: the text as a quote, then where it came from. */
-export function savedMessageMarkdown(text: string, threadTitle: string, threadId: ThreadId): string {
-  return `${blockquote(text)}\n\n${threadLink(threadTitle, threadId)}`
+export function savedMessageMarkdown(text: string, threadTitle: string, threadId: ThreadId, seq?: number): string {
+  return `${blockquote(text)}\n\n${threadLink(threadTitle, threadId, seq)}`
 }
 
 // ---- the gallery: which notes a filter shows, and how they are grouped ----

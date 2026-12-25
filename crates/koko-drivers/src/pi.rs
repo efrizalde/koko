@@ -157,7 +157,11 @@ impl PiDriver {
                                 Vec::new()
                             }
                         },
-                        Flavor::Omp => omp_models(&bin, context).await,
+                        Flavor::Omp => {
+                            let (models, reason) = omp_models_with_reason(omp_catalog(&bin, context).await);
+                            status.unavailable_reason = reason;
+                            models
+                        }
                     };
                     for model in &status.models {
                         for effort in &model.efforts {
@@ -180,17 +184,31 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => Some(output.stdout),
         _ => None,
     }
 }
 
-async fn omp_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
-    omp_catalog(bin, context).await.unwrap_or_default()
+/// The catalog with a short reason when it is empty, so the picker can say why.
+/// The provider stays available either way: a thread can use its configured model.
+/// An empty list does not prove a sign-in problem, so the wording only asks to check.
+fn omp_models_with_reason(catalog: Option<Vec<ProviderModel>>) -> (Vec<ProviderModel>, Option<String>) {
+    match catalog {
+        Some(models) if !models.is_empty() => (models, None),
+        Some(models) => (
+            models,
+            Some(
+                "Oh My Pi listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into(),
+            ),
+        ),
+        None => (
+            Vec::new(),
+            Some("Oh My Pi's models could not be listed. Start a thread to use its configured model, or refresh models.".into()),
+        ),
+    }
 }
 
 /// omp's chat models (`omp models ls --json`), or `None` when omp could not answer.
@@ -347,6 +365,38 @@ impl AgentDriver for PiDriver {
         crate::sessions::reader(self.kind(), context).await
     }
 
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        model: Option<&str>,
+    ) -> Result<String> {
+        let model = model.ok_or_else(|| DriverError::Unsupported("missing reply model".into()))?;
+        let bin = resolve(self.kind(), binary)?;
+        let mut cmd = crate::binary::command(&bin).no_window();
+        koko_protocol::process::apply_spawn_env(&mut cmd, env);
+        cmd.current_dir(cwd).args([
+            "--print",
+            "--no-session",
+            "--no-tools",
+            "--no-extensions",
+            "--no-skills",
+            "--no-context-files",
+            "--model",
+            model,
+        ]);
+        if self.flavor == Flavor::Omp {
+            cmd.env("OMP_PROFILE", crate::omp_profile::resolve(env)?).args(["--no-rules", "--no-title", "--no-prewalk"]);
+        }
+        let output = crate::process_tree::output_with_input(&mut cmd, prompt.as_bytes()).await?;
+        if !output.status.success() {
+            return Err(DriverError::Protocol("Reply model unavailable".into()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession> {
         let kind = self.kind();
         if let Some(bridge) = config.native_tool_bridge.as_ref() {
@@ -408,9 +458,7 @@ impl AgentDriver for PiDriver {
         if let Some(effort) = &config.effort {
             cmd.args(["--thinking", effort]);
         }
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         if self.flavor == Flavor::Omp {
             let env = config.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
             cmd.env("OMP_PROFILE", crate::omp_profile::resolve(&env)?);
@@ -588,7 +636,7 @@ struct State {
     current_block: Option<usize>,
     block_content: HashMap<usize, (String, String)>,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     turn_error: Option<String>,
     aborted: bool,
@@ -906,7 +954,7 @@ impl PiSession {
                     st.active = true;
                     st.turn_started = Some(std::time::Instant::now());
                     st.turn_usage = Usage::default();
-                    st.turn_cost = 0.0;
+                    st.turn_cost = None;
                     st.turn_error = None;
                     st.aborted = false;
                 }
@@ -1047,11 +1095,20 @@ impl PiSession {
                         }
                     }
                     if let Some(u) = msg.get("usage") {
+                        // Basis: `input` is fresh input; cache reads and writes are apart.
                         st.turn_usage.input_tokens += u.get("input").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.output_tokens += u.get("output").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_read_tokens += u.get("cacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
-                        st.turn_usage.cache_write_tokens += u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
-                        st.turn_cost += u.pointer("/cost/total").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let cache_write = u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                        st.turn_usage.cache_write_tokens += cache_write;
+                        // `cacheWrite1h` is the one-hour part of `cacheWrite`,
+                        // kept apart because it prices higher. Capped so the
+                        // subset can never outgrow its total.
+                        st.turn_usage.cache_write_1h_tokens += u.get("cacheWrite1h").and_then(|x| x.as_u64()).unwrap_or(0).min(cache_write);
+                        // No cost total is no reported cost, not a reported zero.
+                        if let Some(cost) = u.pointer("/cost/total").and_then(|x| x.as_f64()) {
+                            *st.turn_cost.get_or_insert(0.0) += cost;
+                        }
                     }
                     match msg.get("stopReason").and_then(|s| s.as_str()) {
                         Some("error") => {
@@ -1177,12 +1234,8 @@ impl PiSession {
                     st.activity_revision += 1;
                 }
                 let reason = v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error");
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("retrying ({reason})"),
-                    data: Some(crate::retry_notice_data(reason)),
-                })
-                .await;
+                let (text, data) = retry_notice(&v, reason);
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
             }
             "auto_retry_end" => {
                 let mut st = self.state.lock().await;
@@ -1336,9 +1389,10 @@ impl PiSession {
             self.emit(DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
                 usage: Usage::default(),
-                cost_usd: Some(0.0),
+                cost_usd: None,
                 duration_ms: 0,
                 anchors: crate::TurnAnchors::default(),
+                partial: false,
             })
             .await;
             return Ok(None);
@@ -1361,7 +1415,7 @@ impl PiSession {
         st.native_command = None;
         st.turn_started = Some(std::time::Instant::now());
         st.turn_usage = Usage::default();
-        st.turn_cost = 0.0;
+        st.turn_cost = None;
         st.turn_error = None;
         st.aborted = false;
         st.tool_previews.clear();
@@ -1450,7 +1504,15 @@ impl PiSession {
             st.bash_commands.clear();
             let duration = st.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let handoff_notice = self.flavor == Flavor::Omp && st.native_command.as_deref() == Some("handoff") && !st.compaction_noticed;
-            break (anchor, std::mem::take(&mut st.turn_usage), st.turn_cost, duration, st.turn_error.take(), st.aborted, handoff_notice);
+            break (
+                anchor,
+                std::mem::take(&mut st.turn_usage),
+                st.turn_cost.take(),
+                duration,
+                st.turn_error.take(),
+                st.aborted,
+                handoff_notice,
+            );
         };
         self.withdraw_requests().await;
         // OMP handoff can compact without emitting the compaction lifecycle frames.
@@ -1459,11 +1521,11 @@ impl PiSession {
         }
         let anchors = crate::TurnAnchors { turn_id: anchor, previous_end: None };
         let ev = if aborted {
-            DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: Some(cost), duration_ms, anchors }
+            DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: cost, duration_ms, anchors, partial: true }
         } else if let Some(error) = error {
             DriverEvent::turn_failed(PiDriver::kind_of(self.flavor), error)
         } else {
-            DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: Some(cost), duration_ms, anchors }
+            DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: cost, duration_ms, anchors, partial: false }
         };
         self.emit(ev).await;
         drop(_gate);
@@ -2051,6 +2113,36 @@ fn omp_runtime_status(status: &str) -> RuntimeTaskStatus {
         "waiting" | "idle" | "parked" => RuntimeTaskStatus::Waiting,
         _ => RuntimeTaskStatus::Running,
     }
+}
+
+/// A Pi or Oh My Pi retry wait, in the words a person reads. Both report
+/// `attempt`, `maxAttempts`, and `delayMs` on `auto_retry_start`; the wait
+/// and attempt lead so the clipped reason never pushes them off the line,
+/// and the same fields ride in the notice data for the live countdown.
+/// A frame missing the attempt or the delay keeps the plain notice as it was.
+fn retry_notice(frame: &Value, reason: &str) -> (String, Value) {
+    let reason = if reason.trim().is_empty() { "provider error" } else { reason };
+    let attempt = frame.get("attempt").and_then(Value::as_u64).filter(|attempt| *attempt > 0);
+    let delay_ms = frame.get("delayMs").and_then(Value::as_u64);
+    let (Some(attempt), Some(delay_ms)) = (attempt, delay_ms) else {
+        return (format!("retrying ({reason})"), crate::retry_notice_data(reason));
+    };
+    let max = frame.get("maxAttempts").and_then(Value::as_u64).filter(|max| *max >= attempt);
+    let wait = match delay_ms {
+        0 => "now".to_string(),
+        ms if ms < 1_000 => "in under a second".to_string(),
+        ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
+        ms => format!("in {} min", ms.div_ceil(60_000)),
+    };
+    let of = max.map(|max| format!(" of {max}")).unwrap_or_default();
+    let reason_line = first_line(reason);
+    let mut data = crate::retry_notice_data(reason);
+    let mut retry = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
+    if let Some(max) = max {
+        retry["max_retries"] = json!(max);
+    }
+    data["retry"] = retry;
+    (format!("Retrying {wait} (attempt {attempt}{of}): {reason_line}"), data)
 }
 
 fn first_line(value: &str) -> String {
@@ -2699,6 +2791,18 @@ pub(crate) mod tests {
         assert_eq!(omp_compaction_overlay(Some("vendor/tiny-16k"), None, true), (None, None));
     }
 
+    #[tokio::test]
+    async fn reply_helpers_use_the_selected_model_and_isolated_print_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = crate::test_process::binary().to_owned();
+        let model = "vendor/small";
+        let env = std::collections::BTreeMap::from([("FIXTURE_REPLY_MODEL".to_string(), model.to_string())]);
+        for driver in [PiDriver::pi(), PiDriver::omp()] {
+            let output = driver.one_shot_model(root.path(), "Example preview", Some(&binary), &env, Some(model)).await.unwrap();
+            assert_eq!(output, r#"["Show changes","Run tests"]"#);
+        }
+    }
+
     #[test]
     fn omp_catalog_keeps_antigravity_models_and_their_efforts() {
         let models = omp_models_from_json(OMP_ANTIGRAVITY_MODELS.as_bytes()).unwrap();
@@ -2725,6 +2829,26 @@ pub(crate) mod tests {
         assert!(omp_configured_providers(&omp_models_from_json(br#"{"models":[]}"#).unwrap()).is_empty());
         assert!(omp_models_from_json(b"not json").is_none());
         assert!(omp_models_from_json(br#"{"error":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn omp_empty_or_unreadable_catalog_says_why() {
+        let (models, reason) = omp_models_with_reason(Some(Vec::new()));
+        assert!(models.is_empty());
+        let reason = reason.expect("an empty list carries a reason");
+        assert!(reason.contains("listed no models") && reason.contains("signed in") && reason.contains("refresh models"), "{reason}");
+
+        let (models, reason) = omp_models_with_reason(None);
+        assert!(models.is_empty());
+        let reason = reason.expect("a failed read carries a reason");
+        assert!(reason.contains("could not be listed") && reason.contains("configured model"), "{reason}");
+
+        let listed =
+            omp_models_from_json(br#"{"models":[{"provider":"apple","id":"on-device","selector":"apple/on-device","name":"Apple"}]}"#)
+                .unwrap();
+        let (models, reason) = omp_models_with_reason(Some(listed));
+        assert_eq!(models.len(), 1);
+        assert!(reason.is_none());
     }
 
     #[test]
@@ -3159,6 +3283,26 @@ pub(crate) mod tests {
             prompt_hold: tokio::sync::watch::channel(HoldState::default()).0,
             hold_owners: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    #[tokio::test]
+    async fn one_hour_cache_writes_are_kept_as_a_subset_of_cache_writes() {
+        let (events, _rx) = mpsc::channel(64);
+        let session = omp_session(Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap()), events, State::default());
+        for usage in [
+            json!({"input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 100, "cacheWrite1h": 40}),
+            // A subset larger than its total is capped, never invented.
+            json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 10, "cacheWrite1h": 99}),
+            // No one-hour split reported: nothing added.
+            json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 7}),
+        ] {
+            session.handle_frame(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "usage": usage}})).await;
+        }
+        let st = session.state.lock().await;
+        assert_eq!((st.turn_usage.cache_write_tokens, st.turn_usage.cache_write_1h_tokens), (117, 50));
+        assert_eq!(st.turn_cost, None, "no cost total stays unreported");
+        drop(st);
+        session.child.close().await;
     }
 
     #[tokio::test]

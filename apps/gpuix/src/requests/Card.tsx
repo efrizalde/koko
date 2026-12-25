@@ -11,7 +11,7 @@ import { pressTransform } from '../motion/press.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { FONT_MONO } from '../theme.ts'
-import { Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
+import { Label, proseDirectionStyle, useTheme } from '../ui.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
@@ -151,7 +151,7 @@ export function RequestHeader({ glyph, title, chip, chipGlyph, chipMark, badge, 
           {success ? <SuccessCheck size={14} color={k.add} /> : tileMark ?? <Icon source={glyph} size={14} color={k.c.kbd.fg} />}
         </div>
         <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-          <text style={{ color: k.t.text, fontSize: 14, lineHeight: 20, fontWeight: 600, fontFamily: '.SystemUIFont', minWidth: 0 }}>{title}</text>
+          <text style={{ color: k.t.text, fontSize: 14, lineHeight: 20, fontWeight: 600, fontFamily: '.SystemUIFont', minWidth: 0, ...proseDirectionStyle(title) }}>{title}</text>
         </div>
         {badge && (
           <div style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 7, paddingRight: 7, borderRadius: 999, flexShrink: 0, backgroundColor: k.c.acc(k.t.variant === 'light' ? 0.1 : 0.2) }}>
@@ -169,7 +169,7 @@ export function RequestHeader({ glyph, title, chip, chipGlyph, chipMark, badge, 
         )}
       </div>
       {meta && (
-        <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0 }}>{meta}</text>
+        <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0, ...proseDirectionStyle(meta) }}>{meta}</text>
       )}
       {error && (
         <text testId="request-error" style={{ color: k.del, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0 }}>{error.replace(/`/g, '')}</text>
@@ -191,7 +191,7 @@ export function StatusRow({ tone = 'wait', label, trailing, testId }: { tone?: '
   return (
     <div testId={testId} role="status" aria-label={label} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} color={k.t.textSecondary} />}
+        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} />}
       </div>
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{label}</Label>
       {trailing}
@@ -401,7 +401,7 @@ export function NotesWell({ preview }: { preview: string }) {
   const shown = split.items.slice(0, 5)
   return (
     <Well indent={34} style={{ gap: 2 }}>
-      {split.text && <text style={{ color: k.arg, fontSize: 12, lineHeight: 17.4, fontFamily: '.SystemUIFont', lineClamp: 3, minWidth: 0, ...truncatedDirectionStyle(split.text, false) }}>{split.text}</text>}
+      {split.text && <text style={{ color: k.arg, fontSize: 12, lineHeight: 17.4, fontFamily: '.SystemUIFont', lineClamp: 3, minWidth: 0, ...proseDirectionStyle(split.text) }}>{split.text}</text>}
       {shown.map((item, i) => (
         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 9, marginTop: i === 0 && split.text ? 4 : 0 }}>
           <div style={{ width: 12, height: 12, borderRadius: 3.5, flexShrink: 0, boxShadow: rimShadow(k.c.ink(0.3), 1.25), backgroundColor: item.checked ? k.c.ink(0.3) : 'rgba(0, 0, 0, 0)' }} />
@@ -430,7 +430,7 @@ export function WellFor({ well, expanded, onToggle }: { well: WellSpec | null; e
 
 /** A row's label: words, with commands in the inline code chip. Pieces wrap like running text. */
 export function RowLabel({ parts, color, weight, code }: { parts: Part[]; color: string; weight: number; code: string }) {
-  if (parts.length === 1 && !parts[0]!.code) return <text style={{ color, fontSize: 13, lineHeight: 18, fontWeight: weight, fontFamily: '.SystemUIFont', minWidth: 0, userSelect: 'none', pointerEvents: 'none' }}>{parts[0]!.text}</text>
+  if (parts.length === 1 && !parts[0]!.code) return <text style={{ color, fontSize: 13, lineHeight: 18, fontWeight: weight, fontFamily: '.SystemUIFont', minWidth: 0, userSelect: 'none', pointerEvents: 'none', ...proseDirectionStyle(parts[0]!.text) }}>{parts[0]!.text}</text>
   return (
     <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minWidth: 0, pointerEvents: 'none' }}>
       {parts.flatMap((part, i) => part.code
@@ -524,7 +524,7 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
               </div>
             )
             : labelNode}
-        {description && !editing && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0, pointerEvents: 'none' }}>{description}</text>}
+        {description && !editing && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0, pointerEvents: 'none', ...proseDirectionStyle(description) }}>{description}</text>}
         {children}
       </div>
       {sending
@@ -588,9 +588,9 @@ export function Hints({ left, right, error, actions = false }: { left: ReactNode
   )
 }
 
-/** A line of hint text with key chips between its words. */
-export function HintText({ children }: { children: string }) {
+/** A line of hint text with key chips between its words. `wrap` lets a sentence hint fold at narrow widths instead of clipping behind the actions. */
+export function HintText({ children, wrap = false }: { children: string; wrap?: boolean }) {
   const k = useCardTokens()
-  return <Label color={k.t.textTertiary} size={12} lineHeight={16}>{children}</Label>
+  return <Label color={k.t.textTertiary} size={12} lineHeight={16} style={wrap ? { flexShrink: 1, minWidth: 0 } : undefined}>{children}</Label>
 }
 export { Kbd }

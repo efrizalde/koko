@@ -14,6 +14,11 @@ test('a paste at the threshold converts, one byte under does not', () => {
   expect(scan('hello world', 'hello')).toBeNull()
 })
 
+test('the paste-inline shortcut never converts, however large', () => {
+  expect(scanLargePaste(big, { start: 0, end: big.length }, true)).toBeNull()
+  expect(scanLargePaste(big, { start: 0, end: big.length }, false)?.bytes).toBe(LARGE_PASTE_BYTES)
+})
+
 test('the threshold counts bytes, not characters', () => {
   // 'é' is two UTF-8 bytes: half the characters reach the threshold.
   const paste = scan('', 'é'.repeat(LARGE_PASTE_BYTES / 2))
@@ -70,6 +75,8 @@ test('file names avoid collisions', () => {
 test('the preview shows the first lines, clipped', () => {
   expect(pastePreview('one\ntwo\nthree')).toBe('one ⏎ two')
   expect(pastePreview('a'.repeat(100))).toBe(`${'a'.repeat(71)}…`)
+  expect(pastePreview('\n\nfirst\nsecond\nthird')).toBe('first ⏎ second')
+  expect(pastePreview('\n  \n')).toBe('')
 })
 
 test('short edits inside large existing text return null without false negatives near threshold', () => {

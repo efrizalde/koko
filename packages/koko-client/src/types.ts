@@ -423,7 +423,8 @@ export type RootProblemKind =
   | "too_many"
   | "alias_taken"
   | "alias_invalid"
-  | "unknown_root";
+  | "unknown_root"
+  | "project_cycle";
 
 /** Most additional folders a project may have (64 roots with the main folder). */
 export const PROJECT_ROOTS_MAX = 63;
@@ -464,11 +465,23 @@ export interface ProjectsRootsPreviewResult {
   /** One per sent path, same order. */
   candidates: RootCandidate[];
   revision: number;
+  /** The main folder is gone from the daemon's machine, so the editor offers Locate for it. Absent from an older daemon means unknown. */
+  main_missing?: boolean;
+}
+
+/** Point a missing main folder at its new home (`projects.locate_main`). Needs `PROJECT_ROOTS_LOCATE_MAIN_FEATURE`. */
+export interface ProjectsLocateMainParams {
+  project_id: ProjectId;
+  /** Absolute folder on the daemon host: the main folder's new home. */
+  path: string;
+  /** Additional folders already in the editor's draft; absent means the saved folders. */
+  draft?: string[] | null;
 }
 
 export interface RootDraft {
   /** A saved folder's id to keep it; absent for a new folder. */
   id?: ProjectRootId | null;
+  /** The saved path keeps a kept folder; a different path is Locate, its new home. Needs `PROJECT_ROOTS_LOCATE_FEATURE`. */
   path: string;
   alias?: string | null;
   access?: RootAccess;
@@ -624,6 +637,12 @@ export interface Thread {
   /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
   snooze_woke_at?: string | null;
   /**
+   * How the last finished turn asks for the reader (#990), persisted on the thread so cached lists group
+   * like live ones: `silent` (a quiet scheduled check, an idle compaction) never needs attention,
+   * `notify` follows the ordinary unread rules. Absent: no policy, ordinary rules apply.
+   */
+  last_turn_attention?: TurnAttentionPolicy | null;
+  /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
    * the listed value when a row arrives without it.
@@ -701,6 +720,9 @@ export interface ForkLineage {
 
 /** How a thread's diffs are laid out: one column, or old and new side by side. */
 export type DiffLayout = "unified" | "split";
+
+/** How the last finished turn asks for the reader (#990). See `Thread.last_turn_attention`. */
+export type TurnAttentionPolicy = "silent" | "notify";
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
@@ -1044,6 +1066,15 @@ export interface Usage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** The one-hour part of cache_write_tokens. A subset, never an addition. */
+  cache_write_1h_tokens?: number;
+  /** Reasoning tokens, already counted inside output_tokens. */
+  reasoning_tokens?: number;
+  /** The part of each total spent beyond the main agent loop: subagents, compaction, side requests. Subsets of the totals, never additions. */
+  other_input_tokens?: number;
+  other_output_tokens?: number;
+  other_cache_read_tokens?: number;
+  other_cache_write_tokens?: number;
 }
 
 export type RuntimeTaskKind = "agent" | "process" | "monitor";
@@ -1289,6 +1320,13 @@ export interface PermissionRequestInput {
   app: string;
   bundle_id?: string | null;
   app_path?: string | null;
+  /** The name the System Settings list shows, read from the app bundle; null when it cannot be determined. */
+  list_name?: string | null;
+  /** The app's own icon as a small PNG data URI; null when it cannot be read. */
+  app_icon?: string | null;
+  /** Position in a two-grant flow: `step` of `steps`. */
+  step?: number | null;
+  steps?: number | null;
   reason: string;
   /** e.g. "Privacy & Security › Camera". */
   pane_label: string;
@@ -1542,6 +1580,8 @@ export type TranscriptEntry =
       /** Settled output deltas exist in the event log but were not inlined here. */
       stream_omitted?: boolean;
       is_error: boolean;
+      /** The call never returned a result, so whether it ran is unknown. */
+      result_unknown?: boolean;
       complete: boolean;
       at: DateTime;
       /** The MCP App this call opened; older daemons never send it. */
@@ -1571,6 +1611,8 @@ export type TranscriptEntry =
       error?: string | null;
       /** What `error` means, when Koko could tell. */
       problem?: Problem | null;
+      /** The figures are what a failed attempt reported, so they may be incomplete. */
+      partial?: boolean;
     }
   | {
       role: "runtime_task";
@@ -1882,6 +1924,8 @@ export type EventPayload =
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
+  /** The persistent goal changed; absent `goal` means cleared. Thread state, never a transcript row. */
+  | { kind: "thread_goal_updated"; goal?: ThreadGoal | null }
   | { kind: "thread_message_held"; message: ThreadMessageRecord }
   /** A thread message changed state after it was created. Sent on the sender's thread and the recipient's. */
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
@@ -1943,6 +1987,8 @@ export type EventPayload =
       /** This daemon can reconstruct the exact persisted output-delta stream. */
       stream_recoverable?: boolean;
       is_error: boolean;
+      /** No result was recorded: the agent exited before the tool returned. */
+      result_unknown?: boolean;
     }
   | { kind: "runtime_task_started"; task: RuntimeTask }
   | { kind: "runtime_task_updated"; task: RuntimeTask }
@@ -1986,8 +2032,8 @@ export type EventPayload =
     }
   /** Labs: a copy compacted in the background was thrown away; the thread kept its own session. */
   | { kind: "background_compaction_discarded"; reason: BackgroundCompactionDiscard; context_tokens_before: number; cost_usd?: number | null }
-  /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. */
-  | { kind: "turn_failed"; error: string; problem?: Problem | null }
+  /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. `usage`/`cost_usd` are what the failed attempt reported spending, absent when it reported nothing; the figures are partial. */
+  | { kind: "turn_failed"; error: string; problem?: Problem | null; usage?: Usage | null; cost_usd?: number | null }
   | {
       kind: "provider_notice";
       level: NoticeLevel;
@@ -2190,6 +2236,11 @@ export type ThreadEvent = {
 export interface EventNotification {
   subscription_id: SubscriptionId;
   event: ThreadEvent;
+  /**
+   * Other subscriptions on this socket that receive this same event. Sent only by a daemon that grouped
+   * opted-in live `tool_call_output_delta` notifications; older daemons omit it.
+   */
+  additional_subscription_ids?: SubscriptionId[];
 }
 
 /** Params of the `events.lagged` notification. */
@@ -2283,6 +2334,16 @@ export interface ProviderPumpHealth {
   accepted: number;
   /** Events that failed after write retries and were set aside. */
   quarantined: number;
+  /** Quarantined events not yet cleared by a clean pass. Older daemons leave it out. */
+  unrecovered_quarantined?: number;
+  /** Bounded-ingress admission counters. Zero without such a queue, absent from older daemons. */
+  ingress_queued?: number;
+  ingress_queued_bytes?: number;
+  ingress_accepted?: number;
+  ingress_coalesced?: number;
+  ingress_dropped?: number;
+  ingress_evicted?: number;
+  ingress_terminal_overflow?: number;
   last_event_at?: DateTime | null;
   last_error_at?: DateTime | null;
   last_error?: string | null;
@@ -2322,6 +2383,7 @@ export interface DaemonDrainBlocker {
   category: DaemonDrainCategory;
   count?: number | null;
   detail: string;
+  devices?: string[];
 }
 
 export interface DaemonDrainParams {
@@ -2486,6 +2548,19 @@ export interface PendingMember {
   remote_url?: string | null;
   /** Set when the last try failed; absent while it is being added. Its `retry` is `projects.members.retry`. */
   problem?: Problem | null;
+  /** Live clone progress while it is being added, as git last reported it. */
+  progress?: CloneProgress | null;
+  /** The person dismissed its clone failure: no problem shows, and it is not tried again until they ask. */
+  dismissed?: boolean;
+}
+
+/** One git progress report from a background clone. */
+export interface CloneProgress {
+  /** `fetching` while objects transfer, `checking-out` while files are written. */
+  phase: string;
+  percent: number;
+  bytes_done?: number | null;
+  bytes_per_sec?: number | null;
 }
 
 /** One repository of the project as the map saw it. */
@@ -2784,6 +2859,8 @@ export interface ThreadsCreateParams {
   model?: string;
   effort?: string;
   permission_mode?: PermissionMode;
+  /** Interaction mode the thread starts in (#111); absent is `default`. A first `message` in this call already runs in it. */
+  interaction_mode?: InteractionMode;
   use_worktree?: boolean;
   /** Branch to start from: a worktree forks from it, a local thread switches to it first. */
   base_branch?: string;
@@ -2805,6 +2882,35 @@ export interface ThreadsCreateParams {
   comparison_group_id?: string;
   /** A person starting this chat from a composer: remember the picked base branch for the project and start a worktree from its newest commit. Absent: agents, schedules and handoffs keep their starting commit. */
   fresh_base?: boolean;
+}
+
+export interface ThreadsPrewarmParams {
+  /** The client-chosen id the later `threads.create` will carry. */
+  thread_id: ThreadId;
+  pin_account?: boolean;
+  /** Omit for a free chat, as in `threads.create`. */
+  project_id?: ProjectId;
+  provider: ProviderInstance;
+  model?: string;
+  effort?: string;
+  permission_mode?: PermissionMode;
+  use_worktree?: boolean;
+  base_branch?: string;
+}
+
+export interface ThreadsPrewarmResult {
+  /** A session is starting (or already warm) for this draft. */
+  prewarmed: boolean;
+  /** Why nothing was started. For logs; the composer shows nothing either way. */
+  reason?: string;
+}
+
+export interface ThreadsPrewarmCancelParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsPrewarmCancelResult {
+  released: boolean;
 }
 
 export interface ThreadsGetParams {
@@ -2928,6 +3034,8 @@ export interface ThreadsGetResult {
   notes?: ThreadNotes;
   /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
   pins?: MessagePin[];
+  /** The persistent goal, `null` when none is set; absent from older daemons. */
+  goal?: ThreadGoal | null;
   pending_questions?: AsyncQuestionRequest[];
   provider_commands?: ProviderCommand[];
   provider_usage?: ProviderUsage;
@@ -2949,6 +3057,18 @@ export interface ThreadNotes {
   text: string;
   revision: number;
 }
+
+/** A thread's persistent goal (#114): supplied to the agent on every turn
+ * while not paused, kept outside the message history. */
+export interface ThreadGoal {
+  text: string;
+  /** Stored but withheld from the agent until resumed. */
+  paused?: boolean;
+  revision: number;
+  updated_at: string;
+}
+/** The longest goal the daemon accepts, in characters. */
+export const MAX_THREAD_GOAL_CHARS = 2000;
 
 /** One message the user pinned in a thread. `preview` is captured at pin time;
  *  `reverted` marks a pin whose turn was rewound away (kept, never dropped). */
@@ -3039,6 +3159,8 @@ export interface PreviewProbeResult {
   error?: PreviewProbeError;
   blocked_by?: PreviewFrameBlock;
   title?: string;
+  /** The page's site icon as a bounded data URL, fetched by the daemon from the same host. */
+  favicon?: string;
   location?: string;
 }
 export interface PreviewServer {
@@ -3663,6 +3785,8 @@ export interface ThreadsUpdateParams {
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
   interaction_mode?: InteractionMode;
+  /** Promote a side chat to a normal thread; clears its side chat marker. */
+  promote_side_chat?: boolean;
 }
 
 export interface ThreadsArchiveParams {
@@ -3757,6 +3881,8 @@ export interface ThreadsDiffParams {
   source?: DiffSource;
   include_patch?: boolean;
   path?: string;
+  /** One of the thread's additional Git folders (#997), for the commit source only. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogParams {
@@ -3765,6 +3891,8 @@ export interface GitLogParams {
   offset?: number;
   all_branches?: boolean;
   query?: string;
+  /** One of the thread's additional Git folders (#997) instead of its main checkout. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogEntry {
@@ -3992,6 +4120,12 @@ export interface EventsSubscribeParams {
    * skip the replay and return `snapshot`, this `threads.get` page as of `head_seq`. Older daemons ignore it and replay.
    */
   gap_snapshot?: ThreadsGetParams;
+  /**
+   * Opt in to grouped live `tool_call_output_delta` notifications: overlapping subscriptions on the same
+   * socket that also opt in receive one `event` notification with `additional_subscription_ids`. Omit for the
+   * client default (opted in); pass false for one notification per subscription. Older daemons ignore it.
+   */
+  shared_live_tool_output_deltas?: boolean;
 }
 
 export interface EventsSubscribeResult {
@@ -4083,6 +4217,8 @@ export interface BackgroundSettings {
   save_power_on_battery: boolean;
   /** Keep this computer awake while agents run. Spends battery; sleep you ask for still works. */
   keep_awake_while_working: boolean;
+  /** Start a new local chat's provider session while its first message is written; adopted only when the first turn starts exactly as predicted. */
+  prewarm_first_turn: boolean;
 }
 
 /** How paired devices reach this machine over Tailscale. */
@@ -4197,6 +4333,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Skip finished-turn alerts, keep approvals, questions, and failures. Absent from an older daemon (off). */
+  notifications_needs_you_only?: boolean;
   /** Terminal command finished/failed alerts, independent of `notifications`. Absent from an older daemon (on). */
   terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
@@ -4254,6 +4392,8 @@ export interface ModelPrice {
   cache_read_per_million?: number;
   /** Absent: cache writes price at the input price. */
   cache_write_per_million?: number;
+  /** Absent: one-hour writes price at the cache-write price. */
+  cache_write_1h_per_million?: number;
 }
 
 /** Count one model id's usage toward another model's totals. */
@@ -4451,6 +4591,8 @@ export interface CursorSetupStatus {
   installing: boolean;
   /** A browser sign-in is waiting for the user. */
   signing_in: boolean;
+  /** What the pending sign-in is doing, in plain words. Absent when none runs. */
+  progress_message?: string | null;
   /** The page that completes the pending sign-in. */
   login_url?: string | null;
   /** Why the last install or sign-in failed. */
@@ -4583,12 +4725,16 @@ export interface UsageRow {
   turns: number;
   /** Turns that reported no tokens and no cost: their usage is unknown, not zero. */
   unmeasured_turns?: number;
+  /** Turns that ended early or were refused: recorded tokens are partial. */
+  partial_turns?: number;
   usage: Usage;
   cost_usd: number;
   /** Some cost was estimated from custom or built-in rates rather than reported by an agent. */
   cost_estimated?: boolean;
   /** Tokens with neither a reported cost nor a known rate: cost understates this row. */
   unpriced?: boolean;
+  /** What cache reads saved against the full input price. Absent when no priced turn read the cache. */
+  cache_saved_usd?: number;
 }
 
 /** One machine's part in a pooled usage answer. */
@@ -4598,11 +4744,15 @@ export interface MachineUsageStatus {
   reachable: boolean;
   updated_at?: string;
   stale?: boolean;
+  /** This machine's turns left out of the pooled figures as unreadable. */
+  unreadable_turns?: number;
 }
 
 export interface UsageSummaryResult {
   rows: UsageRow[];
   total: UsageRow;
+  /** Turns left out of every figure because this build cannot read them. Totals may be low. */
+  unreadable_turns?: number;
   machines?: MachineUsageStatus[];
 }
 
@@ -4809,6 +4959,8 @@ export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 /** The daemon answers side questions about a thread (`threads.aside`, `/btw`). */
 export const THREAD_ASIDE_FEATURE = "thread.aside.v1";
+/** The daemon has `threads.goal.*` and the `thread_goal_updated` event (#114). */
+export const THREAD_GOAL_FEATURE = "thread.goal.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
@@ -4825,12 +4977,26 @@ export const ACCOUNT_WAIT_CONTINUE_FEATURE = "account_wait.continue.v1";
 export const ACP_AGENTS_FEATURE = "acp.agents.v1";
 /** `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree). Older daemons list the project. */
 export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
+/** `files.search_content`: literal content search, streamed in capped batches. Hide the Text mode without it. */
+export const FILES_SEARCH_CONTENT_FEATURE = "files.search_content.v1";
 /** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
 /** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 /** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
+/** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
+export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
+/** Preview and apply refuse an existing project whose folders already reach this one. Hide that picker without it. */
+export const PROJECT_ROOTS_EXISTING_PROJECT_FEATURE = "projects.roots.existing_project.v1";
+/** `github.pr.create` takes `root_id`. Hide folder pull requests without it: an older daemon would open one from the main checkout. */
+export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
+/** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
+export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
+/** `projects.locate_main`: a missing main folder can be pointed at its new home. Hide that Locate without it. */
+export const PROJECT_ROOTS_LOCATE_MAIN_FEATURE = "projects.roots.locate_main.v1";
+/** `git.log` and the commit source of `threads.diff` take `root_id`. Hide the folder history picker without it: an older daemon would show the main checkout. */
+export const PROJECT_ROOTS_GIT_HISTORY_FEATURE = "projects.roots.git_history.v1";
 
 // ---- ACP agents ----
 
@@ -5109,6 +5275,10 @@ export interface RepoGitStatus extends Omit<GitStatus, "repos"> {
 
 export interface GitBranchesParams {
   project_id: ProjectId;
+  /** With `root_id`, the thread whose additional folder to list branches for (#997). Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  thread_id?: ThreadId;
+  /** One of the thread's additional folders, a Git checkout, instead of the project folder. */
+  root_id?: ProjectRootId;
   /** Group projects: the member whose branches to list. Defaults to the primary. */
   repo?: string;
   /** Fetch every remote first (prunes deleted branches; never prompts for credentials). */
@@ -5179,16 +5349,22 @@ export interface GitPathsParams {
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
   paths: string[];
+  /** One hunk patch for the single named path. Stage applies it to the index, unstage in reverse. */
+  patch?: string;
 }
 
 export interface GitStashCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   message?: string;
   include_untracked?: boolean;
 }
 
 export interface GitStashListParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 /** One stash entry, newest first in the list. */
@@ -5205,6 +5381,8 @@ export interface GitStashListResult {
 
 export interface GitStashActionParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   index: number;
 }
 
@@ -5213,9 +5391,35 @@ export interface GitPushResult {
   remote: string;
   ahead?: number;
   forced?: boolean;
+  /** Cancelled while it ran. The remote may already have accepted it. */
+  cancelled?: boolean;
   /** Group threads: every member pushed, in project order. */
   repos?: RepoPush[];
 }
+
+/** Stop the push running for this thread. Needs `GIT_PUSH_CANCEL_FEATURE`. */
+export interface GitPushCancelParams {
+  thread_id: ThreadId;
+  root_id?: ProjectRootId;
+}
+
+export interface GitPushCancelResult {
+  /** A push was running and was told to stop; false when it had finished. */
+  cancelled: boolean;
+}
+
+export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
+
+/** Switch or create a branch in the thread's checkout. Needs `GIT_SWITCH_BRANCH_FEATURE`. */
+export interface GitSwitchBranchParams {
+  thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
+  branch: string;
+  create?: boolean;
+}
+
+export const GIT_SWITCH_BRANCH_FEATURE = "git.switch_branch.v1";
 
 export interface GitCommitResult {
   /** The primary's commit, or the first member committed in a group thread. */
@@ -5255,6 +5459,8 @@ export interface PrCreateGroupResult {
 
 export interface PrCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_PULL_REQUEST_FEATURE`. */
+  root_id?: ProjectRootId;
   title?: string;
   body?: string;
   base?: string;
@@ -5362,8 +5568,8 @@ export interface IssueDetailResult {
   pull_requests?: IssueLinkedPull[]
 }
 
-/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. */
-export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string }
+/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. `background`: a followed pull request being re-read; background reads stay out of the last slice of GitHub API quota. */
+export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string; background?: boolean }
 export interface PrCheck {
   name: string
   /** QUEUED | IN_PROGRESS | COMPLETED (check runs); empty for a commit status. */
@@ -5654,6 +5860,42 @@ export interface FilesSearchResult {
   total: number;
 }
 
+export interface FilesSearchContentParams {
+  project_id: ProjectId;
+  /** Literal text to find in file contents. Case-insensitive unless `case_sensitive`. */
+  query: string;
+  case_sensitive?: boolean;
+  whole_word?: boolean;
+  /** Matches per batch, capped by the daemon. */
+  limit?: number;
+  /** Opaque resume point from the previous batch's `next_cursor`. */
+  cursor?: string;
+  thread_id?: ThreadId;
+  root_id?: ProjectRootId;
+  /** Opaque panel id: a newer search from the same connection and panel cancels the previous batch. */
+  panel?: string;
+}
+
+export interface FileContentMatch {
+  path: string;
+  /** 1-based line number. */
+  line: number;
+  /** The matching line, trimmed and clipped around the match when long. */
+  text: string;
+  /** Match start and end in `text`, in UTF-16 code units. */
+  match_start: number;
+  match_end: number;
+}
+
+export interface FilesSearchContentResult {
+  matches: FileContentMatch[];
+  /** Pass back as `cursor` for the next batch. Absent when the search is done. */
+  next_cursor?: string;
+  total_files: number;
+  skipped_binary?: number;
+  skipped_large?: number;
+}
+
 export type FileEntryKind = "file" | "directory";
 
 export interface FileEntry {
@@ -5776,6 +6018,26 @@ export interface ThreadVideoResult {
   /** `video/mp4`, `video/webm` or `video/quicktime`. */
   mime: string;
   /** With `play`: `/video/{ticket}` is the player, `/video/{ticket}/media` the file by range. */
+  ticket?: string;
+}
+
+/** A PDF from a thread's workspace, an allowed outside path, or a stored asset/media hash. */
+export interface ThreadPdfParams {
+  thread_id: ThreadId;
+  /** File path (relative to the thread's folder, project checkout, absolute, `~/…`, or `file://…`). */
+  path?: string;
+  /** Root for relative `path`: `"thread"` (default) or `"project"`. */
+  root?: "thread" | "project";
+  /** Stored upload UUID or content-addressed media hash. */
+  asset_id?: string;
+  /** Also mint a ticket for `GET /pdf/{ticket}/`. */
+  open?: boolean;
+}
+export interface ThreadPdfResult {
+  name: string;
+  size: number;
+  mime: string;
+  /** With `open`: `/pdf/{ticket}/` is the viewer and `/pdf/{ticket}/media` serves the bytes by range. */
   ticket?: string;
 }
 
@@ -7127,6 +7389,8 @@ export interface PeerForkParams {
   source_title: string;
   /** The source thread's tags; the fork starts with a copy. */
   tags?: string[];
+  /** The source thread's persistent goal; the fork inherits a copy. */
+  goal?: ThreadGoal | null;
   handoff_note: string;
   title?: string | null;
   repo: RepoIdentity;
@@ -7642,8 +7906,17 @@ export interface Methods {
   "threads.steer": [ThreadsSteerParams, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
+  /** The thread's persistent goal, or `null` when none is set. */
+  "threads.goal.get": [{ thread_id: ThreadId }, ThreadGoal | null];
+  /** Set or edit the goal; `paused` pauses or resumes in the same edit. */
+  "threads.goal.set": [
+    { thread_id: ThreadId; text: string; paused?: boolean; expected_revision?: number },
+    ThreadGoal,
+  ];
+  "threads.goal.clear": [{ thread_id: ThreadId; expected_revision?: number }, Empty];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.suggest_replies": [{ thread_id: ThreadId; provider: ProviderInstance; model: string; excerpt: string; lowercase?: boolean }, string[]];
   "threads.aside": [{ thread_id: ThreadId; question: string }, ThreadAsideAnswer];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];
@@ -7675,7 +7948,10 @@ export interface Methods {
   ];
   "mcp_gateway.found": [Empty, { servers: McpGatewayFoundServer[] }];
   "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
-  "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
+  "schedules.get": [
+    { id: ScheduleId; run_limit?: number | null },
+    { schedule: Schedule; runs: ScheduleRun[]; older_runs_exist?: boolean },
+  ];
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
   "schedules.set_enabled": [{ id: ScheduleId; enabled: boolean }, Schedule];
@@ -7799,6 +8075,7 @@ export interface Methods {
   "app_updater.attach": [AppUpdaterAttachParams, Empty];
   "app_updater.report": [AppUpdaterReportParams, Empty];
   "files.search": [FilesSearchParams, FilesSearchResult];
+  "files.search_content": [FilesSearchContentParams, FilesSearchContentResult];
   "files.list": [FilesListParams, FilesListResult];
   "files.read": [FilesReadParams, FilesReadResult];
   "files.write": [FilesWriteParams, FilesWriteResult];
@@ -7806,6 +8083,7 @@ export interface Methods {
   "threads.files.write": [ThreadFileWriteParams, FilesWriteResult];
   "threads.files.resolve": [ThreadFilesResolveParams, ThreadFilesResolveResult];
   "threads.files.outside": [ThreadFileOutsideParams, ThreadFileOutsideResult];
+  "threads.pdfs.get": [ThreadPdfParams, ThreadPdfResult];
   "threads.videos.get": [ThreadVideoParams, ThreadVideoResult];
   "skills.list": [SkillsListParams, SkillsListResult];
   "skills.read": [SkillsReadParams, SkillsReadResult];
@@ -7853,11 +8131,14 @@ export interface Methods {
   "projects.remove": [ProjectsRemoveParams, Empty];
   "projects.scan_repos": [ProjectsScanReposParams, ProjectsScanReposResult];
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
-  "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean }, Empty];
+  "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
+  "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
   "projects.roots.apply": [ProjectsRootsApplyParams, Project];
+  "projects.locate_main": [ProjectsLocateMainParams, Project];
   "spaces.list": [Empty, SpacesListResult];
   "spaces.place": [SpacesPlaceParams, SpacesListResult];
   "peer.spaces.sync": [PeerSpacesSyncParams, PeerSpacesSyncResult];
@@ -7876,6 +8157,8 @@ export interface Methods {
   "threads.search": [ThreadsSearchParams, ThreadsSearchResult];
   "threads.read": [{ thread_id: ThreadId; before_seq?: EventSeq | null; through_seq?: EventSeq | null; limit?: number; message_seq?: EventSeq | null; text_offset?: number | null }, ThreadsReadResult];
   "threads.create": [ThreadsCreateParams, Thread];
+  "threads.prewarm": [ThreadsPrewarmParams, ThreadsPrewarmResult];
+  "threads.prewarm_cancel": [ThreadsPrewarmCancelParams, ThreadsPrewarmCancelResult];
   "threads.workspace_skip": [ThreadsWorkspaceSkipParams, ThreadsWorkspaceSkipResult];
   "threads.get": [ThreadsGetParams, ThreadsGetResult];
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
@@ -7961,9 +8244,11 @@ export interface Methods {
   "git.status": [GitStatusParams, GitStatus];
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
+  "git.switch_branch": [GitSwitchBranchParams, GitStatus];
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];
+  "git.push_cancel": [GitPushCancelParams, GitPushCancelResult];
   "git.stage": [GitPathsParams, GitStatus];
   "git.unstage": [GitPathsParams, GitStatus];
   "git.discard": [GitPathsParams, GitStatus];

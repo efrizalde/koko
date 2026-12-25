@@ -58,24 +58,63 @@ function hunkIsWhitespaceOnly(lines: readonly string[]): boolean {
   return changed && removed === added;
 }
 
+/**
+ * Lines with whitespace-only pairs read as context: a removed line paired
+ * with the added line in the same position of its run, when the two carry
+ * the same text once whitespace is squeezed out. The pair becomes one
+ * context line in the added spelling, so hunk counts and line numbers
+ * stay exact. Mirrors the desktop pane's filter.
+ */
+function ignoreWhitespaceLines(body: readonly string[]): { lines: string[]; hidden: number } {
+  const lines: string[] = [];
+  let hidden = 0;
+  let i = 0;
+  while (i < body.length) {
+    if (!body[i]!.startsWith("-")) {
+      lines.push(body[i++]!);
+      continue;
+    }
+    const dels: string[] = [];
+    while (i < body.length && body[i]!.startsWith("-")) dels.push(body[i++]!);
+    const adds: string[] = [];
+    while (i < body.length && body[i]!.startsWith("+")) adds.push(body[i++]!);
+    const paired = new Set<number>();
+    dels.forEach((del, n) => {
+      const add = adds[n];
+      if (add !== undefined && squeeze(del.slice(1)) === squeeze(add.slice(1))) paired.add(n);
+    });
+    dels.forEach((del, n) => lines.push(paired.has(n) ? ` ${adds[n]!.slice(1)}` : del));
+    adds.forEach((add, n) => {
+      if (!paired.has(n)) lines.push(add);
+    });
+    hidden += paired.size;
+  }
+  return { lines, hidden };
+}
+
 export interface WhitespaceFilter {
-  /** The patch with whitespace-only hunks removed; file headers stay. */
+  /** The patch with whitespace-only changes ignored; file headers stay. */
   text: string;
   hiddenHunks: number;
+  /** Whitespace-only line pairs inside mixed hunks, read as context. */
+  hiddenLines: number;
   /** Every hunk was whitespace-only, so only headers (if any) remain. */
   whitespaceOnly: boolean;
 }
 
 /**
- * The patch with whitespace-only hunks removed, file by file. A patch with
- * no hunk headers (a tool edit's bare -/+ lines) is one implicit hunk.
- * Binary files and header-only patches pass through untouched. Nothing
- * here re-runs git; the caller's original text stays the copy source.
+ * The patch with whitespace-only changes ignored, file by file: whole
+ * whitespace-only hunks fold away, and inside a mixed hunk the
+ * whitespace-only line pairs read as context. A patch with no hunk
+ * headers (a tool edit's bare -/+ lines) is one implicit hunk. Binary
+ * files and header-only patches pass through untouched. Nothing here
+ * re-runs git; the caller's original text stays the copy source.
  */
 export function hideWhitespaceOnlyPatch(patch: string): WhitespaceFilter {
   const chunks = patch.split(/(?=^diff --git )/m).filter(Boolean);
-  if (!chunks.length) return { text: patch, hiddenHunks: 0, whitespaceOnly: false };
+  if (!chunks.length) return { text: patch, hiddenHunks: 0, hiddenLines: 0, whitespaceOnly: false };
   let hiddenHunks = 0;
+  let hiddenLines = 0;
   let totalHunks = 0;
   const kept = chunks.map((chunk) => {
     const lines = chunk.split("\n");
@@ -88,7 +127,11 @@ export function hideWhitespaceOnlyPatch(patch: string): WhitespaceFilter {
       );
       if (!body.some((l) => l.startsWith("-") || l.startsWith("+"))) return chunk;
       totalHunks++;
-      if (!hunkIsWhitespaceOnly(body)) return chunk;
+      if (!hunkIsWhitespaceOnly(body)) {
+        const ignored = ignoreWhitespaceLines(lines);
+        hiddenLines += ignored.hidden;
+        return ignored.lines.join("\n");
+      }
       hiddenHunks++;
       return lines
         .filter((l) => !(l.startsWith("-") || l.startsWith("+")) || l.startsWith("--- ") || l.startsWith("+++ "))
@@ -100,7 +143,11 @@ export function hideWhitespaceOnlyPatch(patch: string): WhitespaceFilter {
       if (!hunk) return;
       totalHunks++;
       if (hunkIsWhitespaceOnly(hunk.slice(1))) hiddenHunks++;
-      else out.push(...hunk);
+      else {
+        const ignored = ignoreWhitespaceLines(hunk.slice(1));
+        hiddenLines += ignored.hidden;
+        out.push(hunk[0]!, ...ignored.lines);
+      }
       hunk = null;
     };
     for (const line of lines) {
@@ -116,6 +163,16 @@ export function hideWhitespaceOnlyPatch(patch: string): WhitespaceFilter {
   return {
     text: kept.join(""),
     hiddenHunks,
+    hiddenLines,
     whitespaceOnly: totalHunks > 0 && hiddenHunks === totalHunks,
   };
+}
+
+/** One line naming what the whitespace filter hid, or null when it hid nothing. */
+export function whitespaceHiddenLabel(hiddenHunks: number, hiddenLines: number): string | null {
+  const parts = [
+    hiddenHunks > 0 ? `${hiddenHunks} whitespace-only ${hiddenHunks === 1 ? "hunk" : "hunks"}` : "",
+    hiddenLines > 0 ? `${hiddenLines} whitespace-only ${hiddenLines === 1 ? "line" : "lines"}` : "",
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(" and ")} hidden.` : null;
 }

@@ -7,7 +7,9 @@
 //! real input that arrived during the wait is sent instead of the synthetic
 //! continuation. The failed attempt's usage and cost ride in the turn's
 //! `pending_completion`, so they settle exactly once with whatever ends the
-//! turn: the continuation, a second failure, or Stop during the wait.
+//! turn: the continuation, a second failure, or Stop during the wait. Input
+//! held during the wait is never lost when the turn does not continue: it
+//! queues for the next turn, paused by the stopped or failed turn's hold.
 //! The wait itself is shared with the network-edge retry (`network_edge.rs`),
 //! so Stop, held input and a provider exit settle either wait the same way.
 //! Recovery is attempted at most once per turn, never for a subagent thread
@@ -111,9 +113,15 @@ impl Orchestrator {
                 cost_usd: accounting.cost_usd.filter(|cost| *cost >= 0.0),
                 duration_ms: accounting.duration_ms,
                 anchors: TurnAnchors::default(),
+                partial: true,
+                recorded_usage: Usage::default(),
+                recorded_cost_usd: None,
+                recorded_duration_ms: 0,
             };
             match turn.pending_completion.as_mut() {
-                Some(pending) => pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors),
+                Some(pending) => {
+                    pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors, true)
+                }
                 None => turn.pending_completion = Some(carried),
             }
         }
@@ -217,20 +225,20 @@ impl Orchestrator {
     /// Stop for a thread whose turn waits for its login to refresh: the turn
     /// ends interrupted now, settling the failed attempt's retained usage
     /// and cost, and the refresh finishing later finds nothing to continue.
-    /// Returns whether Stop is done here.
+    /// Input held during the wait queues for the next turn instead of being
+    /// lost; the stopped turn's queue hold keeps it paused until resumed,
+    /// so Stop still stops. Returns whether Stop is done here.
     pub(super) async fn stop_login_recovery(&self, thread_id: ThreadId) -> bool {
         let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else { return false };
         let claimed = {
             let mut turn = live.turn.lock().await;
             match turn.as_mut() {
-                Some(turn) if turn.login_recovery.is_some() => {
-                    turn.login_recovery = None;
-                    Some(turn.id)
-                }
+                Some(turn) if turn.login_recovery.is_some() => turn.login_recovery.take().map(|wait| (turn.id, wait)),
                 _ => None,
             }
         };
-        let Some(turn_id) = claimed else { return false };
+        let Some((turn_id, wait)) = claimed else { return false };
+        self.queue_held_input(thread_id, &wait);
         tracing::info!(%thread_id, %turn_id, "stopped a turn waiting for its login to refresh");
         let _ = self
             .process_driver_event(
@@ -242,6 +250,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
                 false,
             )
@@ -258,8 +267,12 @@ impl Orchestrator {
         // failure path it queues for the next turn instead of vanishing
         // with the exited provider.
         self.queue_held_input(thread_id, &wait);
-        self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
-        let _ = self.emit(thread_id, Some(turn.id), EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem });
+        let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
+        let _ = self.emit(
+            thread_id,
+            Some(turn.id),
+            EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem, usage, cost_usd },
+        );
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id) {
             thread.status = ThreadStatus::Failed;
             let _ = self.update_thread(thread);
@@ -270,21 +283,27 @@ impl Orchestrator {
 
     /// Record a failed attempt's usage and cost exactly once, merging what
     /// the turn carried from an earlier attempt with this failure's own.
+    /// Returns the figures the failure event carries: the same merged
+    /// delta the row records, or nothing when the attempt reported
+    /// nothing worth showing (all zero, no cost).
     pub(super) fn record_failed_accounting(
         &self,
         thread_id: ThreadId,
         turn_id: TurnId,
         carried: Option<PendingTurnCompletion>,
         accounting: Option<Box<koko_drivers::TurnAccounting>>,
-    ) {
+    ) -> (Option<Usage>, Option<f64>) {
         let mut usage = Usage::default();
         let mut cost_usd = None;
         let mut duration_ms = 0;
         let mut reported = false;
         if let Some(carried) = carried {
-            usage.add(&carried.usage);
-            cost_usd = carried.cost_usd;
-            duration_ms = carried.duration_ms;
+            // Only what the row does not already hold: a settled segment
+            // recorded its delta when it landed.
+            let (delta_usage, delta_cost, delta_duration) = carried.unrecorded();
+            usage.add(&delta_usage);
+            cost_usd = delta_cost;
+            duration_ms = delta_duration;
             reported = true;
         }
         if let Some(accounting) = accounting {
@@ -297,10 +316,13 @@ impl Orchestrator {
             reported = true;
         }
         if !reported {
-            return;
+            return (None, None);
         }
-        let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return };
-        if let Err(error) = self.inner.store.usage_insert(&TurnUsageRow {
+        // The event carries what was reported; an all-zero usage or a
+        // zero cost is nothing reported, not a measurement.
+        let shown = ((!usage.is_zero()).then(|| usage.clone()), cost_usd.filter(|cost| *cost > 0.0));
+        let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return shown };
+        if let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
             turn_id,
             thread_id,
             provider: thread.provider.kind,
@@ -309,8 +331,10 @@ impl Orchestrator {
             cost_usd,
             duration_ms,
             at: Utc::now(),
+            partial: true,
         }) {
             tracing::warn!(%thread_id, %turn_id, %error, "could not record a failed attempt's usage");
         }
+        shown
     }
 }

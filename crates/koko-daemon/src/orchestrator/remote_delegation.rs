@@ -42,6 +42,7 @@ use super::delegation::{cap_error, child_title, delegation_brief, validate_owns}
 use super::group_transfer::{MatchFor, SourceMember, needed_members, needs_bundle, validate_group};
 use super::{LiveSession, Orchestrator};
 use crate::network::git_transfer;
+use crate::schedules::wake::{self, WakeEvent, WakeGate};
 
 /// How long an async `koko_agent_delegate { machine }` waits for the target's acknowledgement before it
 /// answers "queued".
@@ -155,6 +156,10 @@ pub(super) struct RemoteState {
     pub(super) moving: Mutex<HashSet<ThreadId>>,
     /// Every change to a `remote_children` row, for `delegations.remote_changed`.
     changed: broadcast::Sender<RemoteChild>,
+    /// The strict confirmed-wake gate for remote runs (#600): a dark wake or a locked false wake
+    /// is not awake, so the follower read and the delegate auto-retry wait for an unlock or
+    /// sustained input while unlocked before judging a run dead or spending a retry.
+    wake: Mutex<WakeGate>,
 }
 
 impl Default for RemoteState {
@@ -166,6 +171,7 @@ impl Default for RemoteState {
             writes: Mutex::default(),
             moving: Mutex::default(),
             changed: broadcast::channel(256).0,
+            wake: Mutex::new(WakeGate::strict()),
         }
     }
 }
@@ -211,6 +217,56 @@ impl Orchestrator {
 
     pub fn remote_hub(&self) -> Option<&Arc<dyn RemoteHub>> {
         self.inner.remote.hub.as_ref()
+    }
+
+    /// Sample the strict wake gate (#600) and say whether this machine is really awake for remote
+    /// runs. While it is pending (a dark wake, a locked false wake, or the gap after one), the
+    /// follower read and the delegate auto-retry must not judge a run dead or spend a retry, and
+    /// their disconnect clocks stay frozen: on confirmation, queued delegate items get the held
+    /// time back on their retry and expiry clocks, once, whoever samples the confirmation first.
+    /// Callers that wait must sample again within a few seconds, so sustained input is seen.
+    pub(crate) fn remote_wake_confirmed(&self) -> bool {
+        let now = Utc::now();
+        let (confirmed, held_since) = {
+            let mut gate = self.inner.remote.wake.lock().unwrap_or_else(|error| error.into_inner());
+            let event = gate.observe(wake::sample_now());
+            match event {
+                Some(WakeEvent::Pending) => {
+                    tracing::info!("holding remote reads and retries for a confirmed wake; a dark or locked wake does not count as awake");
+                    (false, None)
+                }
+                Some(WakeEvent::Confirmed(release)) => {
+                    tracing::info!(release = release.label(), "a real wake confirmed; remote reads and retries resume");
+                    (true, gate.held_since())
+                }
+                None => (gate.is_confirmed(), None),
+            }
+        };
+        if let Some(since) = held_since {
+            self.remote_give_back_held_time(since, now);
+        }
+        confirmed
+    }
+
+    /// Move queued delegate items' retry and expiry clocks forward by the part of the held
+    /// episode each item lived through, so time asleep or in a false wake never counts against
+    /// them and an item queued mid-episode is not overextended (#600).
+    fn remote_give_back_held_time(&self, since: chrono::DateTime<Utc>, now: chrono::DateTime<Utc>) {
+        let queued = self.inner.store.outbox_list(None, Some(OutboxState::Queued)).unwrap_or_default();
+        for mut item in queued.into_iter().filter(|item| item.kind == OutboxKind::Delegate) {
+            let held = now.signed_duration_since(since.max(item.created_at));
+            if held.num_seconds() <= 0 {
+                continue;
+            }
+            item.expires_at += held;
+            if let Some(next) = item.next_attempt_at {
+                item.next_attempt_at = Some(next + held);
+            }
+            item.updated_at = now;
+            if let Err(error) = self.inner.store.outbox_update(&item) {
+                tracing::warn!(%error, "could not give a queued delegation its held wake time back");
+            }
+        }
     }
 
     /// Changes to this machine's records of children on other machines, for forwarding to clients.
@@ -1148,12 +1204,18 @@ impl Orchestrator {
             // alive with the normal backoff, like an offline machine.
             let target = hub.target(&child.target);
             let name = target.as_ref().map(|target| target.name.clone()).unwrap_or_else(|| self.machine_name(&child.target));
-            let outcome = if target.is_none() {
-                if hub.target_removed(&child.target) {
-                    Follow::Unreachable("was removed from your network".into())
-                } else {
-                    Follow::Retry("is not in the member list yet".into())
-                }
+            let outcome = if target.is_none() && hub.target_removed(&child.target) {
+                // An authoritative removal applies at once, even in a false wake (#600).
+                Follow::Unreachable("was removed from your network".into())
+            } else if !self.remote_wake_confirmed() {
+                // A dark wake or a locked false wake is not awake (#600): do not read the run,
+                // judge it dead, or spend a retry. The failure count stays where it was, so the
+                // disconnect clock is frozen until an unlock or sustained input confirms a wake.
+                // Sample again soon, so that confirmation is seen as it happens.
+                self.remote_idle(&mut changes, &shutdown, wake::SAMPLE_WHILE_PENDING).await;
+                continue;
+            } else if target.is_none() {
+                Follow::Retry("is not in the member list yet".into())
             } else if child.remote_thread_id.is_none() {
                 // Not acknowledged yet: the outbox worker delivers it; wait for that.
                 self.remote_idle(&mut changes, &shutdown, Duration::from_secs(30)).await;
@@ -1349,6 +1411,7 @@ impl Orchestrator {
             methods::PeerSchedulesReport::NAME => to_value(self.peer_schedules_report(from, from_value(params)?)),
             methods::PeerSchedulesAdopt::NAME => to_value(Box::pin(self.peer_schedules_adopt(from, from_value(params)?)).await),
             methods::PeerSchedulesSessions::NAME => to_value(Box::pin(self.peer_schedules_sessions(from_value(params)?)).await),
+            methods::PeerSchedulesList::NAME => to_value(Box::pin(self.peer_schedules_list(from_value(params)?)).await),
             PeerFork::NAME => to_value(Box::pin(self.accept_fork(from, from_value(params)?)).await),
             PeerMovePrepare::NAME => to_value(Box::pin(self.accept_move_prepare(from, from_value(params)?)).await),
             PeerMoveCommit::NAME => to_value(Box::pin(self.accept_move_commit(from, from_value(params)?)).await),
@@ -1566,6 +1629,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -1618,16 +1682,39 @@ impl Orchestrator {
                 body: brief,
             }],
         };
-        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
-            let reason = cap_error(format!("The agent could not start: {error}"));
-            let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
-            let _ = self.delegation_update(child_id, |info| {
-                info.status = DelegationStatus::Failed;
-                info.error = Some(reason.clone());
-                info.terminal_reason = terminal_reason;
-                info.completed_at = Some(Utc::now());
-                true
-            });
+        // A cancel can land while this start is still in flight: the thread
+        // row already exists, so the stop marks it cancelled and interrupts
+        // a session that does not exist yet. The start must not then run
+        // the brief anyway, and a start failure must not overwrite the
+        // cancellation with a failure.
+        let cancelled = |orchestrator: &Self| {
+            orchestrator
+                .inner
+                .store
+                .thread_get(child_id)
+                .ok()
+                .flatten()
+                .and_then(|thread| thread.delegation)
+                .is_some_and(|info| info.status == DelegationStatus::Cancelled)
+        };
+        if !cancelled(self) {
+            // A cancel that lands after this point is caught where the
+            // turn starts: the brief is not delivered under a cancelled
+            // delegation (`start_turn_with`).
+            if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
+                let reason = cap_error(format!("The agent could not start: {error}"));
+                let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
+                let _ = self.delegation_update(child_id, |info| {
+                    if info.status != DelegationStatus::Running {
+                        return false;
+                    }
+                    info.status = DelegationStatus::Failed;
+                    info.error = Some(reason.clone());
+                    info.terminal_reason = terminal_reason;
+                    info.completed_at = Some(Utc::now());
+                    true
+                });
+            }
         }
         let created = self.inner.store.thread_get(child_id).map_err(internal)?.unwrap_or(thread);
         Ok(delegate_result(&created))

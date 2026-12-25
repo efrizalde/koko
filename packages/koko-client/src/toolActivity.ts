@@ -31,6 +31,8 @@ export interface ToolActivityLine {
   detail: string
   mono: boolean
   kind: ToolActivityKind
+  /** The call read an image: kind stays "read", the glyph and summary count it apart. */
+  image?: boolean
 }
 
 const NESTED_INPUT_KEYS = [
@@ -62,6 +64,7 @@ const EDIT_TOOLS = new Set([
   "multiedit",
   "applypatch",
   "strreplaceeditor",
+  "searchreplace",
   "patch",
   "filechange",
 ])
@@ -90,13 +93,9 @@ const DELEGATE_TOOLS = new Set([
   "waitagent",
   "listagents",
 ])
-const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan"])
+const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan", "taskcreate", "taskupdate"])
 const IMAGE_GENERATION_TOOLS = new Set(["imagegeneration", "generateimage", "imagegen"])
-const IMAGE_TOOLS = new Set([
-  "imageview",
-  "viewimage",
-  ...IMAGE_GENERATION_TOOLS,
-])
+const IMAGE_VIEW_TOOLS = new Set(["imageview", "viewimage"])
 const READ_COMMANDS = new Set([
   "cat",
   "nl",
@@ -153,7 +152,8 @@ function directText(record: JsonRecord, key: string): string | undefined {
 }
 
 /** Provider payloads differ mostly in how deeply they wrap the original tool input. */
-function inputRecords(input: JsonValue): JsonRecord[] {
+/** An input and the records providers nest it in (`raw`, `input`, `arguments`, ...), outermost first. */
+export function inputRecords(input: JsonValue): JsonRecord[] {
   const root = asRecord(input)
   if (!root) return []
   const records: JsonRecord[] = []
@@ -370,6 +370,29 @@ function line(
   return { verb, detail, mono, kind }
 }
 
+/** A path whose own name ends in a raster image extension. An svg opens as text, so it stays a file. */
+function isImagePath(value: string | undefined): boolean {
+  if (!value) return false
+  const name = value.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) ?? ""
+  return /.+\.(?:png|jpe?g|gif|webp)$/i.test(name)
+}
+
+/** A read row: an image path says so, keeping the read kind for chips and failure copy. */
+function readLine(
+  detail: string,
+  complete: boolean,
+  path: string | undefined = detail
+): ToolActivityLine {
+  if (!isImagePath(path)) return line("read", detail, complete)
+  return {
+    verb: complete ? "Read image" : "Reading image",
+    detail,
+    mono: true,
+    kind: "read",
+    image: true,
+  }
+}
+
 interface CommandAction {
   type: string
   command?: string
@@ -410,7 +433,7 @@ function commandActionLine(
       action.name && !READ_TOOLS.has(normalized(action.name))
         ? action.name
         : undefined
-    return line("read", name ?? compactPath(action.path), complete)
+    return readLine(name ?? compactPath(action.path), complete, action.path)
   }
   if (type === "search" || type === "find") {
     const path = compactPath(action.path)
@@ -1298,48 +1321,146 @@ export function unwrapShellCommand(value: string): string {
   return command
 }
 
+const REDIRECT_OPERATOR = /^\d*(?:>>?|<<?-?|&>>?)$/
+const REDIRECT_ATTACHED = /^\d*(?:>>?|<<?-?|&>>?|>&|<&)/
+
+/**
+ * The offset where the program after a `time`/`nice` prefix starts, or null
+ * to keep today's label. Conservative on purpose: only the option shapes
+ * below are recognized, and anything else (no program, an unknown option, a
+ * missing value, an environment assignment) bails whole, since naming the
+ * wrong program is worse than naming the wrapper.
+ */
+function wrapperProgramOffset(segment: string): number | null {
+  const spans = shellSpans(segment)
+  if (!spans || spans.length === 0) return null
+  let i = 0
+  let sawWrapper = false
+  while (i < spans.length) {
+    const tool = executable(spans[i]!.value)
+    if (tool !== "time" && tool !== "nice") break
+    sawWrapper = true
+    let j = i + 1
+    let optionsEnded = false
+    let program = -1
+    while (j < spans.length) {
+      const span = spans[j]!
+      const raw = segment.slice(span.start, span.end)
+      const value = span.value
+      if (!optionsEnded && REDIRECT_OPERATOR.test(raw)) { j += 2; continue }
+      if (!optionsEnded && REDIRECT_ATTACHED.test(raw) && raw.length > 1) { j += 1; continue }
+      if (optionsEnded) { program = j; break }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return null
+      const quoted = raw.startsWith("'") || raw.startsWith('"') || raw.startsWith("$'")
+      if (quoted) {
+        if (/^[-+]/.test(value)) return null
+        program = j; break
+      }
+      if (raw === "--") { optionsEnded = true; j += 1; continue }
+      if (tool === "nice" && /^[+-]\d+$/.test(raw)) { j += 1; continue }
+      if (raw.startsWith("--")) {
+        const eq = raw.indexOf("=")
+        const name = eq >= 0 ? raw.slice(2, eq) : raw.slice(2)
+        const attached = eq >= 0 ? raw.slice(eq + 1) : undefined
+        const booleanLongs = tool === "time" ? ["portability", "verbose", "append"] : []
+        const valueLongs = tool === "time" ? ["format", "output"] : ["adjustment"]
+        if (booleanLongs.includes(name) && attached === undefined) { j += 1; continue }
+        if (valueLongs.includes(name)) {
+          const val = attached ?? spans[j + 1]?.value
+          if (val === undefined || val === "") return null
+          if (tool === "nice" && !/^[+-]?\d+$/.test(val)) return null
+          j += attached === undefined ? 2 : 1
+          continue
+        }
+        return null
+      }
+      const cluster = spanCluster(span)
+      if (cluster !== null && cluster !== "") {
+        if (tool === "nice") {
+          if (!cluster.startsWith("n")) return null
+          const attached = attachedAfter(span, 2)
+          const val = attached || spans[j + 1]?.value
+          if (val === undefined || !/^[+-]?\d+$/.test(val)) return null
+          j += attached ? 1 : 2
+          continue
+        }
+        let consumedNext = false
+        let ok = true
+        for (let k = 0; k < cluster.length; k += 1) {
+          const letter = cluster[k]!
+          if ("pval".includes(letter)) continue
+          if (letter === "f" || letter === "o") {
+            const attached = attachedAfter(span, k + 2)
+            const val = attached || spans[j + 1]?.value
+            if (val === undefined || val === "") { ok = false; break }
+            consumedNext = !attached
+            break
+          }
+          ok = false; break
+        }
+        if (!ok) return null
+        j += consumedNext ? 2 : 1
+        continue
+      }
+      if (raw.startsWith("-") || raw.startsWith("+")) return null
+      program = j; break
+    }
+    if (program < 0 || program >= spans.length) return null
+    i = program
+  }
+  return sawWrapper ? spans[i]!.start : null
+}
+
+/** A segment with its `time`/`nice` prefix removed for naming, or the segment itself. */
+function stripWrapper(segment: string): string {
+  const offset = wrapperProgramOffset(segment.trimStart())
+  return offset === null ? segment : segment.trimStart().slice(offset)
+}
+
 function meaningfulCommandTokens(segment: string): string[] {
   // A PowerShell call operator leads the segment (`&"C:\tools\app.exe" run`):
   // the executable is the quoted path, unquoted by PowerShell's own rules.
   const text = segment.trim()
-  let tokens: string[]
   if (text.startsWith("&") && text[1] !== "&") {
     const rest = text.slice(1).trimStart()
     const first = psFirstToken(rest)
-    tokens = first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
-  } else {
-    tokens = shellTokens(segment)
+    return first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
   }
-  while (tokens.length > 0) {
-    const tool = executable(tokens[0]!)
-    if (tool === "rtk" || tool === "sudo") {
-      tokens.shift()
-      continue
+  // Look through wrappers for the program that names the work, interleaving
+  // the timer/priority strip with the older wrappers so either order works.
+  let rest = text
+  for (let pass = 0; pass < 8; pass += 1) {
+    const offset = wrapperProgramOffset(rest)
+    if (offset !== null) { rest = rest.slice(offset); continue }
+    const spans = shellSpans(rest)
+    const tokens = shellTokens(rest)
+    const tool = executable(tokens[0] ?? "")
+    const drop = (count: number) => {
+      if (!spans) return false
+      rest = count >= spans.length ? "" : rest.slice(spans[count]!.start)
+      return true
     }
+    if (tool === "rtk" || tool === "sudo") { if (!drop(1)) break; continue }
     if (tool === "command") {
       // A `-v`/`-V` lookup names itself; only the executing form is a wrapper.
       if (tokens[1] && /^-[pvV]*[vV][pvV]*$/.test(tokens[1])) break
-      tokens.shift()
+      if (!drop(1)) break
       continue
     }
     if (tool === "timeout") {
-      tokens.shift()
-      if (tokens[0] && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[0])) tokens.shift()
+      const count = tokens[1] && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[1]) ? 2 : 1
+      if (!drop(count)) break
       continue
     }
     if (tool === "env") {
-      tokens.shift()
-      while (
-        tokens[0] &&
-        (tokens[0]!.startsWith("-") ||
-          /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]!))
-      )
-        tokens.shift()
+      let count = 1
+      while (tokens[count] && (tokens[count]!.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[count]!))) count += 1
+      if (!drop(count)) break
       continue
     }
     break
   }
-  return tokens
+  return shellTokens(rest)
 }
 
 function positionalArgs(args: readonly string[]): string[] {
@@ -1370,6 +1491,23 @@ function redirectTarget(args: readonly string[]): string | undefined {
   return undefined
 }
 
+/** The first `-g`/`--glob` file pattern in search args, with glob flags removed so their values are not operands. */
+function searchGlob(args: readonly string[]): { glob?: string; rest: string[] } {
+  const rest: string[] = []
+  let glob: string | undefined
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    let value: string | undefined
+    if (arg === "-g" || arg === "--glob") value = args[++i]
+    else if (arg.startsWith("--glob=")) value = arg.slice("--glob=".length)
+    else if (/^-g.+/.test(arg)) value = arg.slice(2)
+    else { rest.push(arg); continue }
+    const clean = value?.replace(/^(['"])(.*)\1$/, "$2")
+    if (glob === undefined && clean && !clean.startsWith("!")) glob = clean
+  }
+  return { glob, rest }
+}
+
 function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
   const command = unwrapShellCommand(rawCommand)
   const segments = shellSegments(command)
@@ -1387,11 +1525,13 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
     // `cat > file <<'EOF'` writes the file rather than reading it.
     const written = tool === "cat" ? redirectTarget(args) : undefined
     if (written) return line("edit", compactPath(written), complete)
-    return line("read", compactPath(positional.at(-1)) || "a file", complete)
+    return readLine(compactPath(positional.at(-1)) || "a file", complete, positional.at(-1))
   }
   if (SEARCH_COMMANDS.has(tool)) {
-    const query = positional[0]
-    const path = positional.length > 1 ? compactPath(positional.at(-1)) : ""
+    const { glob, rest } = searchGlob(args)
+    const operands = positionalArgs(rest)
+    const query = operands[0]
+    const path = operands.length > 1 ? compactPath(operands.at(-1)) : glob ?? ""
     return line(
       "search",
       query && path
@@ -1453,7 +1593,7 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
         break
     }
   }
-  return line("command", compactText(segment || rawCommand), complete)
+  return line("command", compactText(stripWrapper(segment) || rawCommand), complete)
 }
 
 function titleLine(
@@ -1484,9 +1624,17 @@ function titleLine(
                 : word.startsWith("delegat")
                   ? "delegate"
                   : "image"
+  const detail = match[2]?.trim() ?? ""
+  if (kind === "read") {
+    // A title may already say "image": keep the path, drop the repeat.
+    const named = /^image\s+(.+)$/i.exec(detail)
+    if (named && isImagePath(named[1])) return readLine(named[1]!, complete)
+    return readLine(detail, complete)
+  }
+  if (kind === "image" && isImagePath(detail)) return readLine(detail, complete)
   return line(
     kind,
-    match[2]?.trim() ?? "",
+    detail,
     complete,
     kind !== "delegate" && kind !== "image"
   )
@@ -1506,23 +1654,39 @@ export function locationPaths(input: JsonValue): string[] {
   return []
 }
 
-function changedPaths(input: JsonValue): string[] {
-  for (const record of inputRecords(input)) {
-    const changes = record.changes
-    if (!Array.isArray(changes)) continue
-    const paths = changes
-      .map((change) => asRecord(change))
-      .map((change) =>
-        change
-          ? (directString(change, "path") ??
-            directString(change, "file_path") ??
-            directString(change, "filePath"))
-          : undefined
-      )
-      .filter((path): path is string => !!path)
-    if (paths.length > 0) return paths.map(compactPath)
+/** OMP puts a line window and mode on the read path. Keep the selector out of file links. */
+export function readSelector(call: ToolCall) {
+  if (call.name !== "read" || inputString(call.input, ["file_path", "filePath"])) return null
+  const path = inputString(call.input, ["path"])
+  if (!path || path.includes("://")) return null
+  const match = /:(?:raw|img|(?:raw:)?(\d+(?:[-\u2013]\d*|\+\d+)?|-\d+)(?::raw)?)$/.exec(path)
+  if (!match?.index) return null
+  return { path: path.slice(0, match.index), start: match[1] ? parseInt(match[1], 10) : undefined }
+}
+
+/** OMP hashline headers name the file even when an edit failed before producing a result. */
+function patchPaths(input: JsonValue): string[] {
+  const text = inputText(input, ["input", "patch", "patchText", "patch_text"])
+  if (!text) return []
+  const paths = new Set<string>()
+  const hashline = /^(?:\*\*\* Begin Patch\s+)?\[/.test(text)
+  if (!hashline && !text.startsWith("*** ")) return []
+  for (const line of text.split(/\r?\n/)) {
+    const header = hashline ? /^\[(.+)\]\s*$/.exec(line) : /^\*\*\* (?:Add|Update|Delete|Edit) File:\s*(.+)$/.exec(line)
+    if (!header) continue
+    const raw = header[1]!.trim()
+    const path = (hashline ? raw.replace(/#[\da-f]{4}$/i, "") : raw).replace(/^(["'])(.*)\1$/, "$2")
+    if (path) paths.add(path)
   }
-  return locationPaths(input).map(compactPath)
+  return [...paths]
+}
+
+function changedPaths(input: JsonValue, edit = false): string[] {
+  const paths = changedFilePaths(input)
+  if (paths.length) return paths
+  const locations = locationPaths(input)
+  if (locations.length || !edit || inputString(input, ["file_path", "filePath", "path"])) return locations
+  return patchPaths(input)
 }
 
 const nativeActions: Record<string, [string, string]> = {
@@ -1574,7 +1738,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   if (orchestration) return line("delegate", "", complete, false, orchestrationLabel(orchestration, complete, false))
   if (isPreviewOpenTool(name)) return line("other", "", complete, false, previewToolLabel(input, complete, false))
   const native = nativeName(name)
-  if (native === "read_file") return line("read", inputString(input, ["path"]) ?? "", complete)
+  if (native === "read_file") return readLine(inputString(input, ["path"]) ?? "", complete)
   if (native === "list_files") return line("list", inputString(input, ["path"]) || ".", complete)
   if (native && Object.hasOwn(nativeActions, native)) {
     const detail = inputString(input, ["title", "path", "section", "query", "app"]) || ""
@@ -1605,10 +1769,11 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   if (matchesTool(READ_TOOLS, tool, leaf) || /^(?:read|getfile|viewfile)/.test(leaf)) {
     const path = inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]
     const title = titleLine(inputString(input, ["title"]), complete)
-    return line("read", compactPath(path) || title?.detail || readableName, complete)
+    if (title?.image && !path) return title
+    return readLine(compactPath(path) || title?.detail || readableName, complete, path)
   }
   if (tool === "delete" || /^(?:deletefile|removefile|unlink)/.test(leaf)) {
-    const paths = changedPaths(input)
+    const paths = changedPaths(input).map(compactPath)
     const detail =
       paths.length > 0
         ? paths.join(", ")
@@ -1646,7 +1811,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
     )
   }
   if (matchesTool(EDIT_TOOLS, tool, leaf) || /^(?:edit|updatefile|applypatch)/.test(leaf)) {
-    const paths = changedPaths(input)
+    const paths = changedPaths(input, true).map(compactPath)
     const detail =
       paths.length > 0
         ? paths.join(", ")
@@ -1655,7 +1820,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   }
   if (matchesTool(SEARCH_TOOLS, tool, leaf) || /^(?:search|find)/.test(leaf)) {
     const query = inputString(input, ["pattern", "query"])
-    const path = compactPath(inputString(input, ["path", "directory", "cwd"]))
+    const path = compactPath(inputString(input, ["path", "directory", "cwd"])) || inputString(input, ["glob", "include"]) || ""
     const context = name.toLowerCase().includes("github") ? "GitHub" : ""
     return line(
       "search",
@@ -1703,7 +1868,30 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
       false
     )
   if (matchesTool(PLAN_TOOLS, tool, leaf)) return line("plan", "", complete, false)
-  if (matchesTool(IMAGE_TOOLS, tool, leaf) || leaf === "imagegen")
+  if (matchesTool(IMAGE_VIEW_TOOLS, tool, leaf)) {
+    const path =
+      inputString(input, ["path", "file_path", "filePath"]) ??
+      locationPaths(input)[0]
+    if (path)
+      return { ...readLine(compactPath(path), complete, path), image: true, verb: complete ? "Read image" : "Reading image" }
+    const title = inputString(input, ["title"])
+    if (title)
+      return {
+        verb: complete ? "Read image" : "Reading image",
+        detail: isImagePath(title) ? compactPath(title) : title,
+        mono: isImagePath(title),
+        kind: "read",
+        image: true,
+      }
+    return {
+      verb: complete ? "Read" : "Reading",
+      detail: "an image",
+      mono: false,
+      kind: "read",
+      image: true,
+    }
+  }
+  if (matchesTool(IMAGE_GENERATION_TOOLS, tool, leaf) || leaf === "imagegen")
     return line(
       "image",
       inputString(input, ["path", "file_path", "filePath", "title"]) ??
@@ -1752,6 +1940,7 @@ export function toolVisualKind(
     inputString(call.input, ["command", "cmd"])
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
+  if (activity.image) return "image"
   const native = nativeName(name)
   if (native === "html_preview" || native === "html_publish" || native === "preview_open") return "web"
   if (native === "git") return "github"
@@ -1793,13 +1982,14 @@ export interface ToolCallSummary {
   entryCount: number
 }
 
-type SummaryCategory = "command" | "edit" | "read" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
+type SummaryCategory = "command" | "edit" | "read" | "imageRead" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
 
 /** By importance: what changed, what ran, then what was looked at. */
 const SUMMARY_ORDER: readonly SummaryCategory[] = [
   "edit",
   "command",
   "read",
+  "imageRead",
   "search",
   "agent",
   "computer",
@@ -1833,8 +2023,8 @@ export function toolSummaryPhrases(items: readonly ToolSummaryItem[]): string[] 
   const fileKeys = new Map<SummaryCategory, Set<string>>()
   for (const item of items) {
     const activity = toolLine(item.call, true)
-    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : summaryCategory(activity.kind))
-    if (category === "read" || category === "edit") {
+    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : activity.image ? "imageRead" : summaryCategory(activity.kind))
+    if (category === "read" || category === "imageRead" || category === "edit") {
       const keys = summaryFileKeys(item.call, activity)
       if (keys.length > 0) {
         const seen = fileKeys.get(category) ?? new Set<string>()
@@ -1888,12 +2078,12 @@ function summaryFileKeys(
   call: ToolCall,
   activity: ToolActivityLine
 ): string[] {
-  const changed = changedPaths(call.input)
+  const changed = changedPaths(call.input, activity.kind === "edit")
   if (changed.length > 0) return changed
   const direct = inputString(call.input, ["file_path", "filePath", "path"])
-  if (direct) return [direct]
+  if (direct) return [readSelector(call)?.path ?? direct]
   const detail = activity.detail.trim()
-  if (!detail || detail === "a file") return []
+  if (!detail || detail === "a file" || detail === "an image") return []
   return detail.split(/,\s+/).filter(Boolean)
 }
 
@@ -1906,6 +2096,8 @@ function summaryPhrase(category: SummaryCategory, count: number): string {
       return `edited ${count} ${plural("file")}`
     case "read":
       return `read ${count} ${plural("file")}`
+    case "imageRead":
+      return `read ${count} ${plural("image")}`
     case "search":
       return `searched ${count} ${plural("time")}`
     case "agent":
@@ -1946,19 +2138,28 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
     case "write":
     case "delete":
     case "move": {
-      const changed = changedFilePaths(input)
+      const changed = activity.kind === "edit" ? changedPaths(input, true) : changedFilePaths(input)
       if (changed.length > 0) return { kind: "files", paths: changed }
       const direct =
         inputString(input, ["file_path", "filePath", "path", "source", "from"]) ??
         locationPaths(input)[0] ??
         actions.find((action) => action.path && /read/i.test(action.type))?.path
-      if (direct) return { kind: "files", paths: [direct] }
+      if (direct) return { kind: "files", paths: [readSelector(call)?.path ?? direct] }
       if (!operands) return null
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined
       return path ? { kind: "files", paths: [path] } : null
     }
-    case "command":
-      return command ? { kind: "command", command: compactText(unwrapShellCommand(command), 200) } : null
+    case "command": {
+      if (!command) return null
+      const unwrapped = unwrapShellCommand(command)
+      let named = stripWrapper(unwrapped)
+      if (named === unwrapped) {
+        const join = firstAndJoin(unwrapped)
+        const headTool = join ? executable(meaningfulCommandTokens(join.head.trim())[0] ?? "") : ""
+        if (join && (headTool === "cd" || headTool === "pushd")) named = `${join.head.trim()} && ${stripWrapper(join.rest.trim())}`
+      }
+      return { kind: "command", command: compactText(named, 200) }
+    }
     case "search": {
       const action = actions.find((candidate) => candidate.query)
       if (action?.query) return { kind: "query", query: action.query, ...(action.path ? { scope: action.path } : {}) }
@@ -1968,12 +2169,18 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
       }
       const query = inputString(input, ["pattern", "query"])
       if (query) {
-        const scope = inputString(input, ["path", "directory", "cwd"])
+        const scope = inputString(input, ["path", "directory", "cwd"]) ?? inputString(input, ["glob", "include"])
         return { kind: "query", query, ...(scope ? { scope } : {}) }
       }
       if (!operands) return null
       const nameAt = operands.args.findIndex((arg) => arg === "-name" || arg === "-iname")
-      const found = SEARCH_COMMANDS.has(operands.tool) ? operands.positional[0] : nameAt >= 0 ? operands.args[nameAt + 1] : operands.tool === "fd" ? operands.positional[0] : undefined
+      if (SEARCH_COMMANDS.has(operands.tool)) {
+        const { glob, rest } = searchGlob(operands.args)
+        const found = positionalArgs(rest)
+        const scope = found.length > 1 ? found.at(-1) : glob
+        return found[0] ? { kind: "query", query: found[0], ...(scope ? { scope } : {}) } : null
+      }
+      const found = nameAt >= 0 ? operands.args[nameAt + 1] : operands.tool === "fd" ? operands.positional[0] : undefined
       return found ? { kind: "query", query: found } : null
     }
     default:
@@ -2026,69 +2233,6 @@ export function toolOutputDiff(output: JsonValue | null): string | null {
     patches.push(patch.startsWith("diff --git ") ? patch : `diff ${path}${label}\n${patch}`)
   }
   return patches.join("\n") || null
-}
-
-/**
- * Lines an edit adds and removes, from its input: `old_string`/`new_string` (and `edits[]`), a written file's
- * `content`, or unified diffs in a patch. Lines both sides keep are not counted (a line diff). Null when the input
- * carries no text to count.
- */
-export function toolLineCounts(call: ToolCall): { additions: number; deletions: number } | null {
-  let additions = 0
-  let deletions = 0
-  let found = false
-  const pair = (before: string, after: string) => {
-    const a = before ? before.split("\n") : []
-    const b = after ? after.split("\n") : []
-    let start = 0
-    while (start < a.length && start < b.length && a[start] === b[start]) start++
-    let end = 0
-    while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++
-    const common = sharedLines(a.slice(start, a.length - end), b.slice(start, b.length - end))
-    deletions += a.length - start - end - common
-    additions += b.length - start - end - common
-    found = true
-  }
-  const patch = (text: string) => {
-    for (const line of text.split("\n")) {
-      if (line.startsWith("+++") || line.startsWith("---")) continue
-      if (line.startsWith("+")) additions++
-      else if (line.startsWith("-")) deletions++
-    }
-    found = true
-  }
-  const record = inputRecords(call.input)[0]
-  if (!record) return null
-  const text = (value: unknown) => (typeof value === "string" ? value : undefined)
-  const edits = Array.isArray(record.edits) ? record.edits.map((edit) => asRecord(edit)).filter((edit): edit is JsonRecord => !!edit) : [record]
-  for (const edit of edits) {
-    const before = text(edit.old_string) ?? text(edit.oldString)
-    const after = text(edit.new_string) ?? text(edit.newString)
-    if (before !== undefined || after !== undefined) pair(before ?? "", after ?? "")
-  }
-  if (!found && text(record.content) !== undefined && toolLine(call).kind === "write") pair("", text(record.content)!.replace(/\n$/, ""))
-  if (!found && Array.isArray(record.changes))
-    for (const change of record.changes) {
-      const entry = asRecord(change)
-      const diff = entry && (text(entry.diff) ?? text(entry.unified_diff) ?? text(entry.patch))
-      if (diff) patch(diff)
-      else if (entry && text(entry.content) !== undefined) pair("", text(entry.content)!.replace(/\n$/, ""))
-    }
-  if (!found && typeof record.patch === "string") patch(record.patch)
-  if (!found && typeof record.input === "string" && /^\*\*\* Begin Patch/m.test(record.input)) patch(record.input)
-  return found ? { additions, deletions } : null
-}
-
-/** Lines two texts keep in common (longest common subsequence); 0 past 250,000 comparisons, so a huge edit counts whole. */
-function sharedLines(a: readonly string[], b: readonly string[]): number {
-  if (a.length === 0 || b.length === 0 || a.length * b.length > 250_000) return 0
-  let previous = new Array<number>(b.length + 1).fill(0)
-  for (const line of a) {
-    const row = new Array<number>(b.length + 1).fill(0)
-    for (let j = 0; j < b.length; j++) row[j + 1] = line === b[j] ? previous[j]! + 1 : Math.max(previous[j + 1]!, row[j]!)
-    previous = row
-  }
-  return previous[b.length]!
 }
 
 /** The connector consent an approval carries, when it is one (`connectorApproval`). */
@@ -2173,6 +2317,7 @@ export function approvalHeadline(call: ToolCall, connector?: ApprovalHeadlineCon
         return "Approval needed"
     }
   }
+  if (matchesTool(IMAGE_VIEW_TOOLS, tool, leaf)) return "View an image?"
   const activity = toolLine(call, false)
   const files = (verb: string) => {
     const count = approvalFileCount(call, activity.kind)

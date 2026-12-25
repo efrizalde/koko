@@ -11,6 +11,7 @@ import { useSettings } from "../../state/settings";
 import type { IconName } from "../../ui/primitives";
 import { textScaleLabel } from "../../ui/textScale";
 import { useTextScale, useTheme } from "../../ui/theme";
+import { ReplySettings } from "./ReplySettings";
 import { AccessSettings } from "./Access";
 import { AccountsSettings } from "./Accounts";
 import { AgentsSettings } from "./Agents";
@@ -29,6 +30,7 @@ import { useBottomBarPrefs } from "../../state/bottomBar";
 import { bottomBarLayout } from "../../state/bottomBarModel";
 
 export type CategoryId =
+  | "replies"
   | "appearance"
   | "bottombar"
   | "computers"
@@ -46,6 +48,7 @@ export type CategoryId =
 export type Category = { id: CategoryId; title: string; icon: IconName; subtitle: string };
 
 export const TITLES: Record<CategoryId, string> = {
+  replies: "Suggested replies",
   appearance: "Appearance",
   bottombar: "Bottom bar",
   computers: "Machines",
@@ -54,7 +57,7 @@ export const TITLES: Record<CategoryId, string> = {
   agents: "Agents",
   delegation: "Delegation",
   accounts: "Accounts",
-  usage: "Usage",
+  usage: "Limit & usage",
   integrations: "Connectors and plugins",
   computer: "Computer use",
   system: "Background & updates",
@@ -85,21 +88,22 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
   const connection = !environment ? "Not connected" : shown === "open" ? "Connected" : shown === "connecting" ? "Connecting" : shown === "reconnecting" ? "Reconnecting…" : "Offline";
   const phone: Category[] = [
     { id: "appearance", title: TITLES.appearance, icon: "circle.lefthalf.filled", subtitle: textScale === 1 ? APPEARANCE_LABELS[appearance] : `${APPEARANCE_LABELS[appearance]} · Text ${textScaleLabel(textScale)}` },
+    { id: "replies", title: TITLES.replies, icon: "sparkles", subtitle: "Model and writing style" },
     {
       id: "bottombar",
       title: TITLES.bottombar,
       icon: "rectangle.bottomthird.inset.filled",
       subtitle: bottomBarShown
-        ? `Home, Threads, ${bottomBarShown}, More`
-        : "Home, Threads, More",
+        ? `Home, ${bottomBarShown}, Menu, Search`
+        : "Home, Menu, Search",
     },
     {
       id: "computers",
       title: TITLES.computers,
       icon: "laptopcomputer",
-      subtitle: machines.length > 1 ? machinesSummary(machines.map((m) => m.status)) : environment ? `${environment.name} · ${connection}` : "Not connected",
+      subtitle: machines.length > 1 ? machinesSummary(machines) : environment ? `${environment.name} · ${connection}` : "Not connected",
     },
-    { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for updates to Koko on this phone" },
+    { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for a newer version" },
   ];
   const computerUse = live && settings ? (settings.computer_use.enabled ? "On" : "Off") : null;
   const computer: Category[] = [
@@ -129,6 +133,8 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
 /** A category's page: only its groups; the host supplies the scroll view. */
 export function SettingsBody({ category }: { category: CategoryId }): ReactNode {
   switch (category) {
+    case "replies":
+      return <ReplySettings />;
     case "appearance":
       return <AppearanceSettings />;
     case "bottombar":

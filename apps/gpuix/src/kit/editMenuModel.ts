@@ -30,4 +30,12 @@ export function editReplacement(state: EditMenuState, action: EditAction, clipbo
   if (action === 'paste' && clipboard && !state.disabled) return { start, end, text: clipboard }
   return null
 }
+/** A right-click inside a field belongs to the field, not to a container menu behind it. */
+export function claimEditClick(e: { isRightClick?: boolean; button?: number; stopPropagation?: () => void }): boolean {
+  if (!e.isRightClick && e.button !== 2) return false
+  e.stopPropagation?.()
+  return true
+}
 export const selectedText = (state: EditMenuState) => state.secure ? '' : state.value.slice(state.start, state.end)
+/** A ref-held value (a secret field) is read at click time, not render time. */
+export const editValue = (value: string | (() => string)) => typeof value === 'function' ? value() : value

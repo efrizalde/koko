@@ -6,7 +6,9 @@ import {
   firstScreenRowCount,
   initialPageSettled,
   nextPageSettled,
+  pageSettleEventForTransition,
   pushAnimation,
+  pushDurationMs,
   pushFrame,
   visibleRowCount,
 } from "../src/ui/pushModel.ts";
@@ -95,4 +97,30 @@ test("rows past the first screen wait until the page settles", () => {
 test("Android predictive back is on, so the edge swipe drags under the finger", () => {
   const app = JSON.parse(readFileSync(new URL("../app.json", import.meta.url), "utf8")).expo;
   assert.equal(app.android.predictiveBackGestureEnabled, true);
+});
+
+test("pushed pages defer below-fold work until the slide lands", () => {
+  const thread = readFileSync(new URL("../app/thread/[id].tsx", import.meta.url), "utf8");
+  // First screenful only while sliding, full draw distance once settled.
+  assert.match(thread, /drawDistance=\{pageSettled \? 400 : 0\}/);
+  // Older transcript pages wait for the settle too.
+  assert.match(thread, /pageSettled && focused && userScrolled\.current/);
+  // A just-created thread arrives instantly, so it starts settled.
+  assert.match(thread, /created === "1" \? "instant" : "push"/);
+  const library = readFileSync(new URL("../app/library.tsx", import.meta.url), "utf8");
+  assert.match(library, /const settled = usePageSettled\(\)/);
+});
+
+test("settle follows the real transition end, reduced fade is short", () => {
+  assert.equal(pageSettleEventForTransition(false), "landed");
+  assert.equal(pageSettleEventForTransition(true), "system-back");
+  assert.equal(nextPageSettled(false, pageSettleEventForTransition(false)), true);
+  assert.equal(nextPageSettled(false, pageSettleEventForTransition(true)), true);
+  assert.equal(pushDurationMs(false), 320);
+  assert.equal(pushDurationMs(true), 150);
+  const hook = readFileSync(new URL("../src/ui/usePageSettled.ts", import.meta.url), "utf8");
+  assert.match(hook, /addListener\("transitionEnd"/);
+  assert.match(hook, /pushDurationMs\(reduced\)/);
+  const layout = readFileSync(new URL("../app/_layout.tsx", import.meta.url), "utf8");
+  assert.match(layout, /animationDuration: pushDurationMs\(reduced\)/);
 });

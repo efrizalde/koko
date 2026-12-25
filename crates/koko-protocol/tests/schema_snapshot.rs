@@ -28,6 +28,16 @@ fn secrets_add_is_registered_with_its_scope() {
 }
 
 #[test]
+fn threads_prewarm_is_registered_with_its_scope() {
+    // The composer fires these best-effort; pin the registration and wire
+    // shape so a rename cannot silently turn prewarm into a no-op.
+    assert_eq!(scope_for("threads.prewarm"), Some(Some(Scope::OrchestrationOperate)));
+    assert_eq!(scope_for("threads.prewarm_cancel"), Some(Some(Scope::OrchestrationOperate)));
+    insta::assert_json_snapshot!("threads_prewarm_params", schema_for!(ThreadsPrewarmParams));
+    insta::assert_json_snapshot!("threads_prewarm_result", schema_for!(ThreadsPrewarmResult));
+}
+
+#[test]
 fn peer_assets_are_registered_with_their_scope() {
     // Defined but missing from METHODS, staging was refused as an unknown method even by a current
     // machine; pin the registration so a capable target can actually be staged on.
@@ -810,10 +820,12 @@ fn project_roots_contract_is_stable() {
     // shapes are a contract with desktop and mobile clients of either age.
     assert_eq!(scope_for("projects.roots.preview"), Some(Some(Scope::OrchestrationRead)));
     assert_eq!(scope_for("projects.roots.apply"), Some(Some(Scope::OrchestrationOperate)));
+    assert_eq!(scope_for("projects.locate_main"), Some(Some(Scope::OrchestrationOperate)));
     insta::assert_json_snapshot!("project_root", schema_for!(ProjectRoot));
     insta::assert_json_snapshot!("projects_roots_preview_params", schema_for!(ProjectsRootsPreviewParams));
     insta::assert_json_snapshot!("projects_roots_preview_result", schema_for!(ProjectsRootsPreviewResult));
     insta::assert_json_snapshot!("projects_roots_apply_params", schema_for!(ProjectsRootsApplyParams));
+    insta::assert_json_snapshot!("projects_locate_main_params", schema_for!(ProjectsLocateMainParams));
     insta::assert_json_snapshot!("root_issue", schema_for!(RootIssue));
 }
 

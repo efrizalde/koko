@@ -729,6 +729,10 @@ impl AccountLogins {
             tracing::debug!(%error, "could not save the identity of an account signed in again");
         }
         let _ = state.orchestrator.mark_account_signed_out(instance, false);
+        // The sign-in ran in another process and wrote new credentials: a
+        // running agent may never re-read them, so the next chat starts a
+        // fresh process and live chats keep the old one.
+        state.orchestrator.note_terminal_sign_in(instance);
         if id == "default" && crate::accounts_shared::remember_terminal_email(&state.store, kind, identity.email.as_deref()) {
             // The terminal login may now be this machine's login for a shared account.
             let _ = state.settings.update(|current| Some((current.clone(), ())));
@@ -848,10 +852,11 @@ impl AccountLogins {
                                 });
                                 continue 'attempts;
                             }
-                            Err(error) => break 'attempts End::Failed(error.to_string()),
+                            // The spawn error can carry a local path; the sheet gets Koko's words.
+                            Err(_) => break 'attempts End::Failed(failure_sentence(&spec)),
                         }
                     }
-                    break 'attempts End::Failed(failure_sentence(&spec, code, &buffer));
+                    break 'attempts End::Failed(failure_sentence(&spec));
                 }
             }
         };
@@ -1162,19 +1167,11 @@ fn writer_for(attempt: &Attempt) -> Option<Writer> {
     attempt.terminal.clone().map(Writer::Pty).or_else(|| attempt.writer_pipe.clone().map(Writer::Pipe))
 }
 
-fn failure_sentence(spec: &Spec, code: Option<i32>, buffer: &str) -> String {
-    let _ = code;
-    let line = buffer
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('{'))
-        .map(auth::redact)
-        .map(|line| line.chars().take(200).collect::<String>());
-    match line {
-        Some(line) => format!("{line} Try again, or show the terminal."),
-        None => format!("{} stopped before signing in. Try again, or show the terminal.", spec.kind.display_name()),
-    }
+/// Koko's own words for a failed sign-in. Harness output is never quoted here: a raw
+/// provider line can carry a callback URL, a code or a local path, and redaction only
+/// catches the shapes it knows. The output stays one disclosure away, in the terminal.
+fn failure_sentence(spec: &Spec) -> String {
+    format!("{} stopped before signing in. Try again, or show the terminal.", spec.kind.display_name())
 }
 
 fn cursor_lines(buffer: &str) -> impl Iterator<Item = serde_json::Value> + '_ {
@@ -1206,8 +1203,7 @@ fn spawn_attempt(state: &AppState, spec: &Spec, visible_terminal: bool) -> Resul
         let binary = spec.binary.clone().ok_or_else(|| anyhow!("This sign-in has no terminal form."))?;
         let command: Vec<String> = std::iter::once(binary.to_string_lossy().into_owned()).chain(spec.args.iter().cloned()).collect();
         let (cols, rows) = if visible_terminal { (100, 30) } else { (400, 30) };
-        let terminal =
-            state.terminals.create_with_env(None, None, spec.cwd.to_string_lossy().into_owned(), cols, rows, Some(command), &env)?;
+        let terminal = state.terminals.create_sign_in_with_env(None, spec.cwd.to_string_lossy().into_owned(), cols, rows, command, &env)?;
         let (events, rx) = mpsc::channel(256);
         let (mut output, replay) = terminal.subscribe_output(true);
         let reader = terminal.clone();
@@ -1249,12 +1245,10 @@ fn spawn_attempt(state: &AppState, spec: &Spec, visible_terminal: bool) -> Resul
             tokio::process::Command::new(spec.binary.clone().ok_or_else(|| anyhow!("The harness isn't installed."))?).no_window();
         // agy's background updater opens a console window on Windows; other harnesses ignore the variable.
         command.env(koko_drivers::antigravity::DISABLE_AUTO_UPDATE.0, koko_drivers::antigravity::DISABLE_AUTO_UPDATE.1);
-        command.args(&spec.args).envs(&env).env_remove("NODE_OPTIONS").current_dir(&spec.cwd);
+        command.args(&spec.args).current_dir(&spec.cwd);
         command
     };
-    if spec.kind == ProviderKind::Cursor {
-        command.envs(&env);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &env);
     // Stdin stays open for every mode: omp cancels when stdin closes.
     command
         .stdin(std::process::Stdio::piped())
@@ -1443,7 +1437,8 @@ async fn sign_out_folder(state: &AppState, kind: ProviderKind, folder: &Path) {
     let Ok(binary) = koko_drivers::binary::resolve(kind, context.binary.as_ref()) else { return };
     let mut command = tokio::process::Command::new(binary).no_window();
     command.env(koko_drivers::antigravity::DISABLE_AUTO_UPDATE.0, koko_drivers::antigravity::DISABLE_AUTO_UPDATE.1);
-    command.args(args).envs(&env).stdin(std::process::Stdio::null()).kill_on_drop(true).current_dir(state.settings.dir());
+    command.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).current_dir(state.settings.dir());
+    koko_protocol::process::apply_spawn_env(&mut command, &env);
     let _ = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
 }
 
@@ -1588,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn failure_sentences_are_redacted() {
+    fn failure_sentence_never_quotes_the_harness() {
         let spec = Spec {
             kind: ProviderKind::ClaudeCode,
             mode: AccountLoginMode::Browser,
@@ -1601,10 +1596,8 @@ mod tests {
             hidden_pty: false,
             shared_mark: None,
         };
-        let sentence = failure_sentence(&spec, Some(1), "ok\nlogin failed at https://x.test/cb?code=SECRETCODE&state=SECRETSTATE");
-        assert!(!sentence.contains("SECRET"), "{sentence}");
-        assert!(sentence.ends_with("Try again, or show the terminal."));
-        assert!(failure_sentence(&spec, None, "").contains("stopped before signing in"));
+        // Whatever the harness printed, the sheet reads only this sentence.
+        assert_eq!(failure_sentence(&spec), "Claude Code stopped before signing in. Try again, or show the terminal.");
     }
 
     #[test]
@@ -2070,7 +2063,7 @@ exit 2
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_failing_harness_reports_a_redacted_sentence_and_cleans_up() {
+    async fn a_failing_harness_reports_kokos_sentence_and_cleans_up() {
         let fixture = fixture();
         let state = &fixture.state;
         let folder = fixture.root.join("existing");
@@ -2081,8 +2074,8 @@ exit 2
         let login = state.account_logins.start(state, start).await.unwrap();
         let failed = wait_for(state, &login.id, |login| login.phase == AccountLoginPhase::Failed).await;
         let error = failed.error.unwrap();
-        assert!(!error.contains("SECRET"), "{error}");
-        assert!(error.ends_with("Try again, or show the terminal."), "{error}");
+        // Failed, not canceled, and none of the harness line (or its secrets) is quoted.
+        assert_eq!(error, "Claude Code stopped before signing in. Try again, or show the terminal.");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2383,6 +2376,7 @@ exit 2
         let done = wait_for(state, &login.id, |login| login.phase == AccountLoginPhase::SignedIn).await;
         assert_eq!(done.previous_email.as_deref(), Some("work@arunika.co"));
         assert_eq!(email_of(state).as_deref(), Some("work@arunika.co"), "nothing changes before Keep");
+        assert_eq!(state.orchestrator.terminal_sign_ins_for_test(&work), 0, "the running agent is untouched before Keep");
         assert!(state.orchestrator.admit_signed_out_for_test(&work));
         // A probe meanwhile doesn't learn the new identity either.
         crate::provider_accounts::list(state, AccountsListParams { kind: Some(ProviderKind::ClaudeCode), refresh: true }).await.unwrap();
@@ -2405,6 +2399,11 @@ exit 2
         assert_eq!(state.account_logins.finish(state, finish).await.unwrap(), work);
         assert_eq!(email_of(state).as_deref(), Some("other@arunika.co"));
         assert!(!state.orchestrator.admit_signed_out_for_test(&work));
+        assert_eq!(
+            state.orchestrator.terminal_sign_ins_for_test(&work),
+            1,
+            "the next chat starts a fresh process that reads the new credentials"
+        );
 
         // The duplicate check applies to a re-sign-in too.
         named_claude(&fixture, "home", "home@arunika.co");

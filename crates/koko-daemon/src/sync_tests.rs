@@ -51,6 +51,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         snoozed_until: None,
         snoozed_indefinitely: false,
         snooze_woke_at: None,
+        last_turn_attention: None,
         archived_with: None,
         diff_layout: None,
         interaction_mode: Default::default(),
@@ -306,6 +307,7 @@ async fn a_large_gap_answers_with_a_snapshot_through_head_and_live_events_contin
             after_seq: Some(first.seq),
             include_tool_output: Some(false),
             gap_snapshot: Some(ThreadsGetParams { thread_id: thread.id, include_tool_output: Some(false), ..Default::default() }),
+            shared_live_tool_output_deltas: None,
         })
         .await
         .unwrap();
@@ -749,6 +751,7 @@ async fn a_first_load_stays_inside_its_transfer_budget() {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -880,6 +883,7 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             );
             // Image bytes never count.
@@ -898,6 +902,7 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             );
         }

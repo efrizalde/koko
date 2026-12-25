@@ -19,12 +19,16 @@ import { machineHub, machineRows } from '../machines/index.ts'
 import { previewUse, type PreviewUse } from './lifetime.ts'
 import { emptyConsole, type ConsoleBuffer, type ConsoleFilter } from './console.ts'
 import { shortMachineName } from '../../../../packages/koko-client/src/forkMachine.ts'
+import { validateFavicon } from './polish.ts'
 export type PreviewLoad = { phase: 'idle' | 'resolving' | 'ready' | 'external' } | { phase: 'waiting'; error: 'connection_refused' | 'timed_out'; startedAt: number } | { phase: 'blocked'; header: string; value: string } | { phase: 'error'; error?: string; status?: number; message?: string } | { phase: 'not-found'; name: string } | { phase: 'relay-failed' }
 export interface Entry { target?: PreviewTargetInfo; proxy?: boolean; query?: string; address: string; url: string; frameUrl?: string; closeRelay?: () => void; title: string; ticket?: string; kind: 'file' | 'server' | 'external'; /** A dev server on another machine, shown through a forward of its port. */ machine?: RemoteServer; releaseTicket?: () => void; released?: boolean
   /** Fast mode (ADE-116): whether the page loads over the forward's HTTP/2 listener, and the round trip that decided it. */ fast?: FastMode
-  /** The certificate the web view accepts for a Fast page (`https://localhost`): only this one, only for its origin. */ trust?: { sha256: string; pem: string } }
+  /** The certificate the web view accepts for a Fast page (`https://localhost`): only this one, only for its origin. */ trust?: { sha256: string; pem: string }
+  /** The page's site icon as a data URL (`polish.ts`), from the daemon probe; unset shows the globe. */ favicon?: string }
 export interface PreviewState { entries: Entry[]; load: PreviewLoad; loading: boolean; wsFailed?: boolean; wsNoticeDismissed?: boolean; attemptedAddress?: string; attemptedMachine?: RemoteServer; navigatedAway?: boolean; index: number; floating: boolean; busy: boolean; error: string | null; permission?: { address: string; folder: string; grantable: boolean }; opened?: boolean; /** The machine whose servers the empty Browser lists (all machines when unset). */ serversOn?: string; /** The "Forward a port" strip is open. */ forwardOpen?: boolean; forwardMachine?: string; device: boolean; width: number; height: number; preset: string | null; bridge?: { back: number; forward: number }; pageTitle?: string; pagePath?: string; focusAddress?: number
   muted?: boolean
+  /** The page is playing sound now (`polish.ts` page state); the chrome says so and one click mutes. */
+  audible?: boolean
   /** Page zoom for this preview only, percent (`controls.ts`); unset is 100. */
   zoom?: number
   /** Appearance override for the previewed page only; unset follows the system. Never the app theme. */
@@ -70,7 +74,7 @@ function commitEntry(id: string, entry: Entry, replace: boolean, load: PreviewLo
     entries = [...current.entries.slice(0, current.index + 1), entry]
     if (entries.length > 16) entries.splice(0, entries.length - 16).forEach(release)
   }
-  setPreview(id, { entries, index: replacing ? current.index : entries.length - 1, floating: entry.kind === 'external' ? false : current.floating, busy: false, loading: load.phase === 'ready' && webHost.available, load, wsFailed: false, wsNoticeDismissed: false, navigatedAway: false, opened: false, bridge: undefined, pageTitle: undefined, pagePath: undefined, console: emptyConsole })
+  setPreview(id, { entries, index: replacing ? current.index : entries.length - 1, floating: entry.kind === 'external' ? false : current.floating, busy: false, loading: load.phase === 'ready' && webHost.available, load, wsFailed: false, wsNoticeDismissed: false, navigatedAway: false, opened: false, bridge: undefined, pageTitle: undefined, pagePath: undefined, audible: undefined, console: emptyConsole })
 }
 const REMOTE_FILE_MESSAGE = "Files on another machine can't be previewed here yet. Ask the agent to serve the page, then open its address."
 export interface OpenOptions { proxy?: boolean; retry?: boolean; suffix?: string; /** A server on another machine; its port is forwarded to this machine first. */ machine?: RemoteServer; /** The forward exists: `raw` is its local address. */ forwarded?: boolean
@@ -113,11 +117,12 @@ export async function openPreview(id: string, raw: string, allowFolder = false, 
       throw Object.assign(new Error("HTTPS servers cannot be proxied yet. Use the server's HTTP port, or open its HTTPS address directly on that machine."), { data: { code: 'unsupported_proxy' } })
     }
     let load: PreviewLoad = { phase: target.kind === 'external' || target.kind === 'search' ? 'external' : 'ready' }
-    let title: string | undefined
+    let title: string | undefined, favicon: string | undefined
     if (target.kind === 'server' && !via && !(proxy && near)) {
       const probe: PreviewProbeResult = await client.call('previews.probe', { url: address })
       if (generations.get(id) !== generation) return false
       title = probe.title
+      favicon = validateFavicon(probe.favicon)
       if (!probe.reachable) {
         const error = probe.error
         load = !error || error === 'connection_refused' || error === 'timed_out'
@@ -137,7 +142,7 @@ export async function openPreview(id: string, raw: string, allowFolder = false, 
     if (!url) throw new Error('Unable to open this local file. Choose an HTML file and try again.')
     // A Fast page loads its `https://localhost` listener; the address shown, copied and opened in a browser is the plain one.
     const shown = options.fast?.on ? options.fast.plain : address
-    const entry: Entry = { target: result.target, proxy: !!proxy, ...(target.kind === 'search' ? { query: target.query } : {}), address: result.target.kind === 'file' ? result.target.path : shown, url, title: title ?? (result.target.kind === 'file' ? result.target.path.split('/').pop() ?? 'Preview' : new URL(shown).host), ticket: result.ticket, kind: result.target.kind, ...(via ? { machine: via } : {}), ...(via && options.fast ? { fast: options.fast } : {}), ...(via && options.trust ? { trust: options.trust } : {}) }
+    const entry: Entry = { target: result.target, proxy: !!proxy, ...(target.kind === 'search' ? { query: target.query } : {}), address: result.target.kind === 'file' ? result.target.path : shown, url, title: title ?? (result.target.kind === 'file' ? result.target.path.split('/').pop() ?? 'Preview' : new URL(shown).host), ticket: result.ticket, kind: result.target.kind, ...(favicon ? { favicon } : {}), ...(via ? { machine: via } : {}), ...(via && options.fast ? { fast: options.fast } : {}), ...(via && options.trust ? { trust: options.trust } : {}) }
     pendingEntry = entry
     entry.releaseTicket = () => { if (result.ticket) void client.call('previews.close', { ticket: result.ticket }).catch(() => {}) }
     if (result.target.kind === 'server' && proxy && !result.path) throw Error('Koko cannot forward this server through the current connection.')
@@ -241,13 +246,13 @@ export function navigatePreview(id: string, direction: number) {
   if (!entry) return
   generations.set(id, ++nextGeneration)
   release(current.entries[current.index]!)
-  setPreview(id, { index, busy: false, opened: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pageTitle: undefined, pagePath: undefined, console: emptyConsole })
+  setPreview(id, { index, busy: false, opened: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pageTitle: undefined, pagePath: undefined, audible: undefined, console: emptyConsole })
   void openPreview(id, entry.address, false, false, true)
 }
 export function closePreview(id: string) {
   generations.set(id, ++nextGeneration)
   previewState(id).entries.forEach(release)
-  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, findOpen: false, findActive: 0, findTotal: 0, consoleOpen: false, console: emptyConsole, consoleFilter: 'all' })
+  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, audible: undefined, findOpen: false, findActive: 0, findTotal: 0, consoleOpen: false, console: emptyConsole, consoleFilter: 'all' })
 }
 
 /** The thread's last browser tab closed (ADE-128): its page, history, relays, tickets and choices (Fast, device, servers

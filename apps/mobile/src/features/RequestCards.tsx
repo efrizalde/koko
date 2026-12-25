@@ -1,3 +1,4 @@
+import { Working } from "../ui/Working";
 // The daemon's summoned request cards on the phone: sign-in (`koko_request_login`), a command's
 // password prompt (`koko_askpass`), a macOS permission (`koko_request_permission`) and "point
 // for me" (`koko_request_pick`), plus the one quiet line a settled card leaves behind. Copy,
@@ -21,6 +22,7 @@ import {
   passwordCopy,
   passwordMeta,
   passwordPurpose,
+  permissionAppName,
   permissionGrantedTitle,
   permissionPane,
   permissionStillOffMeta,
@@ -48,8 +50,9 @@ import { problemLook, type ProblemModel } from "../state/problems";
 import { ProblemRow } from "../ui/Problem";
 import { Button, ErrorBanner, Icon, T, Tap, type IconName } from "../ui/primitives";
 import { haptics } from "../ui/haptics";
-import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { MONO, inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 import { AttentionDot } from "../ui/TaskGlyphs";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 /** The harness's short name in card copy ("Decline and tell Claude …"). */
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", omp: "Pi", cursor: "Cursor" };
@@ -205,11 +208,7 @@ function StatusLine({ text, trailing, done = false }: { text: string; trailing?:
 
 /** "14:12 left", re-rendered once a second while on screen. */
 function TimeLeft({ endsAt }: { endsAt: string }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useForegroundNow(1000);
   const left = Date.parse(endsAt) - now;
   if (Number.isNaN(left)) return null;
   return (
@@ -528,7 +527,7 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
           onSubmitEditing={send}
           placeholder={copy.placeholder}
           placeholderTextColor={colors.muted}
-          selectionColor={colors.accent}
+          {...inputSelection(colors)}
           underlineColorAndroid="transparent"
           style={[typography.callout, { flex: 1, color: colors.ink, paddingVertical: space.sm, letterSpacing: 0, fontFamily: shown || !input.secret ? MONO : undefined }]}
         />
@@ -591,7 +590,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
   const well = (
     <Well
       rows={[
-        { key: "App", value: input.app },
+        { key: "App", value: permissionAppName(input) },
         ...(input.bundle_id || input.app_path ? [{ key: "Identity", value: (input.bundle_id ?? input.app_path)!, mono: true }] : []),
         { key: "Setting", value: input.pane_label },
       ]}
@@ -639,7 +638,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
       {well}
       {!off && (
         <T variant="footnote" tone="secondary">
-          {`On your Mac, open System Settings › ${input.pane_label}${input.needs_app_added ? ` and add ${input.app} with +` : ""}, then turn on ${input.app}.${input.relaunch ? ` macOS applies it after ${input.app} restarts.` : ""}`}
+          {`On your Mac, open System Settings › ${input.pane_label}${input.needs_app_added ? ` and add ${permissionAppName(input)} with +` : ""}, then turn on the switch next to ${permissionAppName(input)}.${input.relaunch ? ` macOS applies it after ${permissionAppName(input)} restarts.` : ""}`}
         </T>
       )}
       <ErrorBanner error={shown} />
@@ -740,9 +739,9 @@ function PickBrowser({ approval, folder }: { approval: ApprovalRequest; folder: 
         )}
       </View>
       {entries === null && !error ? (
-        <T variant="footnote" tone="muted" style={{ paddingHorizontal: space.md, paddingBottom: space.md }}>
-          Loading…
-        </T>
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.md }}>
+          <Working label="Loading…" />
+        </View>
       ) : (
         shown.map((entry) => (
           <Tap

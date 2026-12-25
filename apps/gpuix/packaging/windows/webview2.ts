@@ -12,11 +12,12 @@ import path from 'node:path'
 export const WEBVIEW2_BOOTSTRAPPER_URL = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 
 /**
- * The bootstrapper every installer carries, pinned by content, so a build is reproducible and never ships a file nobody
- * checked. When Microsoft replaces it the download stops matching and the build fails: check the new file's signature on
- * Windows (`bun packaging/windows/webview2.ts --accept`, which prints its SHA-256 and size), then update these.
+ * The last bootstrapper checked into the repo, pinned by content. Microsoft replaces the file behind the permanent
+ * link without notice, so packaging fetches fresh first: a rotated file is accepted only on Windows after its
+ * Authenticode signature proves Microsoft signed it, and the build warns with the new pin to record here. The pinned
+ * copy stays the offline fallback. Never ship a file that is neither pinned nor Microsoft-signed.
  */
-export const WEBVIEW2_BOOTSTRAPPER = { sha256: 'aa0d34bc63ae42c4f6164c2ee6ecfdf573004a2d073234ef23394a8d8ada2577', size: 1_993_952 }
+export const WEBVIEW2_BOOTSTRAPPER = { sha256: '8d44f412d5e751fa5b8c894c4454897f575a9be2872d6a50a50df41bf9639309', size: 2_001_120 }
 
 /** Its Authenticode signer: Microsoft Corporation, issued by a Microsoft Code Signing PCA. */
 export const WEBVIEW2_SIGNER = {
@@ -45,41 +46,74 @@ export function defaultCache(platform: NodeJS.Platform = process.platform, env: 
   return p.join(base, 'koko-gpuix-packaging')
 }
 
+/**
+ * Whether a fresh download may ship: the pinned file, or a rotated one whose Authenticode signature is valid and
+ * Microsoft's (`signerOutput` from `Get-AuthenticodeSignature`, Windows only) and whose size is sane for a
+ * bootstrapper. Anything else is refused, so a rotation can never silently break or poison the installer.
+ */
+export function acceptedDownload(bytes: Uint8Array, signerOutput?: string) {
+  const check = pinned(bytes)
+  if (check.ok) return { ...check, rotated: false }
+  const sane = bytes.length > 500_000 && bytes.length < 10_000_000
+  return { ...check, rotated: sane && !!signerOutput && signerMatches(signerOutput) }
+}
+
 function signature(file: string) {
   const script = `$s = Get-AuthenticodeSignature -LiteralPath '${file.replaceAll("'", "''")}'; Write-Output ("{0}|{1}|{2}" -f $s.Status, $s.SignerCertificate.Subject, $s.SignerCertificate.Issuer)`
   return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' })
 }
 
 /**
- * The pinned bootstrapper (about 2 MB; it downloads the runtime), for machines without the runtime. Microsoft's
- * redistribution terms allow shipping it. `given` is a copy to use; otherwise the cached copy, else a download into the
- * cache. Its SHA-256 and size must be the pinned ones, always; on Windows (`verify`) its Authenticode signature must also
- * be valid and Microsoft's. Returns the checked file.
+ * The WebView2 bootstrapper (about 2 MB; it downloads the runtime), for machines without the runtime. Microsoft's
+ * redistribution terms allow shipping it. `given` is a copy to use and must be the pinned file. Otherwise the current
+ * file is fetched fresh first, so a Microsoft rotation is picked up in the same build: the pinned file ships as is, a
+ * rotated file ships only when `verify` (Windows) proves its Authenticode signature is valid and Microsoft's, with a
+ * warning naming the new pin. If the fetch fails, the cached pinned copy is the fallback. Returns the checked file.
  */
 export async function webView2Bootstrapper({ given, verify, cache = defaultCache() }: { given?: string; verify: boolean; cache?: string }): Promise<string> {
-  const cached = path.join(cache, `MicrosoftEdgeWebview2Setup-${WEBVIEW2_BOOTSTRAPPER.sha256.slice(0, 16)}.exe`)
-  let file = given ? path.resolve(given) : cached
-  if (!given && !(existsSync(cached) && pinned(readFileSync(cached)).ok)) {
-    const response = await fetch(WEBVIEW2_BOOTSTRAPPER_URL)
-    if (!response.ok) throw Error(`Could not download the WebView2 bootstrapper (${response.status}). Pass --webview2-bootstrapper <file>, or --no-webview2-bootstrapper`)
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    const check = pinned(bytes)
-    if (!check.ok) {
-      throw Error(`Microsoft's WebView2 bootstrapper changed: downloaded SHA-256 ${check.sha256}, ${check.size} bytes; `
-        + `pinned SHA-256 ${WEBVIEW2_BOOTSTRAPPER.sha256}, ${WEBVIEW2_BOOTSTRAPPER.size} bytes. `
-        + 'Check its signature on Windows with `bun packaging/windows/webview2.ts --accept`, then update the pin to: '
-        + `WEBVIEW2_BOOTSTRAPPER = { sha256: '${check.sha256}', size: ${check.size} }`)
-    }
-    mkdirSync(cache, { recursive: true })
-    writeFileSync(`${cached}.part`, bytes)
-    renameSync(`${cached}.part`, cached)
-    file = cached
+  const pinnedCache = path.join(cache, `MicrosoftEdgeWebview2Setup-${WEBVIEW2_BOOTSTRAPPER.sha256.slice(0, 16)}.exe`)
+  if (given) {
+    const file = path.resolve(given)
+    const check = pinned(readFileSync(file))
+    if (!check.ok) throw Error(`${file} is not the pinned WebView2 bootstrapper (SHA-256 ${check.sha256}, ${check.size} bytes; pinned ${WEBVIEW2_BOOTSTRAPPER.sha256})`)
+    if (verify && !signerMatches(signature(file))) throw Error(`${file} is not signed by Microsoft`)
+    console.log(`WebView2 bootstrapper: ${file} (${check.size} bytes, SHA-256 ${check.sha256})`)
+    return file
   }
-  const check = pinned(readFileSync(file))
-  if (!check.ok) throw Error(`${file} is not the pinned WebView2 bootstrapper (SHA-256 ${check.sha256}, ${check.size} bytes; pinned ${WEBVIEW2_BOOTSTRAPPER.sha256})`)
-  if (verify) {
-    const output = signature(file)
-    if (!signerMatches(output)) throw Error(`${file} is not signed by Microsoft (${output.trim()})`)
+  let bytes: Uint8Array | undefined
+  try {
+    const response = await fetch(WEBVIEW2_BOOTSTRAPPER_URL)
+    if (!response.ok) throw Error(`download failed (${response.status})`)
+    bytes = new Uint8Array(await response.arrayBuffer())
+  } catch (error) {
+    if (existsSync(pinnedCache) && pinned(readFileSync(pinnedCache)).ok) {
+      console.log(`WebView2 bootstrapper: fetch failed (${error instanceof Error ? error.message : error}), using the cached pinned copy`)
+      bytes = undefined
+    } else {
+      throw Error(`Could not download the WebView2 bootstrapper (${error instanceof Error ? error.message : error}). Pass --webview2-bootstrapper <file>, or --no-webview2-bootstrapper`)
+    }
+  }
+  if (!bytes) {
+    if (verify && !signerMatches(signature(pinnedCache))) throw Error(`${pinnedCache} is not signed by Microsoft`)
+    console.log(`WebView2 bootstrapper: ${pinnedCache} (pinned, SHA-256 ${WEBVIEW2_BOOTSTRAPPER.sha256})`)
+    return pinnedCache
+  }
+  mkdirSync(cache, { recursive: true })
+  const part = path.join(cache, `MicrosoftEdgeWebview2Setup-${Date.now()}.part`)
+  writeFileSync(part, bytes)
+  const check = pinned(bytes)
+  const signerOutput = verify ? signature(part) : undefined
+  const accepted = acceptedDownload(bytes, signerOutput)
+  if (!check.ok && !accepted.rotated) {
+    throw Error(`Microsoft's WebView2 bootstrapper changed and the new file could not be accepted: downloaded SHA-256 ${check.sha256}, ${check.size} bytes; `
+      + `pinned SHA-256 ${WEBVIEW2_BOOTSTRAPPER.sha256}, ${WEBVIEW2_BOOTSTRAPPER.size} bytes. `
+      + (verify ? `Its signature did not verify as Microsoft's (${signerOutput?.trim()}). ` : 'Accepting a rotated bootstrapper needs the Windows signature check. ')
+      + 'Refusing to package an unchecked bootstrapper.')
+  }
+  const file = path.join(cache, `MicrosoftEdgeWebview2Setup-${check.sha256.slice(0, 16)}.exe`)
+  renameSync(part, file)
+  if (accepted.rotated) {
+    console.log(`WebView2 bootstrapper rotated and accepted after Microsoft signature check. Update the pin to: WEBVIEW2_BOOTSTRAPPER = { sha256: '${check.sha256}', size: ${check.size} }`)
   }
   console.log(`WebView2 bootstrapper: ${file} (${check.size} bytes, SHA-256 ${check.sha256})`)
   return file

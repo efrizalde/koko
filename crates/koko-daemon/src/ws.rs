@@ -73,7 +73,7 @@ pub async fn upgrade(
     if let Some(grant) = grant {
         let from_origin = peer.is_some_and(|peer| peer.ip() == grant.origin_ip);
         let member = state.network.membership().is_some_and(|membership| membership.is_member(&grant.machine_id));
-        if !from_origin || !member || !state.network.is_enabled() {
+        if !from_origin || !member || !state.network.is_enabled() || state.shutdown.is_cancelled() {
             tracing::warn!(target: "koko::network::session", machine = %grant.machine_id, from_origin, member, "refused a session socket");
             return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
         }
@@ -231,6 +231,8 @@ struct TypedNotification<P> {
 struct BorrowedEventNotification<'a> {
     subscription_id: SubscriptionId,
     event: &'a ThreadEvent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    additional_subscription_ids: Option<&'a [SubscriptionId]>,
 }
 
 /// Build the small event sent to clients that opt into lazy tool outputs.
@@ -239,7 +241,7 @@ struct BorrowedEventNotification<'a> {
 /// would briefly retain a second copy of a large result, defeating the point
 /// of compact delivery.
 fn compact_tool_completion(event: &ThreadEvent) -> Option<ThreadEvent> {
-    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, is_error, .. } = &event.payload else {
+    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, is_error, result_unknown, .. } = &event.payload else {
         return None;
     };
     if *output_omitted || !koko_store::should_omit_tool_output(output) {
@@ -256,6 +258,7 @@ fn compact_tool_completion(event: &ThreadEvent) -> Option<ThreadEvent> {
             output_omitted: true,
             stream_recoverable: true,
             is_error: *is_error,
+            result_unknown: *result_unknown,
         },
     })
 }
@@ -264,7 +267,9 @@ fn compact_tool_completion(event: &ThreadEvent) -> Option<ThreadEvent> {
 /// legitimately end in a tiny or null canonical result, so capability cannot
 /// depend on the completion payload crossing the omission threshold.
 fn mark_stream_recoverable(event: &ThreadEvent) -> Option<ThreadEvent> {
-    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, stream_recoverable, is_error } = &event.payload else {
+    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, stream_recoverable, is_error, result_unknown } =
+        &event.payload
+    else {
         return None;
     };
     if *stream_recoverable {
@@ -281,6 +286,7 @@ fn mark_stream_recoverable(event: &ThreadEvent) -> Option<ThreadEvent> {
             output_omitted: *output_omitted,
             stream_recoverable: true,
             is_error: *is_error,
+            result_unknown: *result_unknown,
         },
     })
 }
@@ -508,6 +514,8 @@ struct Subscription {
     floor_seq: EventSeq,
     /// Whether completed tool outputs should be included in the wire event.
     include_tool_output: bool,
+    /// Opt in to receiving live tool output deltas grouped with sibling subscriptions on this socket.
+    shared_live_tool_output_deltas: bool,
 }
 
 /// A subscription whose thread has more than this many events after its `after_seq` answers a `gap_snapshot`
@@ -619,13 +627,19 @@ impl ConnectionCtx {
     /// Register a subscription, or `None` when this connection already holds the budget
     /// ([`MAX_SUBSCRIPTIONS_PER_CONNECTION`]); the caller refuses the request and the
     /// subscriptions already held are untouched.
-    pub async fn subscribe(&self, thread_id: Option<ThreadId>, head_seq: EventSeq, include_tool_output: bool) -> Option<SubscriptionId> {
+    pub async fn subscribe(
+        &self,
+        thread_id: Option<ThreadId>,
+        head_seq: EventSeq,
+        include_tool_output: bool,
+        shared_live_tool_output_deltas: bool,
+    ) -> Option<SubscriptionId> {
         let mut subs = self.subs.lock().await;
         if subs.len() >= MAX_SUBSCRIPTIONS_PER_CONNECTION {
             return None;
         }
         let id = Uuid::now_v7();
-        subs.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output });
+        subs.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output, shared_live_tool_output_deltas });
         Some(id)
     }
 
@@ -685,7 +699,9 @@ impl ConnectionCtx {
         // The head is fixed: a `threads.get` sent after this subscribe may read now.
         drop(ticket);
         let include_tool_output = params.include_tool_output.unwrap_or(true);
-        let Some(subscription_id) = self.subscribe(params.thread_id, head_seq, include_tool_output).await else {
+        let shared_live_tool_output_deltas = params.shared_live_tool_output_deltas.unwrap_or(false);
+        let Some(subscription_id) = self.subscribe(params.thread_id, head_seq, include_tool_output, shared_live_tool_output_deltas).await
+        else {
             let _ = self
                 .out
                 .send(ServerFrame::Response(RpcResponse::err(
@@ -843,16 +859,22 @@ impl ConnectionCtx {
 
     async fn send_event(&self, subscription_id: SubscriptionId, event: &ThreadEvent, include_tool_output: bool) {
         if !include_tool_output && let Some(compact) = compact_tool_completion(event) {
-            let params = BorrowedEventNotification { subscription_id, event: &compact };
+            let params = BorrowedEventNotification { subscription_id, event: &compact, additional_subscription_ids: None };
             let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
             return;
         }
         if !include_tool_output && let Some(marked) = mark_stream_recoverable(event) {
-            let params = BorrowedEventNotification { subscription_id, event: &marked };
+            let params = BorrowedEventNotification { subscription_id, event: &marked, additional_subscription_ids: None };
             let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
             return;
         }
-        let params = BorrowedEventNotification { subscription_id, event };
+        let params = BorrowedEventNotification { subscription_id, event, additional_subscription_ids: None };
+        let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
+    }
+
+    /// One live delta frame for several opted-in subscriptions on this socket.
+    async fn send_shared_event(&self, subscription_id: SubscriptionId, additional: &[SubscriptionId], event: &ThreadEvent) {
+        let params = BorrowedEventNotification { subscription_id, event, additional_subscription_ids: Some(additional) };
         let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
     }
 
@@ -861,15 +883,48 @@ impl ConnectionCtx {
             return;
         }
         let _delivery = self.delivery.lock().await;
-        let targets: Vec<(SubscriptionId, bool)> = {
+        let targets: Vec<(SubscriptionId, bool, bool)> = {
             let subs = self.subs.lock().await;
             subs.iter()
                 .filter(|(_, s)| s.thread_id.is_none_or(|t| t == ev.thread_id) && ev.seq > s.floor_seq)
-                .map(|(id, s)| (*id, s.include_tool_output))
+                .map(|(id, s)| (*id, s.include_tool_output, s.shared_live_tool_output_deltas))
                 .collect()
         };
-        for (id, include_tool_output) in targets {
-            self.send_event(id, ev, include_tool_output).await;
+        // Zero or one target needs no grouping allocation at all.
+        if targets.len() < 2 {
+            if let Some((id, include_tool_output, _)) = targets.into_iter().next() {
+                self.send_event(id, ev, include_tool_output).await;
+            }
+            return;
+        }
+        // Only live tool output deltas share a frame, and only among opted-in
+        // subscriptions that would receive the exact same payload. Replay,
+        // completions and every other event keep one notification per subscription.
+        if !matches!(ev.payload, EventPayload::ToolCallOutputDelta { .. }) {
+            for (id, include_tool_output, _) in targets {
+                self.send_event(id, ev, include_tool_output).await;
+            }
+            return;
+        }
+        let mut groups: Vec<(bool, Vec<SubscriptionId>)> = Vec::new();
+        for (id, include_tool_output, shared) in targets {
+            if !shared {
+                self.send_event(id, ev, include_tool_output).await;
+                continue;
+            }
+            if let Some((_, ids)) = groups.iter_mut().find(|(include, _)| *include == include_tool_output) {
+                ids.push(id);
+            } else {
+                groups.push((include_tool_output, vec![id]));
+            }
+        }
+        for (include_tool_output, ids) in groups {
+            let Some((&primary, additional)) = ids.split_first() else { continue };
+            if additional.is_empty() {
+                self.send_event(primary, ev, include_tool_output).await;
+            } else {
+                self.send_shared_event(primary, additional, ev).await;
+            }
         }
     }
 }
@@ -1946,6 +2001,7 @@ mod typed_notification_memory_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
         }
     }
@@ -1964,10 +2020,16 @@ mod typed_notification_memory_tests {
             let event = event(output);
             for turn_id in [None, Some(TurnId::nil())] {
                 let event = ThreadEvent { turn_id, ..event.clone() };
-                let params = BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event };
+                let params =
+                    BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event, additional_subscription_ids: None };
                 let old = ServerFrame::Notification(RpcNotification::new(
                     EVENT_NOTIFICATION,
-                    serde_json::to_value(EventNotification { subscription_id: SubscriptionId::nil(), event: event.clone() }).unwrap(),
+                    serde_json::to_value(EventNotification {
+                        subscription_id: SubscriptionId::nil(),
+                        event: event.clone(),
+                        additional_subscription_ids: Vec::new(),
+                    })
+                    .unwrap(),
                 ));
                 let new = TypedNotification { jsonrpc: JsonRpcVersion, method: EVENT_NOTIFICATION, params };
                 let wire = serde_json::to_string(&new).unwrap();
@@ -1981,7 +2043,8 @@ mod typed_notification_memory_tests {
     fn compact_subscription_event_replaces_only_large_completion_payload() {
         let original = event(serde_json::json!({ "long": "x".repeat(koko_store::LARGE_TOOL_OUTPUT_BYTES + 1) }));
         let compact = compact_tool_completion(&original).expect("large completion should be compacted");
-        let EventPayload::ToolCallCompleted { output, output_omitted, stream_recoverable, tool_call_id, is_error } = &compact.payload
+        let EventPayload::ToolCallCompleted { output, output_omitted, stream_recoverable, tool_call_id, is_error, result_unknown: false } =
+            &compact.payload
         else {
             panic!("expected tool completion")
         };
@@ -2022,9 +2085,12 @@ mod typed_notification_memory_tests {
         };
         {
             let event = event(serde_json::json!({ "preserved": "😀\n" }));
-            out.notify(EVENT_NOTIFICATION, BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event })
-                .await
-                .unwrap();
+            out.notify(
+                EVENT_NOTIFICATION,
+                BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event, additional_subscription_ids: None },
+            )
+            .await
+            .unwrap();
         }
         let queued = receiver.recv().await.unwrap();
         let wire: Value = serde_json::from_str(&queued.text).unwrap();
@@ -2271,12 +2337,12 @@ mod resource_budget_tests {
         let ctx = ctx();
         let mut held = Vec::new();
         for _ in 0..MAX_SUBSCRIPTIONS_PER_CONNECTION {
-            held.push(ctx.subscribe(None, 0, true).await.expect("within budget"));
+            held.push(ctx.subscribe(None, 0, true, false).await.expect("within budget"));
         }
-        assert!(ctx.subscribe(None, 0, true).await.is_none(), "past the budget is refused, not queued");
+        assert!(ctx.subscribe(None, 0, true, false).await.is_none(), "past the budget is refused, not queued");
         assert_eq!(ctx.subs.lock().await.len(), MAX_SUBSCRIPTIONS_PER_CONNECTION);
         ctx.unsubscribe(held.pop().unwrap()).await;
-        assert!(ctx.subscribe(None, 0, true).await.is_some(), "a freed slot can be taken again");
+        assert!(ctx.subscribe(None, 0, true, false).await.is_some(), "a freed slot can be taken again");
     }
 
     /// Deterministic mutation stress over the exact parsers a client frame meets before

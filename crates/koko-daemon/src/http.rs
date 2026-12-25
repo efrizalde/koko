@@ -1,12 +1,12 @@
 //! Plain HTTP routes beside the WebSocket: health, pairing, and assets.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
-    routing::{any, get, post},
+    routing::{MethodRouter, any, get, post},
 };
 use chrono::Utc;
 use koko_protocol::methods::{AssetInfo, PairAwaitingApproval, PairClaimRequest, PairRequest, PairResponse};
@@ -16,6 +16,19 @@ use uuid::Uuid;
 use crate::auth::authenticate;
 use crate::state::AppState;
 use crate::thread_image::{ImageError, Loaded};
+
+/// Body budget for the small JSON routes below. The daemon-wide limit is sized for asset
+/// uploads, and extractors buffer the whole body before a handler can authenticate, so a
+/// pairing or snapshot request must not inherit it: past this the transport answers 413
+/// without the daemon holding the bytes. Real bodies are a code, a claim, or a handful of
+/// scalar paging fields, well under a kilobyte.
+const MAX_SMALL_JSON_BYTES: usize = 16 * 1024;
+
+/// One route under its own body budget, tighter than the daemon-wide limit it would
+/// otherwise inherit.
+fn budgeted<S: Clone + Send + Sync + 'static>(route: MethodRouter<S>, bytes: usize) -> MethodRouter<S> {
+    route.layer(DefaultBodyLimit::max(bytes))
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -31,10 +44,14 @@ pub fn routes() -> Router<AppState> {
         .route("/preview-proxy/{ticket}/{*path}", any(crate::previews::proxy::serve))
         .route("/video/{ticket}", get(crate::thread_video::serve_player))
         .route("/video/{ticket}/media", get(crate::thread_video::serve_media))
-        .route("/pair", post(pair).options(asset_preflight))
-        .route("/pair/claim", post(pair_claim).options(asset_preflight))
+        .route("/pdf/{ticket}", get(crate::thread_pdf::serve_viewer))
+        .route("/pdf/{ticket}/", get(crate::thread_pdf::serve_viewer))
+        .route("/pdf/{ticket}/media", get(crate::thread_pdf::serve_media).options(crate::thread_pdf::serve_preflight))
+        .route("/pdf/{ticket}/assets/{file}", get(crate::thread_pdf::serve_asset).options(crate::thread_pdf::serve_asset_preflight))
+        .route("/pair", budgeted(post(pair).options(asset_preflight), MAX_SMALL_JSON_BYTES))
+        .route("/pair/claim", budgeted(post(pair_claim).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/session", post(session).options(asset_preflight))
-        .route("/assets", post(upload_asset).options(asset_preflight))
+        .route("/assets", budgeted(post(upload_asset).options(asset_preflight), MAX_ASSET_BYTES))
         .route("/assets/{id}", get(get_asset).options(asset_preflight))
         .route("/exports/{id}", get(get_export).options(asset_preflight))
         .route("/assets/{id}/thumb", get(get_asset_thumb).options(asset_preflight))
@@ -43,7 +60,7 @@ pub fn routes() -> Router<AppState> {
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
         .route("/threads/{id}/diff-blob", get(get_thread_diff_blob).options(asset_preflight))
         .route("/github/image", get(get_github_image).options(asset_preflight))
-        .route("/threads/{id}/snapshot", post(post_thread_snapshot).options(asset_preflight))
+        .route("/threads/{id}/snapshot", budgeted(post(post_thread_snapshot).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/threads/{id}/visuals/{visual}/snapshot/{file}", get(get_visual_snapshot).options(asset_preflight))
 }
 
@@ -234,7 +251,7 @@ async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Uuid, 
 }
 
 /// Whether `Accept-Encoding` lists gzip (or `*`) without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(',')).any(|item| {
         let mut parts = item.split(';').map(str::trim);
         let coding = parts.next().unwrap_or_default();
@@ -750,7 +767,9 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteRange, allowed_asset_origin, asset_preflight, parse_byte_range, png_name};
+    use super::{
+        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range, png_name,
+    };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
     #[test]
@@ -771,6 +790,16 @@ mod tests {
         assert!(parse_byte_range("bytes=0-1,5-6", 1000).is_none(), "multiple ranges fall back to the whole file");
         assert!(parse_byte_range("items=0-1", 1000).is_none());
         assert!(parse_byte_range("bytes=soon-", 1000).is_none());
+    }
+
+    #[test]
+    fn markdown_blob_paths_match_the_preview_kinds() {
+        for path in ["README.md", "docs/guide.MDX", "notes.markdown"] {
+            assert!(is_markdown_blob_path(path), "{path}");
+        }
+        for path in ["src/main.rs", "image.png", "archive.md.zip", "Makefile"] {
+            assert!(!is_markdown_blob_path(path), "{path}");
+        }
     }
 
     #[test]
@@ -799,6 +828,27 @@ mod tests {
         for origin in ["https://example.com", "http://localhost:evil", "null"] {
             assert!(allowed_asset_origin(&headers(origin)).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn small_json_routes_refuse_oversized_bodies_before_the_handler() {
+        use std::future::IntoFuture as _;
+        // The daemon-wide limit is asset-sized; a budgeted route under it must still
+        // refuse a body past its own budget, and only that.
+        let app = axum::Router::new()
+            .route(
+                "/pair",
+                budgeted(axum::routing::post(|body: axum::body::Bytes| async move { body.len().to_string() }), MAX_SMALL_JSON_BYTES),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let client = reqwest::Client::new();
+        let small = client.post(format!("http://{addr}/pair")).body(vec![b'x'; MAX_SMALL_JSON_BYTES]).send().await.unwrap();
+        assert_eq!(small.status(), StatusCode::OK);
+        let over = client.post(format!("http://{addr}/pair")).body(vec![b'x'; MAX_SMALL_JSON_BYTES + 1]).send().await.unwrap();
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
@@ -979,12 +1029,20 @@ async fn get_thread_image(
         });
         // Finding and reading the file blocks, and a hung network mount can block it for good: it runs on the blocking
         // pool, and the request gets an answer after IMAGE_READ_TIMEOUT whatever the thread is stuck on.
+        let data_root = state.paths.root.clone();
         let read = tokio::task::spawn_blocking(move || {
             // Relative references resolve against the thread's folder; one that is gone (a removed worktree) still
             // serves absolute and `~/` references.
             let cwd = std::path::PathBuf::from(&thread.cwd);
             let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref())
+            // The live file wins while it exists, so an updated picture shows its new version. Only a gone file
+            // falls back to the copy kept when the reply completed; a file the route refuses stays refused.
+            match crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref()) {
+                Err(ImageError::NotFound) => {
+                    crate::kept_images::load_kept(&data_root, id, &reference, MAX_ASSET_BYTES, known.as_deref()).ok_or(ImageError::NotFound)
+                }
+                live => live,
+            }
         });
         let image = match tokio::time::timeout(IMAGE_READ_TIMEOUT, read).await {
             Ok(Ok(Ok(Loaded::Fresh(image)))) => image,
@@ -1081,6 +1139,15 @@ struct DiffBlobQuery {
 }
 
 const MAX_DIFF_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// A Markdown diff preview renders the whole document, so its blob cap is the
+/// file preview's editable cap, far below the image cap.
+const MAX_DIFF_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
+
+/// Whether a diff blob path is a Markdown document the rich preview renders.
+fn is_markdown_blob_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
+}
 const DIFF_BLOB_HEADER_BYTES: usize = 64;
 
 fn detect_binary_kind(header: &[u8], path: &str) -> (&'static str, Option<&'static str>) {
@@ -1239,10 +1306,22 @@ async fn get_thread_diff_blob(
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to inspect blob").into_response(),
             };
         }
-        match repo.blob_bytes(&query.rev, rel_path, MAX_DIFF_IMAGE_BYTES).await {
+        let markdown = is_markdown_blob_path(rel_path);
+        let cap = if markdown { MAX_DIFF_MARKDOWN_BYTES } else { MAX_DIFF_IMAGE_BYTES };
+        match repo.blob_bytes(&query.rev, rel_path, cap).await {
             Ok(Some(data)) => {
-                let Some(mime) = crate::thread_image::image_mime(&data.bytes) else {
-                    return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not a supported image").into_response();
+                // Markdown blobs serve as text for the rich diff preview, and
+                // only when they really are UTF-8 text.
+                let mime = if markdown {
+                    if std::str::from_utf8(&data.bytes).is_err() {
+                        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not UTF-8 Markdown").into_response();
+                    }
+                    "text/markdown; charset=utf-8"
+                } else {
+                    let Some(mime) = crate::thread_image::image_mime(&data.bytes) else {
+                        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not a supported image").into_response();
+                    };
+                    mime
                 };
                 let mut res = (
                     [
@@ -1262,9 +1341,11 @@ async fn get_thread_diff_blob(
                 res
             }
             Ok(None) => (StatusCode::NOT_FOUND, "blob not found").into_response(),
-            Err(koko_git::BlobReadError::TooLarge { .. }) => {
-                (StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 20 MB diff preview limit").into_response()
-            }
+            Err(koko_git::BlobReadError::TooLarge { .. }) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                if markdown { "Markdown exceeds 2 MB diff preview limit" } else { "image exceeds 20 MB diff preview limit" },
+            )
+                .into_response(),
             Err(koko_git::BlobReadError::InvalidArg) => (StatusCode::BAD_REQUEST, "invalid path or revision").into_response(),
             Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to read blob").into_response(),
         }

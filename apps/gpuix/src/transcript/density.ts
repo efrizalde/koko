@@ -61,6 +61,14 @@ export function memberVisible(block: Block, mode: TranscriptDensity, liveThinkin
 export const visibleMembers = (blocks: readonly Block[], mode: TranscriptDensity, liveThinkingId: string | null = null): Block[] =>
   mode === 'all' ? [...blocks] : blocks.filter((block) => memberVisible(block, mode, liveThinkingId))
 
+/** Keep the live row and every tool in place. Revealing thoughts restores their original order. */
+export function foldThoughts(members: Block[], liveId: string | null, expanded: boolean) {
+  const settled = (block: Block) => block.kind === 'assistant' && !block.text && block.id !== liveId
+  const count = members.filter(settled).length
+  if (count < 2 || count === members.length) return { rows: members, count: 0 }
+  return { rows: expanded ? members : members.filter(block => !settled(block)), count }
+}
+
 /** Whether intermediate narration (an assistant message between work) shows: minimal keeps only prompt and final reply. */
 export const narrationVisible = (mode: TranscriptDensity) => mode !== 'minimal'
 

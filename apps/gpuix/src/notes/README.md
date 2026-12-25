@@ -18,9 +18,9 @@ The October 15 capture used a 1280 × 820 background window on an Apple M1, macO
 
 Verify quick capture and navigation, editing and save conflicts, note ordering, links, image ownership, anchored scrolling, and desktop-theme parity. Keep native memory tests separate from timing, and report measured allocations and ownership at close/reopen rather than relying on an idle screenshot.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>Native Notes</summary>

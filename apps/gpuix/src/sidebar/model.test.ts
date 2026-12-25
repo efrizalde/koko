@@ -410,6 +410,17 @@ describe('hide empty projects (#744)', () => {
     expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, filter, heldProjects: ['c'] } }))).toEqual(['a', 'c'])
   })
 
+  test('new-thread under a filter keeps its project header when the hold releases (#722)', () => {
+    const threads = [thread('pin', 'a', { pinned: true }), thread('tc', 'c')]
+    const filter = { threads: 'pinned', agent: null, tag: null } as const
+    // Held during cleanup, then the draft in c replaces the hold: c stays.
+    const held = build(threads, { nav: { ...nav, hideEmptyProjects: true, filter, heldProjects: ['c'] } })
+    expect(projectIds(held)).toEqual(['a', 'c'])
+    const draft = build(threads, { draft: { projectId: 'c' }, nav: { ...nav, hideEmptyProjects: true, filter } })
+    expect(projectIds(draft)).toEqual(['a', 'c'])
+    expect(draft.find((row) => row.kind === 'project' && row.key === 'c')).toMatchObject({ active: true })
+  })
+
   test('everything hidden: a message offers showing empty projects again, Recents still list', () => {
     const rows = build([thread('chat', FREE_CHAT_PROJECT_ID)])
     expect(rows[0]).toMatchObject({ kind: 'message', key: '__empty-hidden', showEmptyProjects: true })

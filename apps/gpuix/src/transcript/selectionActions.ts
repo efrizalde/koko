@@ -47,7 +47,7 @@ export function saveSelectionToNote(selection: QuoteSelection) {
     : pane.threads.find((thread) => thread.id === selection.threadId)?.title ?? ''
   clearQuoteSelection()
   clearNativeSelection()
-  openSaveToNote({ text: selection.text, threadTitle: title, threadId: selection.threadId })
+  openSaveToNote({ text: selection.text, threadTitle: title, threadId: selection.threadId, seq: selection.seq })
 }
 
 /** The small new-chat composer with the selection attached as structured context. */
@@ -111,9 +111,11 @@ export function installSelectionKeys(): () => void {
       return true
     }
     // Copying takes the cleaned selection text (a boundary selection carries no following
-    // block marker), then collapses the bar so the next drag starts clean.
+    // block marker), then collapses the bar so the next drag starts clean. A Select All
+    // pressed in a Markdown preview after this selection was recorded copies the whole
+    // file instead of the recorded text (#773).
     if (event.key === 'c' && isPrimaryChord(event.modifiers)) {
-      copyText(selection.copyText ?? selection.text)
+      copyText(armedPreviewCopy(nativeSelectedText()) ?? selection.copyText ?? selection.text)
       setTimeout(() => {
         if (getQuoteSelection() === selection) {
           clearQuoteSelection()

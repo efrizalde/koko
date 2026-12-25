@@ -324,6 +324,7 @@ The desktop and mobile icon sets bundle only the glyphs named in their meaning r
 - Kubai artwork and its downloadable variants: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
 - Downloadable Hugeicons artwork: `@hugeicons/core-free-icons` 4.5.0, Stroke Rounded style. Copyright (c) Hugeicons.
 - Current artwork: duotone silhouettes vendored from the previously bundled MIT-licensed glyph package, version 4.3.3.
+- File identity marks: language, framework, and tool brand paths in `packages/koko-client/src/fileIcons.ts` come from Simple Icons 16.41.0, dedicated to the public domain under CC0 1.0 Universal. The package is not a runtime dependency. Brand names and logos remain trademarks of their owners; the marks identify file types only.
 
 ```text
 MIT License

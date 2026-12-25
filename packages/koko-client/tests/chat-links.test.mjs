@@ -34,11 +34,17 @@ test("koko note and task links classify as references, other koko URIs stay unsu
   assert.equal(kokoRef("https://example.com"), null);
 });
 
+test("koko folder links stay local paths instead of going to the OS URL handler", () => {
+  assert.deepEqual(chatLink("koko://folder/docs%2FMy%20Folder%20%282%29"), { kind: "folder", path: "docs/My Folder (2)" });
+  assert.deepEqual(chatLink("koko://folder/C%3A%5CUsers%5Cada%5CDownloads"), { kind: "folder", path: "C:\\Users\\ada\\Downloads" });
+});
+
 test("koko thread links resolve, with or without the machine", () => {
   assert.deepEqual(chatLink(`koko://thread/${NOTE}`), { kind: "thread", threadId: NOTE });
   assert.deepEqual(chatLink(`koko://thread/${NOTE}`), { kind: "thread", threadId: NOTE });
   assert.deepEqual(chatLink(`koko://thread/satyamas/${NOTE}`), { kind: "thread", threadId: NOTE, machineId: "satyamas" });
   assert.deepEqual(chatLink(`koko://thread/${NOTE}/extra`), { kind: "unsupported" });
+  assert.deepEqual(chatLink(`koko://thread/${NOTE}?seq=7`), { kind: "thread", threadId: NOTE, seq: 7 });
 });
 
 test("bare koko references are found in running text and keep their punctuation outside", () => {

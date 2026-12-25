@@ -34,7 +34,7 @@ export const READ_METHODS: readonly string[] = [
   "threads.artifacts.preview", "threads.artifacts.read", "threads.checkpoints", "threads.diff",
   "threads.files.read", "threads.files.resolve", "threads.find", "threads.get",
   "threads.list", "threads.mcp_apps.context", "threads.mcp_apps.frame", "threads.mcp_apps.read",
-  "threads.messages.list", "threads.notes.get", "threads.read", "threads.recap.get",
+  "threads.messages.list", "threads.notes.get", "threads.pdfs.get", "threads.read", "threads.recap.get",
   "threads.search", "threads.target.get", "threads.tool_output", "threads.unread.list",
   "threads.videos.get", "threads.visuals.frame", "threads.visuals.preview", "threads.visuals.read",
   "threads.visuals.snapshot", "threads.worktree.inspect", "usage.limits", "usage.quota_sources.get",
@@ -46,7 +46,7 @@ export const READ_METHODS: readonly string[] = [
 export const NON_LEDGERED_METHODS: readonly string[] = [
   "access.step_up.confirm", "access.step_up.request", "app_updater.attach", "app_updater.report",
   "clipboard.set", "daemon.drain", "daemon.drain_cancel", "daemon.shutdown",
-  "daemon_update.run", "events.subscribe", "events.unsubscribe", "network.relay_page.close",
+  "daemon_update.run", "events.subscribe", "events.unsubscribe", "git.push_cancel", "network.relay_page.close",
   "ports.forward", "ports.keep", "ports.stop", "previews.close",
   "previews.open", "previews.server.open", "terminals.activity.set", "terminals.input",
   "terminals.resize", "terminals.subscribe", "terminals.unsubscribe", "terminals.visibility",

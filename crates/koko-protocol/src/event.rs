@@ -88,6 +88,15 @@ pub enum EventPayload {
     ThreadNotesUpdated {
         notes: crate::methods::ThreadNotes,
     },
+    /// The thread's persistent goal was set, edited, paused, resumed or
+    /// cleared (#114); `goal` is the whole current record, `None` after a
+    /// clear. Emitted with no turn id: the goal is the person's objective
+    /// for the thread, never a transcript message, so clients fold it into
+    /// thread state and render no row for it.
+    ThreadGoalUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<crate::methods::ThreadGoal>,
+    },
     /// A message another thread sent this one is waiting for the user to
     /// deliver or dismiss. Emitted on the recipient thread.
     ThreadMessageHeld {
@@ -232,6 +241,13 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stream_recoverable: bool,
         is_error: bool,
+        /// No result was ever recorded for this call: the agent exited, the
+        /// daemon stopped or restarted, or the turn ended before the tool
+        /// returned, so whether it ran is unknown. `output` says which.
+        /// A real result recorded later replaces this mark. Absent on
+        /// ordinary results and on events from before it existed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result_unknown: bool,
     },
     /// A provider-owned subagent, process, or monitor became visible.
     RuntimeTaskStarted {
@@ -291,6 +307,15 @@ pub enum EventPayload {
         /// on. Absent on events from before it existed and when Koko can't tell; `error` is then all there is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<crate::rpc::Problem>,
+        /// What the failed attempt reported spending, in the same shape a
+        /// completed turn carries. Absent when it reported nothing (and on
+        /// events from before it existed): no invented zero. The figures
+        /// are partial, and the recorded usage row stays the total of
+        /// record when late figures arrive after the turn settled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
     },
     ProviderCommandsUpdated {
         commands: Vec<crate::ProviderCommand>,
@@ -581,6 +606,7 @@ impl EventPayload {
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
             Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
+            Self::ThreadGoalUpdated { .. } => "thread_goal_updated",
             Self::ThreadMessageHeld { .. } => "thread_message_held",
             Self::ThreadMessageResolved { .. } => "thread_message_resolved",
             Self::ThreadMessageUpdated { .. } => "thread_message_updated",
@@ -697,6 +723,10 @@ pub enum NoticeLevel {
 pub struct EventNotification {
     pub subscription_id: SubscriptionId,
     pub event: ThreadEvent,
+    /// Other subscriptions on this socket that receive this same event. Sent only for
+    /// grouped live `tool_call_output_delta` notifications to opted-in subscriptions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_subscription_ids: Vec<SubscriptionId>,
 }
 
 /// Sent after all subscription replay events through `head_seq` have been queued.
@@ -725,6 +755,7 @@ mod kind_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
             EventPayload::AssistantTextDelta { message_id: MessageId::nil(), origin: Default::default(), delta: "é".into() },
             EventPayload::AssistantThinkingDelta { message_id: MessageId::nil(), origin: Default::default(), delta: String::new() },
@@ -739,6 +770,8 @@ mod kind_tests {
             EventPayload::TurnFailed {
                 error: "Invalid API key".into(),
                 problem: Some(crate::rpc::Problem::new(crate::rpc::ProblemKind::SignedOut, "Invalid API key")),
+                usage: None,
+                cost_usd: None,
             },
             EventPayload::ProviderUsageUpdated { usage: Default::default() },
             EventPayload::IdleCompactionStarted {

@@ -69,6 +69,16 @@ try {
   assert.doesNotMatch(text, /HTTP 404/, 'the raw error stays behind Details')
   await shot('6-gh-not-found-account')
 
+  // A rate limit is its own state: wait for the reset, no sign-in offer.
+  fixture.problem('rate-limit')
+  await click('pr-problem-secondary')
+  text = await painted()
+  assert.match(text, /GitHub rate limit reached/)
+  assert.match(text, /Wait until 23:00 UTC for the limit to reset, then check again\./)
+  assert.match(text, /Check again/)
+  assert.doesNotMatch(text, /Sign in to GitHub|HTTP 403/, 'no sign-in fix, raw error behind Details')
+  await shot('7-gh-rate-limit')
+
   fixture.problem('other')
   await click('pr-problem-secondary')
   text = await painted()

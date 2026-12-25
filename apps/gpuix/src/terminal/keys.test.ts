@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { setKeyPlatform } from '../platform/keys.ts'
-import { terminalCommand, terminalKey, terminalViewportKey } from './keys.ts'
+import { terminalCommand, terminalKey, terminalViewportKey, terminalWheelCell } from './keys.ts'
 
 const key = (k: string, modifiers: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean }) => ({ key: k, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } })
 
@@ -9,8 +9,16 @@ test('macOS: ⌘C ⌘V ⌘F ⌘End and ⌘A are the terminal\'s; ⌃C reaches th
   try {
     expect(terminalCommand(key('c', { cmd: true }))).toBe('copy')
     expect(terminalCommand(key('v', { cmd: true }))).toBe('paste')
+    expect(terminalCommand(key('v', { cmd: true, shift: true }))).toBe('paste')
     expect(terminalCommand(key('f', { cmd: true }))).toBe('find')
     expect(terminalCommand(key('end', { cmd: true }))).toBe('latest')
+    expect(terminalCommand(key('end', { cmd: true, shift: true }))).toBe('latest')
+    // Alt or Ctrl added to Cmd is a different chord, not copy, paste, find, or latest.
+    for (const k of ['c', 'v', 'f', 'end']) {
+      expect(terminalCommand(key(k, { cmd: true, alt: true }))).toBeNull()
+      expect(terminalCommand(key(k, { cmd: true, ctrl: true }))).toBeNull()
+    }
+    expect(terminalCommand(key('v', { cmd: true, ctrl: true, shift: true }))).toBeNull()
     expect(terminalViewportKey(key('a', { cmd: true }))).toBe('selectall')
     expect(terminalCommand(key('c', { ctrl: true }))).toBeNull()
     expect(terminalKey(key('c', { ctrl: true }))).toBe('\x03')
@@ -117,4 +125,12 @@ test('explain and fix take Shift with the primary modifier on every platform', (
       expect(terminalCommand(key('x', primary))).toBeNull()
     } finally { restore() }
   }
+})
+
+test('wheel over the scrollbar strip or padding clamps to the nearest edge cell', () => {
+  // 80 cols of 7px, 24 rows of 21.5px: the scrollbar strip sits past the last column.
+  expect(terminalWheelCell(80 * 7 + 10, 5 * 21.5 + 3, 7, 21.5, 80, 24)).toEqual({ column: 79, row: 5 })
+  expect(terminalWheelCell(-12, -8, 7, 21.5, 80, 24)).toEqual({ column: 0, row: 0 })
+  expect(terminalWheelCell(3 * 7 + 1, 24 * 21.5 + 40, 7, 21.5, 80, 24)).toEqual({ column: 3, row: 23 })
+  expect(terminalWheelCell(3 * 7 + 1, 2 * 21.5 + 1, 7, 21.5, 80, 24)).toEqual({ column: 3, row: 2 })
 })

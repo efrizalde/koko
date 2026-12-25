@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  attachmentChipMaxWidth,
+  composerHeightCaps,
+  draftPartIcon,
+  draftPartOverlayIcon,
+  showAttachmentBudget,
+} from "../src/state/composerLayout.ts";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+test("the editor and attachment tray shrink together when the keyboard opens", () => {
+  // At rest on a tall phone the caps match the full phone layout.
+  assert.deepEqual(composerHeightCaps(844, 0), {
+    inputMaxHeight: 180,
+    trayMaxHeight: 160,
+  });
+  const typing = composerHeightCaps(844, 336);
+  assert.ok(typing.inputMaxHeight >= 44);
+  assert.ok(typing.trayMaxHeight >= 48);
+  assert.ok(typing.inputMaxHeight < 180);
+  assert.ok(typing.trayMaxHeight < 160);
+  // Editor, tray and the fixed controls stay within 55% of the space above the keyboard.
+  assert.ok(
+    typing.inputMaxHeight + typing.trayMaxHeight + 60 <=
+      Math.round((844 - 336) * 0.55),
+  );
+});
+
+test("short phones and landscape keyboards keep usable minimums", () => {
+  assert.deepEqual(composerHeightCaps(667, 260), {
+    inputMaxHeight: 90,
+    trayMaxHeight: 74,
+  });
+  const landscape = composerHeightCaps(320, 120);
+  assert.ok(landscape.inputMaxHeight >= 44);
+  assert.ok(landscape.trayMaxHeight >= 48);
+  assert.ok(landscape.inputMaxHeight + landscape.trayMaxHeight + 60 <= 176);
+  // Unmeasured viewports fall back to the tall phone instead of collapsing the editor.
+  assert.deepEqual(composerHeightCaps(0, Number.NaN), {
+    inputMaxHeight: 180,
+    trayMaxHeight: 160,
+  });
+});
+
+test("named attachment chips stay inside a narrow phone row", () => {
+  assert.equal(attachmentChipMaxWidth(320), 248);
+  assert.equal(attachmentChipMaxWidth(430), 300);
+  assert.equal(attachmentChipMaxWidth(0), 288);
+});
+
+test("folded pastes alone never show the attachment budget", () => {
+  assert.equal(showAttachmentBudget(0, 0), false);
+  assert.equal(showAttachmentBudget(1, 0), true);
+  assert.equal(showAttachmentBudget(0, 1), true);
+});
+
+test("draft chips pick the part's own glyph and keep failure states distinct", () => {
+  assert.equal(draftPartIcon({ type: "thread_reference" }), "text.bubble");
+  assert.equal(draftPartIcon({ type: "pull_request_reference" }), "arrow.triangle.pull");
+  assert.equal(draftPartIcon({ type: "skill", name: "review" }), "sparkles");
+  assert.equal(draftPartIcon({ type: "file_mention" }), "doc.plaintext");
+  assert.equal(
+    draftPartIcon({ type: "attachment", name: "notes.md", media_type: "text/markdown" }),
+    "doc.plaintext",
+  );
+  assert.equal(
+    draftPartIcon({ type: "attachment", name: "spec.pdf", media_type: "application/pdf" }),
+    "doc.plaintext",
+  );
+  assert.equal(
+    draftPartOverlayIcon({ type: "attachment", name: "spec.pdf", media_type: "application/pdf" }),
+    "doc.plaintext",
+  );
+  assert.equal(
+    draftPartIcon({ type: "attachment", name: "photo.jpg", media_type: "image/jpeg" }),
+    "photo",
+  );
+  assert.equal(
+    draftPartIcon({ type: "attachment", name: "clip.mov", media_type: "video/quicktime" }),
+    "paperclip",
+  );
+  assert.equal(
+    draftPartIcon(
+      { type: "attachment", name: "photo.jpg", media_type: "image/jpeg" },
+      true,
+    ),
+    "exclamationmark.triangle",
+  );
+  assert.equal(
+    draftPartOverlayIcon({ type: "attachment", name: "notes.txt", media_type: "text/plain" }),
+    "doc.plaintext",
+  );
+  assert.equal(
+    draftPartOverlayIcon({ type: "attachment", name: "photo.jpg", media_type: "image/jpeg" }),
+    "xmark",
+  );
+  assert.equal(
+    draftPartOverlayIcon(
+      { type: "attachment", name: "photo.jpg", media_type: "image/jpeg" },
+      true,
+    ),
+    "exclamationmark.arrow.triangle.2.circlepath",
+  );
+});
+
+test("the composer wires responsive caps, theme keyboard, budget and /new-thread", () => {
+  const composer = read("../src/features/Composer.tsx");
+  assert.match(composer, /composerHeightCaps\(windowHeight, keyboardHeight\)/);
+  assert.match(composer, /maxHeight:\s*caps\.inputMaxHeight/);
+  assert.match(composer, /maxHeight:\s*caps\.trayMaxHeight/);
+  assert.match(composer, /keyboardAppearance=\{dark \? "dark" : "light"\}/);
+  assert.match(composer, /showAttachmentBudget\(attachments\.length, uploads\.length\)/);
+  assert.match(composer, /router\.dismissTo\("\/new-thread"\)/);
+  assert.doesNotMatch(composer, /router\.dismissTo\("\/"\)/);
+});

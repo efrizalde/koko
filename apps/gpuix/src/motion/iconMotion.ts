@@ -40,7 +40,7 @@ export type IconMotion =
   'folderAdd' | 'filter' | 'newThread' | 'bell' | 'archive' | 'dismiss' |
   'edit' | 'remove' | 'bolt' | 'spark' | 'backgroundTask' | 'stopTask' |
   'agentsToggle' | 'diffDisplay' | 'addPanel' | 'collapsePanel' | 'fileActions' | 'findPrev' |
-  'findNext' | 'closeFind' | 'quoteFile' | 'commentFile' | 'removeItem' | 'addItem' |
+  'findNext' | 'closeFind' | 'toggleReplace' | 'quoteFile' | 'commentFile' | 'removeItem' | 'addItem' |
   'removeProperty' | 'addProperty' | 'refreshLinks' | 'rebuildMap' | 'showOutline' | 'collapseHeadings' |
   'expandHeadings' | 'hideOutline' | 'newNote' | 'openNotes' | 'newTask' | 'lineage' |
   'panelLineage' | 'panelSideChat' | 'panelProject' | 'panelMap' | 'panelActivity' | 'panelChanges' |
@@ -64,18 +64,18 @@ export type IconMotion =
   'previewBack' | 'previewForward' | 'previewBrowser' | 'pickElement' | 'devicePreview' | 'floatPreview' |
   'menuPreview' | 'zoomOut' | 'zoomIn' | 'zoomReset' | 'reloadPreview' | 'stopLoading' |
   'closePortForward' | 'dismissNotice' | 'removeRecent' | 'bookmarkPage' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
-  'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' |
+  'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' | 'revealCurrent' |
   'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' |
   'keyboardShortcuts' | 'openFullDiff' | 'prevHunk' | 'nextHunk' |
   'addGroup' | 'coordinator' | 'markAllRead' | 'pin' | 'settle' | 'reopen' |
   'projectsView' | 'activityView' | 'tagFilter' | 'rename' | 'repositories' | 'moveUp' |
   'moveDown' | 'provision' | 'removeProject' | 'tags' | 'markUnread' | 'copyReference' |
-  'exportThread' | 'handoff' | 'forkMachine' | 'continueMachine' | 'splitRight' | 'splitDown' |
+  'exportThread' | 'handoff' | 'migrateThread' | 'neverSettle' | 'forkMachine' | 'continueMachine' | 'splitRight' | 'splitDown' |
   'removeWorktree' | 'branchInfo' | 'openParent' | 'stop' | 'snooze' | 'snoozeCustom' |
   'wake' | 'home' | 'notes' | 'tasks' | 'schedules' | 'pulls' |
   'usage' | 'settings' | 'toggleSidebar' | 'toggleDock' | 'back' | 'forward' |
   'threadActions' | 'actualSize' | 'commands' | 'reloadAgents' | 'agentSettings' | 'about' |
-  'refreshContext' | 'closePane' | 'recap' | 'findInThread' | 'forkThread' | 'refreshSessions' |
+  'refreshContext' | 'threadGoal' | 'closePane' | 'recap' | 'findInThread' | 'forkThread' | 'refreshSessions' |
   'appMenu' | 'add' | 'attachFiles' | 'addFolder' | 'stashPrompt' | 'stashList' |
   'closeStash' | 'deleteStash' | 'send' | 'stopGeneration' | 'resetDefaults' | 'copyPreview' |
   'removeTask' | 'branchPicker' | 'checkoutPicker' | 'folderPicker' | 'repoPicker' | 'envFile' |
@@ -86,7 +86,7 @@ export type IconMotion =
   'prevPage' | 'nextPage' | 'openPicture' | 'openTab' | 'reloadVisual' | 'visualMore' |
   'closeVisual' | 'copyOutput' | 'expandOutput' | 'revealFile' | 'openFileExternal' | 'showExplorer' |
   'openDiff' | 'copyTable' | 'scrollBottom' | 'undoEdited' | 'rotationEdit' | 'memberAlert' |
-  'openChangesTab' | 'copyCode' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders' | 'foldersPicker' | 'mainFolder'
+  'openChangesTab' | 'copyCode' | 'copyFile' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders' | 'foldersPicker' | 'mainFolder'
 
 /** Shared, physics-matched micro-motion archetypes: every action stays visibly alive. */
 const ARCHETYPES = {
@@ -135,6 +135,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   findPrev: ARCHETYPES.nudgeUp,
   findNext: ARCHETYPES.nudgeDown,
   closeFind: ARCHETYPES.xTurn,
+  toggleReplace: ARCHETYPES.pop,
   quoteFile: ARCHETYPES.lift,
   commentFile: ARCHETYPES.lift,
   removeItem: ARCHETYPES.press,
@@ -284,6 +285,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   accessMachine: ARCHETYPES.pop,
   retryMachine: ARCHETYPES.spinCW,
   search: ARCHETYPES.zoomPop,
+  revealCurrent: ARCHETYPES.zoomPop,
   resume: ARCHETYPES.nudgeLeft,
   notifications: ARCHETYPES.bellSwing,
   mentionJump: ARCHETYPES.nudgeRight,
@@ -314,6 +316,8 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   copyReference: ARCHETYPES.nudgeDiag,
   exportThread: ARCHETYPES.sink,
   handoff: ARCHETYPES.nudgeRight,
+  migrateThread: ARCHETYPES.nudgeDiag,
+  neverSettle: ARCHETYPES.gentleRock,
   forkMachine: ARCHETYPES.nudgeDiag,
   continueMachine: ARCHETYPES.nudgeRight,
   splitRight: ARCHETYPES.nudgeRight,
@@ -343,6 +347,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   agentSettings: ARCHETYPES.pop,
   about: ARCHETYPES.pop,
   refreshContext: ARCHETYPES.spinCW,
+  threadGoal: ARCHETYPES.zoomPop,
   closePane: ARCHETYPES.xTurn,
   recap: ARCHETYPES.spinCCW,
   findInThread: ARCHETYPES.zoomPop,
@@ -410,6 +415,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   memberAlert: ARCHETYPES.bellSwing,
   openChangesTab: ARCHETYPES.nudgeRight,
   copyCode: ARCHETYPES.pop,
+  copyFile: ARCHETYPES.nudgeDiag,
   machineFilter: ARCHETYPES.gentleRock,
   signIn: ARCHETYPES.nudgeRight,
   parentFolder: ARCHETYPES.nudgeUp,

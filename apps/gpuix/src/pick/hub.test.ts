@@ -28,6 +28,13 @@ describe('page payloads are untrusted data', () => {
     expect(cleanPayload({ selector: 'h1', viewport: { width: 0, height: 800 } })!.viewport).toBeUndefined()
     expect(cleanPayload({ selector: 'h1', styles: 'nope' })!.styles).toBeUndefined()
   })
+  test('a drawn region keeps its box and label, a region with no box is dropped', () => {
+    const payload = cleanPayload({ selector: 'main', region: true, box: { x: 10, y: 20, width: 320.4, height: 180 }, viewport: { width: 1000, height: 800 } })!
+    expect(payload.region).toBe(true)
+    expect(anchorLabel(payload)).toBe('Region 320 × 180')
+    expect(cleanPayload({ selector: 'main', region: true })!.region).toBeUndefined()
+    expect(cleanPayload({ selector: 'main', region: 'yes', box: { x: 0, y: 0, width: 5, height: 5 } })!.region).toBeUndefined()
+  })
   test('anchor labels name the element', () => {
     expect(anchorLabel({ selector: 'x', tag: 'button', text: 'Pay $48.00' })).toBe('button “Pay $48.00”')
     expect(anchorLabel({ selector: 'x', tag: 'button', text: 'Pay', id: 'pay' })).toBe('pay')
@@ -37,6 +44,13 @@ describe('page payloads are untrusted data', () => {
 })
 
 describe('the picker script', () => {
+  test.each(['dark', 'light'])('uses the desktop %s appearance for element and region picking', variant => {
+    const { picker, nodes } = runPicker()
+    picker().start('Pick', variant)
+    for (const name of ['ring', 'tag', 'region']) {
+      expect(nodes.map(node => node.className)).toContain(variant === 'dark' ? name + ' dark' : name)
+    }
+  })
   test('is valid JavaScript that returns its readiness', () => {
     expect(() => new Function(`return ${PICKER_SOURCE}`)).not.toThrow()
     expect(PICKER_SOURCE).not.toContain('`')
@@ -72,6 +86,27 @@ describe('the picker script', () => {
     picker().start('Pick')
     fire('keydown', { isTrusted: true, key: 'Escape' })
     expect(posted.map(m => m.event)).toEqual(['cancelled'])
+  })
+  test('a drag posts a region, a short drag still clicks, synthetic drags post nothing', () => {
+    const button = element('button')
+    const { fire, posted, picker } = runPicker([button])
+    picker().start('Pick')
+    fire('mousedown', { isTrusted: false, button: 0, clientX: 10, clientY: 10, target: button })
+    fire('mouseup', { isTrusted: false, button: 0, clientX: 200, clientY: 120, target: button })
+    expect(posted).toEqual([])
+    fire('mousedown', { isTrusted: true, button: 0, clientX: 200, clientY: 120, target: button })
+    fire('mousemove', { isTrusted: true, clientX: 60, clientY: 40, target: button })
+    fire('mouseup', { isTrusted: true, button: 0, clientX: 60, clientY: 40, target: button })
+    fire('click', { isTrusted: true, target: button })
+    expect(posted.map(m => m.event)).toEqual(['region'])
+    expect(posted[0]!.payload).toMatchObject({ region: true, selector: 'button', box: { x: 60, y: 40, width: 140, height: 80 }, viewport: { width: 1000, height: 800 } })
+    expect(posted[0]!.payload.styles).toBeUndefined()
+    posted.length = 0
+    picker().start('Pick')
+    fire('mousedown', { isTrusted: true, button: 0, clientX: 10, clientY: 10, target: button })
+    fire('mouseup', { isTrusted: true, button: 0, clientX: 14, clientY: 13, target: button })
+    fire('click', { isTrusted: true, target: button })
+    expect(posted.map(m => m.event)).toEqual(['picked'])
   })
   test('Tab steps through visible elements, Enter picks, Shift and IME never do', () => {
     const first = element('h1'), second = element('button')
@@ -109,8 +144,9 @@ function runPicker(elements: any[] = []) {
     removeEventListener: (type: string, listener: (event: any) => void) => listeners.set(type, (listeners.get(type) ?? []).filter(l => l !== listener)),
   })
   const posted: { kind: string; event: string; payload: any }[] = []
+  const nodes: { className: string }[] = []
   const node = (): any => ({ style: {}, className: '', textContent: '', appendChild: () => {}, addEventListener: () => {}, remove: () => {}, attachShadow: () => node() })
-  const document = { ...target(), querySelectorAll: (selector: string) => selector === 'body *' ? elements : ({ length: 1 }), documentElement: { appendChild: () => {} }, createElement: node, createTextNode: () => ({}) }
+  const document = { ...target(), body: elements[0] ?? null, elementFromPoint: () => elements[0] ?? null, querySelectorAll: (selector: string) => selector === 'body *' ? elements : ({ length: 1 }), documentElement: { appendChild: () => {} }, createElement: () => { const el = node(); nodes.push(el); return el }, createTextNode: () => ({}) }
   const window: any = { ...target(), innerHeight: 800, innerWidth: 1000, focus: () => {}, getComputedStyle: () => ({ color: 'rgb(1, 2, 3)', backgroundColor: 'rgb(4, 5, 6)', fontWeight: '600', fontSize: '14px', fontFamily: 'system-ui', padding: '4px 8px', margin: '0px', borderRadius: '6px' }), webkit: { messageHandlers: { kokoFrame: { postMessage: (m: any) => posted.push(m) } } } }
   const location = { href: 'http://localhost:5173/' }
   new Function('window', 'document', 'location', 'requestAnimationFrame', 'CSS', `return ${PICKER_SOURCE}`)(window, document, location, () => {}, undefined)
@@ -118,7 +154,7 @@ function runPicker(elements: any[] = []) {
     const event = { preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, metaKey: false, ...init }
     for (const listener of listeners.get(type) ?? []) listener(event)
   }
-  return { fire, posted, picker: () => window.__kokoPicker }
+  return { fire, posted, nodes, picker: () => window.__kokoPicker }
 }
 
 describe('composer chips', () => {

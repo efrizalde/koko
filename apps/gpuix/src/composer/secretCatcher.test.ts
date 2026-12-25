@@ -125,6 +125,31 @@ describe('only what was inserted is scanned', () => {
     expect(insertedRange('ab cd', 'ab XYZ cd')).toEqual({ start: 3, end: 7 })
     expect(insertedRange('abc', 'ab')).toBeNull()
   })
+  test('insertedRange matches the character-by-character diff across chunk boundaries', () => {
+    const reference = (previous: string, next: string) => {
+      if (next.startsWith(previous)) return next.length === previous.length ? null : { start: previous.length, end: next.length }
+      if (previous.startsWith(next)) return null
+      let start = 0
+      const max = Math.min(previous.length, next.length)
+      while (start < max && previous[start] === next[start]) start++
+      let tail = 0
+      while (tail < max - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++
+      const end = next.length - tail
+      return end > start ? { start, end } : null
+    }
+    let seed = 29
+    const rand = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+    for (const size of [12, 4096, 9000]) {
+      const base = Array.from({ length: size }, (_, i) => 'abcdefg'[i % 7]!).join('')
+      for (let i = 0; i < 60; i++) {
+        const at = rand(base.length + 1)
+        const remove = rand(Math.min(40, base.length - at) + 1)
+        const insert = Array.from({ length: rand(30) }, () => 'xyz'[rand(3)]!).join('')
+        const next = base.slice(0, at) + insert + base.slice(at + remove)
+        expect(insertedRange(base, next), `${size}:${at}:${remove}:${insert}`).toEqual(reference(base, next))
+      }
+    }
+  })
 })
 
 describe('helpers', () => {

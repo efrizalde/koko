@@ -3,7 +3,9 @@
 // validates the chord (a modifier is required except for function keys),
 // warns about layout typing and built-in collisions, and names a conflicting
 // command before a one-click replace moves the binding. Rows unassign and
-// reset individually; the section resets all. Bindings persist through
+// reset individually; the section resets all. Saved entries that do not
+// parse are named in a dismissible warning with an open-config action, and
+// their defaults stay in use. Bindings persist through
 // `nav/keybindings.ts` and take effect at once. The built-in list below is
 // the reference sheet: a custom binding shadows a built-in chord while its
 // command's surface is showing, and yields everywhere else.
@@ -13,12 +15,15 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import {
   BINDABLE_COMMANDS, BUILTIN_CHORDS, builtinCollision, chordCaps, chordFromEvent, chordOwners,
-  commandChord, conflictingCommand, formatChord, isCustomized, moveBinding,
-  parseChord, resetAllBindings, resetCommandBinding, sameChord, searchCommands,
-  setCommandBinding, useKeybindings, validateChord, type Chord,
+  commandChord, conflictingCommand, dismissDroppedBindings, droppedBindings, formatChord, isCustomized,
+  matchesShortcutSearch, moveBinding, parseChord, resetAllBindings, resetCommandBinding, sameChord,
+  searchCommands, setCommandBinding, useKeybindings, validateChord, type Chord,
 } from '../nav/keybindings.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { shortcutLabel } from '../platform/keys.ts'
+import { openTarget } from '../platform/os.ts'
+import { toastProblem } from '../problems/toast.ts'
+import { stateFilePath } from '../shell/persist.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
 
@@ -54,7 +59,15 @@ export function Keyboard() {
       if (key === 'escape') { stop(); return true }
       if (key === 'backspace' || key === 'delete') { setCommandBinding(recording, null); stop(); return true }
       const chord = chordFromEvent(event)
-      if (!chord) return true // a modifier alone, or the other command key: keep waiting
+      if (!chord) {
+        // A modifier alone keeps waiting. A press the runtime matcher can
+        // never match (AltGr text, the other command key) is named in the
+        // row status instead of saving a binding that cannot fire.
+        if (!['shift', 'alt', 'ctrl', 'control', 'cmd', 'command', 'meta', 'super', 'win'].includes(key)) {
+          setError('That chord cannot be captured here; it types a character on this layout, or the system keeps it. Press another chord, or Escape to cancel.')
+        }
+        return true
+      }
       const verdict = validateChord(chord)
       if (!verdict.ok) { setError(verdict.error ?? 'That chord cannot be used.'); return true }
       const conflict = conflictingCommand(recording, chord)
@@ -97,12 +110,11 @@ export function Keyboard() {
 
   const owners = found ? chordOwners(found) : null
   const commands = owners ? owners.commands.map((owner) => owner.command) : searchCommands(query)
-  const needle = query.trim().toLowerCase()
   const builtins = owners
     ? BUILTIN_CHORDS.filter((builtin) => sameChord(parseChord(builtin.chord)!, found!))
-    : BUILTIN_CHORDS.filter((builtin) => !needle
-      || builtin.label.toLowerCase().includes(needle) || builtin.chord.includes(needle))
-  const anyCustom = BINDABLE_COMMANDS.some((command) => isCustomized(command.id))
+    : BUILTIN_CHORDS.filter((builtin) => matchesShortcutSearch(builtin.label, 'Everywhere', parseChord(builtin.chord), query))
+  const dropped = droppedBindings()
+  const anyCustom = dropped.length > 0 || BINDABLE_COMMANDS.some((command) => isCustomized(command.id))
 
   return <>
     <Section
@@ -110,6 +122,13 @@ export function Keyboard() {
       title="Shortcuts"
       accessory={<Button testId="keyboard-reset-all" variant="ghost" size="sm" disabled={!anyCustom} onClick={() => { setPending(null); stop(); resetAllBindings() }}>Reset all</Button>}
     >
+      {dropped.length > 0 && <Row searchId="skipped-shortcuts" title="Some saved shortcuts were skipped"
+        testId="keyboard-dropped-warning"
+        description={`These config entries could not be read, so their defaults are in use: ${dropped.join(', ')}. Fix them in the config file, then restart Koko.`}
+      >
+        <Button testId="keyboard-open-config" variant="ghost" size="sm" onClick={() => void openTarget(stateFilePath()).catch((error) => toastProblem(error, { action: 'open the config file' }))}>Open config file</Button>
+        <Button testId="keyboard-dismiss-dropped" variant="ghost" size="sm" onClick={dismissDroppedBindings}>Dismiss</Button>
+      </Row>}
       <Row title="" description={finding
         ? findNote ?? (found
           ? `Showing what ${chordLabel(found)} does. Press another chord, or Escape to stop.`

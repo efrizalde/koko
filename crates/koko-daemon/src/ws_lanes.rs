@@ -140,11 +140,13 @@ const SLOW: &[&str] = &[
     "usage.quota_sources.set",
     "usage.reset_credit.redeem",
     "providers.list",
+    "providers.accounts.list",
     "providers.accounts.usage",
     "providers.accounts.catalog",
     "git.status",
     "git.log",
     "git.branches",
+    "git.switch_branch",
     "git.commit",
     "git.commit_draft",
     "git.push",
@@ -163,6 +165,7 @@ const SLOW: &[&str] = &[
     "threads.worktree.inspect",
     "threads.worktree.remove",
     "files.search",
+    "files.search_content",
     "threads.find",
     "threads.export",
     "previews.probe",
@@ -171,6 +174,7 @@ const SLOW: &[&str] = &[
     "projects.map",
     "projects.roots.preview",
     "projects.roots.apply",
+    "projects.locate_main",
     "machines.info",
     "machines.load",
     "cursor.status",
@@ -424,6 +428,7 @@ mod tests {
             "github.pr.list",
             "github.actions.log",
             "providers.list",
+            "providers.accounts.list",
             "previews.probe",
             "files.search",
             "peer.federated.read",
@@ -441,6 +446,7 @@ mod tests {
             "threads.steer",
             "approvals.respond",
             "sessions.scan_cancel",
+            "git.push_cancel",
             "providers.accounts.login.cancel",
             "peer.delegation.cancel",
         ] {
@@ -504,6 +510,21 @@ mod tests {
         assert!(problem.retryable);
         assert_eq!(problem.title.as_deref(), Some("Koko is busy"));
         assert_eq!(error.data.as_ref().unwrap()["retry_after_ms"], RETRY_AFTER_MS);
+    }
+
+    #[tokio::test]
+    async fn slow_account_queries_leave_standard_and_control_calls_free() {
+        let budget = RequestBudget::with_sizes("test", 1, 1, 2);
+        let accounts = place(&request("providers.accounts.list", json!({}))).unwrap();
+        let refreshed = place(&request("providers.accounts.list", json!({ "refresh": true }))).unwrap();
+        let held = budget.try_acquire(&accounts).expect("first slow permit");
+        let _held = budget.try_acquire(&refreshed).expect("second slow permit");
+        assert!(budget.try_acquire(&accounts).is_none(), "a third account query waits for the slow lane");
+        assert!(budget.try_acquire(&place(&request("tasks.items.list", json!({}))).unwrap()).is_some());
+        assert!(budget.try_acquire(&place(&request("threads.interrupt", json!({}))).unwrap()).is_some());
+        assert_eq!(budget.holders(Lane::Slow).matches("providers.accounts.list").count(), 2);
+        drop(held);
+        assert!(budget.try_acquire(&accounts).is_some(), "a finished account query frees its slow permit");
     }
 
     #[tokio::test]

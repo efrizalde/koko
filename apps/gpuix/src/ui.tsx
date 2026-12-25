@@ -1,23 +1,23 @@
 // Shared primitives and the active theme. Sizes mirror the desktop kit: 28px
 // rows and controls with a 10px radius, 14px UI text, SF Pro for UI and
 // JetBrains Mono for code.
-import { spawnSync } from 'node:child_process'
 import './locale.ts'
 import { createContext, useContext, type ReactNode } from 'react'
 import type { StyleDesc } from '@gpuix/react'
 import { useGpuix } from '@gpuix/react'
 import { TWIN_K_PATH } from '../../../packages/koko-client/src/brand.ts'
-import { firstStrongDirectionOf } from '../../../packages/koko-client/src/textDirection.ts'
+import { firstStrongDirectionOf, majorityDirection } from '../../../packages/koko-client/src/textDirection.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { installThemeFade } from './motion/themeFade.tsx'
 import { useSyncWindowAppearance, useSystemVariant } from './shell/appearance.ts'
 import { FONT_UI, THEMES, materialFor, themeFor, type Material, type Theme } from './theme.ts'
 import { useAccessibilityDisplay } from './platform/material.ts'
-import { resolveScope } from './platform/translucency.ts'
 import { DESKTOP_MATERIAL } from './platform/desktopMaterial.ts'
 import { useWindowMaterial } from './shell/windowMaterial.ts'
+import { effectiveWindowState } from './background/model.ts'
+import { getResolvedBackground, getResolvedThemeDef, useThemeStudio } from './theme/store.ts'
 import { REDUCED_MOTION } from './platform/reducedMotion.ts'
-import { readSystemVariant } from './platform/systemPrefs.ts'
+import { LAUNCH_VARIANT } from './platform/launchVariant.ts'
 import { Icon } from './icons.tsx'
 import { reportIconVariant, savedIconSet } from './icons/iconSets.ts'
 import { ensureActivePackLoaded } from './icons/iconPackStore.ts'
@@ -26,16 +26,7 @@ import { EASE } from './motion/tokens.ts'
 import { maskSensitiveText } from './privacy/mask.ts'
 import { useMaskSensitive } from './privacy/setting.ts'
 
-function systemVariant(): 'dark' | 'light' {
-  const forced = process.env.KOKO_APPEARANCE
-  if (forced === 'dark' || forced === 'light') return forced
-  // Windows (`AppsUseLightTheme`) and Linux (GNOME `color-scheme`) at launch; GPUI's appearance follows it live (`shell/windowChrome.ts`).
-  if (process.platform !== 'darwin') return readSystemVariant() ?? 'light'
-  const r = spawnSync('defaults', ['read', '-g', 'AppleInterfaceStyle'], { encoding: 'utf8' })
-  return r.stdout?.trim() === 'Dark' ? 'dark' : 'light'
-}
-
-export const VARIANT = systemVariant()
+export const VARIANT = LAUNCH_VARIANT
 /** Reduce Motion, followed live (`platform/reducedMotion.ts`). */
 export { REDUCED_MOTION }
 /** Strong ease-out for UI entering or moving (Emil Kowalski's `--ease-out`). */
@@ -46,6 +37,7 @@ const ThemeContext = createContext<Theme>(THEMES[VARIANT])
 const MaterialContext = createContext<Material>(materialFor(VARIANT, 'none', 100))
 export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   const prefs = useAppearance()
+  useThemeStudio()
   // "System" follows macOS live (`shell/appearance.ts`); KOKO_APPEARANCE pins a variant.
   const system = useSystemVariant(VARIANT)
   const forced = process.env.KOKO_APPEARANCE === 'light' || process.env.KOKO_APPEARANCE === 'dark'
@@ -55,11 +47,14 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   // The window material is per theme variant (`platform/translucency.ts`); Reduce transparency and Increase contrast win.
   const a11y = useAccessibilityDisplay()
   const material = prefs.window[variant]
-  const scope = resolveScope(material, a11y)
+  const themeDef = getResolvedThemeDef(variant)
+  const bg = getResolvedBackground(variant)
+  const eff = effectiveWindowState(material, bg, a11y)
   useSyncWindowAppearance(variant)
-  useWindowMaterial(variant, material, scope)
-  const theme = themeFor(variant, scope, a11y.increaseContrast, a11y.reduceTransparency, material.contrastBoost)
-  const glass = materialFor(variant, scope, material.sidebarOpacity, material.contentOpacity, material.surfaceOpacity, DESKTOP_MATERIAL)
+  useWindowMaterial(variant, material, eff.scope, eff.nativeOpaque)
+  const theme = themeFor(variant, eff.scope, a11y.increaseContrast, a11y.reduceTransparency, material.contrastBoost, themeDef)
+  const desktopBacking = eff.showWindowBackground ? 'vibrancy' : DESKTOP_MATERIAL
+  const glass = materialFor(variant, eff.scope, eff.sidebarOpacity, eff.contentOpacity, material.surfaceOpacity, desktopBacking, themeDef)
   installThemeFade(useGpuix()?.renderer)
   return <ThemeContext.Provider value={theme}><MaterialContext.Provider value={glass}>{children}</MaterialContext.Provider></ThemeContext.Provider>
 }
@@ -71,7 +66,7 @@ export const useMaterial = () => useContext(MaterialContext)
 
 /** The ink colour at an opacity, like Tailwind's `text-foreground/58`. */
 export function ink(t: Theme, alpha: number): string {
-  const [r, g, b] = t.variant === 'dark' ? [252, 252, 252] : [13, 13, 13]
+  const [r, g, b] = t.isDefaultKoko ? (t.variant === 'dark' ? [252, 252, 252] : [13, 13, 13]) : t.inkRgb
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
@@ -85,6 +80,16 @@ export function ink(t: Theme, alpha: number): string {
 export function truncatedDirectionStyle(children: unknown, singleLine = true): StyleDesc {
   if (firstStrongDirectionOf(children) !== 'rtl') return {}
   return singleLine ? { textAlign: 'right', textOverflow: 'ellipsis-start' } : { textAlign: 'right' }
+}
+
+/**
+ * A block of prose follows most of its own words: mostly Arabic or Hebrew
+ * prose aligns to the right edge of its own box, even when it opens with an
+ * English term. Left-to-right and undecided prose gets no style at all, so
+ * it renders exactly as before. The box around it never flips.
+ */
+export function proseDirectionStyle(text: string): StyleDesc {
+  return majorityDirection(text) === 'rtl' ? { textAlign: 'right' } : {}
 }
 
 export function Label({

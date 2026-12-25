@@ -33,6 +33,7 @@ mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
 mod base_branch;
+pub(crate) mod branch_switch;
 mod browser_open;
 mod change_report;
 mod child_questions;
@@ -45,6 +46,7 @@ mod federated_tools;
 pub(crate) mod fork_machine;
 mod fork_turn;
 mod free_chat;
+mod goal;
 pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
@@ -84,6 +86,7 @@ mod pals;
 mod pick_request;
 mod picker_refusals;
 mod pins;
+mod prewarm;
 mod project_map;
 pub(crate) mod project_roots;
 pub(crate) mod provision;
@@ -93,10 +96,12 @@ mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
+mod restricted_model;
 mod rewind_guard;
 mod root_worktrees;
 mod rotation;
 mod schedules;
+mod suggested_replies;
 pub(crate) mod thread_roots;
 mod usage_pooled;
 pub use schedules::ScheduleError;
@@ -110,6 +115,7 @@ pub(crate) mod subagents;
 mod tasks;
 mod thread_rename;
 mod tool_loop;
+mod turn_watchdog;
 mod visual_answer;
 mod worktree_create;
 mod worktrees;
@@ -317,6 +323,21 @@ impl Orchestrator {
         self.update_thread(thread)
     }
 
+    /// Plan mode (#111) gate for Koko's own tools, which never raise a
+    /// provider permission request: only the explicit read-only allowlist
+    /// in [`plan_app_tool_allowed`] runs, everything else, unknown tools
+    /// included, is refused and named. Checked before gateway, federated,
+    /// and forwarded calls too, so a Plan turn cannot mutate through
+    /// another machine or an MCP gateway server either.
+    fn refuse_plan_app_tool(&self, thread: &Thread, turn_id: TurnId, name: &str, arguments: &serde_json::Value) -> Result<()> {
+        if self.turn_interaction_mode(turn_id, thread) == InteractionMode::Plan && !plan_app_tool_allowed(name, arguments) {
+            return Err(anyhow!(
+                "Plan mode: {name} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead."
+            ));
+        }
+        Ok(())
+    }
+
     pub fn execute_native_app_tool_call<'a>(
         &'a self,
         thread_id: ThreadId,
@@ -341,10 +362,10 @@ impl Orchestrator {
                 .owns_app_tool_turn(thread_id, &live, None)
                 .await
                 .ok_or_else(|| anyhow!("native tool request has no active owning turn"))?;
+            let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
+            self.refuse_plan_app_tool(&thread, turn_id, name, &arguments)?;
             // A tool of an MCP gateway server (#201): the gateway checks the scope again and journals it.
             if crate::mcp_gateway::is_gateway_tool(name) {
-                let thread =
-                    self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
                 let session = session_instance_id.to_string();
                 return self.inner.mcp_gateway.call(&thread, &session, call_id, name, arguments).await;
             }
@@ -424,6 +445,9 @@ impl Orchestrator {
         Box::pin(async move {
             let thread_id = thread.id;
             let live = live.clone();
+            // Defense in depth for forwarded and direct calls that reach
+            // dispatch without the entry gate above.
+            self.refuse_plan_app_tool(thread, turn_id, name, &arguments)?;
             if matches!(name, "koko_html_preview" | "koko_html_publish") {
                 anyhow::ensure!(serde_json::to_vec(&arguments)?.len() <= 768 * 1024, "HTML tool arguments exceed 768 KiB.");
                 if name == "koko_html_preview" {
@@ -449,6 +473,7 @@ impl Orchestrator {
                 }
                 let event = crate::visuals::publish(
                     &self.inner.store,
+                    &self.inner.events,
                     &self.inner.paths,
                     thread_id,
                     turn_id,
@@ -460,7 +485,6 @@ impl Orchestrator {
                 .await?;
                 let EventPayload::HtmlPublished { visual } = &event.payload else { unreachable!() };
                 let visual = visual.clone();
-                let _ = self.inner.events.send(event);
                 if visual.ask.is_some() {
                     let wait = crate::visuals::answer_wait(params.timeout_seconds);
                     return self.execute_visual_answer(thread_id, turn_id, &live, visual, wait).await;
@@ -536,6 +560,9 @@ impl Orchestrator {
             }
             if name == schedules::SCHEDULE_PROPOSE_TOOL {
                 return self.execute_schedule_propose(thread, arguments);
+            }
+            if name == schedules::SCHEDULE_LIST_TOOL {
+                return self.execute_schedule_list(thread, arguments).await;
             }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
@@ -687,6 +714,9 @@ struct Inner {
     mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
+    /// Draft sessions started before their first message was sent
+    /// (`prewarm.rs`), by the client-chosen thread id they predict.
+    prewarms: Mutex<HashMap<ThreadId, prewarm::Prewarm>>,
     retained_sessions: Mutex<RetainedSessions>,
     /// Successful terminal sign-ins per account: a process started before one may never
     /// re-read the credentials it wrote, so the count joins the session identity and the
@@ -815,6 +845,18 @@ struct Inner {
 
 struct PlanApprovalFlip {
     thread_was_plan: bool,
+}
+
+/// A spawned session that is not installed yet (`spawn_detached`): the
+/// process is up and its provider events are buffered in `events`.
+struct DetachedSession {
+    live: Arc<LiveSession>,
+    events: tokio::sync::mpsc::Receiver<DriverEvent>,
+    brief_revision: Option<i64>,
+    lead_settings: Option<EffectiveCoordinatorSettings>,
+    /// Whether the spawn's instructions carried the model identity line.
+    /// Recorded at install, so a discarded prewarm writes no thread state.
+    instructions_carry_identity: bool,
 }
 
 struct LiveSession {
@@ -1787,6 +1829,10 @@ struct ActiveTurn {
     /// Watches this turn's tool calls for a stable loop (`tool_loop.rs`).
     /// A new user turn builds a new `ActiveTurn`, so counting resets there.
     tool_loop: tool_loop::ToolLoopGuard,
+    /// Fails this turn if the provider makes no real progress for too
+    /// long (`turn_watchdog.rs`); no budget for harnesses whose driver
+    /// already carries the guard.
+    progress_watch: turn_watchdog::ProgressWatch,
 }
 
 #[derive(Clone)]
@@ -1796,11 +1842,27 @@ struct PendingTurnCompletion {
     cost_usd: Option<f64>,
     duration_ms: u64,
     anchors: TurnAnchors,
+    partial: bool,
+    /// What of the cumulative figures above already landed on the turn's
+    /// usage row, so a later segment writes only its own delta onto that
+    /// row instead of replacing a failed attempt's recorded tokens.
+    recorded_usage: Usage,
+    recorded_cost_usd: Option<f64>,
+    recorded_duration_ms: u64,
 }
 
 impl PendingTurnCompletion {
-    fn merge(&mut self, stop_reason: StopReason, usage: Usage, cost_usd: Option<f64>, duration_ms: u64, anchors: TurnAnchors) {
+    fn merge(
+        &mut self,
+        stop_reason: StopReason,
+        usage: Usage,
+        cost_usd: Option<f64>,
+        duration_ms: u64,
+        anchors: TurnAnchors,
+        partial: bool,
+    ) {
         self.stop_reason = stop_reason;
+        self.partial |= partial || stop_reason != StopReason::Completed;
         self.usage.add(&usage);
         // A segment's negative reported cost is bad data, not a refund:
         // drop it here so it cannot net against another segment's charge.
@@ -1816,6 +1878,37 @@ impl PendingTurnCompletion {
         if anchors.previous_end.is_some() {
             self.anchors.previous_end = anchors.previous_end;
         }
+    }
+}
+
+impl PendingTurnCompletion {
+    /// The part of the cumulative figures not yet on the usage row.
+    fn unrecorded(&self) -> (Usage, Option<f64>, u64) {
+        let sub = |now: u64, before: u64| now.saturating_sub(before);
+        let usage = Usage {
+            input_tokens: sub(self.usage.input_tokens, self.recorded_usage.input_tokens),
+            output_tokens: sub(self.usage.output_tokens, self.recorded_usage.output_tokens),
+            cache_read_tokens: sub(self.usage.cache_read_tokens, self.recorded_usage.cache_read_tokens),
+            cache_write_tokens: sub(self.usage.cache_write_tokens, self.recorded_usage.cache_write_tokens),
+            cache_write_1h_tokens: sub(self.usage.cache_write_1h_tokens, self.recorded_usage.cache_write_1h_tokens),
+            reasoning_tokens: sub(self.usage.reasoning_tokens, self.recorded_usage.reasoning_tokens),
+            other_input_tokens: sub(self.usage.other_input_tokens, self.recorded_usage.other_input_tokens),
+            other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
+            other_cache_read_tokens: sub(self.usage.other_cache_read_tokens, self.recorded_usage.other_cache_read_tokens),
+            other_cache_write_tokens: sub(self.usage.other_cache_write_tokens, self.recorded_usage.other_cache_write_tokens),
+        };
+        let cost = match (self.cost_usd, self.recorded_cost_usd) {
+            (Some(now), Some(before)) => Some((now - before).max(0.0)),
+            (now, None) => now,
+            (None, Some(_)) => None,
+        };
+        (usage, cost, sub(self.duration_ms, self.recorded_duration_ms))
+    }
+
+    fn mark_recorded(&mut self) {
+        self.recorded_usage = self.usage.clone();
+        self.recorded_cost_usd = self.cost_usd;
+        self.recorded_duration_ms = self.duration_ms;
     }
 }
 
@@ -1942,6 +2035,7 @@ impl Orchestrator {
                 mcp_gateway,
                 computer,
                 sessions: Mutex::new(HashMap::new()),
+                prewarms: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
                 terminal_sign_ins: std::sync::Mutex::new(HashMap::new()),
                 releasing: std::sync::Mutex::new(HashMap::new()),
@@ -2037,10 +2131,12 @@ impl Orchestrator {
             .filter(|(_, live)| seen.insert(live.session_instance_id))
             .map(|(thread_id, live)| {
                 let snapshot = live.pump_health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).snapshot();
-                let rank = snapshot.diagnostic_rank();
-                let quarantined = snapshot.quarantined;
+                let ingress = live.session.event_ingress();
+                let ingress_lost = ingress.map_or(0, |ingress| ingress.lost());
+                let rank = snapshot.diagnostic_rank(ingress_lost);
+                let lost = snapshot.quarantined + ingress_lost;
                 let title = self.inner.store.thread_get(thread_id).ok().flatten().map(|thread| thread.title);
-                (rank, std::cmp::Reverse(quarantined), snapshot.into_protocol(thread_id, title))
+                (rank, std::cmp::Reverse(lost), snapshot.into_protocol(thread_id, title, ingress))
             })
             .collect();
         pumps.sort_by_key(|a| (a.0, a.1, a.2.thread_id));
@@ -2162,6 +2258,11 @@ impl Orchestrator {
                 activity.idle += 1;
             }
         }
+        // Prewarmed draft sessions are live processes kept warm, and count
+        // against the same cap (`prewarm.rs`).
+        let prewarms = self.prewarm_count().await;
+        activity.live += prewarms;
+        activity.idle += prewarms;
         Ok(activity)
     }
 
@@ -2191,6 +2292,9 @@ impl Orchestrator {
         // Never in the way of the idle sweep: it logs its own failures and closes in the background.
         self.close_quiet_retained_sessions(now).await;
         self.inbound_sweep().await;
+        // Abandoned drafts release their prewarmed sessions here, and a
+        // setting turned off releases them all (`prewarm.rs`).
+        self.expire_prewarms(policy, saving_power, now, wall_now).await;
         let (idle_limit, cap, idle_reason) = if saving_power {
             (Some(BackgroundSettings::BATTERY_SESSION_IDLE), None, SessionReleaseReason::Power)
         } else {
@@ -2216,15 +2320,22 @@ impl Orchestrator {
                 _ => fresh.push((thread_id, live, last_activity)),
             }
         }
-        if let Some(cap) = cap
-            && fresh.len() > cap
-        {
-            let excess = fresh.len() - cap;
-            planned.extend(
-                fresh
-                    .drain(..excess)
-                    .map(|(thread_id, live, last_activity)| (thread_id, live, SessionReleaseReason::Capacity, last_activity)),
-            );
+        if let Some(cap) = cap {
+            // Prewarmed draft sessions count against the same warm cap,
+            // and go first: a draft that may never send never evicts a
+            // real thread's parked session.
+            let warm = fresh.len() + self.prewarm_count().await;
+            if warm > cap {
+                let released = self.trim_prewarms(warm - cap).await;
+                let excess = (warm - cap).saturating_sub(released);
+                if excess > 0 {
+                    planned.extend(
+                        fresh
+                            .drain(..excess.min(fresh.len()))
+                            .map(|(thread_id, live, last_activity)| (thread_id, live, SessionReleaseReason::Capacity, last_activity)),
+                    );
+                }
+            }
         }
         if planned.is_empty() {
             return Ok(Vec::new());
@@ -2312,6 +2423,8 @@ impl Orchestrator {
                     return Ok::<_, anyhow::Error>(None);
                 }
             }
+            // Prewarmed draft sessions hold the old executable too.
+            self.discard_prewarms_for_kind(kind).await;
             // Resume the persisted conversation with the new executable on the next send.
             for thread in threads.iter().filter(|thread| thread.provider.kind == kind) {
                 let live = self.inner.sessions.lock().await.remove(&thread.id);
@@ -2437,6 +2550,7 @@ impl Orchestrator {
         // when the daemon stops is recorded at the next start as outcome
         // unknown, not as a failure this shutdown invented.
         self.begin_shutdown();
+        self.close_all_prewarms().await;
         self.shutdown_background_compactions().await;
         let mut sessions: Vec<_> = self.inner.sessions.lock().await.drain().collect();
         sessions.extend(self.inner.retained_sessions.lock().await.drain().map(|((thread_id, _), (_, live))| (thread_id, live)));
@@ -2458,7 +2572,10 @@ impl Orchestrator {
         // For a task run's thread the task lock spans the append and the task update,
         // so its events reach the task in the order they were stored.
         let task_order = self.task_event_guard(thread_id, &payload);
-        let ev = self.inner.store.event_append(thread_id, turn_id, payload)?;
+        let events = self.inner.events.clone();
+        let ev = self.inner.store.event_append_publishing(thread_id, turn_id, payload, |event| {
+            let _ = events.send(event.clone());
+        })?;
         if matches!(
             ev.payload,
             EventPayload::MessageQueued { .. }
@@ -2469,13 +2586,28 @@ impl Orchestrator {
         ) {
             self.inner.queue_wakeup.notify_one();
         }
-        let _ = self.inner.events.send(ev.clone());
         // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
         if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let (gateway, released_at) = (self.inner.mcp_gateway.clone(), std::time::Instant::now());
             runtime.spawn(async move { gateway.release_thread(thread_id, released_at).await });
+        }
+        // A completed reply's pictures are copied into the data folder, so they still load after their files or
+        // worktree are deleted (`kept_images`). Off the turn path: copying never delays or fails the turn, and a
+        // picture that cannot be copied is passed over.
+        if let EventPayload::AssistantMessageCompleted { text, .. } = &ev.payload
+            && text.contains("![")
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (store, data_root, text) = (self.inner.store.clone(), self.inner.paths.root.clone(), text.clone());
+            runtime.spawn_blocking(move || {
+                let Ok(Some(thread)) = store.thread_get(thread_id) else { return };
+                let cwd = std::path::PathBuf::from(&thread.cwd);
+                let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+                let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+                crate::kept_images::keep_message_pictures(&data_root, &root, home.as_deref(), thread_id, &text, crate::kept_images::CAPS);
+            });
         }
         // A move that waited for this thread's turn to end can go now.
         if let EventPayload::ThreadUpdated { thread } = &ev.payload {
@@ -2561,8 +2693,17 @@ impl Orchestrator {
             thread.snoozed_until = current.snoozed_until;
             thread.snoozed_indefinitely = current.snoozed_indefinitely;
             thread.snooze_woke_at = current.snooze_woke_at;
+            // Only the turn lifecycle writes the attention policy (#990); a stale copy must not undo it.
+            thread.last_turn_attention = current.last_turn_attention;
             // Only `threads.update`'s interaction-mode choice changes it; a stale copy must not undo it.
             thread.interaction_mode = current.interaction_mode;
+            // Promotion clears the side chat marker for good; a stale copy
+            // from before it must not bring the marker back.
+            if current.forked_from.as_ref().is_some_and(|lineage| lineage.side_chat == Some(false))
+                && let Some(lineage) = &mut thread.forked_from
+            {
+                lineage.side_chat = Some(false);
+            }
         }
         thread.updated_at = Utc::now();
         // A quiet scheduled check keeps its pre-turn place in the list: the first thread
@@ -2904,6 +3045,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -2919,7 +3061,20 @@ impl Orchestrator {
             forked_from: None,
         };
         let store = self.inner.store.clone();
-        let (thread, events) = tokio::task::spawn_blocking(move || store.thread_import(thread, history.events)).await??;
+        let sender = self.inner.events.clone();
+        let (thread, events) = tokio::task::spawn_blocking(move || {
+            store.thread_import_publishing(thread, history.events, |events| {
+                // A bulk import of hundreds of chats would otherwise stream every past turn to every window, mark each
+                // thread unread on its last `turn_completed`, and can overflow the broadcast's byte budget (`events.lagged`).
+                let last = events.len().saturating_sub(1);
+                for (index, event) in events.iter().enumerate() {
+                    if announce_history || index == 0 || index == last {
+                        let _ = sender.send(event.clone());
+                    }
+                }
+            })
+        })
+        .await??;
         if events.is_empty() {
             // Another import adopted this session first.
             return Ok((thread, false));
@@ -2930,14 +3085,6 @@ impl Orchestrator {
         self.save_account_binding(&thread)?;
         if let Some(profile) = imported_profile {
             self.inner.store.meta_set(&format!("omp_profile:{}", thread.id), &profile)?;
-        }
-        // A bulk import of hundreds of chats would otherwise stream every past turn to every window, mark each
-        // thread unread on its last `turn_completed`, and can overflow the broadcast's byte budget (`events.lagged`).
-        let last = events.len().saturating_sub(1);
-        for (index, event) in events.into_iter().enumerate() {
-            if announce_history || index == 0 || index == last {
-                let _ = self.inner.events.send(event);
-            }
         }
         Ok((thread, true))
     }
@@ -3166,10 +3313,11 @@ impl Orchestrator {
             }
             if let Some(branch) = base_branch.as_deref() {
                 let repo = Repo::new(&project.path);
-                if repo.current_branch().await.as_deref() != Some(branch) {
-                    repo.switch(branch)
-                        .await
-                        .map_err(|e| anyhow!("could not switch {} to {branch}: {e}. Commit or stash your changes first", project.name))?;
+                if repo.current_branch().await.as_deref() != Some(branch)
+                    && let Err(error) = repo.switch(branch).await
+                {
+                    tracing::warn!(project = %project.name, %branch, error = %format!("{error:#}"), "could not switch the checkout for a new chat");
+                    return Err(branch_switch::BranchSwitchFailed::new(&project.name, branch, error).into());
                 }
             }
             None
@@ -3225,9 +3373,10 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
-            interaction_mode: Default::default(),
+            interaction_mode: params.interaction_mode.unwrap_or_default(),
             branch,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -3255,6 +3404,10 @@ impl Orchestrator {
         let ev = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() })?;
         let mut thread = Thread { last_seq: ev.seq, ..thread };
         self.inner.store.thread_upsert(&thread)?;
+        // A prewarm that predicted a different start than the row that
+        // landed is released now; an identical one waits for the first
+        // turn to adopt it.
+        self.discard_mismatched_prewarm(&thread).await;
         if let Some(message) = params.message {
             let retryable = params.message_id.is_some();
             self.send_with_id(thread.id, params.message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable, None).await?;
@@ -3385,7 +3538,7 @@ impl Orchestrator {
             if !had_dir && dir.exists() {
                 let _ = repo.worktree_remove(&dir, true).await;
                 let _ = std::fs::remove_dir_all(&dir);
-                let _ = repo.worktree_prune().await;
+                let _ = repo.worktree_forget_missing(&dir).await;
             }
             if !had_branch && let Some(source) = &source {
                 repo.delete_created_branch(&branch, source, Some(&dir)).await;
@@ -3423,7 +3576,8 @@ impl Orchestrator {
             && params.effort.is_none()
             && params.keep_out_of_older.is_none()
             && !params.settle
-            && !params.move_out_of_older;
+            && !params.move_out_of_older
+            && !params.promote_side_chat;
         let title_set = params.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         if let Some(title) = params.title {
             t.title = title;
@@ -3457,6 +3611,13 @@ impl Orchestrator {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
         }
+        if params.promote_side_chat {
+            // Promotion is one way: the conversation keeps its fork lineage,
+            // but it stops listing and navigating as a side chat.
+            if let Some(lineage) = &mut t.forked_from {
+                lineage.side_chat = Some(false);
+            }
+        }
         // A layout choice or a tag edit alone is organizing, not activity: publish it
         // without bringing the thread to the top of its list or restarting its
         // Older clock (the Older sweep's quiet publish, `older.rs`).
@@ -3489,6 +3650,7 @@ impl Orchestrator {
     /// (`archive_cascade.rs`), which leaves active children alone.
     pub async fn archive_thread_for_cleanup(&self, thread_id: ThreadId) -> Result<()> {
         self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        self.discard_prewarm(thread_id, "thread archived").await;
         // The parent goes first (flagged, then archived with its session closed) so
         // it cannot delegate more; then the cascade, rescanned until nothing runs.
         let _stopping = self.delegation_flag_stopping(thread_id);
@@ -3622,6 +3784,11 @@ impl Orchestrator {
         // work after it starts. Queued dispatch is the daemon's own work: it
         // checks admission is open instead, and holds while draining.
         let drain_epoch = self.inner.drain.epoch();
+        // Revocation generations as the send arrives (#720): a provider or
+        // account withdrawn and restored while this send is admitted still
+        // counts as withdrawn for it, the way a queued message stamped
+        // before the withdrawal stays refused.
+        let revocations_at_entry = self.revocation_snapshot();
         // The daemon-wide workspace lock serializes worktree and checkout operations across threads. A send needs it only
         // when it may restore or work inside a managed worktree, or apply a permission change; otherwise another thread's
         // worktree removal or PR checkout would hold this message back for its whole git run. The thread's own admission
@@ -3735,16 +3902,24 @@ impl Orchestrator {
         // Revalidate the target at send time (#496): a pick that died since
         // it was chosen (provider disabled, account deleted, signed out or
         // disconnected, effort no longer offered) sends nothing and leaves
-        // the thread on its current model. A queued message held by a dead
-        // queued target retries against the thread's current target, so
-        // picking another model or account releases it in place; a direct
-        // send with a pending pick queues with guidance instead of failing.
-        if let Err(unavailable) = self.send_target_usable(&current, &selected_target).await {
+        // the thread on its current model. A queued message created before
+        // its target was withdrawn stays refused even after a re-enable
+        // (#720). A queued message held either way retries against the
+        // thread's current target, so picking another model or account
+        // releases it in place; a direct send with a pending pick queues
+        // with guidance instead of failing.
+        let held = match self.send_target_usable(&current, &selected_target).await {
+            Err(unavailable) => Some(unavailable),
+            Ok(()) if queued => self.queued_revoked(message_id, &selected_target),
+            Ok(()) => None,
+        };
+        if let Some(unavailable) = held {
             let mut released = false;
             if queued
                 && let Ok(state) = self.thread_target(thread_id)
                 && state.target != selected_target
                 && !self.harness_updating(state.target.provider.kind)
+                && self.queued_revoked(message_id, &state.target).is_none()
                 && self.send_target_usable(&current, &state.target).await.is_ok()
             {
                 selected_mode = self.pending_permission_for(&current, &state.target.provider)?;
@@ -3950,15 +4125,23 @@ impl Orchestrator {
         }
 
         if is_compact_message(&message) {
-            if !matches!(
-                kind,
-                ProviderKind::Codex
-                    | ProviderKind::Pi
-                    | ProviderKind::Omp
-                    | ProviderKind::Opencode
-                    | ProviderKind::Cursor
-                    | ProviderKind::ClaudeCode
-            ) {
+            // A generic ACP agent compacts when its latest advertised commands
+            // include `compact`; the driver sends that command, and one that
+            // advertised none keeps the unsupported explanation below.
+            let advertised = kind == ProviderKind::Acp
+                && self.inner.store.provider_commands_latest(thread_id)?.iter().any(|command| command.name == "compact");
+            if !advertised
+                && !matches!(
+                    kind,
+                    ProviderKind::Codex
+                        | ProviderKind::Pi
+                        | ProviderKind::Omp
+                        | ProviderKind::Opencode
+                        | ProviderKind::Cursor
+                        | ProviderKind::ClaudeCode
+                        | ProviderKind::GrokBuild
+                )
+            {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
             }
             if thread.provider_session_id.is_none() {
@@ -3974,6 +4157,16 @@ impl Orchestrator {
         self.admit_target(&mut thread, selected_target.clone())?;
         let turn_id = Uuid::now_v7();
         self.inner.store.meta_set(&format!("turn_target:{turn_id}"), &serde_json::to_string(&thread.provider)?)?;
+        // The revocation generations this turn was created under (#720):
+        // a queued message keeps its queueing stamp, a direct send the
+        // generations as it arrived. The write check before the request
+        // is sent refuses if either moved since.
+        let stamp = if queued {
+            self.queued_stamp(message_id).unwrap_or_else(|| Self::stamp_from_snapshot(&revocations_at_entry, &thread.provider))
+        } else {
+            Self::stamp_from_snapshot(&revocations_at_entry, &thread.provider)
+        };
+        self.inner.store.meta_set(&format!("turn_revoked:{turn_id}"), &Self::encode_stamp(stamp))?;
         self.record_turn_settings(&thread, turn_id)?;
         if thread.title == DEFAULT_TITLE {
             thread.title = title_from_message(&message);
@@ -4077,6 +4270,10 @@ impl Orchestrator {
         self.inner.store.meta_set_many(&[
             (&format!("queue_target:{}", message.id), &serde_json::to_string(&target)?),
             (&format!("queue_permission:{}", message.id), &serde_json::to_string(&mode)?),
+            // Created under these revocation generations (#720): if the
+            // target is withdrawn before dispatch, this row stays refused
+            // even after a re-enable, until another target releases it.
+            (&format!("queue_revoked:{}", message.id), &Self::encode_stamp(self.revocation_stamp(&target.provider))),
         ])?;
         self.emit(message.thread_id, None, EventPayload::MessageQueued { message })?;
         Ok(())
@@ -4113,7 +4310,10 @@ impl Orchestrator {
         // An edit never pauses or unpauses: the row keeps the flag it had,
         // whatever the editing client sent (an older client sends none).
         message.paused = existing.paused;
+        let (thread_id, id) = (message.thread_id, message.id);
         self.emit(message.thread_id, None, EventPayload::MessageQueueUpdated { message })?;
+        // Editing a row is a fresh decision to send it (#720).
+        self.restamp_queued(thread_id, Some(id));
         Ok(())
     }
 
@@ -4137,6 +4337,10 @@ impl Orchestrator {
         }
         item.paused = paused;
         self.emit(thread_id, None, EventPayload::MessageQueueUpdated { message: item })?;
+        if !paused {
+            // Unpausing a row is a fresh decision to send it (#720).
+            self.restamp_queued(thread_id, Some(id));
+        }
         self.inner.queue_wakeup.notify_one();
         Ok(())
     }
@@ -4492,6 +4696,11 @@ impl Orchestrator {
                 target
             }
         };
+        // A steer writes to the account at once, so a withdrawn target
+        // refuses it here (#720); the turn itself is being interrupted.
+        if let Some(reason) = self.revoked_reason(&target.provider) {
+            return Err(anyhow!(reason));
+        }
         // Images for a text-only model stop before the turn is interrupted
         // or anything is delivered; the message stays where it was.
         if let Some(refusal) = self.image_refusal(thread.project_id, &target, &params.message).await {
@@ -4839,30 +5048,37 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The provider stopped mid-turn. A steer that already returned pending and
+    /// The turn settled badly (failed, stopped, or the provider exited) with a
+    /// steer still unanswered. A steer that already returned pending and
     /// never settled is queued here, unless the driver saw it delivered. A steer
     /// whose `steer()` call is still in flight is left to that call's result
     /// (`PendingSteerState::Drained`), so it is never both delivered and queued.
     /// `turn_fails` says the turn ends Failed. Either way the queue pauses
     /// once the turn settles (`queue_hold.rs`) until the person resumes it,
     /// sends manually, or empties it; the wording below says which.
-    fn drain_pending_steers_on_exit(
+    fn drain_pending_steers(
         &self,
         thread_id: ThreadId,
         live: &Arc<LiveSession>,
         turn_id: Option<TurnId>,
         turn_fails: bool,
+        only_turn: Option<TurnId>,
     ) -> Result<()> {
         let mut drained: Vec<PendingSteer> = Vec::new();
         {
             let mut pending = live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner());
-            let unsettled: Vec<MessageId> =
-                pending.iter().filter(|(_, entry)| entry.state == PendingSteerState::Pending).map(|(id, _)| *id).collect();
+            // A settled turn cancels only its own unanswered steers: a stale
+            // failure must never cancel a newer turn's delivery (#197).
+            let unsettled: Vec<MessageId> = pending
+                .iter()
+                .filter(|(_, entry)| entry.state == PendingSteerState::Pending && only_turn.is_none_or(|turn| entry.turn_id == turn))
+                .map(|(id, _)| *id)
+                .collect();
             for id in unsettled {
                 drained.extend(pending.remove(&id));
             }
             for entry in pending.values_mut() {
-                if entry.state == PendingSteerState::Submitting {
+                if entry.state == PendingSteerState::Submitting && only_turn.is_none_or(|turn| entry.turn_id == turn) {
                     entry.state = PendingSteerState::Drained { turn_fails };
                 }
             }
@@ -5104,6 +5320,18 @@ impl Orchestrator {
 
     /// Bring up the session, snapshot the tree and hand the message to the agent.
     /// Failures mark the thread failed and are surfaced as `TurnFailed`.
+    /// Whether this thread's delegation was cancelled, so a turn still
+    /// starting must not deliver its message.
+    fn delegation_cancelled(&self, thread_id: ThreadId) -> bool {
+        self.inner
+            .store
+            .thread_get(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|thread| thread.delegation)
+            .is_some_and(|info| info.status == DelegationStatus::Cancelled)
+    }
+
     async fn start_turn(
         &self,
         thread: Thread,
@@ -5142,7 +5370,7 @@ impl Orchestrator {
         // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
         let thread = self.check_native_transcript(thread, turn_id).await;
         self.prepare_for_computer(&thread, &message).await;
-        let (live, session_reused) = match self.ensure_session(&thread).await {
+        let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread).await {
             Ok(live) => live,
             Err(error) => {
                 // A resent turn that Stop already ended has nothing left to fail.
@@ -5153,10 +5381,15 @@ impl Orchestrator {
                 }
                 // The whole chain: "start claude: program not found", not just the outermost context.
                 let (text, problem) = (crate::problem::detail(&error), crate::problem::turn_problem(thread.provider.kind, &error));
-                self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
+                self.emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None },
+                )?;
                 let thread_id = thread.id;
                 let mut failed = thread;
-                failed.status = ThreadStatus::Failed;
+                // Cancelled while starting: the cancellation stands.
+                failed.status = if self.delegation_cancelled(thread_id) { ThreadStatus::Idle } else { ThreadStatus::Failed };
                 self.update_thread(failed)?;
                 self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
                 return Err(error);
@@ -5178,10 +5411,22 @@ impl Orchestrator {
             }
         }
         if self.inner.store.thread_get(thread.id)?.is_some_and(|current| current.status == ThreadStatus::Archived) {
-            live.mark_released();
+            // Remove only this exact session: a replacement a racing start
+            // installed must not be evicted. Register the barrier under the
+            // sessions lock and close in the background, so a close that
+            // never finishes cannot hang this send.
+            let barrier = {
+                let mut sessions = self.inner.sessions.lock().await;
+                let barrier = self.begin_release(thread.id);
+                if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                    sessions.remove(&thread.id);
+                }
+                live.mark_released();
+                self.revoke_native_session(&live);
+                barrier
+            };
             live.turn_ready.notify_one();
-            let _ = live.session.close().await;
-            self.inner.sessions.lock().await.remove(&thread.id);
+            self.spawn_released_close(thread.id, vec![live], barrier, "session archived during startup did not close cleanly", None);
             return Err(anyhow!("thread was archived during session startup"));
         }
         tracing::info!(
@@ -5190,6 +5435,9 @@ impl Orchestrator {
             turn_id = %turn_id,
             provider = %thread.provider.kind,
             session_reused,
+            prewarm = prewarm_outcome.label(),
+            prewarm_age_ms = prewarm_outcome.age_ms(),
+            prewarm_miss_reason = prewarm_outcome.miss_reason(),
             phase = "session_ready",
             elapsed_ms = startup_started.elapsed().as_millis() as u64,
         );
@@ -5218,6 +5466,7 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(thread.provider.kind)),
             });
         }
         live.turn_ready.notify_one();
@@ -5225,6 +5474,16 @@ impl Orchestrator {
         // Stop ended the resent turn while it took its place: there is nothing to snapshot or send.
         if resend_ended() {
             Self::leave_resent_turn(turn_id, &live).await;
+            return Ok(());
+        }
+        // A delegated agent cancelled while its provider was starting: the
+        // stop interrupted a session that did not exist yet, so end this
+        // turn here instead of delivering the brief under a cancelled
+        // delegation and leaving it running.
+        if self.delegation_cancelled(thread.id) {
+            if let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
             return Ok(());
         }
         let checkpoint_started = std::time::Instant::now();
@@ -5238,6 +5497,9 @@ impl Orchestrator {
             turn_id = %turn_id,
             provider = %thread.provider.kind,
             session_reused,
+            prewarm = prewarm_outcome.label(),
+            prewarm_age_ms = prewarm_outcome.age_ms(),
+            prewarm_miss_reason = prewarm_outcome.miss_reason(),
             phase = "checkpoint_ready",
             phase_ms = checkpoint_started.elapsed().as_millis() as u64,
             elapsed_ms = startup_started.elapsed().as_millis() as u64,
@@ -5249,16 +5511,29 @@ impl Orchestrator {
         // pending. A notice appended while the provider starts sits above
         // this sequence, so marking it can never skip that notice.
         let mut workspace_checked_through = None;
+        // Cancelled during the checkpoint: nothing is delivered.
+        if self.delegation_cancelled(thread.id) {
+            if let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
+            return Ok(());
+        }
         let delivery = if is_compact_message(&message) {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
             }
-            live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-            let compacted = live.session.compact().await;
-            if compacted.is_ok() {
-                self.identity_forget(thread.id);
+            // Permission is re-checked immediately before the request is
+            // written (#720): a revocation during startup stops it here.
+            if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                Err(koko_drivers::DriverError::Other(anyhow!(reason)))
+            } else {
+                live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                let compacted = live.session.compact().await;
+                if compacted.is_ok() {
+                    self.identity_forget(thread.id);
+                }
+                compacted
             }
-            compacted
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
                 Ok((workspace_message, transition)) => {
@@ -5309,6 +5584,20 @@ impl Orchestrator {
                         Some(instruction) => lead::with_brief_update(&provider_message, instruction),
                         None => provider_message,
                     };
+                    // The thread's persistent goal (#114) rides in front of
+                    // every turn while active, for every harness, read fresh
+                    // from the store so compaction, a harness switch and a
+                    // restart all keep it. Provider copy only: the
+                    // transcript keeps the person's own words, and a paused
+                    // goal is withheld until resumed.
+                    let goal_instruction = self.thread_goal_instruction(thread.id).unwrap_or_else(|error| {
+                        tracing::warn!(thread_id = %thread.id, %error, "could not read the thread goal");
+                        None
+                    });
+                    let provider_message = match &goal_instruction {
+                        Some(instruction) => lead::with_brief_update(&provider_message, instruction),
+                        None => provider_message,
+                    };
                     let updates: Vec<&str> = [
                         identity_update.as_deref(),
                         brief_update.as_ref().map(|(_, text)| text.as_str()),
@@ -5343,15 +5632,27 @@ impl Orchestrator {
                     if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                         return Ok(());
                     }
-                    // The idle bound in force as this turn is sent; a later change is the next turn's.
-                    live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-                    // A harness with a native plan mode runs a Plan turn in
-                    // it; other turns restore the mode Koko selected, and a
-                    // native plan selected independently is preserved.
-                    if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
-                        tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
-                    }
-                    let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
+                    // Permission is re-checked immediately before the
+                    // request is written (#720): a revocation during
+                    // startup, or one already restored, stops it here and
+                    // no further request goes to that account.
+                    let sent = if self.delegation_cancelled(thread.id) {
+                        // Cancelled during the pre-delivery work: the brief
+                        // is not written to the provider.
+                        Err(koko_drivers::DriverError::Other(anyhow!("the agent was cancelled while starting")))
+                    } else if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                        Err(koko_drivers::DriverError::Other(anyhow!(reason)))
+                    } else {
+                        // The idle bound in force as this turn is sent; a later change is the next turn's.
+                        live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                        // A harness with a native plan mode runs a Plan turn in
+                        // it; other turns restore the mode Koko selected, and a
+                        // native plan selected independently is preserved.
+                        if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
+                            tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
+                        }
+                        live.session.send_message(&message_id.to_string(), &provider_message).await
+                    };
                     if sent.is_ok() {
                         if let Some(line) = &identity_update {
                             self.identity_seen(&thread, &live, line);
@@ -5401,6 +5702,14 @@ impl Orchestrator {
                 // Stop closed the process while the message was on its way and already ended the turn.
                 return Ok(());
             }
+            if self.delegation_cancelled(thread.id) {
+                // Cancelled while starting: the cancellation stands, not a
+                // start failure, and the turn ends interrupted.
+                if let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await {
+                    tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+                }
+                return Ok(());
+            }
             let (text, problem) = crate::problem::driver_failure(thread.provider.kind, &e);
             *live.turn.lock().await = None;
             // The message could not even be delivered on a broken model
@@ -5408,11 +5717,14 @@ impl Orchestrator {
             if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
                 self.retire_catalog_broken(thread.id, &live).await;
             }
-            self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
+            self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None })?;
             let thread_id = thread.id;
             let mut t = thread;
             t.status = ThreadStatus::Failed;
             self.update_thread(t)?;
+            if let Err(error) = self.drain_pending_steers(thread_id, &live, Some(turn_id), true, Some(turn_id)) {
+                tracing::warn!(%thread_id, %error, "failed to drain pending steers after delivery failed");
+            }
             self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
             return Err(e.into());
         }
@@ -5435,6 +5747,9 @@ impl Orchestrator {
             turn_id = %turn_id,
             provider = %thread.provider.kind,
             session_reused,
+            prewarm = prewarm_outcome.label(),
+            prewarm_age_ms = prewarm_outcome.age_ms(),
+            prewarm_miss_reason = prewarm_outcome.miss_reason(),
             phase = "prompt_sent",
             elapsed_ms = startup_started.elapsed().as_millis() as u64,
         );
@@ -5635,7 +5950,7 @@ impl Orchestrator {
             // The turn is settled even when closing or restoring tasks fails: nothing
             // else will (the pump and a failed delivery leave it to this cleanup).
             let closed = live.session.close().await;
-            if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, None, false) {
+            if let Err(error) = self.drain_pending_steers(thread_id, live, None, false, None) {
                 tracing::warn!(%thread_id, %error, "failed to drain pending steers during forced interrupt");
             }
             live.continuation.lock().await.take();
@@ -5650,6 +5965,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
                 true,
             )
@@ -5944,8 +6260,13 @@ impl Orchestrator {
         self.emit(
             params.thread_id,
             turn_id,
-            EventPayload::AsyncQuestionsAnswered { request_id: params.request_id, answers: params.answers, message_id, message },
+            EventPayload::AsyncQuestionsAnswered { request_id: params.request_id.clone(), answers: params.answers, message_id, message },
         )?;
+        if let Some(live) = self.inner.sessions.lock().await.get(&params.thread_id).cloned()
+            && let Some(turn) = live.turn.lock().await.as_mut()
+        {
+            turn.progress_watch.question_answered(&params.request_id);
+        }
         Ok(())
     }
 
@@ -7008,15 +7329,23 @@ impl Orchestrator {
         Some(head)
     }
 
+    #[cfg(test)]
     pub async fn diff(&self, thread_id: ThreadId, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
-        if group_git::is_group(&thread) {
+        self.diff_in(&thread, source, include_patch, path).await
+    }
+
+    /// The thread diff in a thread already narrowed to one of its folders (#997): the
+    /// folder's checkout is `thread.cwd`, so a commit source reads that folder.
+    pub async fn diff_in(&self, thread: &Thread, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
+        let thread_id = thread.id;
+        if group_git::is_group(thread) {
             let turn_id = match &source {
                 DiffSource::Thread => None,
                 DiffSource::Turn { turn_id } => Some(*turn_id),
                 _ => return Err(anyhow!("this diff source is not available for group threads yet")),
             };
-            return group_git::group_diff(&self.inner.store, &thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
+            return group_git::group_diff(&self.inner.store, thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
                 .await;
         }
         let repo = Repo::new(&thread.cwd);
@@ -7083,8 +7412,14 @@ impl Orchestrator {
     /// One page of a thread's commit history for the desktop graph:
     /// branch lanes, refs, and search, read-only. Paging and search run
     /// over a streamed walk, so a large repository never loads whole.
+    #[cfg(test)]
     pub async fn git_log(&self, params: GitLogParams) -> Result<GitLogResult> {
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        self.git_log_in(&params, &thread).await
+    }
+
+    /// Commit history in a thread already narrowed to one of its folders (#997).
+    pub async fn git_log_in(&self, params: &GitLogParams, thread: &Thread) -> Result<GitLogResult> {
         let repo = Repo::new(&thread.cwd);
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
@@ -7391,6 +7726,14 @@ impl Orchestrator {
         if self.inner.store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.status.is_active()) {
             return Err(anyhow!("background work is active; stop it before rewinding"));
         }
+        // Queued follow-ups, including ones queued from another device that
+        // this client has not seen, must survive an edit-from-here: a rewind
+        // would leave them to dispatch into the rewound conversation, ahead
+        // of the edited message. Refuse here, where the daemon sees the
+        // whole queue, and let the person handle the queue first (#197).
+        if !self.inner.store.queue_list(Some(thread_id))?.is_empty() {
+            return Err(anyhow!("Queued follow-ups are waiting in this thread. Handle the queue first, then edit."));
+        }
         Ok(thread)
     }
 
@@ -7406,7 +7749,7 @@ impl Orchestrator {
             return;
         }
         self.inner.computer.prewarm();
-        let live = {
+        let (live, barrier) = {
             let mut sessions = self.inner.sessions.lock().await;
             let Some(live) = sessions.get(&thread.id).cloned() else { return };
             if live.computer_tools
@@ -7416,20 +7759,37 @@ impl Orchestrator {
             {
                 return;
             }
+            // Barrier under the sessions lock, before removal: the spawn in
+            // `ensure_session` waits on it (bounded by `RELEASE_WAIT`)
+            // instead of this pre-delivery step hanging on a close that
+            // never finishes.
+            let barrier = self.begin_release(thread.id);
             sessions.remove(&thread.id);
-            live
+            live.mark_released();
+            self.revoke_native_session(&live);
+            (live, barrier)
         };
-        live.mark_released();
-        self.revoke_native_session(&live);
-        if let Err(error) = live.session.close().await {
-            tracing::debug!(%error, thread_id = %thread.id, "closing a session without computer tools failed");
-        }
-        let _ = self.emit(thread.id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Manual });
+        self.spawn_released_close(
+            thread.id,
+            vec![live],
+            barrier,
+            "closing a session without computer tools failed",
+            Some(SessionReleaseReason::Manual),
+        );
     }
 
     async fn ensure_session(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool)> {
+        let (live, reused, _) = self.ensure_session_reporting(thread).await?;
+        Ok((live, reused))
+    }
+
+    /// [`Self::ensure_session`], also reporting how a prewarmed draft
+    /// session (`prewarm.rs`) related to this start, for the turn-startup
+    /// timing log.
+    async fn ensure_session_reporting(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool, prewarm::PrewarmOutcome)> {
         let migrated = self.migrate_cursor_model(thread.clone())?;
         let thread = &migrated;
+        let mut prewarm_outcome = prewarm::PrewarmOutcome::None;
         let expected = self.session_identity(thread)?;
         let current = self.inner.sessions.lock().await.get(&thread.id).cloned();
         // A released session still in the map (its close failed, or a late
@@ -7452,10 +7812,10 @@ impl Orchestrator {
             // way: retire it (background work keeps it retained) and rebuild.
             if !live.catalog_broken.load(Ordering::Relaxed) {
                 if identity.as_deref().is_none_or(|identity| identity == expected) {
-                    return Ok((live, true));
+                    return Ok((live, true, prewarm_outcome));
                 }
                 if self.switch_live_target(thread, &live, identity.as_deref()).await? {
-                    return Ok((live, true));
+                    return Ok((live, true, prewarm_outcome));
                 }
             }
             self.retire_or_close_session(thread.id, live, identity.unwrap_or_default()).await?;
@@ -7485,33 +7845,54 @@ impl Orchestrator {
                 if let Err(error) = recorded {
                     // Do not leave a half-recorded session installed: the next
                     // send starts clean instead of reusing it under a stale
-                    // identity.
-                    let mut sessions = self.inner.sessions.lock().await;
-                    if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                        sessions.remove(&thread.id);
-                    }
-                    drop(sessions);
-                    live.mark_released();
-                    self.revoke_native_session(&live);
-                    let _ = live.session.close().await;
+                    // identity. Claim it and register the barrier under the
+                    // sessions lock, close in the background, and return the
+                    // store error at once instead of hanging on the close.
+                    let barrier = {
+                        let mut sessions = self.inner.sessions.lock().await;
+                        let barrier = self.begin_release(thread.id);
+                        if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                            sessions.remove(&thread.id);
+                        }
+                        live.mark_released();
+                        self.revoke_native_session(&live);
+                        barrier
+                    };
+                    self.spawn_released_close(thread.id, vec![live], barrier, "half-recorded retained session did not close cleanly", None);
                     return Err(error);
                 }
-                return Ok((live, true));
+                return Ok((live, true, prewarm_outcome));
             }
+            // A retained process that will not close must not hang this
+            // send forever: it is already out of the map, so register the
+            // barrier and close in the background. The spawn below waits
+            // on the barrier, bounded by `RELEASE_WAIT`, and fails with a
+            // clear reason instead of starting beside the hung process.
+            let barrier = self.begin_release(thread.id);
             live.mark_released();
             self.revoke_native_session(&live);
-            // A retained process that will not close must not fail this send
-            // forever: it is already out of the map, and a spawn that then
-            // hits its writer lock retries with backoff.
-            if let Err(error) = live.session.close().await {
-                tracing::warn!(thread_id = %thread.id, %error, "retained session did not close cleanly; starting a fresh one");
-            }
+            self.spawn_released_close(thread.id, vec![live], barrier, "retained session did not close cleanly", None);
         }
         let waiting = self.releasing().get(&thread.id).cloned().unwrap_or_default();
         if !waiting.is_empty() {
             // Bounded: a close that never finishes must fail this turn with a
             // clear reason instead of hanging every later send behind it.
             Self::wait_for_release(waiting, RELEASE_WAIT).await?;
+        }
+        // A prewarmed draft session (`prewarm.rs`) is adopted only for the
+        // first turn it predicted: no native session to resume, no rewind
+        // to fork, and a start identical to the prediction. Anything else
+        // discards it and starts normally below.
+        if thread.provider_session_id.is_none() && !self.inner.pending_rewinds.lock().await.contains_key(&thread.id) {
+            let (adopted, outcome) = self.adopt_prewarm(thread).await;
+            prewarm_outcome = outcome;
+            if let Some(live) = adopted {
+                return Ok((live, true, prewarm_outcome));
+            }
+        } else if self.inner.prewarms.lock().await.contains_key(&thread.id) {
+            let this = self.clone();
+            let thread_id = thread.id;
+            tokio::spawn(async move { this.discard_prewarm(thread_id, "the thread already has a session").await });
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
         let native_fork = rewind.is_some()
@@ -7522,7 +7903,7 @@ impl Orchestrator {
                 if native_fork {
                     let _ = self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "");
                 }
-                Ok((live, false))
+                Ok((live, false, prewarm_outcome))
             }
             Err(error) if native_fork => {
                 // The provider could not fork its session at the boundary.
@@ -7549,7 +7930,7 @@ impl Orchestrator {
                         problem: None,
                     },
                 )?;
-                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false)).map_err(|_| error)
+                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false, prewarm_outcome)).map_err(|_| error)
             }
             Err(error) => Err(error),
         }
@@ -7583,6 +7964,39 @@ impl Orchestrator {
                 releasing.remove(&thread_id);
             }
         }
+    }
+
+    /// Close already-removed sessions in the background under a barrier the
+    /// caller registered with [`Self::begin_release`] while claiming them.
+    /// Pre-delivery steps (a computer-tools restart, a background-copy
+    /// switch) must not hang on a close that never finishes: the next
+    /// spawn waits on the barrier in `ensure_session`, bounded by
+    /// `RELEASE_WAIT`, and fails that send with a clear reason instead.
+    /// The barrier clears only once every close has actually finished, so
+    /// a slow close still holds the next writer until it lands.
+    fn spawn_released_close(
+        &self,
+        thread_id: ThreadId,
+        lives: Vec<Arc<LiveSession>>,
+        barrier: (tokio::sync::watch::Sender<()>, tokio::sync::watch::Receiver<()>),
+        context: &'static str,
+        released_reason: Option<SessionReleaseReason>,
+    ) {
+        let (done, waiting) = barrier;
+        let this = self.clone();
+        tokio::spawn(async move {
+            let closes = lives.iter().map(|live| live.session.close());
+            for result in futures::future::join_all(closes).await {
+                if let Err(error) = result {
+                    tracing::debug!(%error, %thread_id, "{context}");
+                }
+            }
+            if let Some(reason) = released_reason {
+                let _ = this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason });
+            }
+            this.finish_release(thread_id, &waiting);
+            drop(done);
+        });
     }
 
     /// Wait for every previous session's close barrier, bounded by `limit`
@@ -7628,15 +8042,17 @@ impl Orchestrator {
     }
 
     async fn spawn_session(&self, thread: &Thread, rewind: Option<RewindPoint>) -> Result<Arc<LiveSession>> {
-        // Seed the pump's recent-removed set from the stored log, so output
-        // a resumed session replays for a rewound turn is still recognised
-        // after a daemon restart. Best effort: the transcript fold over the
-        // stored log remains the durable guard.
-        match self.inner.store.removed_turn_ids_for_thread(thread.id) {
-            Ok(removed) if !removed.is_empty() => self.record_removed_turns(thread.id, &removed),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(thread_id = %thread.id, %error, "could not seed rewound turns for this session"),
-        }
+        let detached = self.spawn_detached(thread, rewind, true).await?;
+        self.install_session(thread, detached).await
+    }
+
+    /// Spawn a session without installing it: no live-session record, no
+    /// entry in the session map, and no event pump, so provider events wait
+    /// in the driver's channel. A prewarmed draft session (`prewarm.rs`)
+    /// sits detached until its first turn adopts it through
+    /// [`Self::install_session`]; `announce` is false there, because a
+    /// notice has no thread to land in yet.
+    async fn spawn_detached(&self, thread: &Thread, rewind: Option<RewindPoint>, announce: bool) -> Result<DetachedSession> {
         let driver = self
             .inner
             .drivers
@@ -7698,7 +8114,7 @@ impl Orchestrator {
         // describes a tool `agy` cannot call. The driver puts the guide at the top of the
         // conversation's first prompt either way.
         let antigravity_tools = if thread.provider.kind == ProviderKind::Antigravity && self.inner.native_tools.is_some() {
-            self.antigravity_tools_ready(thread).await
+            self.antigravity_tools_ready(thread, announce).await
         } else {
             false
         };
@@ -7860,16 +8276,6 @@ impl Orchestrator {
                 return Err(error.into());
             }
         };
-        // A failed executable launch must not pin a profile before a session exists.
-        if let Some((key, profile)) = profile_binding
-            && let Err(error) = self.inner.store.meta_set(&key, &profile)
-        {
-            if let Some(gateway) = &self.inner.native_tools {
-                gateway.revoke(session_instance_id);
-            }
-            let _ = session.close().await;
-            return Err(error);
-        }
         let live = Arc::new(LiveSession {
             session_instance_id,
             native_session_id: std::sync::Mutex::new(if fork { None } else { thread.provider_session_id.clone() }),
@@ -7900,7 +8306,42 @@ impl Orchestrator {
             steers: SteerTracker::default(),
             pump_health: Default::default(),
         });
+        // A failed executable launch must not pin a profile before a session
+        // exists. If pinning fails, close in the background under a barrier
+        // and return the store error at once instead of hanging on a close
+        // that never finishes.
+        if let Some((key, profile)) = profile_binding
+            && let Err(error) = self.inner.store.meta_set(&key, &profile)
+        {
+            if let Some(gateway) = &self.inner.native_tools {
+                gateway.revoke(session_instance_id);
+            }
+            let barrier = self.begin_release(thread.id);
+            live.mark_released();
+            self.revoke_native_session(&live);
+            self.spawn_released_close(thread.id, vec![live], barrier, "unpinned session did not close cleanly", None);
+            return Err(error);
+        }
+        Ok(DetachedSession { live, events, brief_revision, lead_settings, instructions_carry_identity })
+    }
+
+    /// Install a detached session as `thread`'s live session: record its
+    /// identity, enter it in the session map, and start its event pump.
+    /// Buffered provider events (a prewarm's session binding) are pumped in
+    /// order from here, exactly as a session spawned for the turn would
+    /// deliver them.
+    async fn install_session(&self, thread: &Thread, detached: DetachedSession) -> Result<Arc<LiveSession>> {
+        let DetachedSession { live, events, brief_revision, lead_settings, instructions_carry_identity } = detached;
         self.identity_spawned(thread, &live, instructions_carry_identity);
+        // Seed the pump's recent-removed set from the stored log, so output
+        // a resumed session replays for a rewound turn is still recognised
+        // after a daemon restart. Best effort: the transcript fold over the
+        // stored log remains the durable guard.
+        match self.inner.store.removed_turn_ids_for_thread(thread.id) {
+            Ok(removed) if !removed.is_empty() => self.record_removed_turns(thread.id, &removed),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(thread_id = %thread.id, %error, "could not seed rewound turns for this session"),
+        }
         let recorded = (|| -> Result<()> {
             self.inner.store.meta_set_many(&[
                 (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
@@ -7912,10 +8353,13 @@ impl Orchestrator {
         if let Err(error) = recorded {
             // The process exists but was never installed: close it instead of
             // leaking an orphan that holds the conversation's writer lock and
-            // quarantines every later send.
+            // quarantines every later send. Close in the background under a
+            // barrier and return the store error at once, so a close that
+            // never finishes cannot hang this send.
+            let barrier = self.begin_release(thread.id);
             live.mark_released();
             self.revoke_native_session(&live);
-            let _ = live.session.close().await;
+            self.spawn_released_close(thread.id, vec![live], barrier, "unrecorded session did not close cleanly", None);
             return Err(error);
         }
         *live.brief_revision.lock().await = brief_revision;
@@ -7993,7 +8437,7 @@ impl Orchestrator {
     /// Whether an Antigravity session can use Koko's tools: the setting is on and the
     /// `koko` entry in `agy`'s MCP servers is present and Koko's (re-added when it
     /// is missing or points at a command that is gone). When it cannot, the thread says why.
-    async fn antigravity_tools_ready(&self, thread: &Thread) -> bool {
+    async fn antigravity_tools_ready(&self, thread: &Thread, announce: bool) -> bool {
         let settings = self.inner.settings.get();
         if !settings.antigravity.koko_tools {
             return false;
@@ -8001,6 +8445,12 @@ impl Orchestrator {
         match crate::antigravity_mcp::turn_on(&settings).await {
             Ok(()) => true,
             Err(error) => {
+                // A prewarm has no thread row to carry the notice; the real
+                // first turn re-checks and announces there if it still fails.
+                if !announce {
+                    tracing::debug!(thread_id = %thread.id, %error, "Antigravity tools are not ready for a prewarmed session");
+                    return false;
+                }
                 let _ = self.emit(
                     thread.id,
                     None,
@@ -8321,6 +8771,7 @@ impl Orchestrator {
         // the public driver handle retains a sender, because waiting for
         // channel EOF would keep that handle (and its background tasks)
         // alive forever, notably with Pi/OMP.
+        let watchdog = tokio::spawn(self.clone().watch_turn_progress(thread_id, live.clone(), turn_watchdog::TICK));
         let exit = event_pump::run_event_pump(
             events,
             &live.pump_health,
@@ -8329,9 +8780,14 @@ impl Orchestrator {
                 let live = live.clone();
                 async move { this.handle_driver_event(thread_id, &live, event).await }
             },
+            |identity, cause, count| {
+                let this = self.clone();
+                async move { this.inner.store.provider_event_quarantine_record(thread_id, &identity, count, &cause) }
+            },
             |transition| self.note_pump_transition(thread_id, transition),
         )
         .await;
+        watchdog.abort();
         let exit_error = exit.exit_error;
         let exit_code = exit.exit_code;
         // Whether the daemon closed this session on purpose, captured before
@@ -8363,7 +8819,7 @@ impl Orchestrator {
         {
             tracing::error!(%thread_id, %error, "failed to recover tasks from the exited provider");
         }
-        if let Err(error) = self.drain_pending_steers_on_exit(thread_id, &live, None, true) {
+        if let Err(error) = self.drain_pending_steers(thread_id, &live, None, true, None) {
             tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
         }
         let shutting_down = self.shutting_down();
@@ -8373,23 +8829,30 @@ impl Orchestrator {
         // (#1083). A session Koko closed itself is not this, and neither is
         // a daemon shutdown, which has its own interrupted wording.
         let sigterm_exit = !released_before_exit && !shutting_down && self.is_sigterm_exit(thread_id, exit_code, exit_error.as_deref());
+        // Tool calls this exit left with no result, for the turn error.
+        let mut unknown_tools = 0;
         if !shutting_down {
             // The agent process is gone while the daemon stays up: its native
             // subagents and tool calls end failed, with the exit wording. A
             // session the daemon closed on purpose (archive, idle release),
             // or one an external SIGTERM stopped, ends them interrupted
             // instead: nobody crashed.
-            let (status, detail, tool_wording) = if released_before_exit || sigterm_exit {
+            let (status, detail, tool_wording, result_unknown) = if released_before_exit || sigterm_exit {
                 (
                     RuntimeTaskStatus::Interrupted,
                     "The agent session ended before this work finished.",
                     "The agent ended before finishing this tool call.",
+                    false,
                 )
             } else {
-                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL)
+                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL, true)
             };
-            if let Err(error) = self.close_open_tool_calls(thread_id, None, false, tool_wording) {
-                tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+            match self.close_open_tool_calls(thread_id, None, false, tool_wording, result_unknown) {
+                Ok(closed) if result_unknown => unknown_tools = closed,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+                }
             }
             self.end_runtime_tasks(thread_id, &live, status, detail).await;
         }
@@ -8419,7 +8882,8 @@ impl Orchestrator {
             } else if sigterm_exit {
                 self.interrupt_exited_turn(thread_id, &live, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
-                self.fail_exited_turn(thread_id, &live, turn.id, exit_error.as_deref()).await;
+                self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref(), unknown_tools)
+                    .await;
             }
         } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down && !sigterm_exit) {
             // No turn was waiting, but the next one would resume the same missing conversation.
@@ -8468,7 +8932,7 @@ impl Orchestrator {
     /// failed, and its subagents are left for the next start to record as
     /// outcome unknown.
     async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
-        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.");
+        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.", true);
         let _ = self.emit(
             thread_id,
             Some(turn_id),
@@ -8560,23 +9024,64 @@ impl Orchestrator {
         );
     }
 
+    /// The turn error sentence for tool calls left with no result, or
+    /// `None` when every call returned. `exited` names the agent exit as
+    /// the cause; a plain turn failure only states the unknown outcome.
+    fn unknown_tools_sentence(unknown_tools: usize, exited: bool) -> Option<String> {
+        match (unknown_tools, exited) {
+            (0, _) => None,
+            (1, true) => Some("The agent exited before 1 tool call returned, so its outcome is unknown. Check it before retrying.".into()),
+            (n, true) => {
+                Some(format!("The agent exited before {n} tool calls returned, so their outcome is unknown. Check them before retrying."))
+            }
+            (1, false) => Some("1 tool call never returned a result, so its outcome is unknown. Check it before retrying.".into()),
+            (n, false) => Some(format!("{n} tool calls never returned a result, so their outcome is unknown. Check them before retrying.")),
+        }
+    }
+
     /// The provider exited in the middle of a user's turn.
-    async fn fail_exited_turn(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId, cause: Option<&str>) {
+    async fn fail_exited_turn(
+        &self,
+        thread_id: ThreadId,
+        live: &Arc<LiveSession>,
+        turn_id: TurnId,
+        carried: Option<PendingTurnCompletion>,
+        cause: Option<&str>,
+        unknown_tools: usize,
+    ) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
-        let text = match cause {
+        let mut text = match cause {
             Some(cause) => format!("provider exited before finishing the turn: {cause}"),
             None => "provider exited before finishing the turn".to_string(),
         };
+        if let Some(sentence) = Self::unknown_tools_sentence(unknown_tools, true) {
+            text = format!("{text} {sentence}");
+        }
         // Always a problem: without one, clients would show `text`, the
         // harness's raw stderr, as the failure itself. Read the problem
         // from the harness's own words, not the prefixed `text`: a signal
         // exit names itself at the start of its exit text, and that is
         // what gives SIGKILL its low-memory guidance (#1083).
-        let problem = Some(self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true));
-        let _ = self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem });
+        let mut problem = self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true);
+        if let Some(sentence) = Self::unknown_tools_sentence(unknown_tools, true) {
+            problem.hint = Some(match problem.hint.take() {
+                Some(hint) => format!("{sentence} {hint}"),
+                None => sentence,
+            });
+        }
+        let problem = Some(problem);
+        // Figures an earlier attempt of this turn reported settle here,
+        // on the row and on the failure alike.
+        let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
+        let _ = self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage, cost_usd });
         if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id) {
             t.status = ThreadStatus::Failed;
             let _ = self.update_thread(t);
+        }
+        // The Exited drain usually took these; one submitted after it still
+        // settles here instead of waiting on the dead session (#197).
+        if let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), true, Some(turn_id)) {
+            tracing::warn!(%thread_id, %error, "failed to drain pending steers after the provider exited");
         }
         self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
     }
@@ -8690,6 +9195,9 @@ impl Orchestrator {
         }
         match ev {
             DriverEvent::AppToolRequest { request_id, name, arguments } => {
+                if let Some(turn) = live.turn.lock().await.as_mut() {
+                    turn.progress_watch.progressed();
+                }
                 self.queue_app_tool_request(thread_id, live.clone(), request_id, name, arguments).await;
                 Ok(())
             }
@@ -8777,6 +9285,7 @@ impl Orchestrator {
                     {
                         turn.completed = false;
                         turn.response_id = Uuid::now_v7();
+                        turn.progress_watch.reopen();
                         // This response's elapsed time counts from the report
                         // that reopened it, never across the idle wait before
                         // it. Usage and cost stay cumulative for accounting.
@@ -8856,6 +9365,9 @@ impl Orchestrator {
                 elapsed_ms = turn.startup_started.elapsed().as_millis() as u64,
             );
         }
+        if let Some(turn) = turn_guard.as_mut() {
+            turn.progress_watch.note_event(&ev);
+        }
         match ev {
             DriverEvent::SubagentMessageDelivered { .. } | DriverEvent::SteerSettled { .. } => {
                 unreachable!("handled before root turn bookkeeping")
@@ -8893,6 +9405,9 @@ impl Orchestrator {
                 // not look like a user-requested reconfiguration on the next send.
                 self.inner.store.meta_set(&format!("live_identity:{thread_id}"), &self.session_identity(&t)?)?;
                 self.record_live_target(&t)?;
+                if let Some(model) = &model {
+                    self.note_bound_model(&t, turn_id.or(last_turn_id), model)?;
+                }
                 if changed {
                     self.update_thread(t)?;
                 }
@@ -9051,6 +9566,7 @@ impl Orchestrator {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error,
+                        result_unknown: false,
                     },
                 )?;
                 // A stable loop of repeated calls ends the turn here, with
@@ -9166,10 +9682,10 @@ impl Orchestrator {
                     }
                     .with_questions();
                     let decision = ApprovalDecision::Deny {
-                        reason: Some(
-                            "Plan mode: this turn only inspects and proposes a plan. Do not mutate; finish with the proposed plan instead."
-                                .into(),
-                        ),
+                        reason: Some(format!(
+                            "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
+                            approval.tool_name
+                        )),
                     };
                     drop(turn_guard);
                     self.inner.store.approval_insert(&approval)?;
@@ -9285,7 +9801,40 @@ impl Orchestrator {
             }
             // Captured outside the pump (`handle_driver_event`); a retained session's app is not kept.
             DriverEvent::McpAppFound { .. } => {}
-            DriverEvent::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, anchors } => {
+            DriverEvent::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, anchors, partial } => {
+                if turn_guard.is_none() {
+                    // A late report for a settled turn (a background subagent
+                    // or compaction finishing after the foreground result):
+                    // its tokens update that turn's row, never the next turn.
+                    let mut continuation = live.continuation.lock().await;
+                    if let Some(settled) = continuation.as_mut()
+                        && let Some(mut completion) = settled.pending_completion.take()
+                    {
+                        completion.merge(stop_reason, usage, cost_usd, duration_ms, anchors, partial);
+                        let (delta_usage, delta_cost, delta_duration) = completion.unrecorded();
+                        completion.mark_recorded();
+                        let turn_id = settled.id;
+                        settled.pending_completion = Some(completion.clone());
+                        drop(continuation);
+                        drop(turn_guard);
+                        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id)
+                            && let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
+                                turn_id,
+                                thread_id,
+                                provider: thread.provider.kind,
+                                model: thread.model.clone(),
+                                usage: delta_usage,
+                                cost_usd: delta_cost,
+                                duration_ms: delta_duration,
+                                at: Utc::now(),
+                                partial: completion.partial,
+                            })
+                        {
+                            tracing::warn!(%thread_id, %turn_id, %error, "could not record a late usage report");
+                        }
+                    }
+                    return Ok(());
+                }
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
                 // A foreground result settles this response even while a
                 // background subagent it launched is still running, the same
@@ -9300,8 +9849,12 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
+                    recorded_usage: Usage::default(),
+                    recorded_cost_usd: None,
+                    recorded_duration_ms: 0,
                 });
-                completion.merge(stop_reason, usage, cost_usd, duration_ms, anchors);
+                completion.merge(stop_reason, usage, cost_usd, duration_ms, anchors, partial);
                 if !had_pending_completion {
                     // `completion` began empty above; merge supplied this event.
                     completion.duration_ms =
@@ -9312,10 +9865,14 @@ impl Orchestrator {
                     // excluding the idle wait before the report.
                     completion.duration_ms = completion.duration_ms.max(turn.started.elapsed().as_millis() as u64);
                 }
+                // Only the unrecorded delta lands on the row: a resent
+                // turn's failed attempt already recorded its tokens there.
+                let (delta_usage, delta_cost, delta_duration) = completion.unrecorded();
+                completion.mark_recorded();
                 // Retain cumulative accounting when this settled turn is
                 // reopened by a background task's report later.
                 turn.pending_completion = Some(completion.clone());
-                let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors } = completion;
+                let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors, partial, .. } = completion;
                 if (anchors.turn_id.is_some() || anchors.previous_end.is_some())
                     && let Ok(Some(mut c)) = self.inner.store.checkpoint_get(thread_id, turn.id)
                 {
@@ -9348,17 +9905,18 @@ impl Orchestrator {
                     StopReason::Completed => "The agent ended its turn before this tool call finished.",
                     _ => "The turn ended before this tool call finished.",
                 };
-                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording, stop_reason != StopReason::Interrupted).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
-                self.inner.store.usage_insert(&TurnUsageRow {
+                self.inner.store.usage_add(&TurnUsageRow {
                     turn_id,
                     thread_id,
                     provider: t.provider.kind,
                     model: t.model.clone(),
-                    usage: usage.clone(),
-                    cost_usd,
-                    duration_ms,
+                    usage: delta_usage,
+                    cost_usd: delta_cost,
+                    duration_ms: delta_duration,
                     at: Utc::now(),
+                    partial,
                 })?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -9385,6 +9943,15 @@ impl Orchestrator {
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Idle;
                 let t = self.update_thread(t)?;
+                // A stopped or errored turn cancels its own unanswered steers
+                // in the same step that settles it (#197): they queue paused
+                // behind the hold this settlement just created, instead of
+                // waiting forever on a delivery that will never be confirmed.
+                if matches!(stop_reason, StopReason::Interrupted | StopReason::Error)
+                    && let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), false, Some(turn_id))
+                {
+                    tracing::warn!(%thread_id, %error, "failed to drain pending steers after the turn stopped");
+                }
                 self.save_account_binding(&t)?;
                 if stop_reason == StopReason::Completed {
                     if let Err(error) = self.record_background_anchor(&t, turn_id, &anchors) {
@@ -9414,6 +9981,17 @@ impl Orchestrator {
                 self.after_settled_turn(thread_id);
             }
             DriverEvent::TurnFailed { error, problem, accounting } => {
+                if turn_guard.is_none() {
+                    // A late failure report for a settled turn updates that
+                    // turn's row instead of landing on the next turn.
+                    let settled = live.continuation.lock().await.take();
+                    if let Some(mut settled) = settled {
+                        let carried = settled.pending_completion.take();
+                        drop(turn_guard);
+                        self.record_failed_accounting(thread_id, settled.id, carried, accounting);
+                    }
+                    return Ok(());
+                }
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
                 // A temporary network-edge block wearing an auth label: retry the turn in place, never
                 // refresh or re-borrow a login that is fine (`network_edge.rs`).
@@ -9481,7 +10059,7 @@ impl Orchestrator {
                 } else {
                     "The turn failed before this tool call finished."
                 };
-                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
+                let unknown_tools = self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording, true).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -9492,15 +10070,15 @@ impl Orchestrator {
                 }
                 self.spawn_pull_links(&t, turn_id);
                 if self.shutting_down() {
-                    self.record_failed_accounting(thread_id, turn_id, carried, accounting);
+                    let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                     tracing::info!(%thread_id, %error, "the daemon is stopping; the turn ends as interrupted");
                     self.emit(
                         thread_id,
                         Some(turn_id),
                         EventPayload::TurnCompleted {
                             stop_reason: StopReason::Interrupted,
-                            usage: Usage::default(),
-                            cost_usd: None,
+                            usage: usage.unwrap_or_default(),
+                            cost_usd,
                             duration_ms: 0,
                             terminal_message_id: None,
                             quiet: false,
@@ -9530,7 +10108,7 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = if koko_drivers::failure::is_network_edge_block(&error) {
+                let mut problem = if koko_drivers::failure::is_network_edge_block(&error) {
                     // Still blocked after the retries (or never labelled for
                     // one): a named temporary block, never a sign-out.
                     Some(koko_drivers::failure::network_edge_problem(t.provider.kind, &error))
@@ -9539,16 +10117,38 @@ impl Orchestrator {
                 } else {
                     problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error))
                 };
-                self.record_failed_accounting(thread_id, turn_id, carried, accounting);
+                let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                 self.mcp_context_turn_ended(&t, live, false);
                 if let Some(trip) = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_turn_settled() {
                     self.compaction_breaker_tripped(thread_id, Some(turn_id), trip, false)?;
                 }
-                self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem })?;
+                // Tools this failure left with no result are marked result
+                // unknown on their rows; the turn error says so too.
+                let error = match Self::unknown_tools_sentence(unknown_tools, false) {
+                    Some(sentence) => {
+                        if let Some(problem) = problem.as_mut() {
+                            problem.hint = Some(match problem.hint.take() {
+                                Some(hint) => format!("{sentence} {hint}"),
+                                None => sentence.clone(),
+                            });
+                        }
+                        format!("{error} {sentence}")
+                    }
+                    None => error,
+                };
+                self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Failed;
                 let t = self.update_thread(t)?;
+                // Same step, same reason as a stopped turn (#197): this
+                // turn's unanswered steers queue paused, never wait behind
+                // a delivery the failed turn will never confirm. A late
+                // failure for a settled turn returns above and drains
+                // nothing, so a newer turn's steers are untouched.
+                if let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), true, Some(turn_id)) {
+                    tracing::warn!(%thread_id, %error, "failed to drain pending steers after the turn failed");
+                }
                 if live.session.instructions_delivered() == Some(true)
                     && live.instructions_unconfirmed.swap(false, Ordering::SeqCst)
                     && let Some(session_id) = &t.provider_session_id
@@ -9613,6 +10213,7 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ProviderUsageUpdated { usage })?;
             }
             DriverEvent::Notice { level, text, data } => {
+                self.adopt_restricted_substitute(thread_id, turn_id.or(last_turn_id), &text, data.as_ref())?;
                 crate::pi_sessions::note_switch(&self.inner.store, thread_id, turn_id, data.as_ref())?;
                 self.note_catastrophic_call(data.as_ref());
                 // The conversation now starts from a summary that may have dropped the apps' notes: send them again.
@@ -9640,7 +10241,7 @@ impl Orchestrator {
             }
             DriverEvent::Exited { code, error } => {
                 // A failed drain must not skip the rest of exit handling.
-                if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, turn_id, true) {
+                if let Err(error) = self.drain_pending_steers(thread_id, live, turn_id, true, None) {
                     tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
                 }
                 // A user's turn the exit ends settles with this same headline
@@ -9853,6 +10454,49 @@ fn asks_user(tool_name: &str) -> bool {
 /// daemon-issued; a harness sending it gains nothing, since the gate stamps
 /// it only on requests it classified itself.
 const PLAN_READ_ONCE: &str = "koko_plan_read_once";
+
+/// Whether one of Koko's own tools may run in a Plan turn (#111): an
+/// explicit read-only allowlist, fail closed. Inspection reads and asking
+/// the person a question run as they do in any mode; everything else is
+/// refused, including writes that would only open an approval card,
+/// delegation and messaging (another turn could mutate), publishing,
+/// terminal and computer action, secret, login, and permission requests,
+/// gateway tools, and any name this build does not know. `koko_git` is
+/// allowed only for its read operations, by exact `op`.
+fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -> bool {
+    if name == "koko_git" {
+        return matches!(arguments.get("op").and_then(serde_json::Value::as_str), Some("status" | "log" | "diff" | "branches"));
+    }
+    matches!(
+        name,
+        "koko_agent_capabilities"
+            | "koko_agent_status"
+            | "koko_agent_wait"
+            | "koko_ask_user"
+            | "koko_computer_apps"
+            | "koko_computer_help"
+            | "koko_computer_observe"
+            | "koko_computer_screenshot"
+            | "koko_list_files"
+            | "koko_list_terminals"
+            | "koko_machines"
+            | "koko_note_read"
+            | "koko_notes_search"
+            | "koko_pending_questions"
+            | "koko_project_map"
+            | "koko_read_file"
+            | "koko_read_terminal"
+            | "koko_request_pick"
+            | "koko_runtime_tasks"
+            | "koko_schedule_list"
+            | "koko_task_read"
+            | "koko_tasks_list"
+            | "koko_thread_context"
+            | "koko_thread_read"
+            | "koko_threads_search"
+            | "koko_workspace_diff"
+    )
+}
 
 /// Whether a permission request is verifiably read-only inspection, by the
 /// exact shape its harness sends: an explicit allowlist per provider, never
@@ -10669,6 +11313,10 @@ mod tests {
         broken_interrupt: bool,
         /// `close()` fails, as one whose process could not be ended would.
         broken_close: bool,
+        /// `close()` waits for this release, as a process that hangs while
+        /// closing would. `close_entered` fires once the close starts.
+        close_release: Option<Arc<tokio::sync::Notify>>,
+        close_entered: Option<Arc<tokio::sync::Notify>>,
         reject_permission: bool,
         steer_fallback: bool,
         steer_may_pend: bool,
@@ -10802,6 +11450,12 @@ mod tests {
 
         async fn close(&self) -> koko_drivers::Result<()> {
             self.closes.fetch_add(1, Ordering::SeqCst);
+            if let Some(entered) = &self.close_entered {
+                entered.notify_one();
+            }
+            if let Some(release) = &self.close_release {
+                release.notified().await;
+            }
             if self.broken_close {
                 return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
             }
@@ -10858,7 +11512,16 @@ mod tests {
         fixture.store.thread_upsert(&thread).unwrap();
         fixture
             .orchestrator
-            .emit(thread.id, None, EventPayload::TurnFailed { error: "original old model cursor-grok-4.5-high".into(), problem: None })
+            .emit(
+                thread.id,
+                None,
+                EventPayload::TurnFailed {
+                    error: "original old model cursor-grok-4.5-high".into(),
+                    problem: None,
+                    usage: None,
+                    cost_usd: None,
+                },
+            )
             .unwrap();
         let before = fixture.store.events_for_thread(thread.id).unwrap();
         // No discovery or mutation if this daemon has no cached catalog.
@@ -11030,6 +11693,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -11064,6 +11728,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -11110,6 +11775,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await;
         assert!(rejected.is_err());
@@ -11141,6 +11807,7 @@ mod tests {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }
     }
 
@@ -11466,6 +12133,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -11549,6 +12217,7 @@ mod tests {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
             })),
             continuation: Mutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -11590,7 +12259,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let first_usage = Usage { input_tokens: 1, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 };
+        let first_usage = Usage { input_tokens: 1, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() };
         orchestrator
             .handle_driver_event(
                 thread.id,
@@ -11601,6 +12270,7 @@ mod tests {
                     cost_usd: Some(0.1),
                     duration_ms: 5,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
             )
             .await
@@ -11680,6 +12350,7 @@ mod tests {
                             cost_usd: None,
                             duration_ms: 1,
                             anchors: TurnAnchors::default(),
+                            partial: false,
                         },
                     )
                     .await
@@ -11753,10 +12424,11 @@ mod tests {
                 &live,
                 DriverEvent::TurnCompleted {
                     stop_reason: StopReason::Completed,
-                    usage: Usage { input_tokens: 3, output_tokens: 4, cache_read_tokens: 0, cache_write_tokens: 0 },
+                    usage: Usage { input_tokens: 3, output_tokens: 4, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() },
                     cost_usd: Some(0.2),
                     duration_ms: 7,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
             )
             .await
@@ -11942,6 +12614,7 @@ mod tests {
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
@@ -12096,6 +12769,7 @@ mod tests {
             cost_usd: Some(0.0),
             duration_ms: 1,
             anchors: TurnAnchors::default(),
+            partial: false,
         }
     }
 
@@ -13116,6 +13790,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_silent_turn_fails_at_the_progress_budget_with_a_notice() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        // A test-sized budget instead of the generous default; the provider
+        // then says nothing but housekeeping.
+        live.turn.lock().await.as_mut().unwrap().progress_watch = super::turn_watchdog::ProgressWatch::new(Some(Duration::from_millis(50)));
+        let watchdog = tokio::spawn(fixture.orchestrator.clone().watch_turn_progress(thread.id, live.clone(), Duration::from_millis(10)));
+        fixture.orchestrator.process_driver_event(thread.id, &live, DriverEvent::CommandsUpdated(Vec::new()), false).await.unwrap();
+        // Wait for the observable end: the failed turn in the thread log.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            if events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })) {
+                let notice = events.iter().find_map(|event| match &event.payload {
+                    EventPayload::ProviderNotice { text, .. } if text.contains("stopped responding") => Some(text.clone()),
+                    _ => None,
+                });
+                assert!(notice.is_some_and(|text| text.contains("No progress for")), "the notice names the silence");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the silent turn never failed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        watchdog.abort();
+        assert!(live.turn.lock().await.is_none(), "the turn is unwound");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+    }
+
+    #[tokio::test]
     async fn interrupt_ack_without_a_result_must_settle_the_turn() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
@@ -13221,6 +13925,7 @@ mod tests {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -13514,6 +14219,7 @@ mod tests {
                     cost_usd: Some(0.2),
                     duration_ms: 20,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
             )
             .await
@@ -14415,6 +15121,74 @@ mod tests {
             notices,
             vec!["Cursor stopped before it confirmed your messages. They're queued and paused; resume them when you're ready."]
         );
+    }
+
+    /// A turn that fails or is stopped while a steer is still unanswered
+    /// cancels that delivery in the same step (#197): the steer queues
+    /// paused behind the hold, with one notice, instead of waiting forever
+    /// on a confirmation the settled turn will never send. A drain naming
+    /// another turn (a stale failure) leaves the delivery alone.
+    #[tokio::test]
+    async fn failed_or_stopped_turn_drains_its_pending_steers_into_the_paused_queue() {
+        for failed in [true, false] {
+            let fixture = Fixture::new();
+            let thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Cursor);
+            let messages = Arc::new(Mutex::new(Vec::new()));
+            let send_notify = Arc::new(tokio::sync::Notify::new());
+            let live = fixture
+                .active_session(
+                    &thread,
+                    TestSession {
+                        messages: messages.clone(),
+                        steer_pending: true,
+                        send_notify: Some(send_notify.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while messages.lock().await.is_empty() {
+                    send_notify.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+            let prompt = methods::QueuedMessage {
+                id: Uuid::now_v7(),
+                thread_id: thread.id,
+                message: UserMessage::text("Unanswered"),
+                paused: false,
+            };
+            fixture.orchestrator.steer(prompt.clone()).await.unwrap();
+
+            // A stale settlement naming another turn cancels nothing.
+            fixture.orchestrator.drain_pending_steers(thread.id, &live, None, true, Some(Uuid::now_v7())).unwrap();
+            assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "failed={failed}: stale drain queued the steer");
+
+            let event = if failed {
+                DriverEvent::TurnFailed { error: "boom".into(), problem: None, accounting: None }
+            } else {
+                DriverEvent::TurnCompleted {
+                    stop_reason: StopReason::Interrupted,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    duration_ms: 1,
+                    anchors: TurnAnchors::default(),
+                    partial: false,
+                }
+            };
+            fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+
+            let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+            assert_eq!(queue.iter().map(|m| m.id).collect::<Vec<_>>(), vec![prompt.id], "failed={failed}");
+            let holds = fixture.orchestrator.queue_holds(&queue).unwrap();
+            assert_eq!(holds.len(), 1, "failed={failed}: drained steer waits paused for Resume");
+            assert_eq!(
+                unconfirmed_steer_notices(&fixture, &thread),
+                vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."],
+                "failed={failed}"
+            );
+        }
     }
 
     fn unconfirmed_steer_notices(fixture: &Fixture, thread: &Thread) -> Vec<String> {
@@ -15742,6 +16516,7 @@ mod tests {
             login_recovery_attempted: false,
             network_edge_attempts: 0,
             tool_loop: Default::default(),
+            progress_watch: Default::default(),
         });
         fixture
             .orchestrator
@@ -15839,13 +16614,47 @@ mod tests {
         let fixture = Fixture::new();
         let mut thread = fixture.thread(ThreadStatus::Running);
         assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("busy"));
-        thread.status = ThreadStatus::Idle;
+        // A Grok thread that is already working (or already compacting) is busy.
         thread.provider = ProviderInstance::default_for(ProviderKind::GrokBuild);
         thread.permission_mode = PermissionMode::FullAccess;
+        fixture.store.thread_upsert(&thread).unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("busy"));
+        thread.status = ThreadStatus::Idle;
+        thread.provider = ProviderInstance::default_for(ProviderKind::Acp);
         fixture.store.thread_upsert(&thread).unwrap();
         assert!(
             fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("does not expose")
         );
+        // An ACP agent that advertises a compact command passes the gate, and
+        // withdrawing it mid-session closes the gate again without a turn.
+        let commands = |names: &[&str]| {
+            names.iter().map(|name| ProviderCommand { name: (*name).into(), description: String::new(), ..Default::default() }).collect()
+        };
+        fixture
+            .orchestrator
+            .emit(thread.id, None, EventPayload::ProviderCommandsUpdated { commands: commands(&["review", "compact"]) })
+            .unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.is_ok());
+        thread.id = Uuid::now_v7();
+        fixture.store.thread_upsert(&thread).unwrap();
+        fixture.orchestrator.emit(thread.id, None, EventPayload::ProviderCommandsUpdated { commands: commands(&["compact"]) }).unwrap();
+        fixture.orchestrator.emit(thread.id, None, EventPayload::ProviderCommandsUpdated { commands: commands(&["review"]) }).unwrap();
+        assert!(
+            fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("does not expose")
+        );
+        assert!(
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
+        );
+        // An idle Grok thread passes the gate and starts the compaction turn.
+        thread.id = Uuid::now_v7();
+        thread.provider = ProviderInstance::default_for(ProviderKind::GrokBuild);
+        fixture.store.thread_upsert(&thread).unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.is_ok());
         thread.id = Uuid::now_v7();
         thread.provider = ProviderInstance::default_for(ProviderKind::Codex);
         thread.provider_session_id = None;
@@ -15999,6 +16808,95 @@ mod tests {
         let (done, waiting) = tokio::sync::watch::channel(());
         drop(done);
         Orchestrator::wait_for_release(vec![waiting], Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_hanging_pre_delivery_close_holds_the_barrier_without_hanging_the_step() {
+        // The computer-tools restart and the background-copy switch claim
+        // their session, register the barrier, and hand the close to
+        // `spawn_released_close`. A close that never finishes must not
+        // hang that step, and the barrier must stay up so the next spawn
+        // waits (bounded by `RELEASE_WAIT` in `ensure_session`) instead
+        // of starting a second writer beside the hung process.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let close_release = Arc::new(tokio::sync::Notify::new());
+        let close_entered = Arc::new(tokio::sync::Notify::new());
+        let session =
+            TestSession { close_release: Some(close_release.clone()), close_entered: Some(close_entered.clone()), ..Default::default() };
+        let (live, closes, _) = fixture.park_recording_session(&thread, Instant::now(), session).await;
+        let barrier = {
+            let mut sessions = fixture.orchestrator.inner.sessions.lock().await;
+            let barrier = fixture.orchestrator.begin_release(thread.id);
+            sessions.remove(&thread.id);
+            live.mark_released();
+            barrier
+        };
+        // The step itself returns at once even though the close hangs: it
+        // only spawns the close, it never awaits it.
+        fixture.orchestrator.spawn_released_close(
+            thread.id,
+            vec![live],
+            barrier,
+            "closing a session without computer tools failed",
+            Some(SessionReleaseReason::Manual),
+        );
+        tokio::time::timeout(Duration::from_secs(1), close_entered.notified()).await.expect("the hanging close started");
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(!fixture.has_session(&thread).await, "the claimed session is out of the map");
+        // The barrier is held while the close hangs, so a waiting send
+        // fails bounded with a reason instead of hanging forever.
+        let waiting = fixture.orchestrator.releasing().get(&thread.id).cloned().unwrap_or_default();
+        assert_eq!(waiting.len(), 1, "one barrier holds the next spawn");
+        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        assert!(error.to_string().contains("still closing"), "{error}");
+        assert!(fixture.release_events(&thread).is_empty(), "no release is claimed before the close lands");
+        // Once the close finally lands, the barrier clears and the
+        // release is reported.
+        close_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !fixture.orchestrator.releasing().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the barrier clears once the close lands");
+        assert_eq!(fixture.release_events(&thread), vec![SessionReleaseReason::Manual]);
+    }
+
+    #[tokio::test]
+    async fn retiring_a_session_with_a_hanging_close_returns_promptly() {
+        // The non-reusable retire path claims the session, registers the
+        // barrier, and closes in the background: a close that never
+        // finishes must not hang the retire with the session still
+        // installed, and the barrier holds the next spawn (bounded)
+        // until the close lands.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let close_release = Arc::new(tokio::sync::Notify::new());
+        let close_entered = Arc::new(tokio::sync::Notify::new());
+        let session =
+            TestSession { close_release: Some(close_release.clone()), close_entered: Some(close_entered.clone()), ..Default::default() };
+        let (live, closes, _) = fixture.park_recording_session(&thread, Instant::now(), session).await;
+        tokio::time::timeout(Duration::from_secs(1), fixture.orchestrator.retire_or_close_session(thread.id, live, "old-identity".into()))
+            .await
+            .expect("retire returns without waiting for the hanging close")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), close_entered.notified()).await.expect("the hanging close started");
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(!fixture.has_session(&thread).await, "the retired session is out of the map");
+        let waiting = fixture.orchestrator.releasing().get(&thread.id).cloned().unwrap_or_default();
+        assert_eq!(waiting.len(), 1, "one barrier holds the next spawn");
+        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        assert!(error.to_string().contains("still closing"), "{error}");
+        close_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !fixture.orchestrator.releasing().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the barrier clears once the close lands");
     }
 
     #[tokio::test]
@@ -16198,7 +17096,7 @@ mod tests {
             .unwrap();
         let events = fixture.store.events_for_thread(thread.id).unwrap();
         let failed = events.iter().find_map(|event| match &event.payload {
-            EventPayload::TurnFailed { error, problem } => Some((error.clone(), problem.clone())),
+            EventPayload::TurnFailed { error, problem, .. } => Some((error.clone(), problem.clone())),
             _ => None,
         });
         let (error, problem) = failed.expect("the turn failed");
@@ -16235,6 +17133,53 @@ mod tests {
             })
             .collect();
         assert_eq!(problems, vec![(NoticeLevel::Error, Some(Some("rate_limit".to_string()))), (NoticeLevel::Warning, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_restriction_notice_adopts_the_substitute_and_stays_visible() {
+        let fixture = Fixture::new();
+        let mut thread = fixture.thread(ThreadStatus::Idle);
+        thread.model = Some("claude-opus-5-5".into());
+        fixture.store.thread_upsert(&thread).unwrap();
+        let selected = SessionTarget { provider: thread.provider.clone(), model: thread.model.clone(), effort: None };
+        fixture.store.meta_set(&format!("target:{}", thread.id), &serde_json::to_string(&selected).unwrap()).unwrap();
+        let (live, _) = fixture.park(&thread, Instant::now()).await;
+        let notice = |text: &str| DriverEvent::Notice { level: NoticeLevel::Warning, text: text.into(), data: None };
+        // Unparsable: names no substitute, model unchanged, turn unbroken.
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                notice("This model is restricted by your organization. Using its default model instead."),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("claude-opus-5-5"));
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                notice("The model claude-opus-5-5 is restricted by your organization. Using claude-sonnet-4-5 instead."),
+            )
+            .await
+            .unwrap();
+        // Thread row (composer and header read it) and stored target (the
+        // next session requests it) both name the substitute now.
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("claude-sonnet-4-5"));
+        let target: SessionTarget =
+            serde_json::from_str(&fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().unwrap()).unwrap();
+        assert_eq!(target.model.as_deref(), Some("claude-sonnet-4-5"));
+        // Both notices stay in the transcript.
+        let notices = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| matches!(event.payload, EventPayload::ProviderNotice { .. }))
+            .count();
+        assert_eq!(notices, 2);
     }
 
     #[tokio::test]
@@ -16305,6 +17250,7 @@ mod tests {
             login_recovery_attempted: false,
             network_edge_attempts: 0,
             tool_loop: Default::default(),
+            progress_watch: Default::default(),
         });
 
         let with_task = fixture.thread(ThreadStatus::Idle);
@@ -16857,6 +17803,7 @@ for line in sys.stdin:
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
+                promote_side_chat: false,
             })
             .is_err()
         );
@@ -17101,15 +18048,15 @@ for line in sys.stdin:
         assert!(!kinds.contains(&"turn_failed"));
     }
 
-    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool)> {
+    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool, bool)> {
         fixture
             .store
             .events_for_thread(thread_id)
             .unwrap()
             .into_iter()
             .filter_map(|event| match event.payload {
-                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, .. } => {
-                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error))
+                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, result_unknown, .. } => {
+                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error, result_unknown))
                 }
                 _ => None,
             })
@@ -17168,17 +18115,17 @@ for line in sys.stdin:
         let root_completions = tool_completions(&fixture, thread.id);
         for id in ["launch-1", "child-read", "root-read"] {
             assert!(
-                root_completions
-                    .iter()
-                    .any(|(call, output, is_error)| call == id && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN),
+                root_completions.iter().any(|(call, output, is_error, unknown)| call == id
+                    && *is_error
+                    && output == super::open_work::RESTART_TOOL_UNKNOWN
+                    && *unknown),
                 "{id}: {root_completions:?}"
             );
         }
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::RESTART_TOOL_UNKNOWN));
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
@@ -17229,7 +18176,7 @@ for line in sys.stdin:
                 .unwrap();
             let events = fixture.store.events_for_thread(child.id).unwrap();
             let completion = events.iter().position(|event| {
-                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, .. }
+                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, result_unknown: false, .. }
                     if tool_call_id == "child-read" && output.as_str() == Some(wording))
             });
             let turn_end = events.iter().position(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }));
@@ -17264,14 +18211,15 @@ for line in sys.stdin:
         fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
         let completions = tool_completions(&fixture, thread.id);
         assert!(
-            completions.iter().any(|(call, output, is_error)| call == "root-read"
+            completions.iter().any(|(call, output, is_error, unknown)| call == "root-read"
                 && *is_error
+                && *unknown
                 && output == "The agent ended its turn before this tool call finished."),
             "{completions:?}"
         );
         // The settled child's launch and nested copies close with the turn too.
         for id in ["launch-1", "child-read"] {
-            assert!(completions.iter().any(|(call, _, is_error)| call == id && *is_error), "{id}: {completions:?}");
+            assert!(completions.iter().any(|(call, _, is_error, _)| call == id && *is_error), "{id}: {completions:?}");
         }
     }
 
@@ -17303,8 +18251,8 @@ for line in sys.stdin:
         assert_eq!(child_after.subagent.unwrap().status, RuntimeTaskStatus::Running);
         assert!(tool_completions(&fixture, child.id).is_empty());
         let completions = tool_completions(&fixture, thread.id);
-        assert!(completions.iter().any(|(call, _, is_error)| call == "root-read" && *is_error), "{completions:?}");
-        assert!(!completions.iter().any(|(call, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
+        assert!(completions.iter().any(|(call, _, is_error, _)| call == "root-read" && *is_error), "{completions:?}");
+        assert!(!completions.iter().any(|(call, _, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
     }
 
     #[tokio::test]
@@ -17320,17 +18268,25 @@ for line in sys.stdin:
         let info = after.subagent.unwrap();
         assert_eq!(info.status, RuntimeTaskStatus::Failed);
         assert_eq!(info.result.as_deref(), Some(super::open_work::AGENT_EXITED));
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::AGENT_EXITED_TOOL)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::AGENT_EXITED_TOOL));
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
                 .iter()
                 .all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(super::open_work::AGENT_EXITED))
         );
+        // The turn error names the exit and the unknown outcome.
+        let failure = fixture.store.events_for_thread(thread.id).unwrap().into_iter().find_map(|event| match event.payload {
+            EventPayload::TurnFailed { error, problem, .. } => Some((error, problem)),
+            _ => None,
+        });
+        let (error, problem) = failure.expect("the exited turn failed");
+        assert!(error.contains("The agent exited before") && error.contains("outcome is unknown"), "{error}");
+        let hint = problem.and_then(|problem| problem.hint).unwrap_or_default();
+        assert!(hint.contains("outcome is unknown"), "{hint}");
     }
 
     #[tokio::test]
@@ -17361,11 +18317,10 @@ for line in sys.stdin:
         let after = child_of(&fixture, thread.id, "task-1");
         assert_eq!(after.status, ThreadStatus::Idle);
         assert_eq!(after.subagent.unwrap().status, RuntimeTaskStatus::Interrupted);
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::RESTART_TOOL_UNKNOWN));
     }
 
     include!("orchestrator/antigravity_tests.rs");
@@ -17416,6 +18371,7 @@ for line in sys.stdin:
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");
     include!("orchestrator/interaction_mode_tests.rs");
+    include!("orchestrator/goal_tests.rs");
     include!("orchestrator/groups_tests.rs");
     include!("orchestrator/project_map_tests.rs");
     include!("orchestrator/rotation_tests.rs");
@@ -17432,4 +18388,5 @@ for line in sys.stdin:
     include!("orchestrator/model_identity_tests.rs");
     include!("orchestrator/keep_awake_work_tests.rs");
     include!("orchestrator/queue_hold_tests.rs");
+    include!("orchestrator/prewarm_tests.rs");
 }

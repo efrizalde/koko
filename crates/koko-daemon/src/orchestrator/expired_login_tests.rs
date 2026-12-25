@@ -81,6 +81,7 @@ async fn expired_login_fixture_failing_sends(refresh: bool, delay_secs: &str, se
         login_recovery_attempted: false,
         network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
     });
     *live.last_turn_id.lock().await = Some(turn_id);
     fixture
@@ -112,6 +113,7 @@ impl ExpiredLoginFixture {
                         usage: Usage { input_tokens, ..Default::default() },
                         cost_usd: Some(cost_usd),
                         duration_ms: 10,
+                        partial: true,
                     })),
                 },
             )
@@ -195,6 +197,7 @@ async fn an_expired_login_refreshes_and_the_same_turn_continues_once() {
                 cost_usd: Some(0.25),
                 duration_ms: 20,
                 anchors: TurnAnchors::default(),
+                partial: false,
             },
         )
         .await
@@ -225,6 +228,15 @@ async fn a_second_expiry_in_the_same_turn_surfaces_instead_of_looping() {
     let rows = setup.fixture.store.usage_detail(None).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].usage.input_tokens, 13, "both attempts settle exactly once");
+    // The failure itself carries the same figures, so the thread and the
+    // Usage page agree about what the failed turn spent.
+    let failed = setup.events().into_iter().find_map(|payload| match payload {
+        EventPayload::TurnFailed { usage, cost_usd, .. } => Some((usage, cost_usd)),
+        _ => None,
+    });
+    let (usage, cost) = failed.expect("the turn failed");
+    assert_eq!(usage.expect("reported usage rides the failure").input_tokens, 13);
+    assert_eq!(cost, Some(0.6));
 }
 
 #[cfg(unix)]
@@ -248,6 +260,13 @@ async fn a_login_still_expired_after_the_refresh_fails_the_turn_as_today() {
     let rows = setup.fixture.store.usage_detail(None).unwrap();
     assert_eq!(rows.len(), 1, "the failed attempt's usage still settles");
     assert_eq!(rows[0].usage.input_tokens, 10);
+    let failed = setup.events().into_iter().find_map(|payload| match payload {
+        EventPayload::TurnFailed { usage, cost_usd, .. } => Some((usage, cost_usd)),
+        _ => None,
+    });
+    let (usage, cost) = failed.expect("the turn failed");
+    assert_eq!(usage.expect("reported usage rides the failure").input_tokens, 10);
+    assert_eq!(cost, Some(0.5));
 }
 
 #[cfg(unix)]
@@ -294,6 +313,26 @@ async fn stop_during_the_wait_settles_the_retained_accounting() {
     assert!(setup.messages.lock().await.is_empty(), "no continuation after Stop");
     assert_eq!(setup.count("turn_failed"), 0);
     assert_eq!(setup.count("turn_completed"), 1, "settled exactly once");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_during_the_wait_queues_held_input_paused_instead_of_losing_it() {
+    let setup = expired_login_fixture(true, "1").await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("also check the tests").await;
+    setup.fixture.orchestrator.interrupt_turn(setup.thread.id, "test stop").await.unwrap();
+    assert_eq!(setup.count("turn_completed"), 1, "Stop ended the turn");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "acknowledged input survives Stop");
+    // The stopped turn holds its queue, so the held input waits for resume
+    // instead of firing a new turn right after Stop.
+    let holds = setup.fixture.orchestrator.queue_holds(&setup.fixture.store.queue_list(Some(setup.thread.id)).unwrap()).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].reason, methods::QueueHoldReason::Stopped);
+    // The refresh finishing later continues nothing and queues nothing twice.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(setup.messages.lock().await.is_empty(), "no continuation after Stop");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "queued exactly once");
 }
 
 #[cfg(unix)]

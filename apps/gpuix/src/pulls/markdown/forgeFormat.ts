@@ -182,8 +182,10 @@ function transformInlineProse(segment: string, info: ForgeInfo): string {
       return href ? `${lead}[#${num}](${href})` : full
     })
     if (info.origin) {
-      out = out.replace(/(^|[\s(])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\b/g, (full, lead: string, handle: string) => {
-        // Avoid rewriting package scopes (`@acme/pkg`).
+      // A bot suffix (`@name[bot]`) or a package scope (`@acme/pkg`) has no
+      // profile at the handle, so both stay plain text, whole and unlinked.
+      // The hyphen guard stops a shorter handle linking out of either one.
+      out = out.replace(/(^|[\s(])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\b(?!\[bot\])(?!\/)(?![-][A-Za-z0-9])/g, (full, lead: string, handle: string) => {
         return `${lead}[@${handle}](${info.origin}/${handle})`
       })
     }

@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { GROUP_COPY, outsideChangeText, outsideEditsText } from "../../../../packages/koko-client/src/groups";
@@ -35,7 +35,8 @@ import type { LoginRecipe } from "../../../../packages/koko-client/src/loginReci
 import { sendFollowUp } from "../state/followUp";
 import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
-import { newChatFromMessage, quoteMessage } from "../state/quote";
+import { savedMessageMarkdown } from "../state/notesModel";
+import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
@@ -46,10 +47,12 @@ import { turnFooterText } from "../state/format";
 import { regenerableTurnId, workDuration } from "../state/turnRows";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
 import { Markdown } from "../ui/Markdown";
+import { FindText, useFindQuery } from "../ui/FindHighlight";
 import { Button, ErrorBanner, Icon, T, Tap, styles } from "../ui/primitives";
 import { failedToast } from "../ui/failedToast";
 import { showToast } from "../ui/Toast";
 import { useStreamedText } from "../ui/useStreamedText";
+import { useForegroundNow } from "../ui/useForegroundNow";
 import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { HoistedQuestionsContext } from "./QuestionSheet";
@@ -230,15 +233,16 @@ const threadLive = (threadId: string) =>
 
 /** A retry notice counting down once a second while its turn runs; settled words after. */
 function RetryNoticeLine({ block, threadId }: { block: Extract<Block, { kind: "notice" }>; threadId: string }) {
-  const [now, setNow] = useState(Date.now);
   const live = threadLive(threadId);
+  // The period follows the last render's remaining time: ticking starts while
+  // time is left and stops on the render after it runs out.
+  const [ticking, setTicking] = useState(
+    () => (retryRemainingMs(block, Date.now(), live) ?? 0) > 0,
+  );
+  const now = useForegroundNow(ticking ? 1000 : null);
   const remaining = retryRemainingMs(block, now, live);
-  const ticking = remaining !== null && remaining > 0;
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking, block.id, block.at]);
+  const shouldTick = remaining !== null && remaining > 0;
+  if (shouldTick !== ticking) setTicking(shouldTick);
   return (
     <T variant="footnote" tone={block.level === "error" ? "negative" : "secondary"} numberOfLines={1} style={{ flexShrink: 1 }}>
       {retryNoticeText(block, now, live)}
@@ -294,7 +298,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   if (row.kind === "work")
     return (
       <View style={{ paddingTop: space.md }}>
-        <WorkSummaryRow label={row.label} failed={row.failed} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
+        <WorkSummaryRow label={row.label} failed={row.failed} unknown={row.unknown} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
       </View>
     );
   if (row.kind === "agents")
@@ -427,6 +431,9 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
 function Reasoning({ text, thinking, expanded, onToggle }: { text: string; thinking: boolean; expanded: boolean; onToggle: (open: boolean) => void }) {
   const { colors } = useTheme();
   const [all, setAll] = useState(false);
+  // A landed find result shows its match, so the line cap lifts for that row.
+  const findQuery = useFindQuery();
+  const shownAll = all || !!findQuery;
   const last = useMemo(() => text.trim().split("\n").filter(Boolean).at(-1) ?? "", [text]);
   return (
     <View style={{ gap: space.xs }}>
@@ -454,10 +461,10 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
           exiting={FadeOut.duration(120)}
           style={{ marginStart: space.xs + 2, paddingStart: space.md, borderStartWidth: StyleSheet.hairlineWidth, borderColor: colors.line, gap: space.xs }}
         >
-          <T variant="subhead" tone="secondary" style={{ lineHeight: 22 }} selectable numberOfLines={all ? undefined : 12}>
-            {text}
+          <T variant="subhead" tone="secondary" style={{ lineHeight: 22 }} selectable numberOfLines={shownAll ? undefined : 12}>
+            <FindText text={text} />
           </T>
-          {!all && text.split("\n").length > 12 && (
+          {!shownAll && text.split("\n").length > 12 && (
             <Tap label="Show all reasoning" onPress={() => setAll(true)} style={{ alignSelf: "flex-start", minHeight: 36, justifyContent: "center" }}>
               <T variant="footnote" tone="accent">
                 Show all
@@ -498,6 +505,7 @@ function answerMenu(
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
     { title: "Quote", icon: "quote.bubble", onPress: () => quoteMessage(text, source) },
+    { title: "Quote part", icon: "quote.bubble", onPress: () => openQuotePart(text, source) },
     { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(text, source) },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
     ...(shareImage
@@ -507,8 +515,9 @@ function answerMenu(
       title: "Save to note",
       icon: "note.text.badge.plus",
       onPress: () => {
-        const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
-        void createNote({ projectId, body: text })
+        const thread = getState().threads.find((candidate) => candidate.id === threadId);
+        const body = savedMessageMarkdown(text, thread?.title ?? "", threadId, seq);
+        void createNote({ projectId: thread?.project_id ?? null, body })
           .then((note) =>
             showToast("Saved to a new note", {
               title: "Open",
@@ -651,6 +660,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
                 ),
             },
             { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(block.text, source) },
+            { title: "Quote part", icon: "quote.bubble" as const, onPress: () => openQuotePart(block.text, source) },
             { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
           ];
       return (

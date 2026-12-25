@@ -1,5 +1,4 @@
 import { ActivityToggle, useActivitySlot } from '../composer/ActivitySlot.tsx'
-import { Kbd } from '../kit/Kbd.tsx'
 // The composer tray: one surface above the composer for everything running beside the turn — the turn's subagents,
 // background tasks, helper threads and queued follow-ups — with one summary line that opens and closes it. It replaces the
 // separate subagent strip, runtime activity strip, helper panel and queued card, so they no longer stack card on card.
@@ -17,11 +16,11 @@ import { Kbd } from '../kit/Kbd.tsx'
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useGpuix, type PublicInstance } from '@gpuix/react'
+import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueueHold, QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
 import { stoppableSubagents, subagentCounts, subagentDetail, subagentSpan, subagentThreadPhase, subagentTypeLabel, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { AttentionDot, Icon } from '../icons.tsx'
+import { AttentionDot, glyph, Icon } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
@@ -29,7 +28,7 @@ import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
 import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, setQueuedPaused, steerQueued, supportsQueuePause, useComposer } from '../composer/store.ts'
 import { queueHoldLabel, queuedPausedCount } from '../../../../packages/koko-client/src/queueHold.ts'
 import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
-import { Dialog, DialogHeader } from '../nav/overlay.tsx'
+import { Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
 import { Chevron } from '../motion/Chevron.tsx'
@@ -47,7 +46,7 @@ import { controlSubagent, showDock, stopRuntimeTask, stoppableTasks } from './Ac
 import { isActiveTask } from '../dock/Activity.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** Row height. The body scrolls once its rows and the labels after the first pass `MAX_ROWS` rows of height; a half row peeks
@@ -89,7 +88,7 @@ export function trayCounts({ subagents, tasks, helpers, queued, queuedHold }: Om
 
 export const trayVisible = (d: Omit<TrayData, 'threadId'>) => d.subagents.length + d.tasks.length + d.helpers.length + d.queued.length > 0
 
-/** `divided`: a request card follows in the same surface, so the tray ends with a hairline instead of running into the composer. */
+/** `divided`: the plan or a request card follows in the same surface, so whatever the tray shows ends with a hairline. */
 export const ComposerTray = memo(function ComposerTray({ data, divided = false }: { data: TrayData; divided?: boolean }) {
   const t = useTheme()
   const { threadId, subagents, tasks, helpers, queued } = data
@@ -120,7 +119,7 @@ export const ComposerTray = memo(function ComposerTray({ data, divided = false }
     : null
   const body = <TrayBody data={data} open={open} compact={compact} stopAll={stopAll} stopSection={stopSection} />
   return (
-    <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
+    <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided && (open || !compact) ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
       {!compact && <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} onStopAll={stopAll} />}
       {keyboard ? (open ? body : null) : <Collapse open={open}>{body}</Collapse>}
     </div>
@@ -356,10 +355,13 @@ function useRowFocus() {
   const report = useContext(RowFocus)
   return report ? { onFocus: () => report(true), onBlur: () => report(false) } : {}
 }
+/** Whether the row's actions are revealed, for an action group that keeps one control showing at rest. */
+const RowReveal = createContext(false)
 
 /** The shared row frame: a 16px glyph column, the text, and a right column that trades its value for actions on hover or
- *  keyboard focus (`pinned`: they stay, as a stopping task's spinner does). */
-function Row({ glyph, children, trailing, actions, pinned = false, onOpen, onKeyDown, testId, hoverable = true }: { glyph: ReactNode; children: ReactNode; trailing?: ReactNode; actions?: ReactNode; pinned?: boolean; onOpen?: () => void; onKeyDown?: (e: { key?: string; modifiers?: { alt?: boolean } }) => void; testId?: string; hoverable?: boolean }) {
+ *  keyboard focus (`pinned`: they stay, as a stopping task's spinner does; `pinActions`: the action group stays in
+ *  layout and hides its own members, so one control can show at rest without the rest). */
+function Row({ glyph, children, trailing, actions, pinned = false, pinActions = false, onOpen, onKeyDown, testId, hoverable = true }: { glyph: ReactNode; children: ReactNode; trailing?: ReactNode; actions?: ReactNode; pinned?: boolean; pinActions?: boolean; onOpen?: () => void; onKeyDown?: (e: { key?: string; modifiers?: { alt?: boolean } }) => void; testId?: string; hoverable?: boolean }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
   // Focused children, counted: Tab from one action to the next may focus the new one before blurring the old.
@@ -369,6 +371,7 @@ function Row({ glyph, children, trailing, actions, pinned = false, onOpen, onKey
   const reveal = !!actions && (hover || focused || pinned)
   return (
     <RowFocus.Provider value={report}>
+    <RowReveal.Provider value={reveal}>
       <div
         testId={testId}
         onMouseEnter={() => setHover(true)}
@@ -393,13 +396,14 @@ function Row({ glyph, children, trailing, actions, pinned = false, onOpen, onKey
             {/* The visible side sizes the column. Keep hidden actions mounted for Tab, clipped during their exit. */}
             {trailing && <div paintTransform={actions ? revealTransform(!reveal, false) : undefined} style={{ display: 'flex', ...(reveal ? { position: 'absolute', right: 2 } : {}), ...(PATCHED_NATIVE || !actions ? {} : { opacity: reveal ? 0 : 1 }), ...(actions ? { pointerEvents: 'none' } : {}) }}>{trailing}</div>}
             {actions && (
-              <div paintTransform={revealTransform(reveal)} style={{ display: 'flex', gap: 2, flexShrink: 0, ...(!reveal ? { position: 'absolute', right: 2, top: 2, pointerEvents: 'none' } : {}), ...(PATCHED_NATIVE ? {} : { opacity: reveal ? 1 : 0 }) }}>
+              <div paintTransform={pinActions ? undefined : revealTransform(reveal)} style={{ display: 'flex', gap: pinActions ? 0 : 2, flexShrink: 0, ...(!reveal && !pinActions ? { position: 'absolute', right: 2, top: 2, pointerEvents: 'none' } : {}), ...(PATCHED_NATIVE || pinActions ? {} : { opacity: reveal ? 1 : 0 }) }}>
                 {actions}
               </div>
             )}
           </div>
         )}
       </div>
+    </RowReveal.Provider>
     </RowFocus.Provider>
   )
 }
@@ -409,20 +413,20 @@ function Title({ children, mono = false, keep = false, testId }: { children: str
   const t = useTheme()
   return <div testId={testId} style={{ display: 'flex', flexShrink: keep ? 0 : 1, minWidth: 0, ...(keep ? { maxWidth: '70%' } : {}) }}><Label color={ink(t, mono ? 0.8 : 0.88)} size={mono ? 12 : 13} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{children}</Label></div>
 }
-function Meta({ children, color, shrink = false }: { children: string; color?: string; shrink?: boolean }) {
+/** `cap` bounds a shrinkable meta too, so a long detail cannot squeeze the title out of a narrow row. */
+function Meta({ children, color, shrink = false, cap }: { children: string; color?: string; shrink?: boolean; cap?: string }) {
   const t = useTheme()
-  return <div style={{ display: 'flex', flexShrink: shrink ? 1 : 0, minWidth: 0, maxWidth: shrink ? undefined : '45%' }}><Label color={color ?? ink(t, 0.42)} size={13} lineHeight={18} truncate>{children}</Label></div>
+  return <div style={{ display: 'flex', flexShrink: shrink ? 1 : 0, minWidth: 0, maxWidth: cap ?? (shrink ? undefined : '45%') }}><Label color={color ?? ink(t, 0.42)} size={13} lineHeight={18} truncate>{children}</Label></div>
 }
 function Clock({ startedAt, endedAt }: { startedAt: number; endedAt: number | null }) {
   const t = useTheme()
   return <Elapsed startedAt={startedAt} endedAt={endedAt} size={12} tabular color={ink(t, 0.42)} />
 }
 function IconAction({ label, glyph, color, size = 12, onClick, busy = false, testId }: { label: string; glyph: string; color?: string; size?: number; onClick: () => void; busy?: boolean; testId: string }) {
-  const t = useTheme()
   const focus = useRowFocus()
   // Busy: the same button, disabled, with a spinner in place of its glyph.
   return busy
-    ? <IconButton testId={testId} label={label} icon={glyph} size="sm" disabled {...focus}><Spinner size={12} color={ink(t, 0.45)} /></IconButton>
+    ? <IconButton testId={testId} label={label} icon={glyph} size="sm" disabled {...focus}><Spinner size={12} /></IconButton>
     : <IconButton testId={testId} label={label} icon={glyph} glyph={size} color={color} size="sm" onClick={onClick} {...focus} />
 }
 
@@ -550,19 +554,23 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
   }
   const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable && !item.paused} canPause={supportsQueuePause(threadId)} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} togglePaused={togglePaused} upButton={upButton} downButton={downButton} />
   return (<>
-    <Row testId={`queued-${item.id}`} pinned={!canMoveDown && !canMoveUp && !preview.imageCount} hoverable={false} onKeyDown={onKeyDown}
+    <Row testId={`queued-${item.id}`} pinned={!canMoveDown && !canMoveUp && !preview.imageCount} pinActions={steerable && !item.paused} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
         ? <img src={thumb} objectFit="cover" style={{ width: 16, height: 16, borderRadius: 4, borderWidth: 1, borderColor: outline }} />
         : <Icon source={preview.kind === 'update' ? G.workflow : G.clock} size={14} color={ink(t, 0.5)} />}
       trailing={preview.imageCount > 0 && !preview.imagesOnly ? <ImageCount count={preview.imageCount} thumb={thumb} /> : undefined}
       actions={actions}
     >
-      <Title testId="queued-preview">{preview.text}</Title>
+      <Title testId="queued-preview" keep={preview.kind === 'update'}>{preview.text}</Title>
+      {/* Truncation order in a narrow row: pause state holds its place first, then a prompt's
+          mention labels, then the words. Beside state the labels shrink under a lower cap, and
+          an update row's detail (agent titles, an inbound body) always gives way. */}
+      {preview.detail && (preview.kind === 'prompt' && !item.paused && !item.blocked_reason
+        ? <Meta>{preview.detail}</Meta>
+        : <Meta shrink cap={item.paused || item.blocked_reason ? '30%' : undefined}>{preview.detail}</Meta>)}
       {item.paused
-        ? <Meta shrink color={t.warning}>Paused</Meta>
-        : item.blocked_reason
-          ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
-          : preview.detail && <Meta shrink>{preview.detail}</Meta>}
+        ? <Meta color={t.warning}>Paused</Meta>
+        : item.blocked_reason && <Meta color={t.warning}>{item.blocked_reason}</Meta>}
     </Row>
     {confirming && confirmOrder && (
       <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>
@@ -589,18 +597,54 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
  *  would never reveal the actions. */
 function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canPause, move, markKeyboardMove, edit, merge, steer, remove, togglePaused, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; canPause: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; togglePaused: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
+  const reveal = useContext(RowReveal)
+  // Steering only helps while the turn runs, so Steer stays showing at rest and the rest reveal around it.
+  // The actions before it collapse to nothing and grow back to its left, so the row text truncates and
+  // Steer itself never moves under the pointer. Remove keeps its slot to Steer's right for the same reason.
+  const slot = (node: ReactNode, keep = false) => steerable
+    ? <motion.div initial={false} animate={{ width: keep || reveal ? 26 : 0, opacity: reveal ? 1 : 0 }}
+        transition={{ duration: REDUCED_MOTION ? 0 : reveal ? DURATION.quick : 0.1, ease: [...EASE.smoothOut] }}
+        style={{ display: 'flex', justifyContent: keep ? 'flex-end' : 'flex-start', flexShrink: 0, overflow: 'hidden', ...(reveal ? {} : { pointerEvents: 'none' as const }) }}>{node}</motion.div>
+    : node
   return <>
     {(canMoveUp || canMoveDown) && <>
-      <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
-      <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+      {slot(<QueueButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />)}
+      {slot(<QueueButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />)}
     </>}
-    {!canMoveDown && !canMoveUp && <Kbd keys={['⌘', '⇧', 'E']} />}
-    <IconButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} glyph={14} size="sm" onClick={edit} {...focus} />
-    {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
-    {canPause && <Button testId={`queued-pause-${item.id}`} variant="ghost" size="sm" onClick={togglePaused} {...focus}>{item.paused ? 'Resume' : 'Pause'}</Button>}
-    {steerable && <IconButton testId={`queued-steer-${item.id}`} icon={A.steerQueued} label="Steer now" glyph={14} size="sm" onClick={steer} {...focus} />}
-    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} size="sm" onClick={remove} {...focus} />
+    {slot(<QueueButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} shortcut={!canMoveDown ? ['⌘', '⇧', 'E'] : undefined} onClick={edit} {...focus} />)}
+    {canMerge && slot(<QueueButton testId={`queued-merge-${item.id}`} label="Merge with previous follow-up" icon={glyph('git-merge')} onClick={merge} {...focus} />)}
+    {canPause && slot(<QueueButton testId={`queued-pause-${item.id}`} label={item.paused ? 'Resume follow-up' : 'Pause follow-up'} icon={item.paused ? glyph('play') : glyph('pause')} onClick={togglePaused} {...focus} />)}
+    {steerable && <SteerButton id={item.id} steer={steer} />}
+    {slot(<QueueButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} onClick={remove} {...focus} />, true)}
   </>
+}
+
+function QueueButton({ shortcut, tip, ...props }: IconButtonProps & { shortcut?: string[]; tip?: string }) {
+  return <Tip label={tip ?? props.label} shortcut={shortcut}><IconButton size="sm" {...props} /></Tip>
+}
+
+function SteerButton({ id, steer }: { id: string; steer: () => void }) {
+  const t = useTheme()
+  const focus = useRowFocus()
+  const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const expanded = hover || focused
+  return (
+    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" onClick={steer}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      onFocus={() => { setFocused(true); focus.onFocus?.() }} onBlur={() => { setFocused(false); focus.onBlur?.() }}
+      motion={false} style={{ width: undefined }}>
+      {/* Grow toward the message so the pointer and the adjacent remove target stay put. */}
+      <motion.div initial={false} animate={{ width: expanded ? 38 : 0, opacity: expanded ? 1 : 0 }}
+        transition={{ duration: REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] }}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, overflow: 'hidden' }}>
+        <Label size={12} weight={500} color={t.text} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>Steer</Label>
+      </motion.div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24 }}>
+        <Icon source={A.steerQueued} size={14} color={expanded ? t.text : t.iconSecondary} />
+      </div>
+    </QueueButton>
+  )
 }
 
 function ImageCount({ count, thumb }: { count: number; thumb?: string }) {

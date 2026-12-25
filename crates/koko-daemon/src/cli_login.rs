@@ -47,6 +47,7 @@ async fn locate_one(name: &str) -> Option<PathBuf> {
     // The user's login shell knows Homebrew and other profile additions.
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     let mut command = tokio::process::Command::new(shell).no_window();
+    koko_protocol::process::strip_spawn_env(&mut command);
     command.args(["-lc", &format!("command -v {name}")]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(4), command.output()).await
         && let Some(path) = String::from_utf8_lossy(&output.stdout).lines().rev().map(str::trim).find(|line| line.starts_with('/'))
@@ -104,9 +105,9 @@ pub fn run_env(binary: &Path) -> BTreeMap<String, String> {
 /// Ask the CLI whether someone is signed in. `Some(account)` when signed in.
 pub async fn verify(recipe: &LoginRecipe, binary: &Path, cwd: &Path) -> Option<Option<String>> {
     let mut command = tokio::process::Command::new(binary).no_window();
+    koko_protocol::process::apply_spawn_env(&mut command, &run_env(binary));
     command
         .args(recipe.verify_args)
-        .envs(run_env(binary))
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -118,9 +119,9 @@ pub async fn verify(recipe: &LoginRecipe, binary: &Path, cwd: &Path) -> Option<O
 /// Run a command once, best effort, and say whether it succeeded.
 pub async fn run_quiet(binary: &Path, args: &[&str], cwd: &Path) -> bool {
     let mut command = tokio::process::Command::new(binary).no_window();
+    koko_protocol::process::apply_spawn_env(&mut command, &run_env(binary));
     command
         .args(args)
-        .envs(run_env(binary))
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -162,7 +163,7 @@ pub fn spawn_pty(
     env: &BTreeMap<String, String>,
 ) -> Result<PtyRun> {
     let (cols, rows) = if thread_id.is_some() { (100, 30) } else { (400, 30) };
-    let terminal = terminals.create_with_env(None, thread_id, cwd.to_string_lossy().into_owned(), cols, rows, Some(command), env)?;
+    let terminal = terminals.create_sign_in_with_env(thread_id, cwd.to_string_lossy().into_owned(), cols, rows, command, env)?;
     let (events, receiver) = mpsc::channel(256);
     let (mut output, replay) = terminal.subscribe_output(true);
     let watched = terminal.clone();

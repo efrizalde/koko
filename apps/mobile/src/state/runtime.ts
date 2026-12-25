@@ -111,6 +111,8 @@ import {
 
 import { versionAtLeast } from "./groups";
 import { shouldTryOtherAddresses } from "./addressFailover";
+import { createForegroundResumeTracker } from "./foregroundResume";
+import { createRemoteApprovalReads } from "./remoteApprovalReads";
 
 export type Environment = Endpoint & { id: string; name: string };
 interface State {
@@ -120,6 +122,8 @@ interface State {
   status: ConnectionStatus;
   error: string | null;
   projects: Project[];
+  /** True once a projects list has landed for this computer; empty before that means not loaded yet. */
+  projectsLoaded: boolean;
   threads: Thread[];
   providers: ProviderStatus[];
   approvals: ApprovalRequest[];
@@ -139,6 +143,7 @@ let state: State = {
   status: "idle",
   error: null,
   projects: [],
+  projectsLoaded: false,
   threads: [],
   providers: [],
   approvals: [],
@@ -586,6 +591,11 @@ export function useProjects() {
   const read = () => state.projects;
   return useSyncExternalStore(subscribeApp, read, read);
 }
+/** True once the first projects list for this computer has landed. */
+export function useProjectsLoaded() {
+  const read = () => state.projectsLoaded;
+  return useSyncExternalStore(subscribeApp, read, read);
+}
 const threadIdentity = (snapshot: ThreadState) => snapshot;
 export function useThread(id: string) {
   return useThreadValue(id, threadIdentity);
@@ -635,15 +645,22 @@ export function useThreadValue<T>(
   return snapshot;
 }
 
-const previewInputsCache = new WeakMap<ThreadState, { reply: string | null; prNumbers: readonly number[] }>();
-const noPreviewInputs: { reply: string | null; prNumbers: readonly number[] } = { reply: null, prNumbers: [] };
+type ThreadPreviewInputs = {
+  reply: string | null;
+  prNumbers: readonly number[];
+  pendingQuestions?: ThreadState["pendingQuestions"];
+  recentBlocks?: ThreadState["blocks"];
+  lastSeq?: number;
+};
+const previewInputsCache = new WeakMap<ThreadState, ThreadPreviewInputs>();
+const noPreviewInputs: ThreadPreviewInputs = { reply: null, prNumbers: [] };
 
 /**
  * A list row's reply-preview inputs from the transcript already on the device: the latest agent reply's text and
  * the linked pull-request numbers. Unlike `useThreadValue` this never loads, restores or holds the thread, so a
  * list peeks at opened or prefetched transcripts only and re-renders a row when its thread's snapshot changes.
  */
-export function useThreadPreviewInputs(id: string): { reply: string | null; prNumbers: readonly number[] } {
+export function useThreadPreviewInputs(id: string): ThreadPreviewInputs {
   const subscribe = useCallback(
     (fn: () => void) => {
       const set = previewListeners.get(id) ?? new Set();
@@ -661,7 +678,13 @@ export function useThreadPreviewInputs(id: string): { reply: string | null; prNu
     if (!snapshot) return noPreviewInputs;
     let inputs = previewInputsCache.get(snapshot);
     if (!inputs) {
-      inputs = { reply: latestReplyText(snapshot.blocks), prNumbers: linkedPrNumbers(snapshot.blocks) };
+      inputs = {
+        reply: latestReplyText(snapshot.blocks),
+        prNumbers: linkedPrNumbers(snapshot.blocks),
+        pendingQuestions: snapshot.pendingQuestions,
+        recentBlocks: snapshot.blocks.slice(-32),
+        lastSeq: snapshot.lastSeq,
+      };
       previewInputsCache.set(snapshot, inputs);
     }
     return inputs;
@@ -1097,15 +1120,23 @@ export async function boot() {
       error: "Unable to read saved connections. Add your computer again.",
     });
   }
+  const foregroundResume = createForegroundResumeTracker();
   AppState.addEventListener("change", (next) => {
+    // Classify in the handler itself, from the stamp taken when the app
+    // entered the background, so queued work after a long suspension cannot
+    // shrink the absence. An overlay or the first activation asks for no
+    // reconnect work at all; a short absence only probes, a long one
+    // rechecks fully (`foregroundResume.ts`).
+    const returned = foregroundResume.note(next, Date.now());
     voteVisibility(next === "active");
-    if (next === "active") {
+    if (returned !== "none") {
       void client?.checkConnection("resume");
-      // Back in the app: warm the likely threads again once the machines
-      // have had their chance to reconnect. A resume that refreshes the
-      // lists warms from the fresher rows as well; the queue dedupes.
-      void (hub?.foreground().catch(() => {}) ?? Promise.resolve()).then(() => warmLikelyThreads());
-    } else {
+      const rechecked = hub?.foreground(returned).catch(() => {}) ?? Promise.resolve();
+      // Back after a long absence: warm the likely threads again once the
+      // machines have had their chance to reconnect. A resume that refreshes
+      // the lists warms from the fresher rows as well; the queue dedupes.
+      if (returned === "full") void rechecked.then(() => warmLikelyThreads());
+    } else if (next !== "active") {
       cacheFile?.flush();
       listCache().flush();
       void disk?.flush();
@@ -1123,6 +1154,7 @@ async function openCandidate(endpoint: Endpoint) {
   const candidate = new KokoClient(
     { ...endpoint, url: normalized },
     {
+      commandId: randomUUID,
       createSocket: Platform.OS === "web" ? undefined : createNativeSocket,
     },
   );
@@ -1351,6 +1383,7 @@ export function connect(id: string | null) {
     status: "idle",
     error: null,
     projects: [],
+    projectsLoaded: false,
     threads: [],
     providers: [],
     approvals: [],
@@ -1365,6 +1398,7 @@ export function connect(id: string | null) {
   const thisGeneration = generation;
   let appliedDefaults = false;
   const next = new KokoClient(env, {
+    commandId: randomUUID,
     createSocket: Platform.OS === "web" ? undefined : createNativeSocket,
   });
   client = next;
@@ -1389,7 +1423,7 @@ export function connect(id: string | null) {
     const projects = (params as ProjectsChangedNotification | null)?.projects;
     if (!Array.isArray(projects)) return;
     projectChanges++;
-    publish({ projects });
+    publish({ projects, projectsLoaded: true });
   });
   next.onStatus((status, detail) => {
     if (generation !== thisGeneration) return;
@@ -1665,6 +1699,7 @@ export async function refresh(machineId?: unknown): Promise<void> {
         ...state,
         // A `projects.changed` received meanwhile is newer than this list.
         projects: projectChanges === projectsSeen ? projects.projects : state.projects,
+        projectsLoaded: true,
         threads: withNewChats(list.threads),
         // Other machines' waiting approvals stay (`syncRemoteApprovals`): this computer lists only its own.
         approvals: [...approvals.approvals, ...remoteApprovalList()],
@@ -1746,9 +1781,9 @@ function withNewChats(listed: Thread[]): Thread[] {
   if (merged.listed.length) queueMicrotask(() => newChats.listed(merged.listed));
   return merged.threads;
 }
-/** Pull to refresh: the computer's lists and every other machine's. */
+/** Pull to refresh: the computer's lists and every other machine's, as a manual attempt. */
 export async function refreshAll() {
-  await Promise.all([refresh(), hub?.refreshOthers().catch(() => {})]);
+  await Promise.all([refresh(), hub?.refreshOthers(true).catch(() => {})]);
 }
 // ---- threads on other machines ----
 
@@ -1816,8 +1851,8 @@ function syncRemoteEvents() {
 
 /** Each other machine's waiting approvals, with the waiting threads (`key`) they were read for. */
 const remoteApprovals = new Map<MachineId, { key: string; approvals: ApprovalRequest[] }>();
-/** The waiting threads a read in flight is for, by machine. */
-const approvalReads = new Map<MachineId, string>();
+/** Which approval read may land per machine: only the newest, and only while it is followed (#434). */
+const approvalReads = createRemoteApprovalReads();
 
 function remoteApprovalList(): ApprovalRequest[] {
   return [...remoteApprovals.values()].flatMap((entry) => entry.approvals);
@@ -1829,34 +1864,37 @@ function publishApprovals() {
   publish({ approvals: [...own.filter((a) => !ids.has(a.id)), ...remote] });
 }
 function readRemoteApprovals(machineId: MachineId, key: string, force = false) {
-  const known = remoteApprovals.get(machineId);
-  if (!force && (known?.key === key || approvalReads.get(machineId) === key)) return;
   if (!key && !force) {
+    // Nothing waits there. The empty list stands, and a read started before
+    // the last question was withdrawn cannot bring it back (#434).
+    const known = remoteApprovals.get(machineId);
+    if (!approvalReads.noteEmpty(machineId)) return;
     remoteApprovals.set(machineId, { key, approvals: [] });
     if (known?.approvals.length) publishApprovals();
     return;
   }
   const h = hub;
   if (!h) return;
-  approvalReads.set(machineId, key);
+  const read = approvalReads.begin(machineId, key, force);
+  if (read === undefined) return;
   const epoch = generation;
   let client: KokoClient;
   try {
     client = h.clientFor(machineId);
   } catch {
-    approvalReads.delete(machineId);
+    approvalReads.fail(machineId, read);
     return;
   }
   client.call("approvals.list", {}).then(
     (result) => {
-      if (epoch !== generation || approvalReads.get(machineId) !== key) return;
-      approvalReads.delete(machineId);
+      // Source, caller and read generation all still hold: this machine is
+      // still followed, this connection is still the current one, and no
+      // newer read has superseded this one (#434).
+      if (epoch !== generation || !approvalReads.commit(machineId, read, key)) return;
       remoteApprovals.set(machineId, { key, approvals: result.approvals });
       publishApprovals();
     },
-    () => {
-      if (approvalReads.get(machineId) === key) approvalReads.delete(machineId);
-    },
+    () => approvalReads.fail(machineId, read),
   );
 }
 /** Read the approvals of every other live machine whose waiting threads changed; drop those of machines that went away. */
@@ -1881,6 +1919,9 @@ function syncRemoteApprovals() {
       remoteApprovals.delete(id);
       gone = true;
     }
+  // A machine that left also retires any approval read still in flight for
+  // it, so its answer cannot put unanswerable approvals back (#434).
+  approvalReads.retain(live);
   if (gone) publishApprovals();
 }
 /** The machine a listed thread lives on, when it is not the one the phone is at. */

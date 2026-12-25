@@ -10,6 +10,7 @@ import { problemModel, type ProblemModel } from "./problems";
 import { activeEnvironment, machineHub, onEnvironmentReset, rpc } from "./runtime";
 import { applyScheduleChange, mergeLists, rollbackEnabled, type ListedSchedule } from "./schedulesModel";
 import { replaySchedulePositions } from "../../../../packages/koko-client/src/listReplay";
+import { showToast } from "../ui/Toast";
 
 const METHOD_NOT_FOUND = -32601;
 
@@ -183,6 +184,8 @@ export function watchSchedules(machines = scheduleMachines()): () => void {
         if (change.deleted_id) noteScheduleDrop(holder, change.deleted_id);
         if (change.schedule) noteSchedulePut(holder, change.schedule);
         lists = applyScheduleChange(lists, holder, change);
+        // A block or pause surfaces at once (#460), even when the schedule is otherwise quiet.
+        if (change.attention) showToast(change.schedule ? `${change.schedule.name}: ${change.attention}` : change.attention, undefined, 10_000);
         const list = lists[holder];
         if (list) listCache().put(holder, "schedules", list.schedules);
         publish();
@@ -322,7 +325,7 @@ export async function approveSchedule(schedule: ListedSchedule, contentHash: str
 /** The schedule and its past runs, fresh from the keeper. */
 export async function loadScheduleRuns(
   schedule: ListedSchedule,
-): Promise<{ schedule: Schedule; runs: ScheduleRun[] }> {
+): Promise<{ schedule: Schedule; runs: ScheduleRun[]; older_runs_exist?: boolean }> {
   const result = await rpc("schedules.get", { id: schedule.id, run_limit: 50 }, schedule.holder);
   put(result.schedule, schedule.holder);
   return result;

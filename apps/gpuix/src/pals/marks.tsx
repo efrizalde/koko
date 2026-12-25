@@ -4,7 +4,7 @@ import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { pendingBadge } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { palMark, palThreads, PAL_MARK_LABEL, type PalMark } from '../../../../packages/koko-client/src/pals.ts'
 import { glyph, Icon } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useNav } from '../nav/store.ts'
@@ -57,7 +57,7 @@ export function PalMarkGlyph({ mark }: { mark: PalMark }) {
   const glyphNode =
     mark === 'waiting' ? <Icon source={N.statusPending} size={13} color={amber(t.variant === 'dark')} />
     : mark === 'error' ? <Icon source={N.statusFailed} size={13} color={t.red} />
-    : mark === 'working' ? <MatrixLoader cycle={1600} />
+    : mark === 'working' ? <WorkingGlyph size={13} />
     : mark === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : <Icon source={PAUSED} size={12} color={muted(t, 0.6)} />
   return <div aria-label={PAL_MARK_LABEL[mark]} style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>

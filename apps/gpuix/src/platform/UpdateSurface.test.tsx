@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +8,9 @@ import { receive } from '../harnessUpdates/store.ts'
 import { controlsFor } from '../kit/controls.ts'
 import { materialFor, over, THEMES } from '../theme.ts'
 import { ThemeProvider, ThemeScope } from '../ui.tsx'
-import { RailUpdateButton } from './UpdateSurface.tsx'
+import * as updates from './update.ts'
+import { gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
+import { ArtworkClose, RailUpdateButton, ReleaseArtwork } from './UpdateSurface.tsx'
 
 type Variant = keyof typeof THEMES
 
@@ -45,6 +47,7 @@ function contrastRatio(fg: string, bg: string): number {
 
 function harness() {
   const tags = new Map<number, string>()
+  const texts = new Map<number, string>()
   const children = new Map<number, number[]>()
   const custom = new Map<number, Record<string, any>>()
   const styles = new Map<number, Record<string, any>>()
@@ -58,6 +61,7 @@ function harness() {
   const drop = (id: number) => {
     detach(id)
     tags.delete(id)
+    texts.delete(id)
     children.delete(id)
     custom.delete(id)
     styles.delete(id)
@@ -67,6 +71,7 @@ function harness() {
       const gone: number[] = []
       for (const [op, id, a, b] of JSON.parse(json) as [string, number, any, any][]) {
         if (op === 'createElement') { tags.set(id, a); children.set(id, []); custom.set(id, {}); styles.set(id, {}) }
+        else if (op === 'setText') texts.set(id, String(a ?? ''))
         else if (op === 'setCustomProp') custom.get(id)![a] = b
         else if (op === 'setStyle') styles.set(id, a ?? {})
         else if (op === 'appendChild') { detach(a); children.get(id)!.push(a) }
@@ -99,6 +104,7 @@ function harness() {
     find: (testId: string) => walk(rootId).find((id) => custom.get(id)?.testId === testId),
     props: (id: number) => custom.get(id) ?? {},
     style: (id: number) => styles.get(id) ?? {},
+    text: (id: number) => texts.get(id),
     descendants: (id: number, tag?: string) => walk(id).slice(1).filter((cid) => !tag || tags.get(cid) === tag),
     fire: (id: number, payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent({ elementId: id, ...payload }, renderer)),
   }
@@ -133,6 +139,22 @@ function mount(variant: Variant) {
 }
 
 describe('RailUpdateButton', () => {
+  test('explains a coordinated restart and disables repeat installs while waiting', () => {
+    const check = spyOn(updates, 'canCheckForUpdates').mockReturnValue(true)
+    const state = spyOn(updates, 'useAppUpdate').mockImplementation(select =>
+      select({ ...updates.getAppUpdate(), version: '0.3.11', phase: 'installing', waitingForIdle: true }))
+    try {
+      const h = mount('dark')
+      h.fire(h.find('rail-update')!, { eventType: 'keyDown', key: 'enter' })
+      const install = h.props(h.find('rail-update-install')!)
+      expect(install['aria-label']).toBe('Waiting for running tasks to finish…')
+      expect(install.tabIndex).toBe(-1)
+    } finally {
+      state.mockRestore()
+      check.mockRestore()
+    }
+  })
+
   test.each(['dark', 'light'] as const)('uses readable Direction C tokens in %s theme', (variant) => {
     seedUpdate()
     const h = mount(variant)
@@ -181,5 +203,53 @@ describe('RailUpdateButton', () => {
     expect(svgs.length).toBeGreaterThan(0)
     for (const svg of svgs) expect(h.style(svg).color).toBe(c.primary.fg)
     expect(svgs.some((svg) => String(h.props(svg).source).includes('<circle'))).toBe(true)
+  })
+})
+
+describe('ReleaseArtwork and ArtworkClose', () => {
+  test.each([
+    ['dark', false],
+    ['dark', true],
+    ['light', false],
+    ['light', true],
+  ] as const)('renders animated Gargantua banner with no img in %s theme (compact=%s)', (variant, compact) => {
+    const h = harness()
+    active = h
+    h.render(<ThemeProvider><ThemeScope theme={THEMES[variant]}><ReleaseArtwork compact={compact} /></ThemeScope></ThemeProvider>)
+    const bannerId = compact ? 'release-artwork-compact' : 'release-artwork'
+    const banner = h.find(bannerId)
+    expect(banner).toBeDefined()
+    expect(h.descendants(banner!, 'div')).toHaveLength(4)
+    expect(h.descendants(banner!, 'text').filter((id) => h.text(id) !== undefined)).toHaveLength(4)
+    expect(h.descendants(banner!, 'img')).toHaveLength(0)
+  })
+
+  test.each(['dark', 'light'] as const)('renders Koko svg and zero imgs across ReleaseArtwork wrapper in %s theme', (variant) => {
+    const h = harness()
+    active = h
+    h.render(
+      <ThemeProvider>
+        <ThemeScope theme={THEMES[variant]}>
+          <div testId="wrapper">
+            <ReleaseArtwork />
+          </div>
+        </ThemeScope>
+      </ThemeProvider>,
+    )
+    const wrapper = h.find('wrapper')!
+    expect(h.descendants(wrapper, 'img')).toHaveLength(0)
+    expect(h.descendants(wrapper, 'svg').length).toBeGreaterThanOrEqual(2)
+  })
+
+  test.each(['dark', 'light'] as const)('ArtworkClose keeps readable contrast on %s Gargantua void', (variant) => {
+    const h = harness()
+    active = h
+    h.render(<ThemeProvider><ThemeScope theme={THEMES[variant]}><ArtworkClose testId="close-btn" label="Close" onClick={() => {}} /></ThemeScope></ThemeProvider>)
+    const btn = h.find('close-btn')!
+    const btnBg = over(h.style(btn).backgroundColor, gargantuaVoidBg(variant))
+    const icon = h.descendants(btn, 'svg')[0] ?? h.descendants(btn, 'img')[0]
+    expect(icon).toBeDefined()
+    const iconColor = h.style(icon!).color
+    expect(contrastRatio(iconColor, btnBg)).toBeGreaterThanOrEqual(4.5)
   })
 })

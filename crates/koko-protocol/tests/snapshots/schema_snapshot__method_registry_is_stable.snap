@@ -68,6 +68,8 @@ expression: names
 - projects.add
 - projects.update
 - projects.members.retry
+- projects.members.cancel
+- projects.members.dismiss
 - projects.remove
 - projects.scan_repos
 - projects.members.status
@@ -75,6 +77,7 @@ expression: names
 - projects.instructions.create
 - projects.roots.preview
 - projects.roots.apply
+- projects.locate_main
 - spaces.list
 - spaces.create
 - spaces.update
@@ -87,6 +90,8 @@ expression: names
 - threads.search
 - threads.read
 - threads.create
+- threads.prewarm
+- threads.prewarm_cancel
 - threads.get
 - threads.tool_output
 - threads.find
@@ -104,9 +109,13 @@ expression: names
 - subagents.send_to_parent
 - threads.notes.get
 - threads.notes.set
+- threads.goal.get
+- threads.goal.set
+- threads.goal.clear
 - threads.recap.get
 - threads.recap.generate
 - threads.aside
+- threads.suggest_replies
 - notes.list
 - notes.get
 - notes.create
@@ -219,9 +228,11 @@ expression: names
 - git.status
 - git.log
 - git.branches
+- git.switch_branch
 - git.commit
 - git.commit_draft
 - git.push
+- git.push_cancel
 - git.stage
 - git.unstage
 - git.discard
@@ -251,6 +262,7 @@ expression: names
 - threads.worktree.inspect
 - threads.worktree.remove
 - files.search
+- files.search_content
 - files.list
 - files.read
 - files.write
@@ -258,6 +270,7 @@ expression: names
 - threads.files.write
 - threads.files.resolve
 - threads.files.outside
+- threads.pdfs.get
 - threads.videos.get
 - skills.list
 - skills.read
@@ -357,6 +370,7 @@ expression: names
 - peer.schedules.report
 - schedules.move
 - peer.schedules.adopt
+- peer.schedules.list
 - peer.schedules.sessions
 - schedules.approve
 - schedules.share

@@ -197,6 +197,46 @@ mod schedule_tests {
         }
     }
 
+    #[test]
+    fn schedule_detail_says_when_older_runs_are_hidden() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let detail = |limit| t.fixture.orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: Some(limit) }).unwrap();
+        assert!(!detail(1).older_runs_exist, "no runs, nothing hidden");
+        // Finished runs straight into the store; no agent needs to run for the cap.
+        let seed_run = |started_at| {
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: None,
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Manual,
+                started_at,
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: ScheduleRunOutcome::Succeeded,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: Some(started_at),
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+            assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        };
+        seed_run(Utc::now() - chrono::Duration::hours(1));
+        assert!(!detail(1).older_runs_exist, "exactly as many runs as shown");
+        seed_run(Utc::now());
+        let capped = detail(1);
+        assert_eq!(capped.runs.len(), 1);
+        assert!(capped.older_runs_exist, "an older run sits behind the limit");
+        assert!(!detail(2).older_runs_exist, "both runs shown, nothing hidden");
+    }
+
     #[tokio::test]
     async fn a_due_time_fires_once_even_across_restarts() {
         let t = Scheduled::new();
@@ -234,7 +274,7 @@ mod schedule_tests {
     }
 
     #[tokio::test]
-    async fn a_claimed_run_that_never_started_is_failed_after_a_restart() {
+    async fn a_claimed_run_that_never_started_runs_after_a_restart() {
         let t = Scheduled::new();
         let due = utc("2026-11-29T09:00:00Z");
         let next = utc("2026-11-30T09:00:00Z");
@@ -258,18 +298,23 @@ mod schedule_tests {
             check_output: None,
             output: None,
         };
-        // The daemon claimed the run, then stopped before starting it.
+        // The daemon claimed the run, then stopped before delivering its prompt.
         let run = claimed(due);
         let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
         assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
-        // Two restarts in a row: T3 Code's rule, the run failed; nothing is started late.
-        t.restarted().schedules_recover().await;
-        t.restarted().schedules_recover().await;
-        let runs = t.runs(schedule.id);
-        assert_eq!((runs.len(), runs[0].outcome, runs[0].thread_id), (1, ScheduleRunOutcome::Failed, None));
-        assert!(runs[0].reason.as_deref().unwrap().starts_with("Koko stopped before this run started"));
-        assert!(t.threads().is_empty());
-        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(next), "the next due time still runs");
+        // The restart launches the same run, and a second restart starts nothing new.
+        let after = t.restarted();
+        after.schedules_recover().await;
+        let runs = eventually(|| async {
+            let runs = t.runs(schedule.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!((runs[0].id, runs[0].due_at, runs[0].thread_id), (run.id, Some(due), run.thread_id), "the same run, delivered once");
+        after.schedules_recover().await;
+        assert_eq!(t.runs(schedule.id).len(), 1);
+        assert_eq!(t.threads().len(), 1);
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(next), "no double-fire of the recovered slot");
 
         // One whose message reached its thread before the stop did start, and says so.
         let run = claimed(next);
@@ -300,7 +345,127 @@ mod schedule_tests {
         t.restarted().schedules_recover().await;
         let latest = t.runs(schedule.id).into_iter().next().unwrap();
         assert_eq!((latest.id, latest.outcome, latest.thread_id), (run.id, ScheduleRunOutcome::Started, run.thread_id));
-        assert_eq!(t.threads().len(), 1);
+        assert_eq!(t.threads().len(), 2, "the accepted prompt is not delivered a second time");
+    }
+
+    #[tokio::test]
+    async fn a_claimed_one_time_or_interval_run_that_never_started_runs_after_a_restart() {
+        // Relative, so creating the one-time schedule stays inside the missed grace. Whole
+        // milliseconds, the precision a stored due time keeps.
+        let due = DateTime::from_timestamp_millis((Utc::now() - chrono::Duration::minutes(1)).timestamp_millis()).unwrap();
+        // The one-time case skips missed runs: a claimed run is not a missed one, so it still runs.
+        for (timing, missed, next) in [
+            (ScheduleTiming::Once { at: due }, ScheduleMissed::Skip, None),
+            (ScheduleTiming::EveryHours { hours: 1, from: due }, ScheduleMissed::RunOnce, Some(due + chrono::Duration::hours(1))),
+        ] {
+            let t = Scheduled::new();
+            let schedule = t.due_at(t.draft(timing, ScheduleThreadPolicy::NewEach, missed), due);
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: Some(due),
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Scheduled,
+                started_at: due,
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: Some(Uuid::now_v7()),
+                outcome: ScheduleRunOutcome::Starting,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: None,
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: Some(due), next_run_at: next, message_id: Uuid::now_v7() };
+            assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+            let after = t.restarted();
+            after.schedules_recover().await;
+            let runs = eventually(|| async {
+                let runs = t.runs(schedule.id);
+                (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+            })
+            .await;
+            assert_eq!((runs[0].id, runs[0].due_at), (run.id, Some(due)), "the same run, delivered once");
+            assert_eq!(t.threads().len(), 1);
+            assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, next, "the next due time is as the claim set it");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manual_or_paused_claimed_run_still_fails_after_a_restart() {
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let next = utc("2026-11-30T09:00:00Z");
+        let claimed = |schedule_id, trigger| ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: Some(Uuid::now_v7()),
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        // A manual run interrupted by the stop keeps its current handling.
+        let manual = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        let run = claimed(manual.id, ScheduleRunTrigger::Manual);
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        // A schedule paused after the claim is not run by recovery either.
+        let paused = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        let run = claimed(paused.id, ScheduleRunTrigger::Scheduled);
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        let mut paused_now = t.fixture.store.schedule_get(paused.id).unwrap().unwrap();
+        paused_now.enabled = false;
+        t.fixture.store.schedule_save(&paused_now).unwrap();
+        // A next due time that moved after the claim (an edit, or a later slot claimed after a
+        // long stop) does not lose the claimed run, and the moved time stands.
+        let edited = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        let run = claimed(edited.id, ScheduleRunTrigger::Scheduled);
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        let moved = next + chrono::Duration::days(1);
+        let mut edited_now = t.fixture.store.schedule_get(edited.id).unwrap().unwrap();
+        edited_now.next_run_at = Some(moved);
+        t.fixture.store.schedule_save(&edited_now).unwrap();
+
+        t.restarted().schedules_recover().await;
+        let runs = eventually(|| async {
+            let runs = t.runs(edited.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!(runs[0].id, run.id, "the claimed run still runs");
+        assert_eq!(t.fixture.store.schedule_get(edited.id).unwrap().unwrap().next_run_at, Some(moved), "the moved time stands");
+        for id in [manual.id, paused.id] {
+            let runs = t.runs(id);
+            assert_eq!((runs.len(), runs[0].outcome), (1, ScheduleRunOutcome::Failed));
+            assert!(runs[0].reason.as_deref().unwrap().starts_with("Koko stopped before this run started"), "{:?}", runs[0].reason);
+            assert_eq!(t.fixture.store.schedule_get(id).unwrap().unwrap().next_run_at, Some(next));
+        }
+        assert_eq!(t.threads().len(), 1, "only the claimed timed run started");
     }
 
     #[tokio::test]
@@ -476,6 +641,7 @@ mod schedule_tests {
             interaction_mode: None,
             snoozed_until: None,
             snooze_indefinitely: None,
+            promote_side_chat: false,
         };
         t.fixture.orchestrator.update_thread_fields(pin(true)).unwrap();
         agent.finish("").await;
@@ -848,6 +1014,7 @@ mod schedule_tests {
     struct Members {
         online: std::sync::Mutex<Vec<&'static str>>,
         calls: std::sync::Mutex<Vec<String>>,
+        starts: std::sync::Mutex<Vec<serde_json::Value>>,
         adopted: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
@@ -882,6 +1049,7 @@ mod schedule_tests {
             }
             assert_eq!(method, methods::PeerSchedulesStart::NAME);
             self.calls.lock().unwrap().push(target.to_string());
+            self.starts.lock().unwrap().push(params);
             if !self.online.lock().unwrap().contains(&target) {
                 return Err(CallFailure::Offline("gone".into()));
             }
@@ -899,7 +1067,7 @@ mod schedule_tests {
 
     #[tokio::test]
     async fn a_run_goes_to_an_online_machine_and_is_skipped_when_none_is() {
-        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["c"]), calls: Default::default(), adopted: Default::default() });
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["c"]), calls: Default::default(), starts: Default::default(), adopted: Default::default() });
         let t = Scheduled::with_hub(Some(hub.clone()));
         // The project is a repository whose folder is gone here, so "any machine" has to look elsewhere.
         let mut project = t.fixture.project.clone();
@@ -933,8 +1101,64 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_claimed_run_sent_to_another_machine_is_sent_again_with_the_same_ids_after_a_restart() {
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), starts: Default::default(), adopted: Default::default() });
+        let t = Scheduled::with_hub(Some(hub.clone()));
+        let mut project = t.fixture.project.clone();
+        project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
+        t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
+        let due = utc("2026-11-29T09:00:00Z");
+        let next = utc("2026-11-30T09:00:00Z");
+        let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.machine = ScheduleMachine::Any;
+        let schedule = t.due_at(draft, due);
+        // Claimed and sent to b, then the home daemon stopped before b's answer was recorded.
+        // Whether b accepted it is not known here, so recovery sends the same run again and
+        // b dedupes on its thread and message ids.
+        let thread_id = Uuid::now_v7();
+        let message_id = Uuid::now_v7();
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: "b".into(),
+            machine_name: "Box B".into(),
+            thread_id: Some(thread_id),
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+
+        t.fixture.orchestrator.schedules_recover().await;
+        let runs = eventually(|| async {
+            let runs = t.runs(schedule.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!((runs[0].id, runs[0].machine_id.as_str()), (run.id, "b"), "the same run, on the same machine");
+        assert_eq!(*hub.calls.lock().unwrap(), vec!["b".to_string()]);
+        let starts = hub.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0]["launch"]["thread_id"], thread_id.to_string(), "the same thread id dedupes on b");
+        assert_eq!(starts[0]["launch"]["message_id"], message_id.to_string(), "the same message id dedupes on b");
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(next), "no double-fire of the recovered slot");
+    }
+
+    #[tokio::test]
     async fn a_forwarded_create_carries_the_keepers_zone_not_the_forwarders() {
-        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), adopted: Default::default() });
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), starts: Default::default(), adopted: Default::default() });
         let t = Scheduled::with_hub(Some(hub.clone()));
         let mut project = t.fixture.project.clone();
         project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
@@ -1346,7 +1570,7 @@ mod schedule_tests {
     }
 
     #[tokio::test]
-    async fn an_unaccepted_after_finish_launch_is_restored_after_a_restart() {
+    async fn an_unaccepted_after_finish_launch_runs_after_a_restart() {
         let t = Scheduled::new();
         let due = utc("2026-11-29T09:00:00Z");
         let schedule = t.due_at(
@@ -1377,17 +1601,14 @@ mod schedule_tests {
         assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
         let after = t.restarted();
         after.schedules_recover().await;
-        assert!(t.runs(schedule.id).is_empty(), "the unaccepted launch does not count as an attempt");
-        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(due), "the saved due time is back");
-        // Normal scheduling then runs it, once.
-        after.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
-        after.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
+        // The same run launches, once, and no due time appears while it goes.
         let runs = eventually(|| async {
             let runs = t.runs(schedule.id);
             (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
         })
         .await;
-        assert_eq!(runs[0].due_at, Some(due));
+        assert_eq!((runs[0].id, runs[0].due_at), (run.id, Some(due)));
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, None, "no due time while it runs");
     }
 
     #[tokio::test]
@@ -1486,7 +1707,8 @@ mod schedule_tests {
         let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
         let mut draft = t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
         draft.pre_run_check = Some(if cfg!(windows) {
-            "for /L %%i in (1,1,600) do @if exist accept-gate goto done & ping -n 1 127.0.0.1 >nul\r\n:done\r\necho changed".into()
+            // The scheduler passes a single command to cmd /C. Batch-file variables and labels are unavailable.
+            "for /L %i in (1,1,30) do @if exist accept-gate (echo changed& exit /b 0) else (ping -n 2 127.0.0.1 >nul)".into()
         } else {
             "while [ ! -f accept-gate ]; do sleep 0.05; done; echo changed".into()
         });
@@ -1626,6 +1848,50 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_timer_run_steered_into_a_running_turn_does_not_refuse_its_permission() {
+        let t = Scheduled::new();
+        let mut draft = t.draft(
+            ScheduleTiming::EveryHours { hours: 1, from: Utc::now() },
+            ScheduleThreadPolicy::Continue,
+            ScheduleMissed::RunOnce,
+        );
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        // A person is attending this turn: Run now started it and it is still running.
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        let agent = t.agent(0).await;
+        for _ in 0..200 {
+            if t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The timer fires and its prompt steers into that same turn instead of starting its own.
+        t.fire_at(schedule.id, Utc::now()).await;
+        let steered = eventually(|| async {
+            t.runs(schedule.id)
+                .into_iter()
+                .find(|run| run.id != first.id && run.outcome == ScheduleRunOutcome::Started && !run.queued)
+        })
+        .await;
+        assert_eq!(steered.thread_id, Some(thread_id), "{steered:?}");
+        assert_eq!(t.turns_started(thread_id), 1, "the timer run joined the running turn");
+        // Nobody is connected, but the turn is attended, so its permission request still waits
+        // instead of being refused as an unattended block and stopping the turn.
+        t.ask_permission(&agent, "steered").await;
+        let card = eventually(|| async { t.fixture.store.approvals_pending(Some(thread_id)).unwrap().into_iter().next() }).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(t.fixture.store.approvals_pending(Some(thread_id)).unwrap().len(), 1, "the request still waits");
+        t.fixture.orchestrator.respond_approval(card.id, ApprovalDecision::AllowOnce).await.unwrap();
+        t.finish_turn().await;
+        let ended = eventually(|| async { t.runs(schedule.id).into_iter().find(|run| run.id == steered.id && run.ended_at.is_some()) }).await;
+        assert_eq!(ended.outcome, ScheduleRunOutcome::Started, "{ended:?}");
+        let stored = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(stored.enabled && stored.paused_reason.is_none(), "{stored:?}");
+    }
+
+    #[tokio::test]
     async fn a_schedule_needs_a_prompt_or_a_script() {
         let t = Scheduled::new();
         let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
@@ -1719,6 +1985,7 @@ mod schedule_tests {
         let runs = t.runs(schedule.id);
         assert_eq!(runs.len(), 1, "the cut-off step is not restored for a rerun");
         assert_eq!(runs[0].outcome, ScheduleRunOutcome::Failed);
+        assert!(runs[0].reason.as_deref().unwrap().contains("check or script may have started"), "{:?}", runs[0].reason);
         assert!(runs[0].reason.as_deref().unwrap().contains("not rerun"), "{:?}", runs[0].reason);
         // The finish-relative cadence counts from this end, so the schedule does not stall.
         let next = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at.unwrap();
@@ -1812,5 +2079,174 @@ mod schedule_tests {
         let seen = t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: schedule.id }).unwrap();
         assert_eq!(seen.unseen_failed_runs, 0);
         assert!(t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: Uuid::now_v7() }).is_err());
+    }
+
+    #[tokio::test]
+    async fn listing_schedules_is_scoped_brief_and_writes_nothing() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let daily = ScheduleTiming::Daily { time: "09:00".into() };
+        let long_prompt = format!("Check the build {} tail-marker", "and report every failure in detail ".repeat(12));
+        let mine = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Morning check".into(),
+                prompt: long_prompt.clone(),
+                model: Some("model-x".into()),
+                ..t.draft(daily.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        t.fixture.orchestrator.schedule_run_now(mine.id).await.unwrap();
+        // Another project's schedule stays out of this thread's list.
+        let mut other_project = t.fixture.project.clone();
+        other_project.id = Uuid::now_v7();
+        other_project.name = "Elsewhere".into();
+        other_project.path = t.fixture.root.join("elsewhere").to_string_lossy().into_owned();
+        t.fixture.store.project_insert(&other_project).unwrap();
+        let foreign = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Foreign check".into(),
+                project_id: other_project.id,
+                ..t.draft(daily, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        // This thread's own proposal waits, marked as its own.
+        let proposed = propose(&t, &thread, json!({"prompt": "Triage new issues", "timing": {"kind": "weekly", "days": [1, 3], "time": "08:00"}, "time_zone": "UTC"})).unwrap();
+        let waiting_id: ScheduleId = serde_json::from_value(proposed["schedule_id"].clone()).unwrap();
+
+        let before = serde_json::to_value(t.fixture.store.schedules_list(None).unwrap()).unwrap();
+        let listed = t.fixture.orchestrator.execute_schedule_list(&thread, json!({})).await.unwrap();
+        let after = serde_json::to_value(t.fixture.store.schedules_list(None).unwrap()).unwrap();
+        assert_eq!(before, after, "listing writes nothing");
+        assert_eq!(listed["scope"], "this_project");
+        assert_eq!(listed["complete"], true);
+        let rows = listed["schedules"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{listed}");
+        assert!(rows.iter().all(|row| row["schedule_id"] != json!(foreign.id)), "another project is out: {listed}");
+        let row = rows.iter().find(|row| row["schedule_id"] == json!(mine.id)).unwrap();
+        assert_eq!(row["state"], "on");
+        assert_eq!(row["timing"], "every day at 09:00");
+        assert_eq!(row["time_zone"], "UTC");
+        assert!(row["next_run_at"].is_string(), "{row}");
+        assert_eq!(row["kept_on"]["this_computer"], true);
+        assert_eq!(row["model"], "model-x");
+        assert_eq!(row["permission_mode"], "supervised");
+        let brief = row["prompt_brief"].as_str().unwrap();
+        assert!(brief.len() < long_prompt.len() && !brief.contains("tail-marker"), "prompt in brief: {brief}");
+        assert_eq!(row["recent_runs"].as_array().unwrap().len(), 1);
+        assert_eq!(row["recent_runs"][0]["outcome"], "started");
+        let waiting = rows.iter().find(|row| row["schedule_id"] == json!(waiting_id)).unwrap();
+        assert_eq!(waiting["state"], "waiting_for_approval");
+        assert_eq!(waiting["waiting_from_this_thread"], true);
+        assert_eq!(waiting["timing"], "every Monday and Wednesday at 08:00");
+
+        // A thread with no project of its own sees every project.
+        let mut free = thread.clone();
+        free.project_id = FREE_CHAT_PROJECT_ID;
+        let all = t.fixture.orchestrator.execute_schedule_list(&free, json!({})).await.unwrap();
+        assert_eq!(all["scope"], "all_projects");
+        assert_eq!(all["schedules"].as_array().unwrap().len(), 3, "{all}");
+
+        // Where proposing is withheld, listing is too.
+        let mut inbound = thread.clone();
+        inbound.inbound = Some(Box::new(InboundInfo { machine_id: "b".into(), thread_id: Uuid::now_v7(), title: "Elsewhere".into() }));
+        let refused = t.fixture.orchestrator.execute_schedule_list(&inbound, json!({})).await.unwrap_err().to_string();
+        assert!(refused.contains("another machine"), "{refused}");
+        // No arguments of its own: no project can be named past the scope.
+        let named = t.fixture.orchestrator.execute_schedule_list(&thread, json!({"project_id": other_project.id})).await.unwrap_err().to_string();
+        assert!(named.contains("unknown field"), "{named}");
+    }
+
+    /// Two other members: `b` answers `peer.schedules.list`, `c` is offline.
+    struct ListMembers {
+        row: std::sync::Mutex<Option<serde_json::Value>>,
+        asked: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteHub for ListMembers {
+        fn self_id(&self) -> String {
+            "a".into()
+        }
+        fn self_name(&self) -> String {
+            "Mac".into()
+        }
+        fn resolve(&self, query: &str) -> Result<RemoteTarget, String> {
+            self.target(query).ok_or_else(|| "none".into())
+        }
+        fn target(&self, id: &str) -> Option<RemoteTarget> {
+            ["b", "c"].contains(&id).then(|| RemoteTarget {
+                id: id.into(),
+                name: format!("Box {}", id.to_uppercase()),
+                online: id == "b",
+                paused: false,
+                features: Some(vec![features::SCHEDULES_LIST_V1.to_string()]),
+                time_zone: Some("Europe/Berlin".into()),
+            })
+        }
+        fn targets(&self) -> Vec<RemoteTarget> {
+            ["c", "b"].iter().filter_map(|id| self.target(id)).collect()
+        }
+        async fn call(&self, target: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, CallFailure> {
+            assert_eq!(method, methods::PeerSchedulesList::NAME);
+            assert_eq!(target, "b", "the offline keeper is named, not asked");
+            self.asked.lock().unwrap().push(params);
+            Ok(self.row.lock().unwrap().clone().unwrap())
+        }
+        fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn kick(&self) {}
+        async fn kicked(&self) {}
+        fn shutdown(&self) -> CancellationToken {
+            CancellationToken::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_names_the_keeper_and_the_one_it_cannot_read() {
+        let hub = Arc::new(ListMembers { row: Default::default(), asked: Default::default() });
+        let t = Scheduled::with_hub(Some(hub.clone()));
+        let mut project = t.fixture.project.clone();
+        project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
+        t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
+        let kept_elsewhere = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Kept on Box B".into(),
+                ..t.draft(ScheduleTiming::Daily { time: "07:30".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        // Box B keeps it: this machine's copy goes, its answer carries the row.
+        t.fixture.store.schedule_delete(kept_elsewhere.id).unwrap();
+        let result = PeerSchedulesListResult {
+            schedules: vec![PeerScheduleRow { schedule: kept_elsewhere.clone(), runs: Vec::new(), project_name: project.name.clone() }],
+            truncated: false,
+        };
+        *hub.row.lock().unwrap() = Some(serde_json::to_value(result).unwrap());
+
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let listed = t.fixture.orchestrator.execute_schedule_list(&thread, json!({})).await.unwrap();
+        let rows = listed["schedules"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{listed}");
+        assert_eq!(rows[0]["name"], "Kept on Box B");
+        assert_eq!(rows[0]["kept_on"]["machine_name"], "Box B");
+        assert_eq!(rows[0]["kept_on"]["this_computer"], false);
+        assert_eq!(listed["complete"], false, "an unread keeper means the list is not complete");
+        let unavailable = listed["unavailable"].as_array().unwrap();
+        assert_eq!(unavailable.len(), 1, "{listed}");
+        assert_eq!(unavailable[0]["machine_name"], "Box C");
+        assert!(unavailable[0]["reason"].as_str().unwrap().contains("offline"), "{listed}");
+        // The ask names this project by repository, never another one.
+        let asked = hub.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["repo"]["root_commit"], "abc");
+        assert_eq!(asked[0]["all_projects"], serde_json::Value::Null);
     }
 }

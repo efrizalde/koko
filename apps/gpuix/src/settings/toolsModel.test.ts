@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { McpGatewayServerView } from '../../../../packages/koko-client/src/types.ts'
-import { emptyForm, formFromServer, nameProblem, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
+import type { McpGatewayFoundServer, McpGatewayServerView } from '../../../../packages/koko-client/src/types.ts'
+import { emptyForm, filterTools, formFromServer, nameProblem, processSummary, scopeSummary, serverFromForm, serverMatches, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
 
 const view = (name: string, state: McpGatewayServerView['status']['state'], extra: Partial<McpGatewayServerView['status']> = {}): McpGatewayServerView => ({
   server: { name, enabled: true, transport: { kind: 'stdio', command: 'npx', args: ['-y', name] } },
@@ -19,11 +19,12 @@ describe('serverStatus', () => {
     expect(serverStatus(view('a', 'connected', { tools: ['x', 'y'], omitted_tools: ['bad'] }), true)).toEqual({ line: 'Running, 2 tools. 1 left out of agents’ lists.', tone: 'normal', fix: null })
     expect(serverStatus(view('a', 'failed', { problem: 'Koko can’t find npx.' }), true)).toEqual({ line: 'Koko can’t find npx.', tone: 'danger', fix: 'check' })
     expect(serverStatus(view('a', 'needs_sign_in'), true).fix).toBe('add_token')
-    expect(serverStatus(view('a', 'not_running', { missing_secrets: ['TOKEN'] }), true).line).toBe('Needs TOKEN. Edit it to enter the value.')
-    expect(serverStatus(view('a', 'not_running', { missing_variables: ['HOST', 'REGION'] }), true)).toEqual({ line: 'Needs environment variables HOST, REGION. Set them for Koko, or edit the server to add a default.', tone: 'warning', fix: null })
+    expect(serverStatus(view('a', 'not_running', { missing_secrets: ['TOKEN'] }), true).line).toBe('Needs TOKEN. Use Add token to enter the value.')
+    expect(serverStatus(view('a', 'not_running', { missing_variables: ['HOST', 'REGION'] }), true)).toEqual({ line: 'Needs environment variables HOST, REGION. Set them for Koko, or press the row to add a default.', tone: 'warning', fix: null })
     const both = serverStatus(view('a', 'failed', { missing_secrets: ['TOKEN'], missing_variables: ['HOST'] }), true)
     expect(both.line).toContain('secret TOKEN')
     expect(both.line).toContain('environment variable HOST')
+    expect(both.line).toContain('Use Add token to enter the secret')
     expect(both.fix).toBe('add_token')
     expect(serverStatus(view('a', 'connected', { tools: ['x'] }), false).line).toBe('Off while the gateway is off.')
   })
@@ -95,5 +96,41 @@ describe('idle stops', () => {
     expect('server' in warm && warm.server.keep_running).toBe(true)
     expect(formFromServer({ name: 'db', transport: { kind: 'stdio', command: 'npx' }, keep_running: true }).keepRunning).toBe(true)
     expect(formFromServer({ name: 'db', transport: { kind: 'stdio', command: 'npx' } }).keepRunning).toBe(false)
+  })
+})
+
+describe('search', () => {
+  const web: McpGatewayServerView = { server: { name: 'docs', transport: { kind: 'http', url: 'https://example.com/mcp' } }, status: { state: 'connected' } }
+  const found: McpGatewayFoundServer[] = [
+    { harness: 'claude-code', name: 'linear', server: { name: 'linear', transport: { kind: 'http', url: 'https://mcp.linear.app/mcp' } } },
+    { harness: 'codex', name: 'files', server: { name: 'files', transport: { kind: 'stdio', command: 'npx', args: ['-y', 'server-files'] } } },
+  ]
+  const saved = [view('github', 'connected'), web, view('broken', 'failed')]
+
+  test('matches name, address, command and source agent, case-insensitively', () => {
+    expect(serverMatches(saved[0].server, 'GIT')).toBe(true)
+    expect(serverMatches(web.server, 'EXAMPLE.com')).toBe(true)
+    expect(serverMatches(found[1].server, 'server-files')).toBe(true)
+    expect(filterTools(saved, found, 'claude').found.map((entry) => entry.name)).toEqual(['linear'])
+    expect(filterTools(saved, found, 'codex').found.map((entry) => entry.name)).toEqual(['files'])
+  })
+
+  test('a section with no matches comes back empty, and clearing restores everything', () => {
+    const onlyFound = filterTools(saved, found, 'linear')
+    expect(onlyFound.servers).toEqual([])
+    expect(onlyFound.found).toHaveLength(1)
+    const none = filterTools(saved, found, 'zzz')
+    expect(none.servers).toEqual([])
+    expect(none.found).toEqual([])
+    const cleared = filterTools(saved, found, '  ')
+    expect(cleared.servers).toHaveLength(3)
+    expect(cleared.found).toHaveLength(2)
+    expect(cleared.hiddenAttention).toBe(0)
+  })
+
+  test('a hidden server that needs attention is counted, a shown one is not', () => {
+    expect(filterTools(saved, found, 'github').hiddenAttention).toBe(1)
+    expect(filterTools(saved, found, 'broken').hiddenAttention).toBe(0)
+    expect(filterTools([view('needy', 'not_running', { missing_secrets: ['TOKEN'] })], [], 'zzz').hiddenAttention).toBe(1)
   })
 })

@@ -4,13 +4,13 @@ import { expect, test } from 'bun:test'
 import { effectiveDiffLayout, normalizeDiffSettings } from './diffSettings.ts'
 
 test('defaults for missing or malformed values', () => {
-  expect(normalizeDiffSettings(undefined)).toEqual({ layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false })
-  expect(normalizeDiffSettings('split')).toEqual({ layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false })
-  expect(normalizeDiffSettings({ layout: 'diagonal', palette: 'neon', hideWhitespace: 'yes', defaultOpen: 'no' })).toEqual({ layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false })
+  expect(normalizeDiffSettings(undefined)).toEqual({ layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false, richMarkdown: true })
+  expect(normalizeDiffSettings('split')).toEqual({ layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false, richMarkdown: true })
+  expect(normalizeDiffSettings({ layout: 'diagonal', palette: 'neon', hideWhitespace: 'yes', defaultOpen: 'no' })).toEqual({ layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false, richMarkdown: true })
 })
 
 test('known choices survive', () => {
-  expect(normalizeDiffSettings({ layout: 'split', palette: 'colorblind', hideWhitespace: true, defaultOpen: false, wordDiff: true })).toEqual({ layout: 'split', palette: 'colorblind', hideWhitespace: true, defaultOpen: false, wordDiff: true })
+  expect(normalizeDiffSettings({ layout: 'split', palette: 'colorblind', hideWhitespace: true, defaultOpen: false, wordDiff: true, richMarkdown: false })).toEqual({ layout: 'split', palette: 'colorblind', hideWhitespace: true, defaultOpen: false, wordDiff: true, richMarkdown: false })
 })
 
 test('a thread layout wins over the default, and no choice follows it', () => {

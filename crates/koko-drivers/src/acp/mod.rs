@@ -23,6 +23,8 @@
 //! `session_meta` carries what `session/new` and `session/load` need (an appended system prompt).
 
 mod code_span;
+#[cfg(all(test, unix))]
+mod compact_tests;
 mod content;
 pub(crate) mod diff;
 #[cfg(all(test, unix))]
@@ -68,7 +70,7 @@ use crate::{AgentSession, DriverError, DriverEvent, NativeToolBridge, Result, Se
 pub(crate) use content::{blocks_with_guide, command_update, mcp_servers, merge_text_blocks, option_list, prompt_blocks, tool_name};
 pub(crate) use permission::{Ask, PlanExitAsk, auto_response, cancelled, card_summary, permission_response, selected};
 pub(crate) use startup::{Startup, fail_startup, rejects_arguments, remember_stderr, stderr_text};
-pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_TIMEOUT, SessionCommand};
+pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_STALL, LOAD_TIMEOUT, SessionCommand};
 #[cfg(test)]
 pub(crate) use {
     content::prompt_with_guide,
@@ -117,6 +119,13 @@ fn is_progress(update: &SessionUpdate) -> bool {
             | SessionUpdate::ToolCallUpdate(_)
             | SessionUpdate::Plan(_)
     )
+}
+
+/// Whether an update is a resumed conversation replaying: turn progress, plus the replayed
+/// user chunks. Housekeeping (mode, commands, usage, config, session info) is the agent's
+/// state, not its history, so it neither delays a quiet replay nor keeps a wedged load alive.
+fn is_replay_activity(update: &SessionUpdate) -> bool {
+    is_progress(update) || matches!(update, SessionUpdate::UserMessageChunk(_))
 }
 
 /// A tool call as Koko names it: the name, and the arguments when the call is really an MCP tool's.
@@ -194,6 +203,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     const REPLAY_IDLE: Option<Duration>;
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     const LOAD_TIMEOUT: Option<Duration>;
+    /// How long `session/load` may make no replay progress before the start fails as wedged.
+    /// A flavor with no total load bound names one here, so an agent that stays alive but
+    /// silent through a resume cannot hold the thread forever, while a replay that keeps
+    /// making progress is never cut off. Housekeeping updates are not replay progress.
+    const LOAD_STALL: Option<Duration> = None;
     /// The prompt that compacts the conversation, when the agent has one.
     const COMPACT: Option<&'static str> = None;
     /// Why the permission mode can't change during a session, when [`AcpFlavor::session_mode`] has no mode for it.
@@ -227,7 +241,7 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// it) forever. Every flavor gets the watchdog by default; a flavor whose agent
     /// legitimately stays silent longer names its own budget. The user's `acp_idle_limit`
     /// setting can replace it with a fixed bound or turn it off for new turns, and
-    /// `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides the provider default it resolves against.
+    /// a readable `KOKO_TURN_IDLE_TIMEOUT_SECS` pins the bound over both.
     const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
     /// How long one startup step (`initialize`, `session/new`, the first mode/model) may
     /// go unanswered before the start fails instead of holding the thread forever: the
@@ -301,8 +315,8 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     }
     /// The turn's end for a prompt whose agent went silent for `silent_for`
     /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
-    /// the agent was silent. The prompt is cancelled first, so the next message
-    /// goes to the same session.
+    /// the agent was silent. The prompt is cancelled first; the next message goes
+    /// to the same session when the agent settles, and restarts it when it does not.
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
         let silent = idle_words(silent_for);
         let problem =
@@ -396,9 +410,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn recognizes_notice(&self, _method: &str, _params: &Value) -> bool {
         false
     }
-    /// A turn's tokens and cost from the prompt answer's `_meta`.
-    fn turn_usage(&self, _meta: Option<&Meta>) -> (Usage, Option<f64>) {
-        (Usage::default(), None)
+    /// A turn's tokens and cost from the prompt answer's `_meta`. Plain ACP: the standard
+    /// per-prompt counters the wire kept under [`wire::PROMPT_USAGE`], for every agent. A flavor
+    /// whose agent reports something else (a cost, cumulative counters) overrides this.
+    fn turn_usage(&self, meta: Option<&Meta>) -> (Usage, Option<f64>) {
+        (per_turn_usage(meta.and_then(|meta| meta.get(wire::PROMPT_USAGE))), None)
     }
     /// The turn's end for a failed `session/prompt`.
     fn prompt_failure(&self, error: &agent_client_protocol::Error) -> DriverEvent {
@@ -578,6 +594,9 @@ struct Shared {
     idle_limit: std::sync::Mutex<AcpIdleLimit>,
     /// The agent's process while it runs (0: not started, or gone).
     pid: std::sync::atomic::AtomicU32,
+    /// The agent's latest advertised commands include `compact`, so the compact
+    /// action can send it even when the flavor names no fixed command.
+    compact_advertised: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -594,6 +613,7 @@ impl Shared {
             woke: tokio::sync::Notify::new(),
             idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
+            compact_advertised: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -794,15 +814,22 @@ impl MessageIds {
     }
 }
 
-/// A prompt's own token usage as the turn's (T3 Code's `acpPerTurnPromptUsage`). ACP's `inputTokens`
-/// counts the cache read and written, which Koko keeps apart; each count is clamped to what holds it.
+/// A prompt's own token usage as the turn's. ACP's `inputTokens` counts the cache read and
+/// written, which Koko keeps apart; each count is clamped to what holds it. Counters that do not
+/// parse read as no usage, so the turn stays unavailable rather than guessed.
 pub(crate) fn per_turn_usage(usage: Option<&Value>) -> Usage {
     let Some(usage) = usage else { return Usage::default() };
     let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
     let input = number("inputTokens");
     let read = number("cachedReadTokens").min(input);
     let write = number("cachedWriteTokens").min(input - read);
-    Usage { input_tokens: input - read - write, output_tokens: number("outputTokens"), cache_read_tokens: read, cache_write_tokens: write }
+    Usage {
+        input_tokens: input - read - write,
+        output_tokens: number("outputTokens"),
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        ..Usage::default()
+    }
 }
 
 /// A chunk's agent message id, and whether it is the whole message ([`wire::WHOLE_MESSAGE`], V2 only).
@@ -850,6 +877,7 @@ fn send_prompt<'a, F: AcpFlavor>(
                     cost_usd,
                     duration_ms,
                     anchors: Default::default(),
+                    partial: false,
                 }
             }
             Err(e) => flavor.prompt_failure(&e),
@@ -1093,8 +1121,16 @@ impl<F: AcpFlavor> Connection<F> {
                 if let SessionUpdate::ConfigOptionUpdate(update) = &n.update {
                     shared.lock_config().options = update.config_options.clone();
                 }
+                if let SessionUpdate::AvailableCommandsUpdate(update) = &n.update {
+                    shared.compact_advertised.store(
+                        update.available_commands.iter().any(|command| command.name == "compact"),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
                 if loading.load(std::sync::atomic::Ordering::Relaxed) {
-                    if let Ok(mut last) = last_replay.lock() {
+                    if is_replay_activity(&n.update)
+                        && let Ok(mut last) = last_replay.lock()
+                    {
                         *last = Some(tokio::time::Instant::now());
                     }
                     // Commands and context usage are the session's state, not its history.
@@ -1118,13 +1154,24 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.progressed();
                     }
                     match &n.update {
-                        SessionUpdate::ToolCall(call) if !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                        SessionUpdate::ToolCall(call) if matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                            activity.tools.remove(&call.tool_call_id.to_string());
+                        }
+                        SessionUpdate::ToolCall(call) => {
                             activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
                         }
                         SessionUpdate::ToolCallUpdate(update)
                             if matches!(update.fields.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) =>
                         {
                             activity.tools.remove(&update.tool_call_id.to_string());
+                        }
+                        // Some agents announce a running tool only through updates, with no
+                        // tool_call first. It is still work, however quiet, so the watchdog
+                        // pauses for it. An update with no status says nothing either way.
+                        SessionUpdate::ToolCallUpdate(update)
+                            if matches!(update.fields.status, Some(ToolCallStatus::Pending | ToolCallStatus::InProgress)) =>
+                        {
+                            activity.tools.entry(update.tool_call_id.to_string()).or_insert(false);
                         }
                         SessionUpdate::UsageUpdate(_) => activity.reply_open = false,
                         _ => {}
@@ -1367,7 +1414,7 @@ impl<F: AcpFlavor> Connection<F> {
                         loading.store(true, std::sync::atomic::Ordering::Relaxed);
                         let request = LoadSessionRequest::new(id.clone(), cwd.clone()).mcp_servers(mcp_servers.clone()).meta(session_meta);
                         let load = cx.send_request(request).block_task();
-                        match turn::await_session_load(load, &last_replay, timings.replay_idle, timings.load_timeout).await {
+                        match turn::await_session_load(load, &last_replay, timings.replay_idle, timings.load_timeout, timings.load_stall).await {
                             turn::LoadOutcome::Answered(Ok(loaded)) => {
                                 loading.store(false, std::sync::atomic::Ordering::Relaxed);
                                 let mut state = shared.lock_config();
@@ -1388,8 +1435,15 @@ impl<F: AcpFlavor> Connection<F> {
                                 return Err(fail_startup(&mut bound, error));
                             }
                             turn::LoadOutcome::TimedOut => {
-                                let seconds = timings.load_timeout.map_or(0, |timeout| timeout.as_secs());
-                                let detail = format!("session/load {id}: no answer or replay in {seconds} seconds");
+                                let detail = match (timings.load_timeout, timings.load_stall) {
+                                    (Some(timeout), _) => {
+                                        format!("session/load {id}: no answer or replay in {} seconds", timeout.as_secs())
+                                    }
+                                    (None, Some(stall)) => {
+                                        format!("session/load {id}: no answer or replay progress for {}", idle_words(stall))
+                                    }
+                                    (None, None) => format!("session/load {id}: no answer or replay"),
+                                };
                                 return Err(fail_startup(&mut bound, flavor.startup_error(Startup::ResumeTimedOut, &detail, "")));
                             }
                         }
@@ -1471,9 +1525,9 @@ impl<F: AcpFlavor> Connection<F> {
 
                 let silent = |silent_for: Duration| flavor.silent_failure(silent_for);
                 // The setting snapshot a prompt was sent with resolves against this
-                // session's provider default (the flavor bound, env-overridden).
+                // session's provider default, unless the env pin overrides both.
                 let watch = |held: Option<DriverEvent>, idle_limit: AcpIdleLimit| {
-                    let inactivity = idle_limit.resolve(timings.inactivity);
+                    let inactivity = timings.inactivity_for(idle_limit);
                     (F::BACKGROUND_REPLIES || inactivity.is_some()).then(|| turn::Watch {
                         activity: &shared.activity,
                         holds: F::BACKGROUND_REPLIES,
@@ -1524,7 +1578,8 @@ impl<F: AcpFlavor> Connection<F> {
                                     cost_usd: None,
                                     duration_ms: 0,
                                     anchors: Default::default(),
-                                };
+                                    partial: false,
+};
                                 let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, started };
                                 let settled = turn::settle_watched(
                                     std::future::pending(),
@@ -1721,6 +1776,19 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
         *self.shared.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = limit;
     }
 
+    fn event_ingress(&self) -> Option<crate::EventIngressSnapshot> {
+        let snapshot = self.shared.events.snapshot();
+        Some(crate::EventIngressSnapshot {
+            queued: snapshot.queued,
+            queued_bytes: snapshot.queued_bytes,
+            accepted: snapshot.accepted,
+            coalesced: snapshot.coalesced,
+            dropped: snapshot.dropped,
+            evicted: snapshot.evicted,
+            terminal_overflow: snapshot.terminal_overflow,
+        })
+    }
+
     async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
         if !self.steers {
             return Err(if F::STEER_FALLBACK { DriverError::SteerFallback } else { DriverError::Unsupported(crate::NO_STEERING.into()) });
@@ -1734,7 +1802,11 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
     }
 
     async fn compact(&self) -> Result<()> {
-        match F::COMPACT {
+        // A flavor's fixed command wins. A generic agent compacts through the
+        // `compact` command it advertised, under that name; one that advertised
+        // none (or withdrew it mid-session) stays unsupported.
+        let advertised = self.shared.compact_advertised.load(std::sync::atomic::Ordering::Relaxed);
+        match F::COMPACT.or(advertised.then_some("/compact")) {
             Some(command) => self.send_message(&uuid::Uuid::now_v7().to_string(), &UserMessage::text(command)).await,
             None => Err(DriverError::Unsupported(crate::NO_COMPACTION.into())),
         }
@@ -1845,7 +1917,7 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
 
 #[cfg(test)]
 mod progress_tests {
-    use super::is_progress;
+    use super::{is_progress, is_replay_activity};
     use agent_client_protocol::schema::v1::SessionUpdate;
 
     fn update(json: serde_json::Value) -> SessionUpdate {
@@ -1872,6 +1944,21 @@ mod progress_tests {
             serde_json::json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
         ] {
             assert!(!is_progress(&update(json.clone())), "{json}");
+        }
+    }
+
+    #[test]
+    fn replay_activity_is_progress_plus_the_replayed_user_chunks() {
+        let user = serde_json::json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}});
+        assert!(is_replay_activity(&update(user)), "a replayed user chunk is the conversation coming back");
+        for json in [
+            serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+            serde_json::json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+            serde_json::json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+            serde_json::json!({"sessionUpdate": "session_info_update", "title": "x"}),
+            serde_json::json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+        ] {
+            assert!(!is_replay_activity(&update(json.clone())), "housekeeping keeps no wedged load alive: {json}");
         }
     }
 }

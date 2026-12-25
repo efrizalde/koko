@@ -11,10 +11,13 @@ import {
 import type { DesktopMaterial } from './platform/desktopMaterial.ts'
 import { SINGLE_FILL, SURFACE_DEFAULT, glassRecipe, materialVars, opacityVarsFor, surfaceScale, type WindowScope } from './platform/translucency.ts'
 import { FONTS } from './platform/fonts.ts'
+import type { TerminalPalette } from './terminal/palette.ts'
+import { DEFAULT_THEME_ID, isDefaultKokoTheme, parseHex, type KokoThemeDefinition, type SyntaxSlots } from './theme/catalog.ts'
+import { deriveTerminalPalette, resolveSyntaxSlots } from './theme/syntax.ts'
 
 type Vars = Record<string, string>
 
-function hexToRgb(hex: string): [number, number, number, number] {
+export function hexToRgb(hex: string): [number, number, number, number] {
   const h = hex.replace('#', '')
   const full = h.length <= 4 ? [...h].map((c) => c + c).join('') : h
   const n = (i: number) => parseInt(full.slice(i, i + 2), 16)
@@ -76,17 +79,36 @@ export function over(top: string, base: string): string {
   return rgba([ch(0), ch(1), ch(2), 1])
 }
 
+const themeKeyOf = (def: KokoThemeDefinition | undefined): string => {
+  if (!def || isDefaultKokoTheme(def)) return DEFAULT_THEME_ID
+  const s = def.seed
+  const syn = def.syntax ? JSON.stringify(def.syntax) : ''
+  return `${def.id}|${def.variant}|${s.surface}|${s.ink}|${s.accent}|${s.contrast}|${s.semanticColors.diffAdded}|${s.semanticColors.diffRemoved}|${s.semanticColors.skill}|${syn}`
+}
+
 /** The desktop's opaque variables for a variant (`isMac: false`); the scope's material is applied over them. */
 const opaqueCache: Partial<Record<ThemeVariant, Vars>> = {}
-function opaqueVars(variant: ThemeVariant): Vars {
-  return opaqueCache[variant] ??= (() => {
-    const pack = {
-      codeThemeId: DEFAULT_THEME_STATE.codeThemeIds[variant],
-      theme: DEFAULT_THEME_STATE.chromeThemes[variant],
-    }
-    const base = buildThemeCssVariables(pack, variant, { electron: true, isMac: false, systemUiFont: true }).variables as Vars
-    return { ...base, '--app-opaque-content-surface': base['--color-background-surface']! }
-  })()
+const opaqueCustomCache = new Map<string, Vars>()
+function opaqueVars(variant: ThemeVariant, def?: KokoThemeDefinition): Vars {
+  if (!def || isDefaultKokoTheme(def)) {
+    return opaqueCache[variant] ??= (() => {
+      const pack = {
+        codeThemeId: DEFAULT_THEME_STATE.codeThemeIds[variant],
+        theme: DEFAULT_THEME_STATE.chromeThemes[variant],
+      }
+      const base = buildThemeCssVariables(pack, variant, { electron: true, isMac: false, systemUiFont: true }).variables as Vars
+      return { ...base, '--app-opaque-content-surface': base['--color-background-surface']! }
+    })()
+  }
+  const key = `${variant}:${themeKeyOf(def)}`
+  let cached = opaqueCustomCache.get(key)
+  if (!cached) {
+    const base = buildThemeCssVariables({ codeThemeId: 'koko', theme: def.seed }, variant, { electron: true, isMac: false, systemUiFont: true }).variables as Vars
+    cached = { ...base, '--app-opaque-content-surface': base['--color-background-surface']! }
+    opaqueCustomCache.set(key, cached)
+    if (opaqueCustomCache.size > 32) opaqueCustomCache.delete(opaqueCustomCache.keys().next().value!)
+  }
+  return cached
 }
 
 // At 100% primary text is already black or white. The second half strengthens
@@ -127,16 +149,31 @@ function boostForegrounds(raw: Vars, variant: ThemeVariant, amount: number) {
  * `raw` and served by `materialFor`, which also carries the Surface opacity tints (`GlassTokens`). A slider step therefore
  * does not make a new `Theme`, and the views that read the theme do not render again.
  */
-function build(variant: ThemeVariant, scope: WindowScope = 'none', contrast = false, reduceTransparency = false, contrastBoost = 0) {
-  const opaque = opaqueVars(variant)
+function build(variant: ThemeVariant, scope: WindowScope = 'none', contrast = false, reduceTransparency = false, contrastBoost = 0, def?: KokoThemeDefinition) {
+  const defaultKoko = isDefaultKokoTheme(def)
+  const opaque = opaqueVars(variant, def)
   const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, 100, 100) }
   if (contrastBoost) boostForegrounds(raw, variant, contrastBoost)
   for (const name of opacityVarsFor(scope)) delete raw[name]
   const v = (name: string) => resolve(raw[name] ?? 'transparent', raw)
   const popover = v('--app-opaque-popover')
   const dense = scope === 'none' ? popover : v('--app-glass-dense-surface')
+  const inkRgb: readonly [number, number, number] = defaultKoko
+    ? (variant === 'dark' ? [252, 252, 252] : [13, 13, 13])
+    : (parseHex(def!.seed.ink) ?? (variant === 'dark' ? [252, 252, 252] : [13, 13, 13]))
+  const accentColor = defaultKoko
+    ? (variant === 'dark' ? '#D8F795' : '#0169cc')
+    : def!.seed.accent
+  const syntaxSlots: SyntaxSlots | null = defaultKoko ? null : resolveSyntaxSlots(def)
+  const terminalOverride: TerminalPalette | null = defaultKoko ? null : deriveTerminalPalette(def)
   return {
     variant,
+    themeId: def?.id ?? DEFAULT_THEME_ID,
+    isDefaultKoko: defaultKoko,
+    inkRgb,
+    accentColor,
+    syntaxSlots,
+    terminalOverride,
     /** Which surfaces are glass: none (Solid, Reduce transparency, Increase contrast), the sidebar only, or the whole window. */
     scope,
     // Task status colours, desktop styles/tasks.css:17–20 and 53–56.
@@ -242,17 +279,22 @@ export type Theme = ReturnType<typeof build>
 export const THEMES: Record<ThemeVariant, Theme> = { dark: build('dark'), light: build('light') }
 
 const derived = new Map<string, { boost: number; theme: Theme }>()
+const MAX_DERIVED = 32
 /**
  * Retain only the latest boost per scope and accessibility combination. Dragging the
  * contrast slider should not keep a full copy of the palette for every step.
  */
-export function themeFor(variant: ThemeVariant, scope: WindowScope, contrast: boolean, reduceTransparency: boolean, boost = 0): Theme {
-  if (!boost && scope === 'none' && !contrast && !reduceTransparency) return THEMES[variant]
-  const key = `${variant}:${scope}:${contrast}:${reduceTransparency}`
+export function themeFor(variant: ThemeVariant, scope: WindowScope, contrast: boolean, reduceTransparency: boolean, boost = 0, def?: KokoThemeDefinition): Theme {
+  const defaultKoko = isDefaultKokoTheme(def)
+  if (defaultKoko && !boost && scope === 'none' && !contrast && !reduceTransparency) return THEMES[variant]
+  const key = defaultKoko
+    ? `${variant}:${scope}:${contrast}:${reduceTransparency}`
+    : `${variant}:${scope}:${contrast}:${reduceTransparency}:${themeKeyOf(def)}`
   const cached = derived.get(key)
   if (cached?.boost === boost) return cached.theme
-  const theme = build(variant, scope, contrast, reduceTransparency, boost)
+  const theme = build(variant, scope, contrast, reduceTransparency, boost, def)
   derived.set(key, { boost, theme })
+  if (derived.size > MAX_DERIVED) derived.delete(derived.keys().next().value!)
   return theme
 }
 export const derivedThemeCount = () => derived.size
@@ -323,25 +365,33 @@ const MAX_MATERIALS = 64
 const INK: Record<ThemeVariant, [number, number, number]> = { dark: [252, 252, 252], light: [13, 13, 13] }
 const rgbaOf = (rgb: readonly number[], alpha: number) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`
 
-function glassTokens(variant: ThemeVariant, scope: WindowScope, surfaceOpacity: number | null, popover: string): GlassTokens {
+function glassTokens(variant: ThemeVariant, scope: WindowScope, surfaceOpacity: number | null, popover: string, customTint?: { rgb: readonly [number, number, number]; inkRgb: readonly [number, number, number] }): GlassTokens {
   if (scope !== 'window') {
     return { on: false, raised: '', raisedHover: '', band: '', rim: '', highlight: '', frost: '', frostStacked: popover, frostMenu: popover, frostHover: '', frostRim: '', frostHighlight: '', pillRim: '', denseFloat: '', denseHover: '', recess: '', recessRim: '', recessShade: '' }
   }
   const r = glassRecipe(variant, surfaceScale(variant, surfaceOpacity ?? SURFACE_DEFAULT[variant]))
-  const fill = (name: keyof typeof r) => rgbaOf(r[name].rgb, r[name].alpha)
+  const useCustomFrost = !!customTint
+  const fill = (name: keyof typeof r) => {
+    const base = r[name]
+    if (useCustomFrost && (name === 'frost' || name === 'frostStacked' || name === 'frostMenu' || name === 'denseFloat')) {
+      return rgbaOf(customTint!.rgb, base.alpha)
+    }
+    return rgbaOf(base.rgb, base.alpha)
+  }
   const dark = variant === 'dark'
+  const inkRgb = customTint?.inkRgb ?? INK[variant]
   return {
     on: true,
     raised: fill('raised'), raisedHover: fill('raisedHover'), band: fill('band'),
     rim: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(13, 13, 13, 0.08)',
     highlight: dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.9)',
     frost: fill('frost'), frostStacked: fill('frostStacked'), frostMenu: fill('frostMenu'),
-    frostHover: stack(rgbaOf(INK[variant], 0.06), fill('frost')),
+    frostHover: stack(rgbaOf(inkRgb, 0.06), fill('frost')),
     frostRim: dark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(13, 13, 13, 0.1)',
     frostHighlight: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.95)',
     pillRim: dark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(13, 13, 13, 0.14)',
     denseFloat: fill('denseFloat'),
-    denseHover: stack(rgbaOf(INK[variant], 0.06), fill('denseFloat')),
+    denseHover: stack(rgbaOf(inkRgb, 0.06), fill('denseFloat')),
     recess: dark ? 'rgba(0, 0, 0, 0.22)' : 'rgba(13, 13, 13, 0.06)',
     recessRim: dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(13, 13, 13, 0.08)',
     recessShade: dark ? 'rgba(0, 0, 0, 0.25)' : 'rgba(0, 0, 0, 0.06)',
@@ -354,24 +404,37 @@ function glassTokens(variant: ThemeVariant, scope: WindowScope, surfaceOpacity: 
  * `none` (no desktop material behind the window on this OS, `platform/desktopMaterial.ts`) puts the frame coat on the
  * Solid frame colour, so the opaque window reads as glass over a solid backdrop.
  */
-export function materialFor(variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, surfaceOpacity: number | null = null, desktop: DesktopMaterial = 'vibrancy'): Material {
+export function materialFor(variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, surfaceOpacity: number | null = null, desktop: DesktopMaterial = 'vibrancy', def?: KokoThemeDefinition): Material {
+  const defaultKoko = isDefaultKokoTheme(def)
   const base = scope === 'none' ? `${variant}:none` : scope === 'sidebar' ? `${variant}:sidebar:${sidebarOpacity}` : `${variant}:window:${sidebarOpacity}:${contentOpacity}:${surfaceOpacity ?? ''}`
-  const key = scope !== 'none' && desktop === 'none' ? `${base}:${desktop}` : base
+  const withDesktop = scope !== 'none' && desktop === 'none' ? `${base}:${desktop}` : base
+  const key = defaultKoko ? withDesktop : `${withDesktop}:${themeKeyOf(def)}`
   let material = materials.get(key)
   if (material) return material
-  const opaque = opaqueVars(variant)
+  const opaque = opaqueVars(variant, def)
   const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, sidebarOpacity, contentOpacity) }
   const v = (name: string) => resolve(raw[name] ?? 'transparent', raw)
   // No desktop material behind the window on this OS (`platform/desktopMaterial.ts`): the window is opaque, so the frame
   // coat sits on the Solid frame colour instead of on whatever the cleared window would show (black or white).
   const frame = desktop === 'none' && scope !== 'none' ? over(v('--app-frame-surface'), resolve(opaque['--app-frame-surface'] ?? 'transparent', opaque)) : v('--app-frame-surface')
   const sidebar = v('--app-sidebar-surface')
+  const popover = v('--app-opaque-popover')
+  let customTint: { rgb: readonly [number, number, number]; inkRgb: readonly [number, number, number] } | undefined
+  if (!defaultKoko && def) {
+    const popParsed = parseColor(popover)
+    const surfParsed = parseHex(def.seed.surface)
+    const inkRgb = parseHex(def.seed.ink) ?? INK[variant]
+    const rgb: readonly [number, number, number] = variant === 'dark'
+      ? (popParsed ? [Math.round(popParsed[0]), Math.round(popParsed[1]), Math.round(popParsed[2])] : [46, 46, 46])
+      : (surfParsed ? [Math.round(255 * 0.7 + surfParsed[0] * 0.3), Math.round(255 * 0.7 + surfParsed[1] * 0.3), Math.round(255 * 0.7 + surfParsed[2] * 0.3)] : [255, 255, 255])
+    customTint = { rgb, inkRgb }
+  }
   material = {
     frame,
     sidebar,
     panel: SINGLE_FILL && scope === 'sidebar' ? stack(sidebar, frame) : sidebar,
     content: v('--app-content-surface'),
-    glass: glassTokens(variant, scope, surfaceOpacity, v('--app-opaque-popover')),
+    glass: glassTokens(variant, scope, surfaceOpacity, popover, customTint),
   }
   materials.set(key, material)
   if (materials.size > MAX_MATERIALS) materials.delete(materials.keys().next().value!)

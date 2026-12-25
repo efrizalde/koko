@@ -176,23 +176,39 @@ export function visibleHeadings(headings: OutlineHeading[], depth: number, colla
   return visible
 }
 
+/** Headings unfolding this entry would reveal: its subtree within `depth`, keeping nested folds folded. */
+export function hiddenHeadingCount(headings: OutlineHeading[], index: number, depth: number, collapsed: ReadonlySet<number>): number {
+  const heading = headings[index]
+  if (!heading) return 0
+  let count = 0
+  let foldedAt = Infinity
+  for (let i = index + 1; i < headings.length; i++) {
+    const next = headings[i]!
+    if (next.level <= heading.level) break
+    if (next.level <= foldedAt) foldedAt = Infinity
+    if (foldedAt !== Infinity) continue
+    if (next.level > depth) continue
+    count++
+    if (collapsed.has(next.index)) foldedAt = next.level
+  }
+  return count
+}
+
+/** Where an arrow, Home or End key lands among the visible entries. Movement stops at the ends. */
+export function outlineMoveTarget(visible: OutlineHeading[], from: number, key: string): number | null {
+  const at = visible.findIndex((heading) => heading.index === from)
+  if (at < 0 || visible.length === 0) return null
+  const next = key === 'down' ? Math.min(visible.length - 1, at + 1)
+    : key === 'up' ? Math.max(0, at - 1)
+    : key === 'home' ? 0
+    : key === 'end' ? visible.length - 1
+    : at
+  return visible[next]!.index
+}
+
 /** Every heading with a subtree, for collapse-all. */
 export function collapsibleHeadings(headings: OutlineHeading[]): number[] {
   return headings.filter((heading) => headingHasChildren(headings, heading.index)).map((heading) => heading.index)
-}
-
-/**
- * The heading being read: the last one whose section top (`tops`, aligned with
- * `headings`, in content coordinates) sits at or above the reading line.
- * -1 while the preamble is being read.
- */
-export function activeHeadingIndex(tops: readonly (number | undefined)[], readingLine: number): number {
-  let active = -1
-  for (let i = 0; i < tops.length; i++) {
-    const top = tops[i]
-    if (top !== undefined && top <= readingLine) active = i
-  }
-  return active
 }
 
 /** Footnote labels defined in a text, outside fenced code. Sections use this to

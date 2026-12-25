@@ -30,7 +30,7 @@ import { ResponseImage } from './images.tsx'
 import { assetPath, mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
-import { formatDurationMs, isAudioAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { formatDurationMs, isAudioAttachment, isPdfAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { cachedCodeTheme, cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
 import { fileQuoteLabel, splitFileQuotes } from '../../../../packages/koko-client/src/quoteText.ts'
 import { openTab } from '../tabs/open.ts'
@@ -71,7 +71,7 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
     <MessageAction
       tipLabel={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       testId={testId}
-      label={code ? 'Copy code' : 'Copy message'}
+      label={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       icon={T.copy}
       motion={code ? 'copyCode' : 'copyMessage'}
       size="sm"
@@ -116,7 +116,7 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source, threadId, interactionMode }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number }; /** The thread this message belongs to: its skill chips resolve through that thread's project skill index (#392). */ threadId?: string; /** Interaction mode this turn ran in (#111); Plan/Debug name themselves in the footer. */ interactionMode?: 'default' | 'plan' | 'debug' }) {
+export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source, threadId, interactionMode }: { steered?: boolean; parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number }; /** The thread this message belongs to: its skill chips resolve through that thread's project skill index (#392). */ threadId?: string; /** Interaction mode this turn ran in (#111); Plan/Debug name themselves in the footer. */ interactionMode?: 'default' | 'plan' | 'debug' }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], id))
   const controls = useControls()
   const paneId = usePaneId()
@@ -124,6 +124,13 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const g = useGlass()
   const [hover, setHover] = useState(false)
   const [textPreview, setTextPreview] = useState<{ assetId: string; name: string; size: number } | null>(null)
+  const openAttachmentPreview = (item: { assetId: string; name: string; size: number; pdf?: boolean }) => {
+    if (item.pdf && threadId) {
+      openTab(threadId, { kind: 'pdf', assetId: item.assetId, name: item.name })
+      return
+    }
+    setTextPreview(item)
+  }
   // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
   const [focused, setFocused] = useState(false)
   const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -138,7 +145,6 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   useEffect(() => () => { if (focusTimer.current) clearTimeout(focusTimer.current) }, [])
   const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
-  const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
   // A scheduled run's prompt folds into its caption (#393); the fold is row state, so recycling keeps it.
   const schedule = scheduleRow(parts)
@@ -185,17 +191,6 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const findTarget = useFindTarget(seq, 'message')
   useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
   useOpenForFind(findTarget?.generation ?? 0, scheduleOpen, setScheduleOpen)
-  useEffect(() => {
-    if (expanded) return
-    // One post-layout read of the rendered height, never per-frame measurement or polling: a recycled
-    // row re-measures once on mount, and wrapping or font changes are already in the number.
-    const timer = setTimeout(() => {
-      if (!body.current) return
-      const bounds = renderer.getElementBounds?.(body.current.id)
-      if (bounds) setOverflowing(clampOverflows(bounds.height, TEXT.lineHeight, clampLines))
-    }, 30)
-    return () => clearTimeout(timer)
-  }, [text, clampLines, expanded, renderer])
   const inbound = threadMessagePart(parts)
   const results = agentResultItems(parts)
   const systemRow = parts.find((p): p is Extract<ContentPart, { type: 'system_row' }> => p.type === 'system_row')
@@ -264,31 +259,39 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
             testId="user-bubble"
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
-            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT }}
+            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1 }}
           >
             {inline.cards.length > 0 && <AttachmentStrip sent items={inline.cards.map(({ label, imagePart, filePart, attachment, open }) => ({
               label, name: filePart?.name ?? attachment?.name ?? (imagePart?.type === 'attachment' ? imagePart.name : label),
               image: imagePart?.type === 'image' ? partImageSource(imagePart) : undefined,
               assetPath: imagePart?.type === 'attachment' ? '/assets/' + encodeURIComponent(imagePart.asset_id)
                 : imagePart?.type === 'media' ? assetPath(mediaSource(imagePart.media)) ?? undefined : undefined,
-              open: attachment ? () => setTextPreview(attachment) : open,
+              open: attachment ? () => openAttachmentPreview(attachment) : open,
             }))} />}
+            {steered && (
+              <Label color={t.link} size={META.size} lineHeight={META.lineHeight} weight={500}>
+                Steered
+              </Label>
+            )}
             {files.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
                 {files.map((p, i) => flight ? (
                   // Only on the flight's row: a box per file, so its rect can be reported (the structure never changes after mount).
-                  <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type !== 'attachment' || p.media_type.startsWith('image/') ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
-                    {p.type !== 'attachment' ? <ResponseImage source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
+                  <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type === 'image' || (p.type === 'media' && p.media.mime.startsWith('image/')) || (p.type === 'attachment' && p.media_type.startsWith('image/')) ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
+                    {p.type === 'media' && isPdfAttachment('', p.media.mime) ? <FileChip name="Document.pdf" assetId={p.media.hash} />
+                      : p.type !== 'attachment' ? <ResponseImage source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
                       : p.media_type.startsWith('image/') ? <AttachmentImage assetId={p.asset_id} name={p.name} />
                       : <FileChip name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} />}
                   </div>
                 ) :
-                  p.type !== 'attachment' ? (
+                  p.type === 'media' && isPdfAttachment('', p.media.mime) ? (
+                    <FileChip key={i} name="Document.pdf" assetId={p.media.hash} onPreview={threadId ? () => openTab(threadId, { kind: 'pdf', assetId: p.media.hash, name: 'Document.pdf' }) : undefined} />
+                  ) : p.type !== 'attachment' ? (
                     <ResponseImage key={i} source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
                   ) : p.media_type.startsWith('image/') ? (
                     <AttachmentImage key={p.asset_id} assetId={p.asset_id} name={p.name} />
                   ) : (
-                    <FileChip key={i} name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
+                    <FileChip key={i} name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} assetId={p.asset_id} onPreview={isPdfAttachment(p.name, p.media_type) && threadId ? () => openTab(threadId, { kind: 'pdf', assetId: p.asset_id, name: p.name }) : isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
                   ),
                 )}
               </div>
@@ -320,7 +323,11 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                     screen readers reach all of it), only the paint stops, under a fade. */}
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
-                    <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
+                    {/* Measure the full body when layout arrives, even if the send was confirmed before first paint. */}
+                    <div
+                      onLayout={({ height }) => { if (height !== undefined) setOverflowing(clampOverflows(height, TEXT.lineHeight, clampLines)) }}
+                      style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}
+                    >
                       {hasFileQuote ? (
                         <div testId="file-quote-message" style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
                           {fileQuotes.map((segment, i) => segment.kind === 'text' ? (
@@ -340,7 +347,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                             </div>
                           ))}
                         </div>
-                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} onOpenAttachment={setTextPreview} /> : chips ? (
+                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} onOpenAttachment={openAttachmentPreview} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
@@ -361,7 +368,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               </div>
             )}
 
-            {/* Reserve the footer inside the hover area so it never covers the next row. */}
+            {/* Keep the footer in flow so short bubbles still cover all actions on hover. */}
             <div
               testId="user-footer"
               onFocus={handleFocusIn}
@@ -369,13 +376,12 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
               paintTransform={revealTransform(hover || focused, false)}
               style={{
-                position: 'absolute',
-                right: 2,
-                bottom: 0,
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
+                minHeight: FOOTER_HEIGHT,
                 paddingTop: 4,
+                paddingRight: 2,
                 ...(PATCHED_NATIVE ? {} : { opacity: hover || focused ? 1 : 0 }),
                 ...(hover || focused ? {} : { pointerEvents: 'none' as const }),
               }}
@@ -474,12 +480,12 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
 }
 
 /** An inline bubble for a message sent mid-turn (`WorkRow` case "user"). */
-export function MidTurnMessage({ parts, at, seq, id, pinThreadId, threadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string; threadId?: string }) {
+export function MidTurnMessage({ steered, parts, at, seq, id, pinThreadId, threadId }: { steered?: boolean; parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string; threadId?: string }) {
   // Inside a work group the stem runs past the message (`../tree`).
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', paddingTop: 12, paddingBottom: 16 }}>
-      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} threadId={threadId} />
+      <UserBubble steered={steered} parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} threadId={threadId} />
       {tree.lines}
     </div>
   )

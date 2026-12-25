@@ -11,7 +11,7 @@ describe('isMathLanguage', () => {
 })
 
 describe('hasMath', () => {
-  test('dollars, LaTeX delimiters, or a math fence, nothing else', () => {
+  test('dollars, LaTeX delimiters, a math fence, or a bare math environment, nothing else', () => {
     expect(hasMath('plain prose')).toBe(false)
     expect(hasMath('costs $5')).toBe(true)
     expect(hasMath('inline \\(x\\)')).toBe(true)
@@ -19,6 +19,8 @@ describe('hasMath', () => {
     expect(hasMath('```math\nx\n```')).toBe(true)
     expect(hasMath('```latex\nx\n```')).toBe(true)
     expect(hasMath('```python\nx\n```')).toBe(false)
+    expect(hasMath('\\begin{aligned}\nx &= y\n\\end{aligned}')).toBe(true)
+    expect(hasMath('\\begin{itemize}\n\\item x\n\\end{itemize}')).toBe(false)
   })
 })
 
@@ -49,6 +51,18 @@ describe('splitMath display blocks', () => {
   })
   test('prices with double dollars stay prose', () => {
     expect(kinds('$$5 and $$10')).toEqual(['md:$$5 and $$10'])
+    expect(kinds('$$5 and $$ 10')).toEqual(['md:$$5 and $$ 10'])
+    expect(kinds('Result: $$5 and $$10 total.')).toEqual(['md:Result: $$5 and $$10 total.'])
+  })
+  test('spaces inside the display delimiters still typeset; Copy keeps the source as written', () => {
+    expect(kinds('$$ x^2 + y^2 $$')).toEqual(['math:x^2 + y^2'])
+    expect(kinds('$$x^2 $$')).toEqual(['math:x^2'])
+    expect(kinds('$$ x^2$$')).toEqual(['math:x^2'])
+    expect(kinds('Result: $$ x^2 $$ done.')).toEqual(['md:Result: ', 'math:x^2', 'md: done.'])
+    expect(kinds('$$ 2 + 2 $$')).toEqual(['math:2 + 2'])
+    expect(splitMath('$$ x^2 $$')[0]).toEqual({ kind: 'math', tex: 'x^2', source: '$$ x^2 $$', fence: false })
+    expect(kinds('> $$ x^2 $$')).toEqual(['math:x^2'])
+    expect(kinds('- see $$ x^2 $$ done')).toEqual(['md:- see ', 'math:x^2', 'md:  done'])
   })
   test('a formula over the size cap stays prose', () => {
     const big = `$$${'x'.repeat(DISPLAY_TEX_LIMIT + 1)}$$`
@@ -97,6 +111,40 @@ describe('splitMath fences', () => {
   })
 })
 
+describe('splitMath bare TeX environments', () => {
+  test('an aligned block typesets whole, prose either side kept, Copy reads it as written', () => {
+    const env = '\\begin{aligned}\nx &= y + z \\\\\n&= w\n\\end{aligned}'
+    expect(splitMath(`Before.\n\n${env}\n\nAfter.`)).toEqual([
+      { kind: 'markdown', text: 'Before.\n' },
+      { kind: 'math', tex: env, source: env, fence: false },
+      { kind: 'markdown', text: '\nAfter.' },
+    ])
+  })
+  test('a same-line cases block typesets and its tail is prose', () => {
+    expect(kinds('\\begin{cases} a & x > 0 \\\\ b & x < 0 \\end{cases} done.')).toEqual([
+      'math:\\begin{cases} a & x > 0 \\\\ b & x < 0 \\end{cases}',
+      'md: done.',
+    ])
+  })
+  test('display environments and an inner environment close at the outer end', () => {
+    expect(kinds('\\begin{equation*}\nE = mc^2\n\\end{equation*}')).toEqual([
+      'math:\\begin{equation*}\nE = mc^2\n\\end{equation*}',
+    ])
+    const nested = '\\begin{equation}\n\\begin{aligned}\nx &= y\n\\end{aligned}\n\\end{equation}'
+    expect(kinds(nested)).toEqual([`math:${nested}`])
+  })
+  test('text environments, mentions, fences, and unclosed blocks stay prose', () => {
+    for (const source of [
+      '\\begin{itemize}\n\\item x\n\\end{itemize}',
+      'Use \\begin{aligned} for alignment and \\end{aligned} to close it.',
+      '```markdown\n\\begin{aligned}\nx\n\\end{aligned}\n```',
+      '\\begin{aligned}\nx &= y',
+      '\\begin{aligned}\\end{aligned}',
+      '    \\begin{aligned}\n    x\n    \\end{aligned}',
+    ]) expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+  })
+})
+
 describe('splitMath nested in blockquotes and lists', () => {
   test('a multiline formula in a blockquote typesets; quoted prose either side stays quoted', () => {
     expect(kinds('> intro\n>\n> $$\n> x^2\n> $$\n> after')).toEqual(['md:> intro\n>', 'math:\nx^2\n', 'md:> after'])
@@ -122,6 +170,22 @@ describe('splitMath nested in blockquotes and lists', () => {
     const alert = '> [!NOTE]\n> $$\n> x\n> $$'
     expect(splitMath(alert)).toEqual([{ kind: 'markdown', text: alert }])
     expect(kinds(`${alert}\n\n> $$\n> y\n> $$`)).toEqual([`md:${alert}\n`, 'math:\ny\n'])
+    // Same-line too: the callout renderer splits the quote-stripped body, so it typesets there.
+    const sameLine = '> [!NOTE]\n> $$x$$'
+    expect(splitMath(sameLine)).toEqual([{ kind: 'markdown', text: sameLine }])
+    expect(kinds('$$x$$')).toEqual(['math:x'])
+  })
+  test('a same-line nested formula leaves no empty quote or bullet row; its tail re-enters the container', () => {
+    expect(kinds('> $$x$$')).toEqual(['math:x'])
+    expect(kinds('- $$x$$')).toEqual(['math:x'])
+    expect(kinds('- [ ] $$x$$')).toEqual(['math:x'])
+    expect(kinds('>> $$x$$')).toEqual(['math:x'])
+    expect(kinds('> - $$x$$ tail')).toEqual(['math:x', 'md:>   tail'])
+    expect(kinds('1. $$x$$ tail')).toEqual(['math:x', 'md:   tail'])
+    expect(kinds('- $$x$$\n- next')).toEqual(['math:x', 'md:- next'])
+    // Real prose before the formula stays, and the tail still re-enters its container.
+    expect(kinds('> see $$x$$ done')).toEqual(['md:> see ', 'math:x', 'md:> done'])
+    expect(kinds('- see $$x$$ done')).toEqual(['md:- see ', 'math:x', 'md:  done'])
   })
   test('an unclosed nested formula stays prose while it streams; nested prices stay plain', () => {
     for (const source of ['> $$\n> x', '- $$\n  x', '> $$5 and $$10']) {
@@ -132,6 +196,21 @@ describe('splitMath nested in blockquotes and lists', () => {
     for (const source of ['>     $$x$$', '-     $$x$$']) {
       expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
     }
+  })
+  test('indented code at the top level is not a formula; a paragraph continuation still typesets', () => {
+    for (const source of [
+      'text\n\n    $$x$$\n\nafter',
+      'text\n\n    code $$x$$ more\n\nafter',
+      '\t$$x$$',
+      'text\n\n    \\[x\\]\n\nafter',
+      'para\n\n    $$x$$\n    $$y$$\n\nafter',
+    ]) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+    // Up to three spaces still open a formula, and an indented continuation line is prose.
+    expect(kinds('   $$x$$')).toEqual(['math:x'])
+    expect(kinds('para\n    $$x$$ done')).toEqual(['md:para', 'math:x', 'md: done'])
+    expect(kinds('para\n\n    $$x$$\n\nafter $$z$$')).toEqual(['md:para\n\n    $$x$$\n\nafter ', 'math:z'])
   })
 })
 
@@ -228,5 +307,17 @@ describe('texToUnicode', () => {
     expect(texToUnicode('\\frac{a+b}{c} + \\sqrt{x^2 + 1}')).toBe('(a+b)/c + √(x² + 1)')
     expect(texToUnicode('a_i + x_{10}')).toBe('aᵢ + x₁₀')
     expect(texToUnicode('\\text{loss} = \\sum_{i=1}^n y_i')).toBe('loss = ∑ᵢ₌₁ⁿ yᵢ')
+  })
+
+  test('argument commands keep their argument instead of gluing the command word to it', () => {
+    expect(texToUnicode('\\hat{x} + \\bar{y} + \\vec{v} + \\dot{q}')).toBe('x\u0302 + y\u0304 + v\u20d7 + q\u0307')
+    expect(texToUnicode('\\overline{AB} \\underline{x}')).toBe('A̅B̅ x̲')
+    expect(texToUnicode('\\binom{n}{k} = \\cfrac{n!}{k!(n-k)!}')).toBe('(n choose k) = n!/(k!(n-k)!)')
+    expect(texToUnicode('a \\overset{def}{=} b, x \\underset{n}{\\to} 0')).toBe('a =ᵈᵉᶠ b, x →ₙ 0')
+    expect(texToUnicode('a \\equiv b \\pmod{n}, a \\bmod n')).toBe('a ≡ b (mod n), a mod n')
+    expect(texToUnicode('\\boxed{x^2} \\not\\in S, a \\not= b')).toBe('[x²] ∉ S, a ≠ b')
+    expect(texToUnicode('\\color{red} x + \\textcolor{blue}{y}')).toBe('x + y')
+    expect(texToUnicode('\\displaystyle\\sum\\limits_{i=1}^n')).toBe('∑ᵢ₌₁ⁿ')
+    expect(rewriteInlineMath('so $\\hat{x}$ holds')).toBe('so `x̂` holds')
   })
 })

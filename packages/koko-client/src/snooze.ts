@@ -32,6 +32,19 @@ export const SNOOZE_PRESETS: readonly SnoozePreset[] = [
   { id: "indefinitely", label: "Indefinitely", choice: () => ({ indefinitely: true }) },
 ];
 
+/** Preset label for menus and dialogs. A choice a week or more out names
+ * its date ("Next week \u00b7 Dec 22") so picking it needs no date math;
+ * near presets keep their short label. */
+export function snoozePresetLabel(preset: SnoozePreset, now = new Date()): string {
+  const choice = preset.choice(now);
+  if (!("until" in choice)) return preset.label;
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(choice.until) - day(now)) / 86_400_000);
+  if (days < 7) return preset.label;
+  const date = choice.until.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${preset.label} \u00b7 ${date}`;
+}
+
 /** The `threads.update` patch a choice sends. */
 export function snoozePatch(choice: SnoozeChoice): { snoozed_until: string } | { snooze_indefinitely: true } {
   return "indefinitely" in choice ? { snooze_indefinitely: true } : { snoozed_until: choice.until.toISOString() };
@@ -47,6 +60,19 @@ export function isSnoozed(thread: Pick<Thread, "snoozed_until" | "snoozed_indefi
   if (!thread.snoozed_until) return false;
   const at = Date.parse(thread.snoozed_until);
   return !Number.isNaN(at) && at > now;
+}
+
+/**
+ * Where snoozing the open thread advances to, from the active thread ids in
+ * sidebar order: the next one after it, wrapping to the first when it is
+ * last, so triage never stays on the snoozed thread while another active
+ * thread exists. Null when it is the only active thread. A current id the
+ * list leaves out (already snoozed, changing its time) advances to the first.
+ */
+export function snoozeAdvanceTarget(ids: readonly string[], currentId: string): string | null {
+  const at = ids.indexOf(currentId);
+  if (at < 0) return ids[0] ?? null;
+  return ids[at + 1] ?? (at > 0 ? ids[0]! : null);
 }
 
 /** Snoozed order: soonest wake first, indefinite last, then most recent. */

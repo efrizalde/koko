@@ -21,6 +21,27 @@ const clean = (value: string | null, max: number) => {
   return text || undefined
 }
 
+/** A prompt carried by a link: invisible characters stripped, length capped, removals counted. */
+export function cleanLinkPrompt(raw: string): { text: string; removedInvisible: number } {
+  return {
+    text: raw.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX),
+    removedInvisible: (raw.match(INVISIBLE) ?? []).length,
+  }
+}
+
+function promptLinkFrom(get: (name: string) => string | null): PromptLink | null {
+  const { text, removedInvisible } = cleanLinkPrompt(get("text") ?? "")
+  if (!text.trim()) return null
+  return {
+    text,
+    repo: clean(get("repo"), 256),
+    provider: clean(get("provider"), 64),
+    model: clean(get("model"), 128),
+    pullRequest: clean(get("pr"), 256),
+    removedInvisible,
+  }
+}
+
 /** Parse a prompt link, or null when it is not one or names an unknown host. */
 export function parsePromptLink(href: string): PromptLink | null {
   let value = href.trim()
@@ -28,18 +49,21 @@ export function parsePromptLink(href: string): PromptLink | null {
   let url: URL
   try { url = new URL(value) } catch { return null }
   if (url.protocol !== "koko:" || url.hostname !== "prompt" || (url.pathname && url.pathname !== "/")) return null
-  const raw = url.searchParams.get("text") ?? ""
-  const removedInvisible = (raw.match(INVISIBLE) ?? []).length
-  const text = raw.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX)
-  if (!text.trim()) return null
-  return {
-    text,
-    repo: clean(url.searchParams.get("repo"), 256),
-    provider: clean(url.searchParams.get("provider"), 64),
-    model: clean(url.searchParams.get("model"), 128),
-    pullRequest: clean(url.searchParams.get("pr"), 256),
-    removedInvisible,
-  }
+  return promptLinkFrom(name => url.searchParams.get(name))
+}
+
+/**
+ * The same link after a router decoded its query string, as mobile deep
+ * links arrive. Only the named fields are read, so a carried permission,
+ * branch, worktree, or send flag is ignored exactly as in the raw link.
+ */
+export function promptLinkFromParams(
+  params: Record<string, string | string[] | undefined>,
+): PromptLink | null {
+  return promptLinkFrom(name => {
+    const value = params[name]
+    return Array.isArray(value) ? value[0] ?? null : value ?? null
+  })
 }
 
 /** Build a prompt link. Invisible characters are stripped before sharing. */

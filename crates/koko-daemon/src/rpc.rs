@@ -120,6 +120,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
                     features.push(koko_protocol::features::THREAD_ASIDE_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_SUGGEST_REPLIES_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
@@ -127,11 +128,21 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
+                    features.push(koko_protocol::features::FILES_SEARCH_CONTENT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_EXISTING_PROJECT_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_MAIN_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
+                    features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
+                    features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
                 },
             };
@@ -562,7 +573,19 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ProjectsMembersRetry::NAME => {
             let p: ProjectsMembersRetryParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            crate::network::group_sync::retry(state, p.project_id, p.copy_large).await?;
+            crate::network::group_sync::retry(state, p.project_id, p.copy_large, p.shallow).await?;
+            ok(Empty {})
+        }
+        ProjectsMembersCancel::NAME => {
+            let p: ProjectsMembersCancelParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            crate::network::group_sync::cancel(state, p.project_id, &p.path);
+            ok(Empty {})
+        }
+        ProjectsMembersDismiss::NAME => {
+            let p: ProjectsMembersDismissParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            crate::network::group_sync::dismiss(state, p.project_id, &p.path).await?;
             ok(Empty {})
         }
         ProjectsMap::NAME => {
@@ -592,6 +615,16 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 return Err(RpcError::forbidden("project access restricted"));
             }
             ok(state.orchestrator.apply_project_roots(p).await?)
+        }
+        ProjectsLocateMain::NAME => {
+            let p: ProjectsLocateMainParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            // Rebinding the main folder widens what the project's agents may reach, like
+            // `projects.roots.apply`: never from a project-scoped device.
+            if ctx.principal.allowed_projects.is_some() {
+                return Err(RpcError::forbidden("project access restricted"));
+            }
+            ok(state.orchestrator.locate_project_main(p).await?)
         }
         _ => {
             *slot = Some(params);
@@ -758,6 +791,23 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             ok(state.orchestrator.create_thread(p).await.map_err(bad)?)
         }
+        ThreadsPrewarm::NAME => {
+            let p: ThreadsPrewarmParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some() {
+                let target = p.project_id.unwrap_or_else(free_chat_project_id);
+                require_project(&ctx.principal, target)?;
+            }
+            ok(state.orchestrator.prewarm_thread(p).await)
+        }
+        ThreadsPrewarmCancel::NAME => {
+            let p: ThreadsPrewarmCancelParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some()
+                && let Some(project_id) = state.orchestrator.prewarm_project(p.thread_id).await
+            {
+                require_project(&ctx.principal, project_id)?;
+            }
+            ok(ThreadsPrewarmCancelResult { released: state.orchestrator.cancel_prewarm(p.thread_id).await })
+        }
         ThreadsWorkspaceSkip::NAME => {
             let p: ThreadsWorkspaceSkipParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -889,6 +939,22 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_notes(p).map_err(note_err)?)
         }
+        ThreadsGoalGet::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.store.thread_goal(p.thread_id).map_err(internal)?)
+        }
+        ThreadsGoalSet::NAME => {
+            let p: ThreadsGoalSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.set_thread_goal(p).map_err(bad)?)
+        }
+        ThreadsGoalClear::NAME => {
+            let p: ThreadsGoalClearParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.clear_thread_goal(p).map_err(bad)?;
+            ok(Empty {})
+        }
         ThreadRecapGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -898,6 +964,11 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
+        ThreadSuggestReplies::NAME => {
+            let p: ThreadSuggestRepliesParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.suggest_replies(state, p).await.map_err(internal)?)
         }
         ThreadAside::NAME => {
             let p: ThreadAsideParams = parse(params)?;
@@ -1580,6 +1651,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     move_out_of_older: false,
                     settle: false,
                     interaction_mode: None,
+                    promote_side_chat: false,
                 })
                 .map_err(bad)?;
             ok(thread)
@@ -1591,12 +1663,15 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         ThreadsDiff::NAME => {
             let p: ThreadsDiffParams = parse(params)?;
-            require_thread_project(state, &ctx.principal, p.thread_id)?;
             let source = p.source.clone().unwrap_or(match p.turn_id {
                 Some(turn_id) => DiffSource::Turn { turn_id },
                 None => DiffSource::Thread,
             });
-            ok(state.orchestrator.diff(p.thread_id, source, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
+            if p.root_id.is_some() && !matches!(source, DiffSource::Commit { .. }) {
+                return Err(RpcError::invalid_params("A folder diff works for the commit source only."));
+            }
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
+            ok(state.orchestrator.diff_in(&t, source, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
         }
         ThreadsRevert::NAME => {
             let p: ThreadsRevertParams = parse(params)?;
@@ -1850,7 +1925,8 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: SettingsUpdateParams = parse(params)?;
             // Antigravity's MCP list is machine-wide: change it only when the switch flips, and refuse
             // the switch when someone else's `koko` entry holds the name. A missing `agy` is not an error.
-            let was_on = state.settings.get().antigravity.koko_tools;
+            let before = state.settings.get();
+            let was_on = before.antigravity.koko_tools;
             let wants = p.settings.antigravity.koko_tools;
             if wants && !was_on {
                 match crate::antigravity_mcp::turn_on(&p.settings).await {
@@ -1876,6 +1952,22 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 tracing::warn!(%error, "could not remove Koko's Antigravity MCP entry");
             }
             state.orchestrator.usage().settings_changed();
+            // A provider disabled or an account removed by this edit is
+            // withdrawn (#720): running turns stop like a user stop, and
+            // work queued before the edit stays refused after a re-enable.
+            for kind in updated.disabled_providers.difference(&before.disabled_providers) {
+                state.orchestrator.revoke_provider(*kind, "the provider was disabled").await;
+            }
+            for (kind, provider) in &before.providers {
+                for instance in provider.accounts.keys() {
+                    if !updated.providers.get(kind).is_some_and(|next| next.accounts.contains_key(instance)) {
+                        state
+                            .orchestrator
+                            .revoke_account(&ProviderInstance { kind: *kind, instance: instance.clone() }, "the account was removed")
+                            .await;
+                    }
+                }
+            }
             ok(updated)
         }
         SettingsNetworkViewMethod::NAME => ok(crate::settings_share::network_view(state).await),
@@ -2080,6 +2172,45 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             };
             ok(FilesSearchResult { files, folders, total })
         }
+        FilesSearchContent::NAME => {
+            let p: FilesSearchContentParams = parse(params)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
+            let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
+            let search = panel.map(|panel| state.panel_searches.begin(ctx.id, panel));
+            let work = async {
+                crate::files::search_content(
+                    &state.file_indexes,
+                    &root,
+                    &p.query,
+                    p.case_sensitive,
+                    p.whole_word,
+                    p.limit as usize,
+                    p.cursor.as_deref(),
+                )
+                .await
+                .map_err(bad)
+            };
+            let result = match &search {
+                Some(search) => {
+                    tokio::select! {
+                        biased;
+                        _ = search.token().cancelled() => FilesSearchContentResult {
+                            matches: Vec::new(),
+                            next_cursor: None,
+                            total_files: 0,
+                            skipped_binary: 0,
+                            skipped_large: 0,
+                        },
+                        result = work => result?,
+                    }
+                }
+                None => work.await?,
+            };
+            ok(result)
+        }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;
             let root = match p.root_id {
@@ -2245,6 +2376,11 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let local = crate::auth::is_bootstrap(state, &ctx.principal);
             ok(crate::files_outside::outside(state, local, &thread, &p).await.map_err(bad)?)
         }
+        ThreadPdf::NAME => {
+            let p: ThreadPdfParams = parse(params)?;
+            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(crate::thread_pdf::get(state, Some(ctx.principal.token_id), &thread, p).await?)
+        }
         ThreadVideo::NAME => {
             let p: ThreadVideoParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -2288,12 +2424,12 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     "Only an agent's koko_html_publish can wait for an answer. Publish without await_answer.",
                 ));
             }
-            let event = crate::visuals::publish(&state.store, &state.paths, p.thread_id, turn, &p.html, &p.title, p.height, None)
-                .await
-                .map_err(bad)?;
+            let event =
+                crate::visuals::publish(&state.store, &state.events, &state.paths, p.thread_id, turn, &p.html, &p.title, p.height, None)
+                    .await
+                    .map_err(bad)?;
             let EventPayload::HtmlPublished { visual } = &event.payload else { unreachable!() };
             let result = HtmlPublishResult { visual: visual.clone() };
-            let _ = state.events.send(event);
             ok(result)
         }
         HtmlPreview::NAME => {
@@ -2462,8 +2598,8 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitLog::NAME => {
             let p: GitLogParams = parse(params)?;
-            require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.git_log(p).await.map_err(bad)?)
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
+            ok(state.orchestrator.git_log_in(&p, &t).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);
@@ -2554,6 +2690,16 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         GitBranches::NAME => {
             let p: GitBranchesParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
+            if let Some(root_id) = p.root_id {
+                // One of a thread's additional folders (#997): its own branches, and no remembered
+                // base, which belongs to starting chats in the project folder.
+                let thread_id = p.thread_id.ok_or_else(|| RpcError::invalid_params("Listing a folder's branches needs its thread."))?;
+                let t = git_scope(state, require_thread_project(state, &ctx.principal, thread_id)?, Some(root_id), false)?;
+                if t.project_id != p.project_id {
+                    return Err(RpcError::not_found("folder"));
+                }
+                return ok(crate::github::branches(std::path::Path::new(&t.cwd), p.fetch, p.include_remote).await.map_err(bad)?);
+            }
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             state.orchestrator.refresh_project_git(project.id).await.map_err(internal)?;
             ok(state.orchestrator.branches_with_remembered(&project, p.repo.as_deref(), p.fetch, p.include_remote).await.map_err(
@@ -2561,6 +2707,23 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     if project.kind == ProjectKind::Group { RpcError::invalid_params(error) } else { internal(error) }
                 },
             )?)
+        }
+        GitSwitchBranch::NAME => {
+            let p: GitSwitchBranchParams = parse(params)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
+            if p.root_id.is_some() && t.worktree.is_some() {
+                return Err(RpcError::invalid_params("This folder has its own worktree for this chat, so its branch stays with the chat."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Switching branches works per repository and is not available here yet.",
+                ));
+            }
+            // Every thread on this machine, so a switch is refused while any
+            // of them is running in the same checkout, not just this one.
+            let threads = state.store.threads_list(None, false).map_err(internal)?;
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::switch_branch(&cwd, &p.branch, p.create, &threads).await.map_err(bad)?)
         }
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;
@@ -2611,15 +2774,28 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Pushing pauses until it finishes."));
             }
+            // Registered before the push starts so `git.push_cancel` for
+            // this thread and folder can stop it; the guard unregisters
+            // when this call answers, however it answers.
+            let push = state.pushes.begin(p.thread_id, p.root_id);
             if !t.members.is_empty() {
                 return ok(state
                     .orchestrator
-                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref())
+                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), push.token())
                     .await
                     .map_err(bad)?);
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
+            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), Some(push.token()))
+                .await
+                .map_err(bad)?)
+        }
+        GitPushCancel::NAME => {
+            let p: GitPushCancelParams = parse(params)?;
+            // Same access check as the push itself; cancelling names only
+            // the thread and folder the push was started for.
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(GitPushCancelResult { cancelled: state.pushes.cancel(p.thread_id, p.root_id) })
         }
 
         GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
@@ -2634,16 +2810,21 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            let result = match method {
-                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
-                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
-                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            let result = match (&p.patch, method) {
+                (Some(_), GitDiscard::NAME) => Err(anyhow::anyhow!("Discard works per file, not per hunk.")),
+                (Some(patch), GitStage::NAME | GitUnstage::NAME) if p.paths.len() == 1 => {
+                    crate::github::stage_patch(&cwd, &p.paths[0], patch, method == GitUnstage::NAME).await
+                }
+                (Some(_), _) => Err(anyhow::anyhow!("A hunk patch names exactly one file.")),
+                (None, GitStage::NAME) => crate::github::stage_paths(&cwd, &p.paths).await,
+                (None, GitUnstage::NAME) => crate::github::unstage_paths(&cwd, &p.paths).await,
+                (None, _) => crate::github::discard_paths(&cwd, &p.paths).await,
             };
             ok(result.map_err(bad)?)
         }
         GitStashCreate::NAME => {
             let p: GitStashCreateParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Stashing pauses until it finishes."));
             }
@@ -2657,7 +2838,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStashList::NAME => {
             let p: GitStashListParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
             if !t.members.is_empty() {
                 return ok(GitStashListResult { stashes: Vec::new() });
             }
@@ -2666,7 +2847,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStashApply::NAME | GitStashPop::NAME | GitStashDrop::NAME => {
             let p: GitStashActionParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Stash actions pause until it finishes."));
             }
@@ -2685,7 +2866,9 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A folder pull request commits, pushes and opens from that folder alone (#997):
+            // narrowing the thread first makes the generated text read the folder's diff too.
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if !t.members.is_empty() {
                 return Err(RpcError::invalid_params(
                     "This chat spans several repositories. Use Create pull requests (github.pr.create_group).",
@@ -2747,7 +2930,13 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            let mut detail = crate::forge::Forge::detect(&dir).await.map_err(bad)?.detail(&dir, p.number).await.map_err(gh_bad)?;
+            let forge = crate::forge::Forge::detect(&dir).await.map_err(bad)?;
+            // Background reads (followed pull requests) stay out of the last
+            // slice of GitHub API quota; a person asking may use the reserve.
+            if p.background && matches!(forge, crate::forge::Forge::Github) {
+                crate::github::background_quota_guard(&dir).await.map_err(gh_bad)?;
+            }
+            let mut detail = forge.detail(&dir, p.number).await.map_err(gh_bad)?;
             // Group calls always name their member (`pr_dir`); single projects stay untagged.
             detail.pull_request.repo = p.repo;
             ok(detail)
@@ -3532,8 +3721,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     let mut activity: Vec<ThreadActivitySummary> = threads
         .iter()
         .map(|thread| {
-            let tasks = state.store.runtime_tasks_for_thread(thread.id).map_err(internal)?;
-            let mut summary = koko_store::project_thread_activity(thread.id, &tasks);
+            let mut summary = state.store.thread_activity(thread.id).map_err(internal)?;
             summary.active_children = running_children.get(&thread.id).copied().unwrap_or(0);
             summary.pending_request = own_pending.get(&thread.id).copied();
             summary.pending_child_request = child_pending.get(&thread.id).copied();
@@ -3688,6 +3876,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         return Ok(ThreadsGetResult {
             notes: Default::default(),
             pins: Vec::new(),
+            goal: None,
             thread,
             transcript,
             next_before_seq,
@@ -3706,6 +3895,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
         pins: state.store.message_pins(thread.id).map_err(internal)?,
+        goal: state.store.thread_goal(thread.id).map_err(internal)?,
         thread,
         transcript,
         next_before_seq,

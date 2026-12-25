@@ -7,7 +7,9 @@
 //! under `update-downloads`, so the install that is later asked for starts
 //! without downloading; a newer release replaces the cached archive and a
 //! failed or partial background download never blocks the manual path, which
-//! resumes or restarts the download and verifies again before swapping.
+//! resumes or restarts the download and verifies again before swapping. On a
+//! connection the system marks metered the check still offers the update but
+//! the archive waits for a manual install or an unmetered link.
 //! A daemon the desktop app started never replaces itself: that binary belongs to the installed app, which `app_update` updates instead.
 //!
 //! Stable reads the latest GitHub Release. Dev also considers any legacy dev-feed and
@@ -516,6 +518,13 @@ fn prefetch_in_background(state: AppState, release: Release) {
         let _guard = PrefetchGuard(state.clone());
         let mut release = release;
         loop {
+            // A metered connection keeps the update on offer without spending
+            // the data on the archive; the next check, or a manual install,
+            // downloads it. An unreadable state downloads as before.
+            if !crate::metered::background_download_allowed().await {
+                tracing::debug!(version = %release.version, "daemon update pre-download waits: metered connection");
+                break;
+            }
             let result = async {
                 let key = release_key().context("no trusted Koko release public key is provisioned")?;
                 let repo = crate::github::configured_koko_repo()?;

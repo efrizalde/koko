@@ -26,6 +26,8 @@ The advisory gate covers GPUIX and mobile’s pnpm locks and the Cursor SDK’s 
 
 Other checks cover selected regressions, license terms, and common credential patterns. Their coverage does not amount to a security certification.
 
+The curated security test set (the `security` nextest profile in `.config/nextest.toml`) includes the native credential-store checks: DPAPI wrapping and the owner-only file ACL on Windows, the Keychain round trip on macOS, owner-only file modes on Unix, and an isolated Secret Service test on Linux that stays ignored until CI provides an isolated session, so the skip is visible rather than silent. The set currently runs on Linux in CI; running the same profile on Windows and macOS runners is tracked in issue #13. Mobile transport, storage, backup and pairing checks run as unit and config-plugin tests on Linux, and the signed Android APK is signature-verified at build time; emulator and packaged-build checks are also tracked in issue #13.
+
 ## Know which process has authority
 
 A fresh phone pairing normally gets the `agent` role. It can supervise threads and use configured agent tools. Direct terminal RPCs and administration of accounts, machine membership, or other device credentials require broader authority. Elevated `operator` and `admin` pairings require explicit consent. An upgrade retains stored token scopes and treats unrecognized role metadata as absent.

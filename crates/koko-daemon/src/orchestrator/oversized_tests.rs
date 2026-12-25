@@ -30,7 +30,7 @@ fn refused_thread(fixture: &Fixture, error: &str) -> Thread {
         .emit(
             thread.id,
             Some(turn),
-            EventPayload::TurnFailed { error: error.into(), problem: None },
+            EventPayload::TurnFailed { error: error.into(), problem: None, usage: None, cost_usd: None },
         )
         .unwrap();
     thread
@@ -129,7 +129,7 @@ async fn a_normal_or_unrelatedly_failed_thread_resumes_its_session() {
         let _ = match error {
             Some(error) => fixture
                 .orchestrator
-                .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: error.into(), problem: None })
+                .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: error.into(), problem: None, usage: None, cost_usd: None })
                 .unwrap(),
             None => fixture
                 .orchestrator
@@ -257,6 +257,7 @@ fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: true,
+        result_unknown: false,
     });
     emit(EventPayload::ToolCallStarted { call: call("toolu_ok1", "Read", "sibling command"), origin: EventOrigin::Root });
     emit(EventPayload::ToolCallCompleted {
@@ -265,6 +266,7 @@ fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     emit(EventPayload::ToolCallStarted { call: call("toolu_bad1", "Bash", "later command"), origin: EventOrigin::Root });
     emit(EventPayload::ToolCallCompleted {
@@ -273,6 +275,7 @@ fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     emit(EventPayload::AssistantMessageCompleted {
         message_id: Uuid::now_v7(),
@@ -357,7 +360,7 @@ async fn a_follow_up_after_a_rejected_tool_call_continues_fresh_without_that_cal
         .unwrap();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: REJECTED_TOOL.into(), problem: None })
+        .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: REJECTED_TOOL.into(), problem: None, usage: None, cost_usd: None })
         .unwrap();
 
     fixture.orchestrator.send(thread.id, UserMessage::text("Try the other approach")).await.unwrap();

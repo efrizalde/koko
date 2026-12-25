@@ -2,7 +2,7 @@
 // a roundness envelope, and content painted separately from the silhouette.
 // https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/liquid-gooey
 import MaskedView from "@react-native-masked-view/masked-view";
-import { BlurView } from "expo-blur";
+import { ActivitySurface } from "../../ui/ActivitySurface";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Modal,
@@ -54,8 +54,6 @@ import {
 const MENU_RADIUS = 20;
 /** Space between a trigger and the menu it opens. */
 const MENU_GAP = 6;
-/** How far a covering menu reaches past its button's edge. */
-const COVER_INSET = 4;
 /** A closing menu is the same liquid at the same tempo as its opening. */
 // It keeps its recoil (the mass overshoots the trigger and comes back, the size
 // dips under it and swells back), but it ends when the ringing is no longer
@@ -90,7 +88,6 @@ export function MorphingMenu({
   point: touch,
   originRadius,
   scrim = false,
-  source,
 }: {
   origin: MenuOrigin;
   anchorRef?: AnimatedRef<View>;
@@ -107,8 +104,6 @@ export function MorphingMenu({
   placement?: "above" | "below" | "auto";
   /** Drawn at the origin while the surface leaves it; null for row origins. */
   sourceIcon?: IconName | null;
-  /** A custom trigger's content (a chip, a value), redrawn at the origin like `sourceIcon`. */
-  source?: ReactNode;
   /** Where a long press landed, in window coordinates. */
   point?: { x: number; y: number };
   /** The trigger's own corner radius; defaults to a capsule. */
@@ -123,6 +118,7 @@ export function MorphingMenu({
   const insets = useSafeAreaInsets();
   const { colors, dark } = useTheme();
   const material = useMaterial();
+
   const reduced = useReducedMotion();
   const [contentHeight, setContentHeight] = useState(0);
   const [shown, setShown] = useState(false);
@@ -151,23 +147,18 @@ export function MorphingMenu({
   // A row is wider than the menu: open at the finger (or under the row when
   // opened by a tap). A button: drop from it, aligned to the edge on its side.
   const fromRow = origin.width > menuWidth;
-  // A trigger becomes the menu: the surface grows out of the button, chip or
-  // value and covers it, its corner on the trigger's corner (liquid-gooey's plus
-  // menu, iOS pull-down menus), while the trigger's glyph or content is redrawn
-  // in place and dissolves into the liquid. A long-pressed row stays visible:
-  // the menu grows from under the finger.
-  const hasSource = !!sourceIcon || source != null;
-  const cover = !fromRow && hasSource && placement !== "above";
   const target =
     fromRow && point ? { y: point.y - 22, height: 44 } : { y: origin.y, height: origin.height };
-  const autoTop = cover ? origin.y - COVER_INSET : target.y + target.height + MENU_GAP;
-  const autoBottom = cover ? origin.y + origin.height + COVER_INSET : target.y - MENU_GAP;
+  const autoTop = target.y + target.height + MENU_GAP;
+  const autoBottom = target.y - MENU_GAP;
   const roomBelow = bottom - Math.max(top, autoTop);
   const roomAbove = autoBottom - top;
+  // Keep the same side when navigating between short and tall submenus.
+  const [initialHeight, setInitialHeight] = useState(0);
   const resolved =
     placement === "above"
       ? "above"
-      : placement === "below" || roomBelow >= contentHeight || roomBelow >= roomAbove
+      : placement === "below" || roomBelow >= initialHeight || roomBelow >= roomAbove
         ? "below"
         : "above";
   const anchorX = point?.x ?? origin.x + origin.width / 2;
@@ -176,12 +167,12 @@ export function MorphingMenu({
     : placement === "above"
       ? clampX(origin.x)
       : anchorX > width / 2
-        ? clampX(origin.x + origin.width + (cover ? COVER_INSET : 0) - menuWidth)
-        : clampX(origin.x - (cover ? COVER_INSET : 0));
+        ? clampX(origin.x + origin.width - menuWidth)
+        : clampX(origin.x);
   const belowY = Math.max(top, autoTop);
   const maxHeight = Math.max(
     44,
-    resolved === "below" ? bottom - belowY : (placement === "above" ? origin.y - MENU_GAP : autoBottom) - top,
+    Math.min(height * 0.62, resolved === "below" ? bottom - belowY : (placement === "above" ? origin.y - MENU_GAP : autoBottom) - top),
   );
   const menuHeight = Math.min(contentHeight, maxHeight);
   const menuY =
@@ -387,9 +378,7 @@ export function MorphingMenu({
   // thins back into it on close, so no blank pill covers the trigger while the
   // modal is torn down. Menus that redraw their source icon keep an opaque
   // material; the attachment return fades at its source before its picker.
-  const dissolve = !hasSource;
-  /** A custom trigger is redrawn at the origin (worklets can't capture the element itself). */
-  const redrawn = !sourceIcon && source != null;
+  const dissolve = !sourceIcon;
   const materialStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? fade.get()
@@ -397,13 +386,9 @@ export function MorphingMenu({
         ? opening.get()
           ? interpolate(size.get(), [0.05, 0.35], [0, 1], "clamp")
           : interpolate(size.get(), [0.15, 0.5], [0, 1], "clamp")
-        : redrawn
-          ? // A redrawn custom trigger carries its own background: the surface
-            // must be gone before the body reaches the trigger's (larger) box.
-            interpolate(size.get(), [0.04, 0.22], [0, 1], "clamp")
-          : open || !attachmentExit
-            ? 1
-            : interpolate(size.get(), [0, 0.12], [0, 1], "clamp"),
+        : open || !attachmentExit
+          ? 1
+          : interpolate(size.get(), [0, 0.12], [0, 1], "clamp"),
   }));
   // The menu's shadow and hairline belong to the open surface; at the trigger's
   // size they would ring the redrawn trigger as a second outline.
@@ -411,15 +396,7 @@ export function MorphingMenu({
     opacity: reduced ? 1 : interpolate(size.get(), [0.05, 0.35], [0, 1], "clamp"),
   }));
   const scrimStyle = useAnimatedStyle(() => ({ opacity: dim.get() }));
-  // The menu material fill. The capped scroller below dissolves into this
-  // exact fill, translucent over the iOS blur and opaque when the material
-  // is solid (Reduce Transparency, Increase Contrast) or on Android.
-  const menuFill =
-    Platform.OS === "ios" && !material.solid
-      ? dark
-        ? "#202020B8"
-        : "#FFFFFFB8"
-      : colors.surface;
+  const menuFill = material.solid ? colors.surface : "transparent";
   const dotStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? 0
@@ -435,27 +412,8 @@ export function MorphingMenu({
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, materialStyle]}
       >
-        {Platform.OS === "ios" && !material.solid && (
-          <BlurView
-            intensity={70}
-            tint={
-              dark ? "systemChromeMaterialDark" : "systemChromeMaterialLight"
-            }
-            style={blurRegion}
-          />
-        )}
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              // Android menus use our solid themed surface. Translucent tint
-              // without a sampled backdrop lets transcript text bleed through.
-              // Reduce Transparency or Increase Contrast makes the iOS menu
-              // opaque too, so its text never sits over moving transcript.
-              backgroundColor: menuFill,
-            },
-          ]}
-        />
+        <ActivitySurface variant="glass" sampleBackdrop
+          style={[StyleSheet.absoluteFill, { borderRadius: 0, borderWidth: 0 }]} />
       </Animated.View>
       {sourceIcon && <Animated.View
         pointerEvents="none"
@@ -474,24 +432,6 @@ export function MorphingMenu({
       >
         <Icon name={sourceIcon} />
       </Animated.View>}
-      {!sourceIcon && source != null && (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            {
-              position: "absolute",
-              left: origin.x,
-              top: origin.y,
-              width: origin.width,
-              height: origin.height,
-              justifyContent: "center",
-            },
-            dotStyle,
-          ]}
-        >
-          {source}
-        </Animated.View>
-      )}
       <Animated.View
         pointerEvents={open ? "auto" : "none"}
         accessibilityElementsHidden={!open}
@@ -510,8 +450,12 @@ export function MorphingMenu({
           fadeColor={menuFill}
           keyboardShouldPersistTaps="handled"
           bounces={false}
-          style={{ maxHeight }}
-          onContentSizeChange={(_, h) => setContentHeight(h)}
+          overScrollMode="never"
+          style={{ maxHeight, borderRadius: MENU_RADIUS }}
+          onContentSizeChange={(_, h) => {
+            if (h > 0) setInitialHeight((first) => first || h);
+            setContentHeight(h);
+          }}
           contentContainerStyle={{ padding: 6 }}
         >
           {children}
@@ -557,25 +501,6 @@ export function MorphingMenu({
           pointerEvents="box-none"
           style={[StyleSheet.absoluteFill, anchorStyle]}
         >
-          <Animated.View
-            pointerEvents="none"
-            style={[StyleSheet.absoluteFill, materialStyle, outlineStyle]}
-          >
-            <Animated.View
-              style={[
-                {
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  boxShadow: "0 8px 36px #00000025",
-                  // A solid material carries a defined edge, not the hairline.
-                  borderWidth: material.edge ? 1 : 0.5,
-                  borderColor: material.edge ? colors.muted : colors.line,
-                },
-                shape,
-              ]}
-            />
-          </Animated.View>
           {Platform.OS === "android" ? (
             <Animated.View
               style={[
@@ -634,6 +559,25 @@ export function MorphingMenu({
               </View>
             </MaskedView>
           )}
+          <Animated.View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, materialStyle, outlineStyle]}
+          >
+            <Animated.View
+              style={[
+                {
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  boxShadow: "0 8px 36px #00000025",
+                  // A solid material carries a defined edge, not the hairline.
+                  borderWidth: material.edge ? 1 : StyleSheet.hairlineWidth,
+                  borderColor: material.edge ? colors.muted : dark ? "#D4F3FF85" : "#7895B880",
+                },
+                shape,
+              ]}
+            />
+          </Animated.View>
         </Animated.View>
       </View>
     </Modal>

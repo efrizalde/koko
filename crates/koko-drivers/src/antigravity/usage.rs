@@ -8,8 +8,9 @@
 //! No `agy` command or documented file names the account's plan, so a read has no plan and
 //! none is shown.
 //!
-//! A read is a process start of about 3 s, so an answer is cached per account for
-//! `AGY_USAGE_FRESH` and concurrent reads for one account share one process.
+//! A read starts a process and can take several seconds (up to about 9 s for a large CLI
+//! profile), so an answer is cached per account for `AGY_USAGE_FRESH` and concurrent reads
+//! for one account share one process.
 //!
 //! Signed out: `agy usage --json` prints "Please sign in to view account usage" and exits
 //! without opening a browser. The account is paused until `FAILURE_BACKOFF` elapses,
@@ -35,9 +36,9 @@ use super::login::{SharedLoginMark, shared_login_mark};
 use crate::claude::UsageUnread;
 
 const FAILURE_BACKOFF: Duration = Duration::from_secs(2 * 60);
-/// `agy usage` answers in about 3 s, an older `agy -p "/usage"` in 2-3 s.
-const AGY_USAGE_TIMEOUT: Duration = Duration::from_secs(8);
-/// An answer is reused this long, so reads never start `agy` more often than this.
+/// On Windows, `agy usage --json` can take over nine seconds to return valid limits.
+const AGY_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Background reads reuse a successful answer for this long.
 const AGY_USAGE_FRESH: Duration = Duration::from_secs(60);
 /// The first wait after an older `agy`'s `/usage` asked for a browser sign-in; it doubles up to `ASK_BACKOFF_MAX`.
 const ASK_BACKOFF: Duration = Duration::from_secs(5 * 60);
@@ -225,6 +226,9 @@ fn pause(key: &AccountKey, wait: Duration, cause: PauseCause) -> Instant {
 }
 
 fn pause_until(key: &AccountKey, until: Instant, cause: PauseCause) -> Instant {
+    if let Ok(mut cache) = AGY_USAGE.lock() {
+        cache.remove(key);
+    }
     if let Ok(mut paused) = PAUSED.lock() {
         paused.insert(key.clone(), Pause { until, cause });
     }
@@ -345,7 +349,8 @@ pub(crate) fn models_signed_out(stdout: &[u8], stderr: &[u8]) -> bool {
 async fn models_say_signed_out(binary: &Path, env: &BTreeMap<String, String>, home: &Path) -> bool {
     let mut command = crate::binary::command(binary).no_window();
     command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
-    command.arg("models").current_dir(home).envs(env);
+    command.arg("models").current_dir(home);
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     super::account::print_home(&mut command, env);
     crate::no_browser::quiet(&mut command, env);
     match crate::process_tree::output_within(&mut command, MODELS_CHECK_TIMEOUT, models_signed_out).await {
@@ -358,7 +363,8 @@ async fn models_say_signed_out(binary: &Path, env: &BTreeMap<String, String>, ho
 async fn run_agy(binary: &Path, env: &BTreeMap<String, String>, home: &Path, args: &[&str]) -> AgyUsage {
     let mut command = crate::binary::command(binary).no_window();
     command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
-    command.args(args).current_dir(home).envs(env);
+    command.args(args).current_dir(home);
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     super::account::print_home(&mut command, env);
     crate::no_browser::quiet(&mut command, env);
     let Ok(output) = crate::process_tree::output_within(&mut command, AGY_USAGE_TIMEOUT, agy_signed_out).await else {
@@ -446,11 +452,13 @@ pub(crate) fn resolve_usage_home(home: &Path, env: &BTreeMap<String, String>) ->
 }
 
 /// The account's quota rows, or why they could not be read. `Err` keeps the last values and
-/// says why. There is no plan: `agy` doesn't tell it.
+/// says why. There is no plan: `agy` doesn't tell it. `force` (a person's refresh) bypasses
+/// the failure pause and the fresh-answer cache; sign-out pauses still apply.
 pub async fn read_account_usage(
     home: &Path,
     binary: Option<&PathBuf>,
     env: &BTreeMap<String, String>,
+    force: bool,
 ) -> Result<Vec<UsageLimit>, UsageUnread> {
     // A named account's login is in its own profile.
     let home = resolve_usage_home(home, env);
@@ -461,14 +469,14 @@ pub async fn read_account_usage(
         Some(gate) => Some(gate.lock().await),
         None => None,
     };
-    if let Some(buckets) = cached(&key) {
+    if !force && let Some(buckets) = cached(&key) {
         return limits_of(&buckets);
     }
     let mark = shared_login_mark(Some(&home)).await;
     forget_sign_in_ask_unless(&key, Some(&mark));
     if let Some(pause) = pause_of(&key) {
         match pause.cause {
-            PauseCause::Failed => {
+            PauseCause::Failed if !force => {
                 return Err(throttled(pause.until, "Antigravity limit reads are paused after the last one failed".into()));
             }
             PauseCause::SignedOut(seen) if !seen.changed(&mark) => {
@@ -477,7 +485,6 @@ pub async fn read_account_usage(
             PauseCause::AskedToSignIn(seen) if !seen.changed(&mark) => {
                 return Err(throttled(pause.until, "`agy /usage` asked for a browser sign-in; waiting for its login to change".into()));
             }
-            // The login metadata changed: a renewal or a new sign-in. Read again now.
             _ => clear_pause(&key),
         }
     }
@@ -535,9 +542,6 @@ async fn read_with_legacy_agy(
             limits_of(&buckets)
         }
         AgyUsage::SignedOut => {
-            if let Ok(mut cache) = AGY_USAGE.lock() {
-                cache.remove(key);
-            }
             let until = note_sign_in_ask(key, Some(mark.clone()));
             let signed_out = if models_asked { false } else { models_say_signed_out(resolved, env, home).await };
             if signed_out {

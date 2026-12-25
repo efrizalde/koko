@@ -175,10 +175,13 @@ fn main() {
     method::<ProjectsScanRepos>(&mut methods);
     method::<ProjectsMembersStatus>(&mut methods);
     method::<ProjectsMembersRetry>(&mut methods);
+    method::<ProjectsMembersCancel>(&mut methods);
+    method::<ProjectsMembersDismiss>(&mut methods);
     method::<ProjectsMap>(&mut methods);
     method::<ProjectsInstructionsCreate>(&mut methods);
     method::<ProjectsRootsPreview>(&mut methods);
     method::<ProjectsRootsApply>(&mut methods);
+    method::<ProjectsLocateMain>(&mut methods);
     method::<SpacesList>(&mut methods);
     method::<SpacesCreate>(&mut methods);
     method::<SpacesUpdate>(&mut methods);
@@ -191,6 +194,8 @@ fn main() {
     method::<ThreadsSearch>(&mut methods);
     method::<ThreadsRead>(&mut methods);
     method::<ThreadsCreate>(&mut methods);
+    method::<ThreadsPrewarm>(&mut methods);
+    method::<ThreadsPrewarmCancel>(&mut methods);
     method::<ThreadsGet>(&mut methods);
     method::<ThreadsToolOutput>(&mut methods);
     method::<ThreadsFind>(&mut methods);
@@ -210,6 +215,7 @@ fn main() {
     method::<ThreadRecapGet>(&mut methods);
     method::<ThreadRecapGenerate>(&mut methods);
     method::<ThreadAside>(&mut methods);
+    method::<ThreadSuggestReplies>(&mut methods);
     method::<NotesList>(&mut methods);
     method::<NotesGet>(&mut methods);
     method::<NotesCreate>(&mut methods);
@@ -318,9 +324,11 @@ fn main() {
     method::<GitStatusMethod>(&mut methods);
     method::<GitLog>(&mut methods);
     method::<GitBranches>(&mut methods);
+    method::<GitSwitchBranch>(&mut methods);
     method::<GitCommit>(&mut methods);
     method::<GitCommitDraft>(&mut methods);
     method::<GitPush>(&mut methods);
+    method::<GitPushCancel>(&mut methods);
     method::<GitStage>(&mut methods);
     method::<GitUnstage>(&mut methods);
     method::<GitDiscard>(&mut methods);
@@ -357,6 +365,7 @@ fn main() {
     method::<ThreadFileWrite>(&mut methods);
     method::<ThreadFilesResolve>(&mut methods);
     method::<ThreadFileOutside>(&mut methods);
+    method::<ThreadPdf>(&mut methods);
     method::<ThreadVideo>(&mut methods);
     method::<SkillsList>(&mut methods);
     method::<IntegrationsList>(&mut methods);

@@ -1,3 +1,4 @@
+import { useEffect, useState, type ReactNode } from 'react'
 import { ActivityScope } from './composer/ActivitySlot.tsx'
 import { ArchivedBar } from './archive/ArchivedBar.tsx'
 import { SettledWork } from './archive/SettledWork.tsx'
@@ -7,6 +8,9 @@ import { useMeasureComposerOverlay } from './composer/height.ts'
 import { useLaunch, useLaunchMotion } from './draft/Morph.tsx'
 import { MoveBar } from './fork/MoveBar.tsx'
 import { InboundBar } from './machines/InboundBar.tsx'
+import { Rise } from './motion/kit.tsx'
+import { Presence } from './motion/Presence.tsx'
+import { onFrame } from './native/frame.ts'
 import { useTranscriptReleased } from './platform/surface.ts'
 import { TranscriptReleased } from './platform/TranscriptReleased.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
@@ -16,11 +20,12 @@ import { SubagentBar } from './subagents/Page.tsx'
 import { PalFloatingHeader } from './pals/PalChatHero.tsx'
 import { PalDeskStrip } from './pals/PalDeskStrip.tsx'
 import { usePalForThread } from './pals/store.ts'
-import { GUTTER, Transcript } from './Transcript.tsx'
+import { GUTTER, Transcript, useTranscriptBottomSpace } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
+import { ink, useTheme } from './ui.tsx'
 
-export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onOpenMain?: () => void }) {
+export function ThreadPage({ selectedId, onOpenMain, returning = false }: { selectedId: string; onOpenMain?: () => void; returning?: boolean }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
   const column = useMessageColumnWidth()
   const measureComposerOverlay = useMeasureComposerOverlay(1)
@@ -29,6 +34,9 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
   // A hidden window releases its transcript (`platform/surface.ts`).
   const released = useTranscriptReleased()
   const pane = usePaneAccess()
+  // Keep the real editor in the first frame. Mount the list on the next
+  // frame, then let large or still-loading chats crossfade from placeholders.
+  const [enter] = useState(() => returning)
   // Until the transcript loads, the listed thread already gives the composer its thread (no draft composer flashes in).
   const listed = useApp((s) => (s.open.thread ? null : s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null))
   // Read-only is a durable property of the thread (archived, moved, inbound, `read_only`), so the
@@ -40,11 +48,12 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
   const motion = useLaunchMotion(launch)
   const pal = usePalForThread(selectedId)
   const hasMessages = useApp((s) => s.open.blocks.length > 0)
+  const transcript = <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />
   return (
     <>
       {released ? <TranscriptReleased /> : (
         <ErrorBoundary label="the transcript">
-          <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />
+          {enter ? <TranscriptEntrance column={column} gutter={gutter}>{transcript}</TranscriptEntrance> : transcript}
         </ErrorBoundary>
       )}
       {pal && hasMessages && <PalFloatingHeader pal={pal} />}
@@ -71,5 +80,53 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
       </div>
       {motion.over}
     </>
+  )
+}
+
+function TranscriptEntrance({ column, gutter, children }: { column: number; gutter: number; children: ReactNode }) {
+  const pane = usePaneAccess()
+  const [pending, setPending] = useState(true)
+  const [waiting, setWaiting] = useState(() => {
+    const { loaded, blocks } = pane.get().open
+    return !loaded || blocks.length > 128
+  })
+  const loading = useApp(s => waiting && !s.open.loaded)
+  useEffect(() => {
+    if (pending) {
+      const stop = onFrame(() => { stop(); setPending(false) })
+      return stop
+    }
+    if (!waiting) return
+    // After a slow fetch, hand off to the transcript's own sync indicator.
+    if (loading) {
+      const timer = setTimeout(() => setWaiting(false), 400)
+      return () => clearTimeout(timer)
+    }
+    // Give the native list a layout frame before starting the crossfade.
+    const stop = onFrame(() => { stop(); setWaiting(false) })
+    return stop
+  }, [waiting, pending, loading])
+  return (
+    <>
+      {!pending && <Rise kind="surface" hold={waiting} style={{ flexGrow: 1, minHeight: 0 }}>{children}</Rise>}
+      <Presence show={waiting} exit={{ to: { opacity: 0 }, duration: 0.12 }} style={{ position: 'absolute', left: gutter, right: gutter, top: 0, bottom: 0, pointerEvents: 'none' }}>
+        <MessagePlaceholder column={column} />
+      </Presence>
+    </>
+  )
+}
+
+function MessagePlaceholder({ column }: { column: number }) {
+  const t = useTheme()
+  const color = ink(t, 0.085)
+  const bottom = useTranscriptBottomSpace()
+  return (
+    <div testId="home-placeholder" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, paddingBottom: bottom, justifyContent: 'flex-end', overflow: 'hidden' }}>
+      <div style={{ width: '100%', maxWidth: column, alignSelf: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ width: '45%', height: 38, borderRadius: 18, backgroundColor: color, alignSelf: 'flex-end', marginBottom: 20 }} />
+        {(['72%', '91%', '56%'] as const).map(width => <div key={width} style={{ width, height: 10, borderRadius: 5, backgroundColor: color }} />)}
+        <div style={{ width: '100%', height: 132, borderRadius: 12, backgroundColor: ink(t, 0.045), marginTop: 8 }} />
+      </div>
+    </div>
   )
 }

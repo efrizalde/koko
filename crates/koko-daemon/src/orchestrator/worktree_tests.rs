@@ -581,10 +581,11 @@ async fn a_worktree_that_fails_half_way_can_be_created_again_with_the_same_id() 
 }
 
 /// Workspace creation and the first checkpoint snapshot (the first send's
-/// preparation) succeed on an empty commit and on a sparse checkout that
-/// excludes every tracked file, instead of bouncing the first message.
+/// preparation) succeed on an empty commit, on a sparse checkout that
+/// excludes every tracked file, and in a fresh repository with no commit
+/// yet, instead of bouncing the first message.
 #[tokio::test]
-async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
+async fn empty_sparse_and_unborn_worktrees_accept_the_first_snapshot() {
     // Empty commit.
     let mut fixture = Fixture::new();
     std::fs::create_dir_all(&fixture.root).unwrap();
@@ -608,6 +609,19 @@ async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
     let thread = fixture.thread(ThreadStatus::Idle);
     let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
     assert!(!PathBuf::from(&wt.path).join("tracked.txt").exists(), "the sparse scope holds no file");
+    Repo::new(&wt.path).snapshot("first").await.unwrap();
+
+    // Fresh repository, no commit yet: HEAD is unborn and has no paths
+    // to check out, so creation starts orphaned instead of failing.
+    let mut fixture = Fixture::new();
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    run_git(&fixture.root, &["init", "-q"]);
+    run_git(&fixture.root, &["config", "core.autocrlf", "false"]);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
+    assert_eq!(Repo::new(&wt.path).current_branch().await, Some(format!("koko/{}", thread.id)));
     Repo::new(&wt.path).snapshot("first").await.unwrap();
 }
 
@@ -706,6 +720,36 @@ async fn an_unresolvable_base_branch_fails_plainly_and_creates_nothing() {
 }
 
 #[tokio::test]
+async fn a_local_chat_that_cannot_switch_says_why_and_leaves_the_checkout_alone() {
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let main = run_git(&fixture.root, &["branch", "--show-current"]);
+    run_git(&fixture.root, &["checkout", "-q", "-b", "dev"]);
+    std::fs::write(fixture.root.join("tracked.txt"), "committed on dev\n").unwrap();
+    run_git(&fixture.root, &["commit", "-qam", "dev work"]);
+    std::fs::write(fixture.root.join("tracked.txt"), "not committed\n").unwrap();
+    let thread_id = Uuid::now_v7();
+    let mut params = worktree_create_params(&fixture, thread_id);
+    params.use_worktree = Some(false);
+    params.base_branch = Some(main.clone());
+
+    let error = fixture.orchestrator.create_thread(params).await.unwrap_err();
+
+    let rpc = crate::problem::rpc_error(koko_protocol::rpc::codes::CONFLICT, &error);
+    let project = &fixture.project.name;
+    assert_eq!(
+        rpc.message,
+        format!("{project} has uncommitted changes, so Koko couldn't switch it to {main}. Choose New worktree, or commit or stash them first.")
+    );
+    assert!(rpc.problem().unwrap().detail.unwrap().contains("tracked.txt"), "git names the files");
+    assert!(fixture.store.thread_get(thread_id).unwrap().is_none(), "no thread on the wrong branch");
+    assert_eq!(run_git(&fixture.root, &["branch", "--show-current"]), "dev");
+    assert_eq!(std::fs::read_to_string(fixture.root.join("tracked.txt")).unwrap(), "not committed\n");
+}
+
+#[tokio::test]
 async fn a_retry_reclaims_the_worktree_an_uncommitted_attempt_left_behind() {
     let mut fixture = Fixture::new();
     init_project_repo(&fixture.root);
@@ -757,6 +801,7 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
         quoted_from: None,
         comparison_group_id: None,
         fresh_base,
+        interaction_mode: None,
     };
     let has_dev = |thread: &Thread| PathBuf::from(&thread.cwd).join("dev.txt").exists();
 

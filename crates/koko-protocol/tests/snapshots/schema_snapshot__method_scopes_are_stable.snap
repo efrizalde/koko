@@ -134,6 +134,10 @@ expression: scopes
   - "orchestration:operate"
 - - projects.members.retry
   - "orchestration:operate"
+- - projects.members.cancel
+  - "orchestration:operate"
+- - projects.members.dismiss
+  - "orchestration:operate"
 - - projects.remove
   - "orchestration:operate"
 - - projects.scan_repos
@@ -147,6 +151,8 @@ expression: scopes
 - - projects.roots.preview
   - "orchestration:read"
 - - projects.roots.apply
+  - "orchestration:operate"
+- - projects.locate_main
   - "orchestration:operate"
 - - spaces.list
   - "orchestration:read"
@@ -171,6 +177,10 @@ expression: scopes
 - - threads.read
   - "orchestration:read"
 - - threads.create
+  - "orchestration:operate"
+- - threads.prewarm
+  - "orchestration:operate"
+- - threads.prewarm_cancel
   - "orchestration:operate"
 - - threads.get
   - "orchestration:read"
@@ -206,11 +216,19 @@ expression: scopes
   - "orchestration:read"
 - - threads.notes.set
   - "orchestration:operate"
+- - threads.goal.get
+  - "orchestration:read"
+- - threads.goal.set
+  - "orchestration:operate"
+- - threads.goal.clear
+  - "orchestration:operate"
 - - threads.recap.get
   - "orchestration:read"
 - - threads.recap.generate
   - "orchestration:operate"
 - - threads.aside
+  - "orchestration:operate"
+- - threads.suggest_replies
   - "orchestration:operate"
 - - notes.list
   - "orchestration:read"
@@ -436,11 +454,15 @@ expression: scopes
   - "orchestration:read"
 - - git.branches
   - "orchestration:read"
+- - git.switch_branch
+  - "orchestration:operate"
 - - git.commit
   - "orchestration:operate"
 - - git.commit_draft
   - "orchestration:operate"
 - - git.push
+  - "orchestration:operate"
+- - git.push_cancel
   - "orchestration:operate"
 - - git.stage
   - "orchestration:operate"
@@ -500,6 +522,8 @@ expression: scopes
   - "orchestration:operate"
 - - files.search
   - "orchestration:read"
+- - files.search_content
+  - "orchestration:read"
 - - files.list
   - "orchestration:read"
 - - files.read
@@ -513,6 +537,8 @@ expression: scopes
 - - threads.files.resolve
   - "orchestration:read"
 - - threads.files.outside
+  - "orchestration:read"
+- - threads.pdfs.get
   - "orchestration:read"
 - - threads.videos.get
   - "orchestration:read"
@@ -712,6 +738,8 @@ expression: scopes
   - "orchestration:operate"
 - - peer.schedules.adopt
   - "machine:delegate"
+- - peer.schedules.list
+  - "machine:tools"
 - - peer.schedules.sessions
   - "machine:delegate"
 - - schedules.approve

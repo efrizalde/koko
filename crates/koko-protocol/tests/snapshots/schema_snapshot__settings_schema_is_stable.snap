@@ -95,6 +95,11 @@ expression: schema_for!(Settings)
       "type": "boolean",
       "default": true
     },
+    "notifications_needs_you_only": {
+      "description": "With `notifications` on, skip plain finished turns and keep only\napprovals, questions, and failures. Off by default.",
+      "type": "boolean",
+      "default": false
+    },
     "terminal_notifications": {
       "description": "Show OS notifications when a terminal command finishes or fails, or\na terminal's program exits (#115). Independent of `notifications`.",
       "type": "boolean",
@@ -129,7 +134,8 @@ expression: schema_for!(Settings)
         "terminal_idle_minutes": 60,
         "daemon_idle_exit_minutes": 0,
         "save_power_on_battery": false,
-        "keep_awake_while_working": false
+        "keep_awake_while_working": false,
+        "prewarm_first_turn": true
       }
     },
     "access": {
@@ -600,6 +606,11 @@ expression: schema_for!(Settings)
           "description": "Keep the host awake while any agent turn is running on it, via the OS\npower assertion APIs. The hold releases when the last turn settles,\nnever blocks sleep the user asks for, and never wakes a sleeping\nmachine. Off by default: it spends battery to protect unattended work.",
           "type": "boolean",
           "default": false
+        },
+        "prewarm_first_turn": {
+          "description": "Start the provider session for a new local chat while its first\nmessage is being written, so sending does not pay the full startup\ncost. The session is adopted only when the first turn starts exactly\nas predicted; it counts against `max_idle_sessions` and expires when\nthe draft is abandoned.",
+          "type": "boolean",
+          "default": true
         }
       }
     },
@@ -1295,6 +1306,14 @@ expression: schema_for!(Settings)
         },
         "cache_write_per_million": {
           "description": "Cache-write price. Absent: cache writes price at the input price.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "cache_write_1h_per_million": {
+          "description": "One-hour cache-write price. Absent: one-hour writes price at the\ncache-write price.",
           "type": [
             "number",
             "null"

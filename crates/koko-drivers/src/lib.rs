@@ -157,6 +157,8 @@ pub struct TurnAccounting {
     pub usage: Usage,
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
+    /// The attempt ended early or was refused, so these figures are partial.
+    pub partial: bool,
 }
 
 impl DriverEvent {
@@ -731,6 +733,8 @@ pub enum DriverEvent {
         cost_usd: Option<f64>,
         duration_ms: u64,
         anchors: TurnAnchors,
+        /// The turn ended early or a model refused it: `usage` is partial.
+        partial: bool,
     },
     TurnFailed {
         error: String,
@@ -755,6 +759,31 @@ pub enum DriverEvent {
         code: Option<i32>,
         error: Option<String>,
     },
+}
+
+/// Admission counters for a session whose driver admits provider events
+/// synchronously into a bounded queue before the daemon's event pump
+/// (#149). Drivers that hand events over an awaited channel return `None`
+/// from [`AgentSession::event_ingress`]: their backpressure blocks the
+/// producer instead of shedding, so there is nothing to count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventIngressSnapshot {
+    pub queued: usize,
+    pub queued_bytes: usize,
+    pub accepted: u64,
+    pub coalesced: u64,
+    pub dropped: u64,
+    pub evicted: u64,
+    pub terminal_overflow: u64,
+}
+
+impl EventIngressSnapshot {
+    /// Events that never reached the pump: shed normal events, normal
+    /// events evicted for a terminal one, and terminal events that could
+    /// not be queued at all.
+    pub fn lost(&self) -> u64 {
+        self.dropped + self.evicted + self.terminal_overflow
+    }
 }
 
 #[async_trait]
@@ -856,6 +885,11 @@ pub trait AgentSession: Send + Sync {
     fn pid(&self) -> Option<u32> {
         None
     }
+    /// Bounded-ingress admission counters, for sessions whose driver
+    /// admits events synchronously into a budgeted queue (#149).
+    fn event_ingress(&self) -> Option<EventIngressSnapshot> {
+        None
+    }
 }
 
 pub struct SpawnedSession {
@@ -931,6 +965,17 @@ pub trait AgentDriver: Send + Sync {
         _env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
         Err(DriverError::Unsupported("one-shot prompts".into()))
+    }
+    /// A one-shot pinned to a model. Unsupported drivers must not substitute another model.
+    async fn one_shot_model(
+        &self,
+        _cwd: &std::path::Path,
+        _prompt: &str,
+        _binary: Option<&PathBuf>,
+        _env: &std::collections::BTreeMap<String, String>,
+        _model: Option<&str>,
+    ) -> Result<String> {
+        Err(DriverError::Unsupported("model-specific one-shot prompts".into()))
     }
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession>;
 }

@@ -685,6 +685,49 @@ async fn a_missed_end_of_turn_is_settled_with_the_reply_it_was_missing() {
 }
 
 #[tokio::test]
+async fn repeated_disconnects_post_one_warning_and_delivered_events_reset_the_count() {
+    let mock = Mock::start(|method, path, nth| match (method, path, nth) {
+        // Fail once, deliver a heartbeat, then keep failing. The heartbeat
+        // resets the count, so the warning waits for the second failure
+        // after it and carries that failure, not the silent stream.
+        ("GET", "/api/event", 1) => Reply::Stream(vec![frame(event("server.heartbeat", json!({})))]),
+        ("GET", "/api/event", _) => Reply::Json(500, json!({})),
+        _ => Reply::Json(200, json!({})),
+    })
+    .await;
+    let (session, mut rx) = session(&mock.base);
+    let looping = tokio::spawn(session.clone().event_loop_with(None, Duration::from_millis(150)));
+    let notice = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a warning is posted").expect("the loop is running");
+    // More failures in the same outage do not stack more warnings.
+    while mock.requests("GET", "/api/event").len() < 6 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    looping.abort();
+    assert!(drain(&mut rx).is_empty(), "one warning per outage");
+    let DriverEvent::Notice { level, text, .. } = notice else { panic!("{notice:?}") };
+    assert_eq!(level, NoticeLevel::Warning);
+    assert!(text.contains("disconnected") && text.contains("Reconnecting") && text.contains("500"), "{text}");
+}
+
+#[tokio::test]
+async fn a_single_disconnect_that_recovers_posts_no_warning() {
+    let mock = Mock::start(|method, path, nth| match (method, path, nth) {
+        ("GET", "/api/event", 0) => Reply::Json(500, json!({})),
+        ("GET", "/api/event", _) => Reply::Stream(vec![frame(event("server.heartbeat", json!({})))]),
+        _ => Reply::Json(200, json!({})),
+    })
+    .await;
+    let (session, mut rx) = session(&mock.base);
+    let looping = tokio::spawn(session.clone().event_loop_with(None, Duration::from_secs(5)));
+    while mock.requests("GET", "/api/event").len() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    looping.abort();
+    assert!(drain(&mut rx).is_empty(), "a recovered blip stays silent");
+}
+
+#[tokio::test]
 async fn a_turn_still_running_or_not_yet_stored_is_left_alone_after_a_reconnect() {
     let idle = json!({"type": "idle", "id": "msg_i", "outcome": "succeeded"});
     // OpenCode still runs the session: the stream carries on from here.
@@ -1244,4 +1287,34 @@ pub(crate) async fn verify_deny_and_cancel() {
     );
     handle.close().await.unwrap();
     assert!(handle.respond_permission("per_v2_deny", &ApprovalDecision::AllowOnce).await.is_err());
+}
+
+#[tokio::test]
+async fn retry_and_compaction_notices_name_the_wait_and_the_trigger() {
+    let (session, mut rx) = session("http://127.0.0.1:9");
+    let at = now_ms() + 30_000;
+    for frame in [
+        event(
+            "session.retry.scheduled",
+            json!({"sessionID":"ses_root","assistantMessageID":"msg_a","attempt":2,"at":at,"error":{"type":"provider.rate-limit","message":"429 rate limited","status":429}}),
+        ),
+        event("session.compaction.ended", json!({"sessionID":"ses_root","reason":"auto"})),
+        event("session.compaction.ended", json!({"sessionID":"ses_root"})),
+        event("session.compaction.failed", json!({"sessionID":"ses_root","reason":"manual","error":{"message":"summary model refused"}})),
+    ] {
+        session.handle_event(&frame).await;
+    }
+    let mut notices = vec![];
+    while let Ok(event) = rx.try_recv() {
+        if let DriverEvent::Notice { text, data, .. } = event {
+            notices.push((text, data));
+        }
+    }
+    assert_eq!(notices.len(), 4, "{notices:?}");
+    assert!(notices[0].0.starts_with("Retrying in 30 s (attempt 2): 429 rate limited"), "{}", notices[0].0);
+    assert_eq!(notices[0].1.as_ref().unwrap()["retry"]["attempt"], 2);
+    assert_eq!(notices[1], ("Context compacted automatically".into(), Some(json!({ "trigger": "auto" }))));
+    // No reason reported: the plain notice stays, nothing is guessed.
+    assert_eq!(notices[2], ("context compacted".into(), None));
+    assert_eq!(notices[3].0, "Context compaction failed: summary model refused");
 }

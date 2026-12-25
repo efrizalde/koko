@@ -3,6 +3,7 @@
 // submenu picks that repository's branch (local: the checkout switches to it when the chat starts; worktree: the fork
 // point). In worktree mode a third chip picks the repositories the chat gets (all by default; the last one can't be
 // unticked). The choices live in the draft (`draft.group`) and reach `threads.create` as `members` / `base_branches`.
+import { Working } from '../kit/Working.tsx'
 import { homedir } from 'node:os'
 import { useEffect, useState } from 'react'
 import {
@@ -144,7 +145,7 @@ function BranchList({ project, repo, selected, onPick, machineId }: { project: P
     )
     return () => { live = false }
   }, [project.id, repo, machineId, live, reload])
-  if (!branches) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>Loading branches…</Label></div>
+  if (!branches) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Working label="Loading branches" /></div>
   if (!branches.branches.length) return (
     <>
       <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>{failed ? "Couldn't load branches." : 'No branches found.'}</Label></div>

@@ -12,6 +12,7 @@ import { setNav } from '../nav/store.ts'
 import { chooseTab, setDock } from '../dock/store.ts'
 import { projectClient, requireProjectClient, requireThreadClient, useApp } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { Skeleton } from '../kit/Skeleton.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { PageBlock, Select } from './controls.tsx'
@@ -113,7 +114,7 @@ export function Integrations() {
     {notice && <Label color={t.textSecondary} size={12} lineHeight={19.5}>{notice}</Label>}
     {error && <ProblemLine error={error.error} action={error.action} projectId={projectId} testId="integrations-problem" />}
     {catalog.warnings.map((message) => <Label key={message} color={t.textSecondary} size={12} lineHeight={19.5}>{message}</Label>)}
-    {loading ? <Skeleton />
+    {loading ? <CatalogLoading />
       : !matches.length ? <div testId="integrations-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 10, paddingTop: 30, paddingBottom: 30 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 12, backgroundColor: t.buttonSecondary }}><Icon source={category === 'plugin' ? S.plugin : S.mcp} size={18} color={t.textSecondary} /></div>
         <Label color={t.text} size={13} lineHeight={20.8} weight={500}>{emptyTitle}</Label>
@@ -146,15 +147,14 @@ export function Integrations() {
   </div></PageBlock>
 }
 
-/** Three placeholder rows while the catalog loads (`animate-pulse` rows). */
-function Skeleton() {
+/** Three placeholder rows while the catalog loads. */
+function CatalogLoading() {
   const t = useTheme()
   const g = useGlass()
-  const tint = t.buttonSecondary
   return <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', ...settingsCardStyle(t, g), overflow: 'hidden' }}><GlassEdge radius={12} color={g.highlight} />
     {[0, 1, 2].map((row) => <div key={row} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, paddingLeft: 18, paddingRight: 18, paddingTop: 16, paddingBottom: 16, borderTopWidth: row ? 1 : 0, borderColor: t.v('--app-settings-card-border') }}>
-      <div style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: tint, flexShrink: 0 }} />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 2, flexGrow: 1 }}><div style={{ width: 160, height: 14, borderRadius: 4, backgroundColor: tint }} /><div style={{ width: 352, maxWidth: '100%', height: 12, borderRadius: 4, backgroundColor: tint }} /></div>
+      <Skeleton width={32} height={32} radius={8} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 2, flexGrow: 1 }}><Skeleton width={160} height={14} /><Skeleton width={352} height={12} style={{ maxWidth: '100%' }} /></div>
     </div>)}
   </div>
 }

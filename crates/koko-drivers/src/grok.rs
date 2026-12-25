@@ -90,7 +90,10 @@ impl GrokDriver {
                         Some(format!("Grok Build {v} is older than the required {}.{}.{}", MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2));
                 }
                 if ok {
-                    status.models = discover_models(&bin, context).await;
+                    let (models, reason) = discover_models(&bin, context).await;
+                    status.models = models;
+                    // The executable still works: a thread can use Grok's configured model.
+                    status.unavailable_reason = reason;
                 }
             }
             None => {
@@ -101,29 +104,67 @@ impl GrokDriver {
     }
 }
 
-/// Best-effort model list. Falls back to empty if the command is missing or fails.
-async fn discover_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
+/// Best-effort model list, with a short reason when the list is empty so the picker can say why.
+/// The provider stays available either way: a thread can use Grok's configured model.
+async fn discover_models(bin: &std::path::Path, context: &ProbeContext) -> (Vec<ProviderModel>, Option<String>) {
+    discover_models_with_timeout(bin, context, Duration::from_secs(8)).await
+}
+
+async fn discover_models_with_timeout(
+    bin: &std::path::Path,
+    context: &ProbeContext,
+    timeout: Duration,
+) -> (Vec<ProviderModel>, Option<String>) {
     let mut cmd = Command::new(bin).no_window();
     cmd.args(["models"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(cwd) = &context.cwd {
         cmd.current_dir(cwd);
     }
-    for (k, v) in &context.env {
-        cmd.env(k, v);
-    }
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     cmd.env(DISABLE_AUTOUPDATER.0, DISABLE_AUTOUPDATER.1);
     if let Some(grok_home) = grok_home_for_child(context.env.get("GROK_HOME").map(String::as_str)) {
         cmd.env("GROK_HOME", grok_home);
     }
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(8), crate::process_tree::output(&mut cmd))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .filter(|o| o.status.success());
-
-    let Some(output) = output else { return Vec::new() };
-    parse_models(&String::from_utf8_lossy(&output.stdout))
+    let output = match tokio::time::timeout(timeout, crate::process_tree::output(&mut cmd)).await {
+        Err(_) => {
+            return (
+                Vec::new(),
+                Some(
+                    "Grok Build's models could not be listed: listing timed out. Start a thread to use its configured model, or refresh models."
+                        .into(),
+                ),
+            );
+        }
+        Ok(Err(_)) => {
+            return (
+                Vec::new(),
+                Some("Grok Build's models could not be listed. Start a thread to use its configured model, or refresh models.".into()),
+            );
+        }
+        Ok(Ok(output)) => output,
+    };
+    if !output.status.success() {
+        // The exit code is the bounded detail; Grok's own output can carry paths and stays out.
+        let code = output.status.code().map(|code| format!(" (exit code {code})")).unwrap_or_default();
+        return (
+            Vec::new(),
+            Some(format!(
+                "Grok Build's models could not be listed{code}. Check you are signed in, then refresh models, or start a thread to use its configured model."
+            )),
+        );
+    }
+    let models = parse_models(&String::from_utf8_lossy(&output.stdout));
+    if models.is_empty() {
+        return (
+            models,
+            Some(
+                "Grok Build listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into(),
+            ),
+        );
+    }
+    (models, None)
 }
 
 /// `GROK_HOME` with a leading `~` expanded, from the provider's own environment or else the daemon's,
@@ -239,6 +280,8 @@ impl AcpFlavor for Grok {
     const NO_MODE_SWITCH: &'static str = "Grok Build permission mode cannot be changed after session start";
     const NO_MODEL_SWITCH: Option<&'static str> = Some("Grok Build model switch is not implemented yet");
     const NO_EFFORT_SWITCH: &'static str = "Grok Build does not expose effort switching over ACP";
+    // The compact action sends the same command a person can type.
+    const COMPACT: Option<&'static str> = Some("/compact");
 
     fn name(&self) -> &str {
         "Grok Build"
@@ -247,9 +290,7 @@ impl AcpFlavor for Grok {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let mut cmd = Command::new(bin).no_window();
         cmd.args(launch_args(config.permission_mode));
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd.env(DISABLE_AUTOUPDATER.0, DISABLE_AUTOUPDATER.1);
         if let Some(grok_home) = grok_home_for_child(config.env.get("GROK_HOME").map(String::as_str)) {
             cmd.env("GROK_HOME", grok_home);
@@ -603,22 +644,31 @@ fn completion_event(complete: &PromptComplete, duration_ms: u64) -> DriverEvent 
         Some("error") => {
             let error = words.unwrap_or_else(|| "Grok Build ended the turn with an error.".into());
             let detail = detail.unwrap_or_else(|| "x.ai/session/prompt_complete: stopReason \"error\" without an agentResult".into());
-            let problem = crate::failure::classify(ProviderKind::GrokBuild, &detail).unwrap_or_else(|| {
-                Problem::new(ProblemKind::Internal, detail)
-                    .with_subject("grok")
-                    .with_copy(
-                        "Grok Build ended the turn with an error",
-                        "Send your message again. If it keeps happening, copy the details and report them.",
-                    )
-                    .with_action(ProblemAction::retry("Try again"))
-            });
+            let problem = compact_unsupported_problem(&detail)
+                .or_else(|| crate::failure::classify(ProviderKind::GrokBuild, &detail))
+                .unwrap_or_else(|| {
+                    Problem::new(ProblemKind::Internal, detail)
+                        .with_subject("grok")
+                        .with_copy(
+                            "Grok Build ended the turn with an error",
+                            "Send your message again. If it keeps happening, copy the details and report them.",
+                        )
+                        .with_action(ProblemAction::retry("Try again"))
+                });
             return DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None };
         }
         Some("cancelled") => StopReason::Interrupted,
         Some("max_tokens" | "max_turn_requests") => StopReason::MaxTurns,
         _ => StopReason::Completed,
     };
-    DriverEvent::TurnCompleted { stop_reason: stop, usage: Usage::default(), cost_usd: None, duration_ms, anchors: Default::default() }
+    DriverEvent::TurnCompleted {
+        stop_reason: stop,
+        usage: Usage::default(),
+        cost_usd: None,
+        duration_ms,
+        anchors: Default::default(),
+        partial: false,
+    }
 }
 
 fn usage_limit_failure(error: String) -> DriverEvent {
@@ -626,12 +676,38 @@ fn usage_limit_failure(error: String) -> DriverEvent {
     DriverEvent::TurnFailed { error, problem, accounting: None }
 }
 
+/// A Grok build without the compact command says so in its failure text. Name
+/// the fix instead of leaving the generic unsupported line.
+fn compact_unsupported_problem(detail: &str) -> Option<Problem> {
+    let lower = detail.to_ascii_lowercase();
+    let names_compact = lower.contains("compact");
+    let unsupported = ["unknown command", "unrecognized command", "no such command", "command not found", "not supported", "unsupported"]
+        .iter()
+        .any(|needle| lower.contains(needle));
+    if !names_compact || !unsupported {
+        return None;
+    }
+    Some(
+        Problem::new(ProblemKind::UpdateNeeded, detail)
+            .with_subject("grok")
+            .with_copy(
+                "Update Grok Build",
+                "This Grok Build does not support the compact command. Update Grok Build, then restart this session and compact again.",
+            )
+            .with_action(ProblemAction::new("update_agent", "Update Grok Build").with_params(json!({ "provider": "grok" }))),
+    )
+}
+
 /// A failed `session/prompt`: `-32003` is a usage limit whatever its text says.
 fn prompt_failure(error: &agent_client_protocol::Error) -> DriverEvent {
     if i32::from(error.code) == RATE_LIMITED {
         return usage_limit_failure(error.to_string());
     }
-    DriverEvent::turn_failed(ProviderKind::GrokBuild, error.to_string())
+    let error = error.to_string();
+    if let Some(problem) = compact_unsupported_problem(&error) {
+        return DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None };
+    }
+    DriverEvent::turn_failed(ProviderKind::GrokBuild, error)
 }
 
 /// What a failed start means: an outdated `grok`, a cause `failure::classify` names (signed out, offline,
@@ -736,8 +812,9 @@ fn prompt_blocks(message: &UserMessage) -> Vec<ContentBlock> {
 /// One tick of `costUsdTicks` is 1e-10 USD.
 const USD_PER_TICK: f64 = 1e-10;
 
-/// A turn's tokens and cost from the prompt response's `_meta`. Grok's input already counts the
-/// cached reads (as Codex's does), so `input_tokens` is taken as reported.
+/// A turn's tokens and cost from the prompt response's `_meta`. Basis: input
+/// includes cache reads and writes, so `input_tokens` is taken as reported
+/// and the store reduces it to fresh input, for old rows too.
 fn turn_usage(meta: Option<&Meta>) -> (Usage, Option<f64>) {
     let Some(meta) = meta else { return (Usage::default(), None) };
     let usage = meta.get("usage").and_then(Value::as_object);
@@ -751,7 +828,8 @@ fn turn_usage(meta: Option<&Meta>) -> (Usage, Option<f64>) {
             input_tokens: tokens(&["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]),
             output_tokens: tokens(&["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]),
             cache_read_tokens: tokens(&["cachedReadTokens", "cachedInputTokens", "cache_read_tokens", "cachedTokens", "cached_tokens"]),
-            cache_write_tokens: tokens(&["cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens"]),
+            cache_write_tokens: tokens(&["cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens", "cacheCreationTokens"]),
+            ..Usage::default()
         },
         ticks.map(|ticks| ticks * USD_PER_TICK),
     )
@@ -789,8 +867,8 @@ mod grok_meta_tests {
         let (usage, cost) = turn_usage(Some(&reported));
         assert_eq!(
             usage,
-            Usage { input_tokens: 36893, output_tokens: 267, cache_read_tokens: 30000, cache_write_tokens: 0 },
-            "input is kept as reported: it already includes the cached reads"
+            Usage { input_tokens: 36893, output_tokens: 267, cache_read_tokens: 30000, cache_write_tokens: 0, ..Usage::default() },
+            "input is kept as reported: it already includes the cached reads and writes"
         );
         assert!((cost.unwrap() - 0.0155).abs() < 1e-12, "{cost:?}");
 

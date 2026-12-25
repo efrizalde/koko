@@ -4,6 +4,8 @@
 // header chevrons step; the header carries the file name and position, and
 // the one close control. A single attachment never opens this — it keeps its
 // existing preview exactly.
+import { ToastHost } from "../ui/Toast";
+import { DownloadButton } from "./Download";
 import { useState } from "react";
 import { Modal, View } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
@@ -22,6 +24,7 @@ import type { ContentPart } from "../state/protocol";
 import { IconButton, T } from "../ui/primitives";
 import { space, useTheme } from "../ui/theme";
 import { AttachmentTextBody } from "./AttachmentTextPreview";
+import { PdfViewerBody } from "./PdfViewer";
 import { LightboxImage } from "./Lightbox";
 import { imageSource, thumbnailSource } from "./MessagePart";
 
@@ -115,6 +118,13 @@ export function AttachmentPreviewPager({
               disabled={current === items.length - 1}
               onPress={() => step(1)}
             />
+            {part.type === "attachment" ? (
+              <DownloadButton name={part.name} assetId={part.asset_id} owner={{ threadId }} />
+            ) : part.type === "media" && item.kind === "pdf" ? (
+              <DownloadButton name={item.name} assetId={part.media.hash} owner={{ threadId }} />
+            ) : (
+              <DownloadButton name={item.name} image={imageSource(part, localUriFor(item.partIndex), { threadId })} />
+            )}
             <IconButton name="xmark" label="Close preview" onPress={onClose} />
           </View>
           {item.kind === "image" ? (
@@ -130,6 +140,14 @@ export function AttachmentPreviewPager({
                 canPageNext={current < items.length - 1}
               />
             </View>
+          ) : item.kind === "pdf" && (part.type === "attachment" || part.type === "media") ? (
+            <PdfViewerBody
+              key={item.partIndex}
+              threadId={threadId}
+              assetId={part.type === "attachment" ? part.asset_id : part.media.hash}
+              name={item.name}
+              owner={{ threadId }}
+            />
           ) : part.type === "attachment" ? (
             <GestureDetector gesture={textSwipe}>
               <View style={{ flex: 1 }}>
@@ -143,6 +161,7 @@ export function AttachmentPreviewPager({
             </GestureDetector>
           ) : null}
         </View>
+        <ToastHost />
       </GestureHandlerRootView>
     </Modal>
   );

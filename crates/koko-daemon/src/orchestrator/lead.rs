@@ -100,6 +100,7 @@ const LEAD_TOOLS: &[&str] = &[
     "koko_thread_send",
     "koko_thread_read",
     "koko_thread_rename",
+    "koko_schedule_list",
     "koko_schedule_propose",
     "koko_thread_snooze",
     "koko_thread_interrupt",
@@ -210,6 +211,7 @@ impl Orchestrator {
                     quoted_from: None,
                     comparison_group_id: None,
                     fresh_base: false,
+                    interaction_mode: None,
                 },
                 params.thread_id.unwrap_or_else(Uuid::now_v7),
             )

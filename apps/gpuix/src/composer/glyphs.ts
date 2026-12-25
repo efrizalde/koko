@@ -36,7 +36,7 @@ export const G = {
   folders: glyph('folder-library',2),
   star: glyph('star'),
   starFilled: glyph('star-filled'),
-  refresh: glyph('refresh'),
+  refresh: glyph('rotate-clockwise'),
   /** `ResetIcon`: Refresh01 mirrored (the desktop flips it with `-scale-x-100`). */
   reset: glyph('refresh-01')
     .replace(/(<svg[^>]*>)/, '$1<g transform="translate(24 0) scale(-1 1)">')

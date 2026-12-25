@@ -815,6 +815,37 @@ impl DiffLayout {
     }
 }
 
+/// How the last finished turn asks for the reader (#990). `silent` turns
+/// (a quiet scheduled check, an idle compaction) never enter the
+/// needs-attention list, even after a disconnect or a cold start from a
+/// cached list; `notify` turns follow the ordinary unread rules. Absent
+/// means no policy: no turn has finished, a new turn is running, or the
+/// last turn failed or was interrupted, and ordinary rules apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnAttentionPolicy {
+    Silent,
+    Notify,
+}
+
+impl TurnAttentionPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnAttentionPolicy::Silent => "silent",
+            TurnAttentionPolicy::Notify => "notify",
+        }
+    }
+
+    /// A stored value this build does not know reads as no policy, never an error.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("silent") => Some(TurnAttentionPolicy::Silent),
+            Some("notify") => Some(TurnAttentionPolicy::Notify),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -922,6 +953,13 @@ pub struct Thread {
     /// reminder per snooze; a new snooze clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_woke_at: Option<DateTime<Utc>>,
+    /// The last finished turn's attention policy (#990), persisted on the
+    /// thread so cached lists group the same as live ones. Only the turn
+    /// lifecycle writes it (a turn starting clears it, a turn ending sets
+    /// it, a failure clears it); a thread upsert never touches it, so a
+    /// stale copy cannot resurrect a silent turn as needing attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_attention: Option<TurnAttentionPolicy>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread
@@ -1980,14 +2018,54 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// The part of `cache_write_tokens` written with a one-hour cache
+    /// lifetime, which prices above short-term writes. A subset, never an
+    /// addition. Absent on usage recorded before the split was kept.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_1h_tokens: u64,
+    /// Reasoning tokens, already counted inside `output_tokens`. Stored apart
+    /// so the split stays visible without changing the output total.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reasoning_tokens: u64,
+    /// The part of each total spent beyond the main agent loop: subagents,
+    /// compaction, and side requests such as a refused model retry. Each
+    /// `other_` count is a subset of its total, never an addition to it, so
+    /// totals count that work once and the main part is total minus other.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_output_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_cache_write_tokens: u64,
 }
 
 impl Usage {
+    /// Nothing reported in any count.
+    pub fn is_zero(&self) -> bool {
+        *self == Usage::default()
+    }
+
     pub fn add(&mut self, other: &Usage) {
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.cache_read_tokens += other.cache_read_tokens;
-        self.cache_write_tokens += other.cache_write_tokens;
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
+        self.cache_write_1h_tokens = self.cache_write_1h_tokens.saturating_add(other.cache_write_1h_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+        self.other_input_tokens = self.other_input_tokens.saturating_add(other.other_input_tokens);
+        self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
+        self.other_cache_read_tokens = self.other_cache_read_tokens.saturating_add(other.other_cache_read_tokens);
+        self.other_cache_write_tokens = self.other_cache_write_tokens.saturating_add(other.other_cache_write_tokens);
+    }
+
+    /// Tokens spent beyond the main agent loop, all kinds together.
+    pub fn other_tokens(&self) -> u64 {
+        self.other_input_tokens
+            .saturating_add(self.other_output_tokens)
+            .saturating_add(self.other_cache_read_tokens)
+            .saturating_add(self.other_cache_write_tokens)
     }
 }
 
@@ -2370,6 +2448,20 @@ pub struct PermissionRequestInput {
     /// Where the app is, when Koko found it (for "show in Finder").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_path: Option<String>,
+    /// The name the System Settings list shows for the app, read from its
+    /// bundle. `None` when Koko could not determine it; clients then show
+    /// `app` as the agent named it and do not guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_name: Option<String>,
+    /// The app's own icon as a small PNG data URI, read from its bundle.
+    /// `None` when it cannot be read; clients show the generic tile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon: Option<String>,
+    /// Position in a two-grant flow (`also_pane`): 1 or 2 of `steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
     pub reason: String,
     /// The pane's name as System Settings shows it, e.g. "Privacy & Security › Camera".
     pub pane_label: String,
@@ -3871,6 +3963,11 @@ pub enum TranscriptEntry {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stream_omitted: bool,
         is_error: bool,
+        /// The call never returned a result (see the completion event), so
+        /// whether it ran is unknown. Clients label the row result unknown
+        /// instead of failed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result_unknown: bool,
         complete: bool,
         at: DateTime<Utc>,
         /// The MCP App this call opened (`McpAppAttached`). Older clients show the plain result.
@@ -3908,6 +4005,11 @@ pub enum TranscriptEntry {
         /// The classified cause of `error`, when Koko could tell (from `TurnFailed::problem`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<crate::rpc::Problem>,
+        /// The figures are what a failed attempt reported before it ended,
+        /// so they may be incomplete. Absent on completed turns and on
+        /// summaries from before failed turns carried usage.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
     },
     /// Stable launch row for a provider-owned task. Later snapshots update the
     /// task in place; `seq` remains the first event that made it visible.
@@ -4155,6 +4257,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// With `notifications` on, skip plain finished turns and keep only
+    /// approvals, questions, and failures. Off by default.
+    pub notifications_needs_you_only: bool,
     /// Show OS notifications when a terminal command finishes or fails, or
     /// a terminal's program exits (#115). Independent of `notifications`.
     pub terminal_notifications: bool,
@@ -4303,6 +4408,10 @@ pub struct ModelPrice {
     /// Cache-write price. Absent: cache writes price at the input price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_per_million: Option<f64>,
+    /// One-hour cache-write price. Absent: one-hour writes price at the
+    /// cache-write price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_per_million: Option<f64>,
 }
 
 impl ModelPrice {
@@ -4312,7 +4421,22 @@ impl ModelPrice {
         per_million(usage.input_tokens, self.input_per_million)
             + per_million(usage.output_tokens, self.output_per_million)
             + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
-            + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
+            + per_million(
+                usage.cache_write_tokens.saturating_sub(usage.cache_write_1h_tokens.min(usage.cache_write_tokens)),
+                self.cache_write_per_million.unwrap_or(self.input_per_million),
+            )
+            + per_million(
+                usage.cache_write_1h_tokens.min(usage.cache_write_tokens),
+                self.cache_write_1h_per_million.unwrap_or_else(|| self.cache_write_per_million.unwrap_or(self.input_per_million)),
+            )
+    }
+
+    /// What cache reads saved against the full input price. Absent when
+    /// no cache-read price is set or nothing was read from cache.
+    pub fn cache_saved(&self, usage: &Usage) -> Option<f64> {
+        let read = self.cache_read_per_million?;
+        let saved = usage.cache_read_tokens as f64 * (self.input_per_million - read) / 1_000_000.0;
+        (usage.cache_read_tokens > 0 && saved > 0.0).then_some(saved)
     }
 }
 
@@ -5008,6 +5132,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            notifications_needs_you_only: false,
             terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
@@ -5064,6 +5189,12 @@ pub struct BackgroundSettings {
     /// never blocks sleep the user asks for, and never wakes a sleeping
     /// machine. Off by default: it spends battery to protect unattended work.
     pub keep_awake_while_working: bool,
+    /// Start the provider session for a new local chat while its first
+    /// message is being written, so sending does not pay the full startup
+    /// cost. The session is adopted only when the first turn starts exactly
+    /// as predicted; it counts against `max_idle_sessions` and expires when
+    /// the draft is abandoned.
+    pub prewarm_first_turn: bool,
 }
 
 impl Default for BackgroundSettings {
@@ -5075,6 +5206,7 @@ impl Default for BackgroundSettings {
             daemon_idle_exit_minutes: 0,
             save_power_on_battery: false,
             keep_awake_while_working: false,
+            prewarm_first_turn: true,
         }
     }
 }

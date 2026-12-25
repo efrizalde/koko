@@ -3,8 +3,10 @@
 // a cron line) is under More options. An existing schedule leads with that sentence, a fix for a failed last run, and ends
 // with its past runs. The agent row reuses the new chat's model picker (`composer/ModelPicker.tsx`), so a schedule is set up
 // the way a chat is started.
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onlyFullAccess } from '../../../../packages/koko-client/src/permissionModes.ts'
+import { daysOfTiming, missedDefaultForKind } from '../../../../packages/koko-client/src/scheduleTiming.ts'
 import { findModel, modelQualifier, selectorEffort, triggerTraits } from '../../../../packages/koko-client/src/models.ts'
 import type {
   PermissionMode,
@@ -29,6 +31,7 @@ import { Button } from '../kit/Button.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { NumberField } from '../kit/NumberField.tsx'
 import { TimePicker } from '../kit/TimePicker.tsx'
 import { ProblemRow } from '../kit/Problem.tsx'
@@ -47,22 +50,16 @@ import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { localParts, timingFor } from './proposalTiming.ts'
 import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
-import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
+import { draftFor, draftZone, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
 
-type Kind = ScheduleTiming['kind']
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 /** Paused: two bars, drawn like the kit glyphs (black stroke, tinted). */
 const PAUSE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#000" stroke-width="2.25" stroke-linecap="round" d="M9 6.5v11M15 6.5v11"/></svg>'
 /** One label column for every form row, More options included (the longest is "Use a cron line"). */
 const LABEL_WIDTH = 112
-
-/** T3 Code's rule as the default: clock times skip what was missed, intervals and one-time runs catch up once. */
-function missedDefault(kind: Kind): ScheduleDraft['missed'] {
-  return kind === 'daily' || kind === 'weekly' || kind === 'cron' ? 'skip' : 'run_once'
-}
 
 function firstLine(text: string) {
   return text.split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 120) ?? ''
@@ -113,6 +110,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const creating = useSchedules((s) => s.creating)
   const target = creating?.target
   const timeZone = useSchedules((s) => s.timeZone)
+  const timeZones = useSchedules((s) => s.timeZones)
   const projects = useApp((s) => s.projects).filter((p) => p.id !== '00000000-0000-0000-0000-000000000000')
   const connection = useApp((s) => s.status)
   const providers = useComposer((s) => s.providers)
@@ -141,14 +139,17 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       permission_mode: target?.thread.permission_mode ?? settings?.default_permission_mode ?? 'supervised',
       machine: target?.holder ? { kind: 'fixed', machine_id: target.holder, name: machineHub().set.displayName(target.holder) } : { kind: 'home' },
       timing,
-      time_zone: scheduleState().timeZone,
+      time_zone: draftZone({ editing: false, keeper: target?.holder ?? '', current: scheduleState().timeZone, zones: scheduleState().timeZones }),
       thread_policy: target ? 'continue' : 'new_each',
       delivery: 'queue',
-      missed: missedDefault(timing.kind),
+      missed: missedDefaultForKind(timing.kind),
       enabled: true,
     }
   }
   const [draft, setDraft] = useState<ScheduleDraft>(initial)
+  const { renderer } = useGpuix()
+  const nameField = useRef<PublicInstance>(null)
+  const nameEditMenu = useEditMenu({ value: draft.name, testId: 'schedule-name', elementId: () => nameField.current?.id ?? null, focus: () => { if (nameField.current) renderer?.focusElement?.(nameField.current.id) } })
   // "Certain days" and "Every weekday" are both weekly timings: the choice stays what was picked, even on Monday to Friday.
   const [preset, setPreset] = useState<Preset>(() => presetOf(draft.timing))
   const [saving, setSaving] = useState(false)
@@ -184,8 +185,16 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     if (locked) return
     setPreset(next)
     const timing = timingFor(next, draft.timing)
-    patch({ timing, ...(schedule ? {} : { missed: missedDefault(timing.kind) }) })
+    patch({ timing, ...(schedule ? {} : { missed: missedDefaultForKind(timing.kind) }) })
   }
+  // A new schedule's zone follows its keeper, including a keeper that answers after the form opened.
+  // There is no zone control to override, and an existing schedule never takes this path.
+  useEffect(() => {
+    if (schedule) return
+    const keeper = target?.holder ?? homeFor(draft.machine, undefined, machinesNow())
+    const zone = draftZone({ editing: false, keeper, current: draft.time_zone, zones: timeZones })
+    if (zone !== draft.time_zone) setDraft((d) => ({ ...d, time_zone: zone }))
+  }, [schedule, target?.holder, draft.machine, draft.time_zone, timeZones, machines])
 
   // ---- the timing preview: the next three times, or why the timing isn't valid ----
   const [preview, setPreview] = useState<{ times: string[]; error?: string | null } | null>(null)
@@ -308,8 +317,9 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div onAuxClick={nameEditMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
       <textarea
-        ref={ownerRef} testId="schedule-name"
+        ref={(el) => { nameField.current = el; ownerRef(el) }} testId="schedule-name"
         aria-label="Name"
         placeholder={firstLine(draft.prompt) || 'Schedule name'}
         value={draft.name}
@@ -321,6 +331,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         theme={{ text: t.text, caret: t.text }}
         style={{ width: '100%', padding: 0, fontSize: 28, lineHeight: 34, fontWeight: 650, color: t.text, backgroundColor: 'transparent' }}
       />
+      </div>
+      {nameEditMenu.menu}
       {schedule && parts && <div style={{ paddingTop: 16 }}><Summary parts={parts} prominent tone={!draft.enabled ? 'paused' : lastFailed ? 'failed' : 'on'} /></div>}
       {review && (
         <div style={{ paddingTop: 10 }}>
@@ -435,7 +447,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
           </CardRow>
         </> : <>
         <CardRow icon={N.laptop} label="Computer" testId="schedule-runs-on">
-          <MachinePicker value={draft.machine} projectName={projectName} onChange={(machine) => patch({ machine })} />
+          <MachinePicker value={draft.machine} projectName={projectName} onChange={(machine) => patch({ machine, time_zone: draftZone({ editing: !!schedule, keeper: homeFor(machine, undefined, machinesNow()), current: draft.time_zone, zones: timeZones }) })} />
         </CardRow>
         <CardRow icon={N.folder} label="Project" divided>
           <ProjectPickChip projectId={draft.project_id || null} projects={projects} onPick={(project_id) => patch({ project_id })} />
@@ -542,7 +554,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {(!schedule || dirty) && !locked && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: schedule ? 'flex-start' : 'flex-end', gap: 10, paddingTop: 14 }}>
           {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
-          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.clock} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
+          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.plus} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
             {schedule ? 'Save changes' : 'Create schedule'}
           </Button>
         </div>
@@ -784,7 +796,7 @@ function TimingControls({ timing, onChange, onPreset, panel }: { panel?: TimingP
     case 'daily':
     case 'weekly': {
       if (panel) return <TimeHero compact value={timing.time} onChange={time => onChange({ ...timing, time })} />
-      const days = timing.kind === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : timing.days
+      const days = daysOfTiming(timing)
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 22, flexWrap: 'wrap' }}>
           <TimeHero value={timing.time} onChange={(time) => onChange({ ...timing, time })} />
@@ -1004,12 +1016,13 @@ function RunStrip({ runs }: { runs: ScheduleRun[] }) {
 function PastRuns({ schedule }: { schedule: ListedSchedule }) {
   const t = useTheme()
   const [runs, setRuns] = useState<ScheduleRun[] | null>(null)
+  const [olderRunsExist, setOlderRunsExist] = useState(false)
   const [error, setError] = useState('')
   // Every change to the schedule (a run started or finished) reads the runs again.
   useEffect(() => {
     let live = true
     loadRuns(schedule)
-      .then((next) => { if (live) { setRuns(next); setError('') } })
+      .then((next) => { if (live) { setRuns(next.runs); setOlderRunsExist(next.olderRunsExist); setError('') } })
       .catch((e) => { if (live) setError(problemLine(e, { action: 'load the past runs' })) })
     return () => { live = false }
   }, [schedule.id, schedule.last_run?.id, schedule.last_run?.outcome, schedule.last_run?.queued])
@@ -1041,6 +1054,11 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
           </div>
         )
       })}
+      {runs && olderRunsExist && (
+        <div testId="schedule-runs-older-note" style={{ paddingTop: 6, paddingLeft: 26 }}>
+          <Label color={t.textTertiary} size={12} lineHeight={16}>{`Showing the ${runs.length} most recent runs.`}</Label>
+        </div>
+      )}
     </div>
   )
 }

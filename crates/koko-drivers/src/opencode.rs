@@ -62,9 +62,7 @@ async fn opencode_models(bin: &std::path::Path, api: Option<Api>, context: &Prob
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     let output = match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => output,
         _ => return Vec::new(),
@@ -340,9 +338,7 @@ pub async fn discover_skills(cwd: &Path, binary: Option<&PathBuf>, env: &BTreeMa
     }
     let mut command = crate::binary::command(bin).no_window();
     command.current_dir(cwd).args(["debug", "skill"]).stdin(Stdio::null()).stderr(Stdio::null());
-    for (key, value) in env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     let output = tokio::time::timeout(std::time::Duration::from_secs(10), crate::process_tree::output(&mut command)).await.ok()?.ok()?;
     if !output.status.success() || output.stdout.len() > MAX_SKILL_DISCOVERY_BYTES {
         return None;
@@ -460,6 +456,7 @@ impl AgentDriver for OpencodeDriver {
             events: tx,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: Vec::new(),
                 context_windows: HashMap::new(),
                 session_id: None,
@@ -470,7 +467,7 @@ impl AgentDriver for OpencodeDriver {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: false,
                 pending: HashMap::new(),
@@ -585,9 +582,7 @@ async fn start_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if let Some(native_config) = native_config {
         cmd.env("OPENCODE_CONFIG_CONTENT", native_config);
     }
@@ -691,32 +686,71 @@ impl SseFrames {
 /// Why [`read_frames`] stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StreamEnd {
-    /// The server closed the stream or the connection broke.
-    Closed,
+    /// The server closed the stream or the connection broke, with the
+    /// failure detail when the connection broke.
+    Closed(Option<String>),
     /// No bytes (not even a heartbeat) arrived for the silence limit.
     Silent,
 }
 
 /// Feed every event of `stream` to `on_event` until it ends, breaks or stays
-/// silent for `silence`.
-pub(super) async fn read_frames<S, B, E, F, Fut>(mut stream: S, silence: std::time::Duration, mut on_event: F) -> StreamEnd
+/// silent for `silence`. Returns why it stopped and how many events it
+/// delivered.
+pub(super) async fn read_frames<S, B, E, F, Fut>(mut stream: S, silence: std::time::Duration, mut on_event: F) -> (StreamEnd, usize)
 where
     S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
+    E: std::fmt::Display,
     F: FnMut(Value) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let mut frames = SseFrames::default();
+    let mut delivered = 0;
     loop {
         match tokio::time::timeout(silence, stream.next()).await {
-            Err(_) => return StreamEnd::Silent,
-            Ok(None) | Ok(Some(Err(_))) => return StreamEnd::Closed,
+            Err(_) => return (StreamEnd::Silent, delivered),
+            Ok(None) => return (StreamEnd::Closed(None), delivered),
+            Ok(Some(Err(error))) => return (StreamEnd::Closed(Some(error.to_string())), delivered),
             Ok(Some(Ok(chunk))) => {
                 for event in frames.push(chunk.as_ref()) {
+                    delivered += 1;
                     on_event(event).await;
                 }
             }
         }
+    }
+}
+
+/// Consecutive event-stream disconnects with no events delivered in between.
+/// The first stays silent, since a single blip that recovers is not news.
+/// From the second, one warning shows for the outage, and delivered events
+/// reset the count so a later outage can warn again.
+#[derive(Default)]
+pub(super) struct DisconnectNotice {
+    consecutive: u32,
+    warned: bool,
+}
+
+impl DisconnectNotice {
+    /// The stream delivered events: the outage, if any, is over.
+    pub(super) fn delivered(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The stream disconnected or could not be subscribed, with the failure
+    /// detail when there is one. Returns the warning to post, if this
+    /// disconnect is the one that earns it.
+    pub(super) fn disconnected(&mut self, detail: Option<String>) -> Option<DriverEvent> {
+        self.consecutive += 1;
+        if self.consecutive < 2 || self.warned {
+            return None;
+        }
+        self.warned = true;
+        let text = match detail {
+            Some(detail) => format!("OpenCode event stream disconnected. Reconnecting. ({detail})"),
+            None => "OpenCode event stream disconnected. Reconnecting.".into(),
+        };
+        Some(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None })
     }
 }
 
@@ -844,6 +878,80 @@ where
             }
             Err(failure) => return Err(failure.error),
         }
+    }
+}
+
+/// Epoch milliseconds now, for turning OpenCode's absolute retry time into a wait.
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
+}
+
+/// A retry wait OpenCode reported, in the words a person reads. Both APIs
+/// report the upcoming attempt and the absolute epoch-millisecond time of
+/// the next try (`next` on 1.x, `at` on 2.x); the wait and attempt lead so
+/// the clipped reason never pushes them off the line, and the same fields
+/// ride in the notice data for the live countdown. A report missing the
+/// attempt or the time keeps the plain notice as it was. A time already
+/// past is due now, never a negative wait.
+pub(super) fn retry_notice(attempt: Option<u64>, next_ms: Option<u64>, reason: &str, now_ms: u64) -> (String, Value) {
+    let (Some(attempt), Some(next_ms)) = (attempt.filter(|attempt| *attempt > 0), next_ms) else {
+        let reason = if reason.trim().is_empty() { "retrying" } else { reason };
+        return (reason.to_string(), crate::retry_notice_data(reason));
+    };
+    let delay_ms = next_ms.saturating_sub(now_ms);
+    let wait = match delay_ms {
+        0 => "now".to_string(),
+        ms if ms < 1_000 => "in under a second".to_string(),
+        ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
+        ms => format!("in {} min", ms.div_ceil(60_000)),
+    };
+    let reason_line = reason_line(reason);
+    let mut data = crate::retry_notice_data(reason);
+    data["retry"] = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
+    let text = if reason_line.is_empty() {
+        format!("Retrying {wait} (attempt {attempt}).")
+    } else {
+        format!("Retrying {wait} (attempt {attempt}): {reason_line}")
+    };
+    (text, data)
+}
+
+/// The provider error as one clipped line, empty when there is none.
+fn reason_line(reason: &str) -> String {
+    reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").chars().take(120).collect()
+}
+
+/// A subagent waiting on a retry, for detail surfaces that do not tick:
+/// the attempt and the reason only, never a wait that would go stale.
+/// The transcript notice keeps the live countdown.
+pub(super) fn retry_detail(attempt: Option<u64>, reason: &str) -> String {
+    let reason_line = reason_line(reason);
+    match (attempt.filter(|attempt| *attempt > 0), reason_line.is_empty()) {
+        (Some(attempt), false) => format!("Retrying (attempt {attempt}): {reason_line}"),
+        (Some(attempt), true) => format!("Retrying (attempt {attempt})"),
+        (None, false) => reason_line,
+        (None, true) => "retrying".into(),
+    }
+}
+
+/// Why a compaction ran, in the trigger words clients read. OpenCode names
+/// its own (`auto`, `overflow`) and the asked-for one (`manual`); anything
+/// else is unknown and stays unsaid.
+pub(super) fn compaction_trigger(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+        Some("auto" | "automatic" | "overflow" | "threshold") => Some("auto"),
+        Some("manual") => Some("manual"),
+        _ => None,
+    }
+}
+
+/// The notice a finished compaction leaves: automatic reads differently
+/// from asked-for, and an unknown reason keeps the plain notice.
+pub(super) fn compacted_notice(trigger: Option<&str>) -> (String, Option<Value>) {
+    match trigger {
+        Some("auto") => ("Context compacted automatically".into(), Some(json!({ "trigger": "auto" }))),
+        Some("manual") => ("context compacted".into(), Some(json!({ "trigger": "manual" }))),
+        _ => ("context compacted".into(), None),
     }
 }
 
@@ -1296,6 +1404,9 @@ fn opencode_child_session(info: &Value, parent_id: Option<String>) -> Option<(St
 
 struct State {
     compact_operation: Option<String>,
+    /// A compaction Koko asked for has not been reported finished yet, so
+    /// the next `session.compacted` is the asked-for one, not automatic.
+    manual_compaction: bool,
     context_windows: HashMap<String, u64>,
     commands: Vec<koko_protocol::ProviderCommand>,
     session_id: Option<String>,
@@ -1308,7 +1419,7 @@ struct State {
     message_roles: HashMap<String, String>,
     pending_images: HashMap<String, Value>,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     active: bool,
     /// permission id -> session id
@@ -1612,26 +1723,49 @@ impl OpencodeSession {
     async fn event_loop_with(self: Arc<Self>, mut first: Option<reqwest::Response>, silence: std::time::Duration) {
         let mut backoff = 200u64;
         let mut reconnect = false;
+        let mut notice = DisconnectNotice::default();
         loop {
+            let mut detail = None;
             let response = match first.take() {
                 Some(response) => Some(response),
-                None => tokio::time::timeout(
+                None => match tokio::time::timeout(
                     SUBSCRIBE_TIMEOUT,
                     self.http.get(format!("{}/event", self.base)).query(&[("directory", &self.dir)]).send(),
                 )
                 .await
-                .ok()
-                .and_then(|response| response.ok()),
+                {
+                    Ok(Ok(response)) => Some(response),
+                    Ok(Err(error)) => {
+                        detail = Some(error.to_string());
+                        None
+                    }
+                    Err(_) => {
+                        detail = Some("event endpoint did not answer".into());
+                        None
+                    }
+                },
             };
-            if let Some(response) = response.filter(|response| response.status().is_success()) {
-                backoff = 200;
-                if reconnect {
-                    self.resync_requests().await;
-                    self.settle_after_reconnect().await;
+            match response {
+                Some(response) if response.status().is_success() => {
+                    backoff = 200;
+                    if reconnect {
+                        self.resync_requests().await;
+                        self.settle_after_reconnect().await;
+                    }
+                    reconnect = true;
+                    let this = &*self;
+                    let (end, delivered) =
+                        read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                    if delivered > 0 {
+                        notice.delivered();
+                    }
+                    detail = match end {
+                        StreamEnd::Closed(detail) => detail,
+                        StreamEnd::Silent => Some(format!("no events for {silence:?}")),
+                    };
                 }
-                reconnect = true;
-                let this = &*self;
-                read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                Some(response) => detail = Some(format!("event endpoint answered {}", response.status())),
+                None => {}
             }
             // Stream dropped: is the server still alive?
             if let Ok(Some(status)) = self.child.lock().await.try_wait() {
@@ -1642,6 +1776,9 @@ impl OpencodeSession {
                 })
                 .await;
                 return;
+            }
+            if let Some(event) = notice.disconnected(detail) {
+                self.emit(event).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
             backoff = (backoff * 2).min(5000);
@@ -1793,7 +1930,7 @@ impl OpencodeSession {
             st.active = false;
             let d = st.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let anchors = crate::TurnAnchors { turn_id: st.current_message_id.take(), previous_end: None };
-            (std::mem::take(&mut st.turn_usage), st.turn_cost, d, active, anchors, st.context_overflow.take())
+            (std::mem::take(&mut st.turn_usage), st.turn_cost.take(), d, active, anchors, st.context_overflow.take())
         };
         if !active {
             return;
@@ -1804,9 +1941,10 @@ impl OpencodeSession {
                 self.emit(DriverEvent::TurnCompleted {
                     stop_reason: StopReason::Completed,
                     usage,
-                    cost_usd: Some(cost),
+                    cost_usd: cost,
                     duration_ms,
                     anchors,
+                    partial: false,
                 })
                 .await
             }
@@ -1851,6 +1989,7 @@ impl OpencodeSession {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: crate::TurnAnchors::default(),
+                    partial: false,
                 })
                 .await;
             }
@@ -2031,13 +2170,15 @@ impl OpencodeSession {
                         st.active = true;
                         st.turn_started = Some(std::time::Instant::now());
                         st.turn_usage = Usage::default();
-                        st.turn_cost = 0.0;
+                        st.turn_cost = None;
                     }
                     "retry" => {
-                        let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying").to_string();
+                        let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying");
+                        let attempt = p.pointer("/status/attempt").and_then(Value::as_u64);
+                        let next = p.pointer("/status/next").and_then(Value::as_u64);
+                        let (text, data) = retry_notice(attempt, next, msg, now_ms());
                         drop(st);
-                        let data = Some(crate::retry_notice_data(&msg));
-                        self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: msg, data }).await;
+                        self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
                     }
                     _ => {}
                 }
@@ -2045,8 +2186,15 @@ impl OpencodeSession {
             "session.idle" => self.finish_turn_idle().await,
             "session.error" => self.handle_session_error(&p["error"]).await,
             "session.compacted" => {
-                self.state.lock().await.context_overflow = None;
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "context compacted".into(), data: None }).await
+                // 1.x does not name the trigger: a compaction Koko asked for
+                // is manual, one OpenCode ran on its own is automatic.
+                let manual = {
+                    let mut state = self.state.lock().await;
+                    state.context_overflow = None;
+                    std::mem::take(&mut state.manual_compaction)
+                };
+                let (text, data) = compacted_notice(Some(if manual { "manual" } else { "auto" }));
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text, data }).await
             }
             "todo.updated" => {
                 self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "todo list updated".into(), data: Some(p.clone()) }).await
@@ -2089,8 +2237,10 @@ impl OpencodeSession {
                 match status {
                     "busy" => self.update_child(session_id, Some(RuntimeTaskStatus::Running), None, None, None, false).await,
                     "retry" => {
-                        let detail = properties.pointer("/status/message").and_then(Value::as_str).map(str::to_string);
-                        self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), detail, None, None, false).await;
+                        let msg = properties.pointer("/status/message").and_then(Value::as_str).unwrap_or("");
+                        let attempt = properties.pointer("/status/attempt").and_then(Value::as_u64);
+                        let detail = retry_detail(attempt, msg);
+                        self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), Some(detail), None, None, false).await;
                     }
                     _ => {}
                 }
@@ -2341,14 +2491,20 @@ impl OpencodeSession {
             // `started` marks the step as counted: one read back after a
             // reconnect must not be counted again.
             "step-finish" if !std::mem::replace(&mut info.started, true) => {
+                // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
                 if let Some(t) = part.get("tokens") {
                     st.turn_usage.input_tokens += t.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.output_tokens +=
                         t.get("output").and_then(|v| v.as_u64()).unwrap_or(0) + t.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0);
+                    // Reasoning is reported apart but counted in output above.
+                    st.turn_usage.reasoning_tokens += t.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.cache_read_tokens += t.pointer("/cache/read").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.cache_write_tokens += t.pointer("/cache/write").and_then(|v| v.as_u64()).unwrap_or(0);
                 }
-                st.turn_cost += part.get("cost").and_then(|c| c.as_f64()).unwrap_or(0.0);
+                // No cost on any step is no reported cost, not a reported zero.
+                if let Some(cost) = part.get("cost").and_then(|c| c.as_f64()) {
+                    *st.turn_cost.get_or_insert(0.0) += cost;
+                }
             }
             _ => {}
         }
@@ -2498,10 +2654,11 @@ impl AgentSession for Handle {
             state.active = true;
             state.turn_started = Some(std::time::Instant::now());
             state.turn_usage = Usage::default();
-            state.turn_cost = 0.0;
+            state.turn_cost = None;
             state.current_message_id = None;
             state.context_overflow = None;
             state.compact_operation = Some(operation.clone());
+            state.manual_compaction = true;
             (id, provider, model)
         };
         self.0.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "Compacting context…".into(), data: None }).await;
@@ -2513,6 +2670,10 @@ impl AgentSession for Handle {
                 return Ok(());
             }
             state.compact_operation = None;
+            if result.is_err() {
+                // No compaction is coming: the next one is not this ask.
+                state.manual_compaction = false;
+            }
             std::mem::take(&mut state.active)
         };
         result?;
@@ -2524,6 +2685,7 @@ impl AgentSession for Handle {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: crate::TurnAnchors::default(),
+                    partial: false,
                 })
                 .await;
         }
@@ -2586,7 +2748,7 @@ impl AgentSession for Handle {
             st.active = true;
             st.turn_started = Some(std::time::Instant::now());
             st.turn_usage = Usage::default();
-            st.turn_cost = 0.0;
+            st.turn_cost = None;
             st.current_message_id = Some(oc_message_id.clone());
             st.context_overflow = None;
         }
@@ -2716,6 +2878,7 @@ mod tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: vec![],
                 context_windows: HashMap::new(),
                 session_id: Some("root".into()),
@@ -2726,7 +2889,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -2841,6 +3004,7 @@ mod tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: vec![koko_protocol::ProviderCommand {
                     name: "review".into(),
                     description: "Review".into(),
@@ -2855,7 +3019,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -2947,6 +3111,7 @@ mod tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: Vec::new(),
                 context_windows: HashMap::new(),
                 session_id: Some("root".into()),
@@ -2957,7 +3122,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -3514,6 +3679,7 @@ pub(crate) mod compaction_tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: Vec::new(),
                 context_windows: HashMap::new(),
                 session_id: Some("root".into()),
@@ -3524,7 +3690,7 @@ pub(crate) mod compaction_tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),

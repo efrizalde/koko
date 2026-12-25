@@ -5,7 +5,8 @@
 // Copy, choices and the RPCs (`approvals.respond`, `threads.answer`,
 // `threads.interrupt`) are the desktop's.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
+import { planReader } from '../../../../packages/koko-client/src/plan.ts'
+import { latestConversationTurnId, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { expiredQuestion, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
 import { isUserInput, connectorApproval } from '../../../../packages/koko-client/src/userInput.ts'
 import { isElementPick, pickRequestInput } from '../../../../packages/koko-client/src/pickRequest.ts'
@@ -20,6 +21,7 @@ import { isVisualAnswerCard, useVisualAnswerStub, VisualAnswerStub } from '../re
 import { PickRequestPanel } from '../requests/Pick.tsx'
 import { ActivityPanels, useRequestActivity } from '../requests/Activity.tsx'
 import { ComposerTray, trayVisible } from '../requests/ComposerTray.tsx'
+import { PlanStrip } from '../requests/PlanStrip.tsx'
 import { loadQueue, useComposer } from '../composer/store.ts'
 import { CoordinatorCard, TidyNotesCard } from '../coordinator/Cards.tsx'
 import { useTidyOffer } from '../coordinator/tidy.ts'
@@ -119,6 +121,15 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued, queuedHold }
   const showTray = trayVisible(tray)
   const request = !!(approval || questions[0] || (proposal && !waiting))
+  // The turn's own checklist, once it is a list. A plan the running turn has not touched belongs to earlier work, and a
+  // request takes the reader's attention until it is answered.
+  const readPlan = useMemo(planReader, [])
+  const steps = useApp(s => {
+    if (!running || s.open.thread?.id !== threadId) return null
+    const plan = readPlan(s.open.blocks)
+    return plan && plan.steps.length > 1 && plan.turnId === latestConversationTurnId(s.open.blocks) ? plan.steps : null
+  })
+  const showPlan = !!steps && !request && !held && !waiting
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.
   const projectId = useApp((s) => s.open.thread?.id === threadId ? s.open.thread.coordinator_project_id : null)
   const [tidy, setTidy] = useTidyOffer(projectId)
@@ -152,11 +163,12 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   // A question resolved any other way (answered elsewhere, auto-answered, turn ended) leaves no restore behind.
   useEffect(() => {
     for (const id of clearIds) {
-      if (drafts[id]?.threadId === threadId) clearQuestionDraft(id)
+      // A declined draft no composer took back stays for the restore notice.
+      if (drafts[id]?.threadId === threadId && !drafts[id]?.restorePending) clearQuestionDraft(id)
     }
   }, [clearIds, drafts, threadId])
-  const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId)
-  const visible = !!(request || held || waiting || activity.visible || showTray || showTidy || showExpired)
+  const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId) || Object.values(drafts).some((draft) => draft.restorePending && draft.threadId === threadId)
+  const visible = !!(request || held || waiting || activity.visible || showTray || showPlan || showTidy || showExpired)
   const closed = !!approval && takesComposer(approval, phase) && !collapsed
   // A waiting visual already folds to its stub; everything else can be hidden while reading.
   const collapsible = request && !(approval && isVisualAnswerCard(approval))
@@ -166,7 +178,8 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
     <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
-      <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request} /></PanelEnter></PanelPresence>
+      <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request || showPlan} /></PanelEnter></PanelPresence>
+      <PanelPresence show={showPlan}><PanelEnter>{steps && <PlanStrip threadId={threadId} steps={steps} />}</PanelEnter></PanelPresence>
       <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
       <PanelPresence show={showExpired}><PanelEnter><ExpiredAnswersNotice threadId={threadId} expiredKeys={expiredKeys} /></PanelEnter></PanelPresence>
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}

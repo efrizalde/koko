@@ -318,6 +318,7 @@ impl Orchestrator {
                         quoted_from: None,
                         comparison_group_id: None,
                         fresh_base: false,
+                        interaction_mode: None,
                     },
                     client_thread.unwrap_or_else(Uuid::now_v7),
                 )
@@ -585,6 +586,7 @@ impl Orchestrator {
                     quoted_from: None,
                     comparison_group_id: None,
                     fresh_base: false,
+                    interaction_mode: None,
                 },
                 Uuid::now_v7(),
             )
@@ -1638,7 +1640,7 @@ pub(crate) fn tool_activity(call: &ToolCall, cwd: &str) -> String {
         "task" | "agent" | "subagent" | "delegate" | "spawnagent" | "sendmessagetoagent" | "followuptask" | "waitagent" | "listagents" => {
             "Working with a subagent".into()
         }
-        "todowrite" | "todo" | "plan" | "updateplan" => "Updating the plan".into(),
+        "todowrite" | "todo" | "plan" | "updateplan" | "taskcreate" | "taskupdate" => "Updating the plan".into(),
         "imageview" | "viewimage" | "imagegeneration" | "generateimage" | "imagegen" => "Working with an image".into(),
         _ => format!("Using {}", shorten(shown, 40, false)),
     }
@@ -1758,6 +1760,7 @@ mod tests {
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
@@ -2038,7 +2041,7 @@ mod tests {
         assert_eq!((interrupted.status, interrupted.runs[0].state), (TaskStatus::NeedsReview, TaskRunState::Interrupted));
 
         fixture.emit(&thread, turn_started());
-        fixture.emit(&thread, EventPayload::TurnFailed { error: "boom".into(), problem: None });
+        fixture.emit(&thread, EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None });
         let failed = fixture.current(&task);
         assert_eq!((failed.status, failed.runs[0].state), (TaskStatus::NeedsReview, TaskRunState::Failed));
 
@@ -2115,6 +2118,7 @@ mod tests {
         assert_eq!(tool_activity(&call("WebSearch", json!({ "query": "x" })), cwd), "Searching the web");
         assert_eq!(tool_activity(&call("Task", json!({ "description": "audit" })), cwd), "Working with a subagent");
         assert_eq!(tool_activity(&call("TodoWrite", json!({})), cwd), "Updating the plan");
+        assert_eq!(tool_activity(&call("TaskUpdate", json!({ "taskId": "1" })), cwd), "Updating the plan");
         assert_eq!(tool_activity(&call("mcp__koko__koko_thread_read", json!({})), cwd), "Using koko_thread_read");
         assert_eq!(
             tool_activity(&call("Bash", json!({ "command": "x".repeat(200) })), cwd).chars().count(),
@@ -3222,7 +3226,13 @@ mod tests {
         let settings = SettingsStore::load(&paths.settings).unwrap();
         let (events_tx, _) = crate::bounded_broadcast::channel(8, 1024 * 1024);
         let restarted = Orchestrator::new(fixture.store.clone(), DriverRegistry::default(), events_tx, paths, settings);
-        restarted.emit(thread.id, Some(Uuid::nil()), EventPayload::TurnFailed { error: "daemon restarted".into(), problem: None }).unwrap();
+        restarted
+            .emit(
+                thread.id,
+                Some(Uuid::nil()),
+                EventPayload::TurnFailed { error: "daemon restarted".into(), problem: None, usage: None, cost_usd: None },
+            )
+            .unwrap();
         let settled = fixture.current(&task);
         assert_eq!((settled.status, settled.runs[0].state), (TaskStatus::NeedsReview, TaskRunState::Failed));
     }

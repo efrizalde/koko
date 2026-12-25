@@ -263,7 +263,10 @@ fn symlinks_count_where_they_point_even_when_dangling() {
 
 #[test]
 fn card_summary_names_the_target_when_the_title_is_generic() {
-    let cwd = Path::new("/repo");
+    let cwd = Path::new(if cfg!(windows) { r"C:\repo" } else { "/repo" });
+    let inside = |rest: &str| cwd.join(rest).to_string_lossy().into_owned();
+    let outside = |rest: &str| if cfg!(windows) { format!(r"C:\{rest}") } else { format!("/{rest}") };
+    let outside_shown = |rest: &str| if cfg!(windows) { format!("C:/{rest}") } else { format!("/{rest}") };
     let at = |kind: ToolKind, title: Option<&str>, paths: &[&str], raw: Option<Value>| {
         let mut fields = ToolCallUpdateFields::new()
             .kind(kind)
@@ -278,15 +281,18 @@ fn card_summary_names_the_target_when_the_title_is_generic() {
     };
 
     // A generic title plus locations: the headline names the paths, workspace-relative inside.
-    assert_eq!(at(ToolKind::Edit, Some("Edit file"), &["/repo/src/main.rs"], None), "edit: src/main.rs");
+    assert_eq!(at(ToolKind::Edit, Some("Edit file"), &[&inside("src/main.rs")], None), "edit: src/main.rs");
     assert_eq!(at(ToolKind::Edit, None, &["src/lib.rs", "src/main.rs"], None), "edit: src/lib.rs, src/main.rs");
-    assert_eq!(at(ToolKind::Delete, Some(""), &["/repo/old.rs"], None), "delete: old.rs");
+    assert_eq!(at(ToolKind::Delete, Some(""), &[&inside("old.rs")], None), "delete: old.rs");
     // Outside the workspace the path stays absolute.
-    assert_eq!(at(ToolKind::Edit, Some("Edit"), &["/etc/hosts"], None), "edit: /etc/hosts");
+    assert_eq!(at(ToolKind::Edit, Some("Edit"), &[&outside("etc/hosts")], None), format!("edit: {}", outside_shown("etc/hosts")));
     // No locations: the paths the raw input names.
-    assert_eq!(at(ToolKind::Edit, None, &[], Some(json!({ "file_path": "/repo/src/x.rs", "content": "…" }))), "edit: src/x.rs");
+    assert_eq!(at(ToolKind::Edit, None, &[], Some(json!({ "file_path": inside("src/x.rs"), "content": "…" }))), "edit: src/x.rs");
     // A move names both ends.
-    assert_eq!(at(ToolKind::Move, None, &["/repo/a.rs"], Some(json!({ "from": "/repo/a.rs", "to": "/repo/b.rs" }))), "move: a.rs → b.rs");
+    assert_eq!(
+        at(ToolKind::Move, None, &[&inside("a.rs")], Some(json!({ "from": inside("a.rs"), "to": inside("b.rs") }))),
+        "move: a.rs → b.rs"
+    );
     // Many paths: the first three, then a count.
     assert_eq!(at(ToolKind::Edit, None, &["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"], None), "edit: a.rs, b.rs, c.rs and 2 more");
 
@@ -299,23 +305,29 @@ fn card_summary_names_the_target_when_the_title_is_generic() {
     assert_eq!(at(ToolKind::Execute, None, &[], Some(json!({ "cmd": "ls\nla" }))), "run: ls");
 
     // A specific title is kept as the headline.
-    assert_eq!(at(ToolKind::Edit, Some("Fix the parser's EOF handling"), &["/repo/src/parse.rs"], None), "Fix the parser's EOF handling");
+    assert_eq!(
+        at(ToolKind::Edit, Some("Fix the parser's EOF handling"), &[&inside("src/parse.rs")], None),
+        "Fix the parser's EOF handling"
+    );
     assert_eq!(at(ToolKind::Execute, Some("Run the test suite"), &[], Some(json!({ "command": "cargo test" }))), "Run the test suite");
 
     // No target to name: today's wording stands.
     assert_eq!(at(ToolKind::Edit, Some("Edit file"), &[], None), "Edit file");
     assert_eq!(at(ToolKind::Other, None, &[], Some(json!({ "query": "x" }))), "");
-    assert_eq!(at(ToolKind::Execute, None, &[], Some(json!({ "cwd": "/repo" }))), "");
+    assert_eq!(at(ToolKind::Execute, None, &[], Some(json!({ "cwd": inside("") }))), "");
 
     // An unclassified request still names the files its locations point at, and so does one with no kind.
-    assert_eq!(at(ToolKind::Other, Some("other"), &["/repo/src/a.rs", "/repo/src/b.rs"], None), "src/a.rs, src/b.rs");
+    assert_eq!(at(ToolKind::Other, Some("other"), &[&inside("src/a.rs"), &inside("src/b.rs")], None), "src/a.rs, src/b.rs");
     let kindless =
-        ToolCallUpdateFields::new().title("Permission request").locations(vec![ToolCallLocation::new(PathBuf::from("/repo/src/a.rs"))]);
+        ToolCallUpdateFields::new().title("Permission request").locations(vec![ToolCallLocation::new(PathBuf::from(inside("src/a.rs")))]);
     assert_eq!(card_summary(&kindless, cwd), "src/a.rs");
 
     // A raw-input URI that is not a file is never named as one; a `file:` URI names its path.
     assert_eq!(at(ToolKind::Edit, Some("Edit file"), &[], Some(json!({ "url": "https://x.test/a.rs" }))), "Edit file");
+    #[cfg(unix)]
     assert_eq!(at(ToolKind::Edit, None, &[], Some(json!({ "file_path": "file:///repo/src/x.rs" }))), "edit: src/x.rs");
+    #[cfg(windows)]
+    assert_eq!(at(ToolKind::Edit, None, &[], Some(json!({ "file_path": format!("file:{}", inside("src/x.rs")) }))), "edit: src/x.rs");
 }
 
 #[test]

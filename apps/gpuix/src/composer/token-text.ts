@@ -17,25 +17,71 @@ export function struckLabel(label: string): string {
 }
 export interface TokenSpan { sourceStart: number; sourceEnd: number; start: number; end: number; token: string }
 export interface TokenText { source: string; text: string; spans: TokenSpan[] }
+const BOUNDARY_BEFORE = /\s|[([{"'“‘]/
+const BOUNDARY_AFTER = /\s|[.,!?;:)\]}"'”’]/
+// One keystroke projects the same text more than once: the editor on change, then the composer
+// checking which attachment chips stand. References are treated as immutable (the editor's own
+// projection cache already keys on their identity), so the last projection per references array
+// is reused instead of rescanning the draft. Callers only read the result.
+const lastProjection = new WeakMap<readonly TokenReference[], { source: string; doc: TokenText }>()
 export function tokenText(source: string, references: readonly TokenReference[]): TokenText {
   if (references.length === 0) return { source, text: source, spans: [] }
+  const cached = lastProjection.get(references)
+  if (cached && cached.source === source) return cached.doc
+  const doc = projectTokenText(source, references)
+  lastProjection.set(references, { source, doc })
+  return doc
+}
+function projectTokenText(source: string, references: readonly TokenReference[]): TokenText {
+  const valid = references.length === 1 && references[0]!.token && references[0]!.label
+    ? references
+    : references.filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
   const result: TokenText = { source, text: '', spans: [] }
-  const refs = references.filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
+  if (!valid.length) { result.text = source; return result }
   // Code is literal: no chip is painted inside a fenced block, matching what sending produces.
   const fences = fencedCodeRanges(source)
+  // With a few chips, search for complete tokens to skip unmatched @ signs.
+  // Larger lists share a cursor per initial character to bound full-text scans.
+  const needles = [...new Set(valid.map(ref => valid.length <= 4 ? ref.token : ref.token[0]!))]
+  const cursors = needles.map(needle => source.indexOf(needle))
+  let fenceIndex = 0
   let plainStart = 0
-  for (let at = 0; at < source.length;) {
-    const fence = fences.find(range => at >= range.start && at < range.end)
-    if (fence) { at = fence.end; continue }
-    if (at && !/\s|[([{"'“‘]/.test(source[at - 1]!)) { at++; continue }
-    const ref = refs.find(r => source.startsWith(r.token, at) && (at + r.token.length === source.length || /\s|[.,!?;:)\]}"'”’]/.test(source[at + r.token.length]!)) && !fences.some(range => at < range.end && at + r.token.length > range.start))
-    if (!ref) { at++; continue }
-    result.text += source.slice(plainStart, at)
-    const start = result.text.length
-    result.text += (ref.icon ? ICON_PAD : '') + ref.label
-    result.spans.push({ sourceStart: at, sourceEnd: at + ref.token.length, start, end: result.text.length, token: ref.token })
-    at += ref.token.length
-    plainStart = at
+  let from = 0
+  while (from < source.length) {
+    let at = -1
+    for (let i = 0; i < cursors.length; i++) {
+      const pos = cursors[i]!
+      if (pos >= 0 && (at < 0 || pos < at)) at = pos
+    }
+    if (at < 0) break
+    while (fenceIndex < fences.length && fences[fenceIndex]!.end <= at) fenceIndex++
+    const fence = fences[fenceIndex]
+    let matched: TokenReference | undefined
+    if (fence && at >= fence.start) from = fence.end
+    else if (at > 0 && !BOUNDARY_BEFORE.test(source[at - 1]!)) from = at + 1
+    else {
+      for (const candidate of valid) {
+        const end = at + candidate.token.length
+        if (!source.startsWith(candidate.token, at) || (end < source.length && !BOUNDARY_AFTER.test(source[end]!))) continue
+        if (fence && end > fence.start) continue
+        matched = candidate
+        break
+      }
+      if (!matched) from = at + 1
+    }
+    if (matched) {
+      result.text += source.slice(plainStart, at)
+      const start = result.text.length
+      result.text += (matched.icon ? ICON_PAD : '') + matched.label
+      result.spans.push({ sourceStart: at, sourceEnd: at + matched.token.length, start, end: result.text.length, token: matched.token })
+      from = at + matched.token.length
+      plainStart = from
+    }
+    // Advance only cursors at or behind the new scan start. Each cursor moves forward from
+    // where it already stood, so the repeated-character case stays linear.
+    for (let i = 0; i < cursors.length; i++) {
+      if (cursors[i]! >= 0 && cursors[i]! < from) cursors[i] = source.indexOf(needles[i]!, from)
+    }
   }
   result.text += source.slice(plainStart)
   return result
@@ -58,7 +104,20 @@ export function tokenDisplayOffset(doc: TokenText, offset: number, end = false):
   }
   return Math.min(doc.text.length, offset + delta)
 }
+const HIGH_SURROGATE = /[\uD800-\uDBFF]/
 export function editTokenText(doc: TokenText, displayed: string): { value: string; caret: number } {
+  // Ordinary typing at the end of a long draft with a chip present: diff from the known end
+  // instead of scanning the whole displayed text twice on every keystroke.
+  if (displayed.length > doc.text.length && displayed.startsWith(doc.text) && !HIGH_SURROGATE.test(doc.text[doc.text.length - 1] ?? '')) {
+    const inserted = displayed.slice(doc.text.length)
+    const at = tokenSourceOffset(doc, doc.text.length, true)
+    return { value: doc.source.slice(0, at) + inserted + doc.source.slice(at), caret: at + inserted.length }
+  }
+  if (displayed.length < doc.text.length && doc.text.startsWith(displayed) && !HIGH_SURROGATE.test(displayed[displayed.length - 1] ?? '')) {
+    const at = tokenSourceOffset(doc, displayed.length)
+    const end = tokenSourceOffset(doc, doc.text.length, true)
+    return { value: doc.source.slice(0, at) + doc.source.slice(end), caret: at }
+  }
   const edit = textEdit(doc.text, displayed)
   const start = tokenSourceOffset(doc, edit.start), end = tokenSourceOffset(doc, edit.end, true)
   return { value: doc.source.slice(0, start) + edit.text + doc.source.slice(end), caret: start + edit.text.length }

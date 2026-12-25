@@ -169,7 +169,7 @@ fn poisoned_handoff(events: &[ThreadEvent], current_turn: TurnId) -> Option<((Ev
             && event.turn_id == Some(previous_turn)
             && matches!(event.payload, EventPayload::TurnFailed { .. } | EventPayload::TurnCompleted { .. })
     })?;
-    let EventPayload::TurnFailed { error, problem } = &failure.payload else { return None };
+    let EventPayload::TurnFailed { error, problem, .. } = &failure.payload else { return None };
     let subject = problem.as_ref().and_then(|problem| problem.subject.as_deref());
     // A rejected tool call is named by the error, or by the problem's detail
     // when the error itself was shortened. No named id, no recovery: which
@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn failed(seq: EventSeq, turn: TurnId, error: &str) -> ThreadEvent {
-        event(seq, Some(turn), EventPayload::TurnFailed { error: error.into(), problem: None })
+        event(seq, Some(turn), EventPayload::TurnFailed { error: error.into(), problem: None, usage: None, cost_usd: None })
     }
 
     #[test]
@@ -448,7 +448,11 @@ mod tests {
         let problem = Problem::new(ProblemKind::InvalidInput, "400").with_subject("image_rejected");
         let named = vec![
             started(1, t1),
-            event(2, Some(t1), EventPayload::TurnFailed { error: "400 Bad Request".into(), problem: Some(problem) }),
+            event(
+                2,
+                Some(t1),
+                EventPayload::TurnFailed { error: "400 Bad Request".into(), problem: Some(problem), usage: None, cost_usd: None },
+            ),
             started(3, t2),
         ];
         assert_eq!(poisoned_handoff(&named, t2).map(|(_, cause)| cause), Some(Poisoned::UnreadableImage));
@@ -471,7 +475,11 @@ mod tests {
         let problem = Problem::new(ProblemKind::InvalidInput, error).with_subject("tool_call_rejected");
         let named = vec![
             started(1, t1),
-            event(2, Some(t1), EventPayload::TurnFailed { error: "400 Bad Request".into(), problem: Some(problem) }),
+            event(
+                2,
+                Some(t1),
+                EventPayload::TurnFailed { error: "400 Bad Request".into(), problem: Some(problem), usage: None, cost_usd: None },
+            ),
             started(3, t2),
         ];
         assert_eq!(poisoned_handoff(&named, t2).map(|(_, cause)| cause), Some(Poisoned::RejectedToolCall(vec!["toolu_bad1".into()])));
@@ -492,6 +500,7 @@ mod tests {
             output_omitted: false,
             stream_omitted: false,
             is_error,
+            result_unknown: false,
             complete,
             at: chrono::Utc::now(),
             mcp_app: None,

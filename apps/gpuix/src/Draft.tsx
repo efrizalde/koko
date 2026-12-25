@@ -26,9 +26,16 @@ import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import { useTasks } from './tasks/store.ts'
 import { Headline } from './draft/Headline.tsx'
 import { InstructionsOffer } from './draft/InstructionsOffer.tsx'
+import { draftLayoutShell } from './draft/layout.ts'
 import { attachedForProject, continueThreads, MORPH_MAX_IMAGES, MORPH_MAX_LINES, pickupRowsFor, upNextTasks } from './draft/model.ts'
 import { PickUp, type PickUpHandle } from './draft/PickUp.tsx'
 import { clearAttachedTask, setLaunch, toggleAttachedTask, useAttachedTaskId, type ExitPaint } from './draft/store.ts'
+import { DraftBackground } from './background/WindowBackground.tsx'
+import { effectiveWindowState } from './background/model.ts'
+import { useAccessibilityDisplay } from './platform/material.ts'
+import { useAppearance } from './settings/appearance.ts'
+import { getResolvedBackground, useThemeStudio } from './theme/store.ts'
+import { useTheme } from './ui.tsx'
 
 /** The last window key press (`performance.now()`); never consumes the event. */
 let lastKeyAt = -Infinity
@@ -117,7 +124,7 @@ export function Draft() {
     },
     [pane.id],
   )
-  const leavePickUp = useCallback(() => focusEditor.current(), [])
+  const returnToEditor = useCallback(() => focusEditor.current(), [])
   const headline = (frozen: boolean) => <Headline projects={list} projectId={projectId} name={project?.name ?? null} coordinator={coordinator} onPick={pick} frozen={frozen} />
   const pickupView = (frozen: boolean, data: { recent: Thread[]; upNext: TaskItem[] } = { recent, upNext }) => (
     <PickUp
@@ -130,14 +137,14 @@ export function Draft() {
       frozen={frozen}
       onOpen={openPickUpThread}
       onToggleTask={toggleTask}
-      onLeave={leavePickUp}
+      onLeave={returnToEditor}
       handleRef={frozen ? undefined : (handle) => { pickup.current = handle }}
     />
   )
   // Task and group pickers can span several chips. Keep their dedicated row, also in narrow panes.
   const shape = useComposerShape()
   const inline = shape !== 'legacy' && trayShown && !attached && !narrow && !compact && !machine.show && !isGroupProject(project)
-  const tray = (still: boolean) => <LandingTray inline={inline} projectId={projectId} useWorktree={useWorktree} task={attached} onRemoveTask={() => clearAttachedTask(pane.id)} still={still} remote={machine.remote && machine.chosen?.project ? { machineId: machine.chosen.machineId, project: machine.chosen.project } : undefined} />
+  const tray = (still: boolean) => <LandingTray onBranchPicked={returnToEditor} inline={inline} projectId={projectId} useWorktree={useWorktree} task={attached} onRemoveTask={() => clearAttachedTask(pane.id)} still={still} remote={machine.remote && machine.chosen?.project ? { machineId: machine.chosen.machineId, project: machine.chosen.project } : undefined} />
 
   /** The send has its thread: record where everything was, in this page's coordinates, for the thread page to carry on. */
   const onLaunch = (threadId: string, snapshot: ComposerSnapshot | undefined) => {
@@ -230,32 +237,38 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
   frozen?: boolean
 }) {
   const column = useMessageColumnWidth()
+  const { outer, inner } = draftLayoutShell(frozen, gutter)
+  const t = useTheme()
+  const appearancePrefs = useAppearance()
+  useThemeStudio()
+  const a11y = useAccessibilityDisplay()
+  const bg = getResolvedBackground(t.variant)
+  const effBg = effectiveWindowState(appearancePrefs.window[t.variant], bg, a11y)
   return (
-    <div
-      ref={rootRef}
-      testId={frozen ? 'draft-exit' : 'draft'}
-      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingLeft: gutter, paddingRight: gutter, ...(frozen ? { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none' } : {}) }}
-    >
-      <div style={{ flexGrow: 7, flexBasis: 0 }} />
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', flexShrink: 0 }}>
-        <Rise kind="stagger" index={0} play={enter} paint={paint?.headline} style={{ alignItems: 'center', width: '100%', maxWidth: column }}>
-          {headline}
-        </Rise>
-        <div ref={blockRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: column, marginTop: HEAD_GAP, position: 'relative' }}>
-          <Rise kind="stagger" index={1} play={enter} style={{ alignItems: 'center', width: '100%' }}>
-            {middle}
+    <div style={outer}>
+      {!frozen && effBg.showDraftBackground && <DraftBackground config={bg} />}
+      <div ref={rootRef} testId={frozen ? 'draft-exit' : 'draft'} style={inner}>
+        <div style={{ flexGrow: 7, flexBasis: 0 }} />
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', flexShrink: 0 }}>
+          <Rise kind="stagger" index={0} play={enter} paint={paint?.headline} style={{ alignItems: 'center', width: '100%', maxWidth: column }}>
+            {headline}
           </Rise>
-          {/* Out of the flow: a zero-height anchor under the card, so loading, empty and one-group states never move the block. */}
-          <div style={{ position: 'relative', width: '100%', height: 0 }}>
-            <div style={{ position: 'absolute', left: PICKUP_INSET, right: PICKUP_INSET, top: PICKUP_GAP, display: 'flex', flexDirection: 'column' }}>
-              <Rise kind="stagger" index={2} play={enter} paint={paint?.pickup}>
-                {pickup}
-              </Rise>
+          <div ref={blockRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: column, marginTop: HEAD_GAP, position: 'relative' }}>
+            <Rise kind="stagger" index={1} play={enter} style={{ alignItems: 'center', width: '100%' }}>
+              {middle}
+            </Rise>
+            {/* Out of the flow: a zero-height anchor under the card, so loading, empty and one-group states never move the block. */}
+            <div style={{ position: 'relative', width: '100%', height: 0 }}>
+              <div style={{ position: 'absolute', left: PICKUP_INSET, right: PICKUP_INSET, top: PICKUP_GAP, display: 'flex', flexDirection: 'column' }}>
+                <Rise kind="stagger" index={2} play={enter} paint={paint?.pickup}>
+                  {pickup}
+                </Rise>
+              </div>
             </div>
           </div>
         </div>
+        <div style={{ flexGrow: 13, flexBasis: 0 }} />
       </div>
-      <div style={{ flexGrow: 13, flexBasis: 0 }} />
     </div>
   )
 }

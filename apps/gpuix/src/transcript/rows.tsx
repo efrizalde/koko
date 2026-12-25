@@ -1,3 +1,5 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
+import { useControls } from '../kit/controls.ts'
 import { nativeLaunchState } from '../subagents/nativeLaunch.ts'
 import { ProviderMark } from '../ui.tsx'
 import { WorkWindow } from './WorkWindow.tsx'
@@ -21,6 +23,7 @@ import { SignInChip } from './SignInChip.tsx'
 import { ForkOpen } from './ForkNotice.tsx'
 import { HookNotice } from './HookNotice.tsx'
 import { AccountNoticeRow } from './AccountNotice.tsx'
+import { HarnessCompactionRow, noticeCompaction } from './Compaction.tsx'
 import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
 import { harnessSwitchDetails, harnessSwitchNotice, type HarnessSwitchNotice } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import { HistoryRow } from './HistoryBlock.tsx'
@@ -49,7 +52,7 @@ import { chunkKey, chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, type 
 import { RUN_ANCHOR, RUN_TICK_END, WorkRunRow } from './WorkRun.tsx'
 import { orchestrationLabel, orchestrationTool, parseDelegateInput, parseDelegateResult, parseSendInput } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 import { isPreviewOpenTool, previewToolLabel } from '../../../../packages/koko-client/src/previewTool.ts'
-import { computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
+import { record, computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import { shouldRevealLiveText, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { findSubagentFor, subagentCounts, subagentGroupDefaultOpen, subagentGroupTitle, subagentStatusSegments, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } from '../../../../packages/koko-client/src/delegations.ts'
@@ -57,7 +60,7 @@ import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, Run
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
 import { Icon, ICONS } from '../icons.tsx'
-import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
 import { isRetryNotice, retryNoticeText, retryRemainingMs } from '../../../../packages/koko-client/src/retryNotice.ts'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { FONT_UI } from '../theme.ts'
@@ -318,7 +321,8 @@ function treePlace(chunk: WorkChunk): { joint: Joint; anchor: number; tickEnd?: 
     case 'user':
       return { joint: 'pass', anchor: 16 }
     case 'notice':
-      return { joint: 'node', anchor: 14, tickEnd: 2 - TICK_GAP }
+      // A compaction row centres its icon on its 24px line (`Compaction.tsx`); other notices top-align theirs.
+      return { joint: 'node', anchor: noticeCompaction(block) ? 16 : 14, tickEnd: 2 - TICK_GAP }
     case 'approval':
       return { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP }
     case 'tool':
@@ -336,14 +340,14 @@ export const HEADER_STEM: TreeShape = { anchor: 12, below: { x: 8, from: 19 + TI
 export const GROUP_TREE = { x: 8 - 22, tickEnd: 1 - TICK_GAP } as const
 
 /** Muted label that brightens on hover, like `TONE`. */
-/** The generic approval's `IconSwap`: the matrix loader, then `<CheckIcon className="t-success" />` once answered. The check
+/** The generic approval's `IconSwap`: the working glyph, then `<CheckIcon className="t-success" />` once answered. The check
  *  plays only when the answer arrives while the row is mounted (a row first rendered answered shows it at rest). */
 function ApprovalStatus({ decided, color }: { decided: boolean; color: string }) {
   const [answeredAtMount] = useState(decided)
   return (
     <SwapOnChange kind="icon" active={decided ? 'done' : 'waiting'} style={{ flexShrink: 0 }}>
       <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {decided ? <SuccessCheck size={16} color={color} play={!answeredAtMount} /> : <MatrixLoader />}
+        {decided ? <SuccessCheck size={16} color={color} play={!answeredAtMount} /> : <WorkingGlyph size={16} />}
       </div>
     </SwapOnChange>
   )
@@ -368,6 +372,7 @@ function RowLine({
   shimmer,
   chevron,
   trailing,
+  ariaLabel,
   onClick,
   testId,
   stem = false,
@@ -381,6 +386,8 @@ function RowLine({
   shimmer?: boolean
   chevron?: 'open' | 'closed' | 'forward'
   trailing?: React.ReactNode
+  /** Full row text for assistive tech when the visible label truncates. */
+  ariaLabel?: string
   onClick?: () => void
   testId?: string
   /** Its children are open below: the tree's stem starts under the icon. */
@@ -397,7 +404,7 @@ function RowLine({
       testId={testId}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
-      aria-label={onClick ? label : undefined}
+      aria-label={onClick ? (ariaLabel ?? label) : undefined}
       aria-expanded={chevron === 'open' ? true : chevron === 'closed' ? false : undefined}
       onClick={onClick}
       onKeyDown={onClick ? (e) => {
@@ -509,6 +516,8 @@ export const WorkRow = memo(function WorkRow({
       if (switched) return <HarnessSwitchRow blockId={block.id} text={block.text} notice={switched} rise={tree.rise} lines={tree.lines} />
       const account = accountNotice(block.data)
       if (account) return <AccountNoticeRow threadId={ctx.threadId} text={block.text} notice={account} />
+      const compaction = noticeCompaction(block)
+      if (compaction) return <HarnessCompactionRow block={block} compaction={compaction} running={ctx.running} />
       // A fork notice ("Forked to satyamas") offers the new thread beside its words.
       const fork = block.data ? forkNotice(block.data) : null
       const open = fork?.threadId ? fork : null
@@ -531,7 +540,7 @@ export const WorkRow = memo(function WorkRow({
       return <HistoryRow block={block} />
     case 'user':
       // A message sent mid-turn sits between work rows with a bubble's breathing room.
-      return <MidTurnMessage parts={block.message.parts} at={block.at} seq={block.seq} id={block.id} pinThreadId={ctx.threadId} threadId={ctx.threadId} />
+      return <MidTurnMessage steered={block.steered} parts={block.message.parts} at={block.at} seq={block.seq} id={block.id} pinThreadId={ctx.threadId} threadId={ctx.threadId} />
     default:
       return null
   }
@@ -580,15 +589,19 @@ export function toolView(block: ToolBlock, active: boolean) {
   const itemResult = item && block.complete && !block.isError ? parseAgentItemResult(block.output) : null
   const screenshots = surface?.screenshots ?? responseImages(block.output).map((image) => image.source)
   const hasText = surface ? surfaceHasOutputText(block.output) : hasOutputText(block.output, block.stream)
+  // A call that never returned is not a failure: keep the plain verb here.
+  // Rows render "Result unknown" as a trailing label that never truncates,
+  // so a long command cannot ellipsize the mark away.
+  const labelError = block.isError && !block.resultUnknown
   const label = isPreviewOpenTool(block.call.name)
-    ? previewToolLabel(block.call.input, complete, block.isError)
+    ? previewToolLabel(block.call.input, complete, labelError)
     : orchestration
-      ? orchestrationLabel(orchestration, complete, block.isError)
+      ? orchestrationLabel(orchestration, complete, labelError)
       : item
-        ? agentItemLabel(item, block.call.input, itemResult, complete, block.isError)
+        ? agentItemLabel(item, block.call.input, itemResult, complete, labelError)
         : surface
-          ? surfaceLabel(surface, block.call.input, complete, block.isError)
-          : workLabel(activity, block.call.name, complete, block.isError)
+          ? surfaceLabel(surface, block.call.input, complete, labelError)
+          : workLabel(activity, block.call.name, complete, labelError)
   const hasOutput = hasText || screenshots.length > 0 || !!block.outputOmitted || !!block.streamOmitted ||
     (complete && activity.kind === 'command' && block.output != null) ||
     (complete && !block.isError && !surface && !item && !!toolDiff(activity.kind, block.call.input, block.output))
@@ -612,7 +625,7 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
   useOpenForFind(canExpand ? (outputTarget?.generation ?? nestedTarget) : 0, open, setOpen)
   const inputTarget = useFindTarget(block.seq, 'tool_input')
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
-  const tone = block.isError ? destructive(t, 0.8) : muted(t)
+  const tone = block.isError && !block.resultUnknown ? destructive(t, 0.8) : muted(t)
   // Decided once on mount: only a row that just arrived plays `t-row-enter`.
   const fresh = useFresh(block.at)
   const tree = useTreeSlot()
@@ -624,18 +637,24 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
         testId={`tool-row-${block.call.id}`}
         highlight={inputMark.highlight}
         markRef={inputMark.ref}
-        icon={workIcon(view.visual, block.isError)}
+        icon={workIcon(view.visual, block.isError && !block.resultUnknown)}
         iconColor={tone}
         label={view.label}
         labelColor={tone}
         shimmer={!block.complete || active}
+        ariaLabel={block.resultUnknown ? `${view.label}, result unknown` : undefined}
         trailing={
-          ctx.signIn?.get(block.call.id) ? (
-            <SignInChip callId={block.call.id} threadId={ctx.threadId} recipe={ctx.signIn.get(block.call.id)!} />
-          ) : view.surface?.app && !view.label.endsWith(view.surface.app) ? (
-            <Label color={muted(t, 0.55)} size={11}>
-              {view.surface.app}
-            </Label>
+          block.resultUnknown || ctx.signIn?.get(block.call.id) || (view.surface?.app && !view.label.endsWith(view.surface.app)) ? (
+            <>
+              {block.resultUnknown && <Label color={muted(t)} size={12} lineHeight={ROW_LINE} style={{ flexShrink: 0 }}>Result unknown</Label>}
+              {ctx.signIn?.get(block.call.id) ? (
+                <SignInChip callId={block.call.id} threadId={ctx.threadId} recipe={ctx.signIn.get(block.call.id)!} />
+              ) : view.surface?.app && !view.label.endsWith(view.surface.app) ? (
+                <Label color={muted(t, 0.55)} size={11} style={{ flexShrink: 0 }}>
+                  {view.surface.app}
+                </Label>
+              ) : null}
+            </>
           ) : undefined
         }
         chevron={opensActivity ? 'forward' : canExpand ? (open ? 'open' : 'closed') : undefined}
@@ -754,6 +773,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
     return <Para color={muted(t, 0.7)} size={13} lineHeight={19.5}>Loading the saved result.</Para>
   const { preview, hidden } = view
   const path = !raw && rich?.kind === 'read' ? rich.path : undefined
+  const numberedDiff = !!diff && typeof record(record(block.output).details).diff === 'string'
   const title = raw ? 'Raw output' : diff ? 'Changes' : previewTitle(rich)
   const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
   return (
@@ -790,7 +810,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
             <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
-          </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap /> : <code
+          </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap numbered={numberedDiff} /> : <code
             showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
             code={path && !target && rich?.kind === 'read' && rich.startLine > 1
               ? numberedSource(preview, rich.startLine)
@@ -847,6 +867,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
   const paneId = usePaneId()
   block = usePacedAssistant(block)
   const t = useTheme()
+  const controls = useControls()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
   const hasThinking = !textOnly && block.thinking.trim().length > 0
   const hasText = block.text.trim().length > 0
@@ -886,7 +907,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
             <SwapOnChange kind="icon" active={thinkingLive ? 'live' : 'done'} style={{ flexShrink: 0 }}>
               {thinkingLive ? (
                 <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                  <MatrixLoader />
+                  <WorkingGlyph size={16} color={controls.accent} />
                 </div>
               ) : (
                 <RowIcon box={20} size={16} source={T.brain} color={muted(t)} />

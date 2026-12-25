@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use koko_protocol::methods::{BuildOutputFolder, CleanSkipReason, CleanSkipped};
+#[cfg(target_os = "macos")]
 use koko_protocol::process::NoWindow;
 
 /// How deep below the worktree build output is looked for (`packages/app/node_modules` is depth 3).
@@ -85,8 +86,9 @@ fn relative(root: &Path, path: &Path) -> String {
 
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
     use std::io::Write;
-    let mut child = std::process::Command::new("git")
-        .no_window()
+    let mut command = koko_git::git_command_std().ok()?;
+    koko_git::scrub_git_env_std(&mut command);
+    let mut child = command
         .arg("-C")
         .arg(root)
         .args(args)

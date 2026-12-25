@@ -65,30 +65,47 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
     let mut total = UsageRow { key: "total".into(), ..Default::default() };
     for row in detail {
         let model_label = row.model.as_deref().unwrap_or("(default)");
-        let mapped = pricing.mapped_model(model_label);
+        // An encoded Cursor selection reads as the model it names, so it
+        // groups, maps, and prices with plain rows for that model. Detail
+        // rows stay as recorded, including rows pooled from older machines;
+        // only this summary decodes. Fast mode keeps its own labeled row.
+        let decoded = koko_store::decode_cursor_selection(model_label);
+        let (model_id, fast) = match &decoded {
+            Some((id, fast)) => (id.as_str(), *fast),
+            None => (model_label, false),
+        };
+        let mapped = pricing.mapped_model(model_id);
         // Pi accumulates a missing /cost/total as zero. For API comparisons only,
         // use list rates for those tokens, never in place of a custom price.
         let pi_zero = params.api_equivalent && matches!(row.provider, ProviderKind::Pi | ProviderKind::Omp) && row.reported_cost_usd == 0.0;
         // A negative reported cost is no reported cost: price from the rate
         // table below, or read as unpriced, never subtract from the total.
         let has_reported_cost = row.has_reported_cost && row.reported_cost_usd >= 0.0;
+        let reference = match (params.api_equivalent, row.provider, mapped) {
+            (true, ProviderKind::Antigravity, "(default)" | "gemini-pro-orchestrator-neon") => "gemini-4-neon",
+            _ => mapped,
+        };
         let (cost, estimated, unpriced) = match pricing.price_for(mapped) {
             Some(price) => (price.cost(&row.usage), row.usage != Usage::default(), false),
             None if has_reported_cost && !pi_zero => (row.reported_cost_usd, false, false),
             None => {
                 // Antigravity doesn't itemize planner/executor usage. The desktop
                 // names Neon as the reference rate, not the model of every call.
-                let reference = match (params.api_equivalent, row.provider, mapped) {
-                    (true, ProviderKind::Antigravity, "(default)" | "gemini-pro-orchestrator-neon") => "gemini-4-neon",
-                    _ => mapped,
-                };
                 let estimate = koko_store::estimate_model_cost(Some(reference), &row.usage);
                 (estimate.cost_usd.unwrap_or_default(), estimate.cost_usd.is_some(), estimate.unpriced)
             }
         };
+        // Savings price from the same rate the cost would: a custom price
+        // first, else the built-in list rate. A reported cost alone has no
+        // rate split, so it never invents a figure.
+        let cache_saved = match pricing.price_for(mapped) {
+            Some(price) => price.cache_saved(&row.usage),
+            None => koko_store::model_cache_saved(Some(reference), &row.usage),
+        };
         let key = match params.group_by {
             UsageGroup::Provider => Cow::Borrowed(row.provider.as_str()),
-            UsageGroup::Model => Cow::Borrowed(mapped),
+            UsageGroup::Model if fast => Cow::Owned(format!("{mapped} (fast)")),
+            UsageGroup::Model => Cow::Owned(mapped.to_string()),
             UsageGroup::Day => Cow::Borrowed(row.day.as_str()),
             UsageGroup::Thread => Cow::Borrowed(row.thread_id.as_str()),
             UsageGroup::Project => Cow::Borrowed(row.project.as_deref().filter(|name| !name.is_empty()).unwrap_or(UNKNOWN)),
@@ -101,10 +118,14 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
         for bucket in [entry, &mut total] {
             bucket.turns += row.turns;
             bucket.unmeasured_turns += row.unmeasured_turns.min(row.turns);
+            bucket.partial_turns += row.partial_turns.min(row.turns);
             bucket.usage.add(&row.usage);
             bucket.cost_usd += cost;
             bucket.cost_estimated |= estimated;
             bucket.unpriced |= unpriced;
+            if let Some(saved) = cache_saved {
+                *bucket.cache_saved_usd.get_or_insert(0.0) += saved;
+            }
         }
     }
     let rows = rows.into_iter().map(|((key, provider), row)| UsageRow { key: key.into_owned(), provider, ..row }).collect();
@@ -328,7 +349,8 @@ mod tests {
             project: None,
             turns: 1,
             unmeasured_turns: 0,
-            usage: Usage { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0 },
+            partial_turns: 0,
+            usage: Usage { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() },
             reported_cost_usd: cost.unwrap_or(0.0),
             has_reported_cost: cost.is_some(),
         }
@@ -343,6 +365,7 @@ mod tests {
                 output_per_million: 15.0,
                 cache_read_per_million: Some(0.3),
                 cache_write_per_million: None,
+                cache_write_1h_per_million: None,
             }],
             model_mappings: vec![ModelMapping { from: "model-a-preview".into(), to: "model-a".into() }],
         }
@@ -377,6 +400,36 @@ mod tests {
     }
 
     #[test]
+    fn encoded_cursor_selections_group_map_and_price_by_model() {
+        let encoded = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6ImZhbHNlIn1dfQ";
+        let fast = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6InRydWUifV19";
+        // Decodes to model-a-preview, which pricing() maps to model-a with a custom price.
+        let preview = "cursor-model:eyJpZCI6Im1vZGVsLWEtcHJldmlldyIsInBhcmFtcyI6W119";
+        let rows = vec![
+            detail("2026-12-10", ProviderKind::Cursor, Some(encoded), "t1", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some("grok-4.5"), "t2", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some(fast), "t3", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some(preview), "t4", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some("cursor-model:not-base64!!"), "t5", 1_000_000, 0, None),
+        ];
+        let (rows, total) = summarize(&rows, &pricing(), UsageGroup::Model);
+        let grok = rows.iter().find(|row| row.key == "grok-4.5").unwrap();
+        assert_eq!(grok.turns, 2, "encoded and plain rows merge into one model row");
+        assert_eq!(grok.cost_usd, 4.0, "2M input at the $2 grok-4.5 list rate");
+        assert!(grok.cost_estimated && !grok.unpriced);
+        let fast = rows.iter().find(|row| row.key == "grok-4.5 (fast)").unwrap();
+        assert_eq!(fast.cost_usd, 2.0);
+        assert!(fast.cost_estimated && !fast.unpriced, "fast is labeled and estimated at the model rate");
+        let mapped = rows.iter().find(|row| row.key == "model-a").unwrap();
+        assert_eq!(mapped.cost_usd, 3.0, "mapping and custom price keyed by plain name apply to encoded rows");
+        assert!(mapped.cost_estimated && !mapped.unpriced);
+        let bad = rows.iter().find(|row| row.key == "cursor-model:not-base64!!").unwrap();
+        assert!(bad.unpriced && bad.cost_usd == 0.0, "undecodable stays as recorded and unpriced");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(total.turns, 5);
+    }
+
+    #[test]
     fn api_equivalents_preserve_model_labels_and_real_charges() {
         let rows = [
             detail("2026-12-10", ProviderKind::Omp, Some("openai-codex/gpt-6.3-astra"), "t1", 1_000_000, 0, Some(0.0)),
@@ -405,6 +458,28 @@ mod tests {
         assert!((rows[0].cost_usd - 0.325_429_6).abs() < 1e-9, "{}", rows[0].cost_usd);
         assert!(rows[0].cost_estimated && !rows[0].unpriced);
         assert!(total.cost_estimated && !total.unpriced);
+        // 726,016 cache reads at $0.1 against the $2 input rate.
+        let saved = rows[0].cache_saved_usd.expect("priced cache reads show savings");
+        assert!((saved - 726_016.0 * 1.9 / 1_000_000.0).abs() < 1e-9, "{saved}");
+        assert_eq!(total.cache_saved_usd, rows[0].cache_saved_usd);
+    }
+
+    #[test]
+    fn cache_savings_stay_absent_without_a_priced_cache_read() {
+        // Reported cost, unknown model: no rate split, no figure.
+        let mut reported = detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-b"), "t1", 100, 10, Some(1.0));
+        reported.usage.cache_read_tokens = 500_000;
+        // Priced model, no cache reads: absent, not zero.
+        let priced = detail("2026-12-10", ProviderKind::Codex, Some("gpt-6.2-sol"), "t2", 100, 10, None);
+        // Custom price with a cache rate prices the saving.
+        let mut custom = detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-a"), "t3", 0, 0, None);
+        custom.usage.cache_read_tokens = 1_000_000;
+        let (rows, total) = summarize(&[reported, priced, custom], &pricing(), UsageGroup::Model);
+        let saved = |key: &str| rows.iter().find(|row| row.key == key).unwrap().cache_saved_usd;
+        assert_eq!(saved("model-b"), None);
+        assert_eq!(saved("gpt-6.2-sol"), None);
+        assert_eq!(saved("model-a"), Some(2.7), "1M reads at $0.3 against $3 input");
+        assert_eq!(total.cache_saved_usd, Some(2.7));
     }
 
     #[test]
@@ -470,7 +545,14 @@ mod tests {
 
     fn machine(id: &str, reachable: bool, accounts: Vec<ProviderLimits>) -> MachineLimits {
         MachineLimits {
-            status: MachineUsageStatus { machine_id: id.into(), name: id.into(), reachable, updated_at: None, stale: !reachable },
+            status: MachineUsageStatus {
+                machine_id: id.into(),
+                name: id.into(),
+                reachable,
+                updated_at: None,
+                stale: !reachable,
+                unreadable_turns: 0,
+            },
             result: UsageLimitsResult {
                 providers: Vec::new(),
                 refreshing: Vec::new(),
@@ -584,6 +666,7 @@ mod tests {
                 output_per_million: 0.0,
                 cache_read_per_million: None,
                 cache_write_per_million: None,
+                cache_write_1h_per_million: None,
             }],
             model_mappings: Vec::new(),
         };

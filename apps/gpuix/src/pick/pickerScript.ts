@@ -6,7 +6,8 @@
 // It installs once per document and does two things:
 //  - `⌥-click` on an element posts an `anchor` message (the composer adds a chip), always on, picking or not;
 //  - `__kokoPicker.start()` draws the picking overlay (spec `cards/spec.md` §3): the page dims, the hovered element gets a ring and
-//    a label, a floating bar says what to do. A click posts `picked`, Esc or "Stop" posts `cancelled`; ⌘-click or ↑ selects the
+//    a label, a floating bar says what to do. A click posts `picked`, a drag posts `region` (the drawn box, with the element
+//    under its centre as context), Esc or "Stop" posts `cancelled` and leaves the page exactly as it was; ⌘-click or ↑ selects the
 //    parent, ↓ goes back down, Tab / ⇧Tab steps through the page's visible elements, ↵ picks the hovered element
 //    (⇧↵ and IME composition never pick). Each payload carries the viewport size and a bounded style readout
 //    (colour, background, font, padding, margin, radius) beside the selector, text and box.
@@ -94,12 +95,15 @@ export const PICKER_SOURCE = String.raw`(function () {
   document.addEventListener('click', onAnchorClick, true);
 
   // The picking overlay.
-  var picking = false, overlay = null, hovered = null, depth = 0, lastTarget = null;
+  var picking = false, overlay = null, hovered = null, depth = 0, lastTarget = null, dragStart = null;
   var CSSTEXT = '.dim{position:fixed;inset:0;background:rgba(20,20,20,.18);opacity:0;transition:opacity 150ms cubic-bezier(.23,1,.32,1)}' +
     '.dim.on{opacity:1}' +
     '.ring{position:fixed;display:none;box-sizing:border-box;border:2px solid #3386d6;border-radius:6px;background:rgba(51,134,214,.10);box-shadow:0 0 0 5px rgba(51,134,214,.22)}' +
     '.tag{position:fixed;display:none;box-sizing:border-box;height:22px;padding:0 8px;border-radius:6px;background:#1f5f9e;color:#fff;font:600 11.5px/22px -apple-system,system-ui,sans-serif;white-space:nowrap;max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis}' +
+    '.ring.dark,.region.dark{border-color:#D8F795;background:rgba(216,247,149,.10);box-shadow:0 0 0 1px rgba(21,21,21,.7),0 0 0 5px rgba(216,247,149,.22)}' +
+    '.tag.dark{background:#D8F795;color:#151515}' +
     '.tag code{font:500 10.5px/22px Menlo,ui-monospace,monospace;opacity:.85;margin-left:6px}' +
+    '.region{position:fixed;display:none;box-sizing:border-box;border:2px dashed #3386d6;border-radius:6px;background:rgba(51,134,214,.12)}' +
     '.bar{position:fixed;top:14px;left:50%;transform:translate(-50%,-4px);display:flex;align-items:center;gap:10px;height:34px;padding:0 6px 0 14px;border-radius:999px;background:rgba(28,28,28,.82);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);color:#fff;font:500 12.5px/1 -apple-system,system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.28);pointer-events:auto;opacity:0;transition:opacity 150ms cubic-bezier(.23,1,.32,1),transform 150ms cubic-bezier(.23,1,.32,1);white-space:nowrap}' +
     '.bar.on{opacity:1;transform:translate(-50%,0)}' +
     '.stop{display:flex;align-items:center;gap:6px;height:24px;padding:0 6px 0 10px;border:0;border-radius:999px;background:rgba(255,255,255,.12);color:#fff;font:inherit;cursor:pointer}' +
@@ -107,7 +111,7 @@ export const PICKER_SOURCE = String.raw`(function () {
     '.stop kbd{font:600 10.5px/16px -apple-system,system-ui,sans-serif;padding:0 5px;border-radius:5px;background:rgba(255,255,255,.14)}' +
     '@media (prefers-reduced-motion: reduce){.dim,.bar{transition:opacity 150ms linear}.bar{transform:translate(-50%,0)}}';
 
-  function build(text) {
+  function build(text, variant) {
     var host = document.createElement('div');
     host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
     var root = host.attachShadow({ mode: 'closed' });
@@ -115,6 +119,8 @@ export const PICKER_SOURCE = String.raw`(function () {
     var dim = document.createElement('div'); dim.className = 'dim'; root.appendChild(dim);
     var ring = document.createElement('div'); ring.className = 'ring'; root.appendChild(ring);
     var tag = document.createElement('div'); tag.className = 'tag'; root.appendChild(tag);
+    var region = document.createElement('div'); region.className = 'region'; root.appendChild(region);
+    if (variant === 'dark') { ring.className = 'ring dark'; tag.className = 'tag dark'; region.className = 'region dark'; }
     var bar = document.createElement('div'); bar.className = 'bar';
     var label = document.createElement('span'); label.textContent = text || 'Click the element you mean'; bar.appendChild(label);
     var stop = document.createElement('button'); stop.className = 'stop'; stop.type = 'button';
@@ -124,7 +130,7 @@ export const PICKER_SOURCE = String.raw`(function () {
     bar.appendChild(stop); root.appendChild(bar);
     document.documentElement.appendChild(host);
     requestAnimationFrame(function () { dim.className = 'dim on'; bar.className = 'bar on'; });
-    return { host: host, ring: ring, tag: tag };
+    return { host: host, ring: ring, tag: tag, region: region };
   }
 
   function ancestor(el, up) { var node = el; for (var i = 0; i < up && node && node.parentElement && node.parentElement !== document.documentElement; i++) node = node.parentElement; return node; }
@@ -147,7 +153,51 @@ export const PICKER_SOURCE = String.raw`(function () {
     tag.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - 220)) + 'px';
   }
 
+  function dragBox(event) {
+    var x = Math.min(dragStart.x, event.clientX), y = Math.min(dragStart.y, event.clientY);
+    return { x: x, y: y, width: Math.abs(event.clientX - dragStart.x), height: Math.abs(event.clientY - dragStart.y) };
+  }
+  function describeRegion(box) {
+    var el = null;
+    try { el = document.elementFromPoint ? document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) : null; } catch (error) {}
+    if (!el || el.nodeType !== 1 || (overlay && el === overlay.host)) el = document.body || document.documentElement;
+    var out = describe(el);
+    delete out.styles; delete out.id;
+    out.box = { x: Math.round(box.x * 10) / 10, y: Math.round(box.y * 10) / 10, width: Math.round(box.width * 10) / 10, height: Math.round(box.height * 10) / 10 };
+    out.region = true;
+    return out;
+  }
+  function onDown(event) {
+    if (inOverlay(event)) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (event.isTrusted && event.button === 0 && typeof event.clientX === 'number') dragStart = { x: event.clientX, y: event.clientY };
+  }
+  function onUp(event) {
+    if (inOverlay(event)) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (!event.isTrusted || !dragStart || typeof event.clientX !== 'number') { dragStart = null; return; }
+    var box = dragBox(event); dragStart = null;
+    if (box.width >= 12 && box.height >= 12) {
+      finish('region', describeRegion(box));
+      // The click that follows the drag is the page's unless swallowed once, here, after teardown.
+      var swallowClick = function (click) { document.removeEventListener('click', swallowClick, true); click.preventDefault(); click.stopImmediatePropagation(); };
+      document.addEventListener('click', swallowClick, true);
+      setTimeout(function () { document.removeEventListener('click', swallowClick, true); }, 500);
+      return;
+    }
+    if (overlay) overlay.region.style.display = 'none';
+    paint();
+  }
   function onMove(event) {
+    if (dragStart && event.isTrusted && typeof event.clientX === 'number') {
+      var box = dragBox(event);
+      if (overlay && (box.width >= 4 || box.height >= 4)) {
+        overlay.ring.style.display = 'none'; overlay.tag.style.display = 'none';
+        var region = overlay.region.style;
+        region.display = 'block'; region.left = box.x + 'px'; region.top = box.y + 'px'; region.width = box.width + 'px'; region.height = box.height + 'px';
+      }
+      return;
+    }
     if (!event.isTrusted || inOverlay(event)) return;
     var el = event.target;
     if (!el || el.nodeType !== 1) return;
@@ -191,10 +241,12 @@ export const PICKER_SOURCE = String.raw`(function () {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && current()) { event.preventDefault(); event.stopImmediatePropagation(); finish('picked', describe(current())); return; }
     event.stopImmediatePropagation();
   }
-  var EVENTS = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu', 'auxclick', 'touchstart', 'touchend'];
+  var EVENTS = ['pointerdown', 'pointerup', 'dblclick', 'contextmenu', 'auxclick', 'touchstart', 'touchend'];
   function listen(on) {
     var method = on ? 'addEventListener' : 'removeEventListener';
     document[method]('mousemove', onMove, true);
+    document[method]('mousedown', onDown, true);
+    document[method]('mouseup', onUp, true);
     document[method]('click', onClick, true);
     document[method]('keydown', onKey, true);
     document[method]('keyup', swallow, true);
@@ -206,14 +258,14 @@ export const PICKER_SOURCE = String.raw`(function () {
     if (!picking) return;
     picking = false; listen(false);
     if (overlay) { overlay.host.remove(); overlay = null; }
-    hovered = null; lastTarget = null; depth = 0;
+    hovered = null; lastTarget = null; depth = 0; dragStart = null;
   }
   function finish(event, payload) { teardown(); post(event, payload); }
 
   window[KEY] = {
-    start: function (text) {
+    start: function (text, variant) {
       if (picking) return 'picking';
-      picking = true; depth = 0; lastTarget = null; overlay = build(typeof text === 'string' ? text : ''); listen(true);
+      picking = true; depth = 0; lastTarget = null; overlay = build(typeof text === 'string' ? text : '', variant); listen(true);
       try { window.focus(); } catch (error) {}
       return 'picking';
     },

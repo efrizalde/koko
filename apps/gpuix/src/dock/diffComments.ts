@@ -23,6 +23,8 @@ export interface DiffComment {
   endLine: number
   /** The exact lines the comment was started on, with their diff kinds. */
   quoted: QuotedLine[]
+  /** The range quoted more than the cap, so `quoted` holds only its first lines. */
+  truncated?: boolean
   text: string
   /** The quoted lines no longer sit at this anchor in the current diff. */
   stale: boolean
@@ -33,13 +35,86 @@ export interface DiffComment {
 export const MAX_DIFF_COMMENTS = 50
 /** A range longer than this quotes its first lines and says so in the block. */
 export const MAX_QUOTED_LINES = 100
+/** Threads whose queued comments are kept across restarts. */
+export const MAX_DIFF_COMMENT_THREADS = 100
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isName = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const isLineNo = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0
+
+function parseStoredComment(value: unknown): DiffComment | null {
+  if (!isRecord(value)) return null
+  const { id, path, side, startLine, endLine, quoted, truncated, text, stale, source } = value
+  if (!isName(id) || !isName(path) || !isName(source) || typeof text !== 'string') return null
+  if (truncated !== undefined && typeof truncated !== 'boolean') return null
+  if (side !== 'new' && side !== 'old') return null
+  if (!isLineNo(startLine) || !isLineNo(endLine) || endLine < startLine) return null
+  if (typeof stale !== 'boolean') return null
+  if (!Array.isArray(quoted) || !quoted.length || quoted.length > MAX_QUOTED_LINES) return null
+  const lines: QuotedLine[] = []
+  for (const line of quoted) {
+    if (!isRecord(line) || typeof line.text !== 'string') return null
+    if (line.kind !== 'add' && line.kind !== 'del' && line.kind !== 'ctx') return null
+    lines.push({ kind: line.kind, text: line.text })
+  }
+  return { id, path, side, startLine, endLine, quoted: lines, ...(truncated ? { truncated: true } : {}), text, stale, source }
+}
+
+/**
+ * Queued comments read back from the saved UI state, by thread. The state
+ * file is plain JSON the user can edit, so anything that does not match the
+ * comment shape is dropped instead of trusted, and the same caps the live
+ * queue enforces apply here.
+ */
+export function parseStoredDiffComments(value: unknown): Record<string, DiffComment[]> {
+  if (!isRecord(value)) return {}
+  const queues: Record<string, DiffComment[]> = {}
+  for (const [threadId, stored] of Object.entries(value)) {
+    if (!isName(threadId) || !Array.isArray(stored)) continue
+    const seen = new Set<string>()
+    const comments: DiffComment[] = []
+    for (const entry of stored) {
+      const comment = parseStoredComment(entry)
+      if (!comment || seen.has(comment.id)) continue
+      seen.add(comment.id)
+      comments.push(comment)
+      if (comments.length >= MAX_DIFF_COMMENTS) break
+    }
+    if (comments.length) queues[threadId] = comments
+    if (Object.keys(queues).length >= MAX_DIFF_COMMENT_THREADS) break
+  }
+  return queues
+}
 
 const lineNo = (line: DiffLine, side: DiffCommentSide) => (side === 'new' ? line.newNo : line.oldNo)
 
-/** Every line of one file in a patch, in patch order. */
+/**
+ * Every line of one file in a patch, in patch order. A per-file patch is
+ * the fallback when its header path differs from the comment path (a group
+ * thread prefixes the repository, the patch does not). A multi-file patch
+ * with no matching file quotes nothing: borrowing another file's lines
+ * would re-point a comment at code the user never saw.
+ */
 export function patchLines(patch: string, path: string): DiffLine[] {
-  const file = parseUnifiedDiff(patch).find((f) => f.path === path) ?? parseUnifiedDiff(patch)[0]
+  const files = parseUnifiedDiff(patch)
+  const file = files.find((f) => f.path === path) ?? (files.length === 1 ? files[0] : undefined)
   return file ? file.hunks.flatMap((hunk) => hunk.lines) : []
+}
+
+/**
+ * Where a comment path lands when a patch renames its file, else null. A
+ * group thread prefixes the repository on the comment path while the patch
+ * header does not, so the prefix carries over to the new path.
+ */
+export function renamedCommentPath(commentPath: string, patch: string): string | null {
+  const file = parseUnifiedDiff(patch).find(
+    (f) => f.oldPath && (commentPath === f.oldPath || commentPath.endsWith(`/${f.oldPath}`)),
+  )
+  if (!file?.oldPath) return null
+  const next = commentPath.slice(0, commentPath.length - file.oldPath.length) + file.path
+  return next !== commentPath ? next : null
 }
 
 /**
@@ -47,15 +122,24 @@ export function patchLines(patch: string, path: string): DiffLine[] {
  * range, in patch order. A new-side range quotes added and context lines; an
  * old-side range quotes removed and context lines.
  */
-export function quoteRange(patch: string, path: string, side: DiffCommentSide, startLine: number, endLine: number): QuotedLine[] {
+export function quoteRange(patch: string, path: string, side: DiffCommentSide, startLine: number, endLine: number, limit = MAX_QUOTED_LINES): QuotedLine[] {
   const [lo, hi] = startLine <= endLine ? [startLine, endLine] : [endLine, startLine]
   return patchLines(patch, path)
     .filter((line) => {
       const no = lineNo(line, side)
       return no != null && no >= lo && no <= hi
     })
-    .slice(0, MAX_QUOTED_LINES)
+    .slice(0, limit)
     .map((line) => ({ kind: line.kind, text: line.text }))
+}
+
+/**
+ * Whether the quote stops at the cap while the range runs past it. Comments
+ * queued before the flag existed carry no marker, so a full quote inside a
+ * wider range reads as truncated there too.
+ */
+export function diffCommentTruncated(comment: Pick<DiffComment, 'startLine' | 'endLine' | 'quoted' | 'truncated'>): boolean {
+  return comment.truncated ?? (comment.quoted.length >= MAX_QUOTED_LINES && comment.endLine - comment.startLine + 1 > MAX_QUOTED_LINES)
 }
 
 /** The first changed line of a file, for the keyboard-only start. */
@@ -80,23 +164,56 @@ const sameQuote = (a: readonly QuotedLine[], b: readonly QuotedLine[]) =>
  * re-pointing it at code the user never saw.
  */
 export function reanchorComment(comment: DiffComment, patch: string): DiffComment {
-  if (!comment.quoted.length) return { ...comment, stale: true }
-  const atRange = quoteRange(patch, comment.path, comment.side, comment.startLine, comment.endLine)
-  if (sameQuote(atRange, comment.quoted)) return comment.stale ? { ...comment, stale: false } : comment
-  const lines = patchLines(patch, comment.path).filter((line) => lineNo(line, comment.side) != null)
+  // A rename keeps the file, so the comment follows it to the new path and
+  // revalidates there. Without this the comment stays anchored to a path
+  // no file has, never revalidates, and never shows under its file again.
+  const renamedPath = renamedCommentPath(comment.path, patch)
+  const base = renamedPath ? { ...comment, path: renamedPath } : comment
+  if (!base.quoted.length) return { ...base, stale: true }
+  const atRange = quoteRange(patch, base.path, base.side, base.startLine, base.endLine)
+  if (sameQuote(atRange, base.quoted)) return base.stale ? { ...base, stale: false } : base
+  const lines = patchLines(patch, base.path).filter((line) => lineNo(line, base.side) != null)
   const matches: number[] = []
-  for (let i = 0; i + comment.quoted.length <= lines.length; i++) {
-    const window = lines.slice(i, i + comment.quoted.length)
+  for (let i = 0; i + base.quoted.length <= lines.length; i++) {
+    const window = lines.slice(i, i + base.quoted.length)
     // The block must be contiguous in the side's numbering, not stitched
     // across hunks that happen to hold the same text.
-    const contiguous = window.every((line, j) => j === 0 || lineNo(line, comment.side) === lineNo(window[j - 1]!, comment.side)! + 1)
-    if (contiguous && sameQuote(window, comment.quoted)) matches.push(lineNo(window[0]!, comment.side)!)
+    const contiguous = window.every((line, j) => j === 0 || lineNo(line, base.side) === lineNo(window[j - 1]!, base.side)! + 1)
+    if (contiguous && sameQuote(window, base.quoted)) matches.push(lineNo(window[0]!, base.side)!)
   }
   if (matches.length === 1) {
     const startLine = matches[0]!
-    return { ...comment, startLine, endLine: startLine + comment.quoted.length - 1, stale: false }
+    // Keep the range width: a truncated quote holds fewer lines than the
+    // range spans, and shrinking the range would hide the truncation.
+    return { ...base, startLine, endLine: startLine + (base.endLine - base.startLine), stale: false }
   }
-  return comment.stale ? comment : { ...comment, stale: true }
+  return base.stale && base === comment ? base : { ...base, stale: true }
+}
+
+/**
+ * Recheck a historical comment (anchored in one turn or commit) against the
+ * thread patch, which is cumulative since the thread started. A quote made
+ * only of added lines must still appear in that patch as one contiguous
+ * block; when it does not, a later turn changed or removed those lines, so
+ * the comment goes stale. A quote with context lines, or a removed-lines
+ * quote, can be absent from the cumulative patch without having changed
+ * (hunk context is trimmed, and removed lines may predate the thread), so
+ * those stay as they are rather than going stale on a guess. This never
+ * un-stales or moves a comment: the thread patch numbers lines as they are
+ * now, not as the anchored turn numbered them.
+ */
+export function staleAgainstThreadPatch(comment: DiffComment, patch: string): DiffComment {
+  if (comment.stale || comment.side !== 'new' || !comment.quoted.length) return comment
+  if (comment.quoted.some((line) => line.kind !== 'add')) return comment
+  const files = parseUnifiedDiff(patch)
+  if (files.length > 1 && !files.some((f) => comment.path === f.path || comment.path.endsWith(`/${f.path}`))) return comment
+  const lines = patchLines(patch, comment.path).filter((line) => line.newNo != null)
+  for (let i = 0; i + comment.quoted.length <= lines.length; i++) {
+    const window = lines.slice(i, i + comment.quoted.length)
+    const contiguous = window.every((line, j) => j === 0 || line.newNo === window[j - 1]!.newNo! + 1)
+    if (contiguous && window.every((line, j) => line.text === comment.quoted[j]!.text)) return comment
+  }
+  return { ...comment, stale: true }
 }
 
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
@@ -126,6 +243,7 @@ export function serializeDiffComment(comment: DiffComment): string {
     ...quoted,
     fence,
   ]
+  if (diffCommentTruncated(comment)) parts.push(`Quote truncated to the first ${MAX_QUOTED_LINES} lines of this range.`)
   if (comment.stale) parts.push('This comment refers to code that has changed since it was written; check whether it still applies.')
   if (comment.text.trim()) parts.push('', comment.text.trim())
   return parts.join('\n')

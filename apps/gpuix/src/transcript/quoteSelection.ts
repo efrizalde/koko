@@ -14,6 +14,8 @@ import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import type { QuoteRole } from '../composer/quotes.ts'
 import { getPane } from '../state.ts'
 import { cleanSelectionCopy, quotedSelectionCopy } from './selectionCopy.ts'
+import { inlineCodeExpansion } from './inlineCodeSelection.ts'
+import type { TextSelectionRange } from '../native/api.ts'
 
 interface SelectionScope {
   machineId?: string
@@ -75,17 +77,55 @@ export function useQuoteSelection(paneId: string, threadId: ThreadId | null | un
   )
 }
 
+interface SelectionRenderer {
+  getSelectedText?: () => string | null
+  getTextSelection?: () => TextSelectionRange[] | null
+  setTextSelection?: (elementId: number, sub: number, start: number, end: number) => void
+}
+
+// The second press of a double click, noted on mouse-down (where the count
+// is reported) so the mouse-up that ends it can grow a word inside inline
+// code to the whole snippet (#1622). A release far from the press is a
+// drag, and a drag keeps exactly what it dragged over.
+let doublePress: { paneId: string; threadId: ThreadId; seq: number; role: QuoteRole; x?: number; y?: number; at: number } | null = null
+
+function takeDoublePress(event: { x?: number; y?: number; clickCount?: number }, source: SelectionSource): boolean {
+  const press = doublePress
+  doublePress = null
+  if ((event.clickCount ?? 1) >= 2) return true
+  if (!press || Date.now() - press.at > 1000) return false
+  if (press.paneId !== source.paneId || press.threadId !== source.threadId || press.seq !== source.seq || press.role !== source.role) return false
+  if (press.x !== undefined && event.x !== undefined && Math.abs(press.x - event.x) > 6) return false
+  if (press.y !== undefined && event.y !== undefined && Math.abs(press.y - event.y) > 6) return false
+  return true
+}
+
 /** A mouse-up inside quotable prose: record the selection it ended, if there is one. */
 export function noteQuoteMouseUp(
-  renderer: { getSelectedText?: () => string | null },
-  event: { x?: number; y?: number; button?: number },
+  renderer: SelectionRenderer,
+  event: { x?: number; y?: number; button?: number; clickCount?: number },
   source: SelectionSource,
 ) {
   if (event.button !== undefined && event.button !== 0) return
+  const doubled = takeDoublePress(event, source)
   const raw = renderer.getSelectedText?.() ?? null
-  const text = raw ? cleanSelectionCopy(raw) : null
+  let text = raw ? cleanSelectionCopy(raw) : null
   if (!text || !text.trim()) return
   const { sourceText, ...where } = source
+  if (doubled && sourceText && renderer.getTextSelection && renderer.setTextSelection) {
+    const ranges = renderer.getTextSelection()
+    const range = Array.isArray(ranges) && ranges.length === 1 ? ranges[0]! : null
+    // Only the run the word was read from may grow, never another selection.
+    if (range && range.text.slice(range.start, range.end).trim() === text.trim()) {
+      const expanded = inlineCodeExpansion(range, sourceText)
+      if (expanded) {
+        try {
+          renderer.setTextSelection(range.elementId, range.sub, expanded.start, expanded.end)
+          text = expanded.text
+        } catch { /* a stale run keeps the word selection */ }
+      }
+    }
+  }
   const copyText = sourceText ? quotedSelectionCopy(text, sourceText) ?? undefined : undefined
   setQuoteSelection({ ...where, ...selectionScope(source), text, ...(copyText ? { copyText } : {}), x: event.x ?? 0, y: event.y ?? 0 })
 }
@@ -153,7 +193,10 @@ export function messageMenuHandlers(
   let capturedCopy: string | null = null
   let scope: SelectionScope | undefined
   return {
-    onMouseDown: (event: { button?: number; isRightClick?: boolean }) => {
+    onMouseDown: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number; clickCount?: number }) => {
+      if (!event.isRightClick && (event.button ?? 0) === 0 && (event.clickCount ?? 1) >= 2) {
+        doublePress = { paneId: source.paneId, threadId: source.threadId, seq: source.seq, role: source.role, x: event.x, y: event.y, at: Date.now() }
+      }
       if (event.isRightClick || event.button === 2) {
         const raw = renderer.getSelectedText?.() ?? null
         const text = raw ? cleanSelectionCopy(raw) : null

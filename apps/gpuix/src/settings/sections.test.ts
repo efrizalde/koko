@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { searchSettings, SETTINGS_CONTROLS, SETTINGS_SECTIONS, type SettingsTabEntry } from './sections.ts'
+import { appearancePageFor, type AppearancePage } from './appearancePages.ts'
 import { aimAt, land, landControl, pendingControl, pendingSection } from './anchor.ts'
 
 // The tab labels and descriptions as `SettingsScreen` shows them; keywords
@@ -159,12 +160,12 @@ describe('searchSettings', () => {
   // raise the pin in the same change with the reason it stays unindexed.
   // Lower the pin when a row gains a searchId.
   const UNINDEXED_ROWS: Record<string, number> = {
-    'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 3, 'Appearance.tsx': 11,
-    'Compaction.tsx': 6, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
+    'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 3, 'Appearance.tsx': 10,
+    'Compaction.tsx': 2, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
     'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
     'InstalledAgents.tsx': 1, 'Keyboard.tsx': 7, 'Machines.tsx': 20, 'Memory.tsx': 1,
-    'Notifications.tsx': 2, 'PairedDevices.tsx': 1, 'Projects.tsx': 10,
-    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 26,
+    'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 10,
+    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 25,
     'secondary.tsx': 4,
   }
 
@@ -181,6 +182,33 @@ describe('searchSettings', () => {
     expect(top('hide secrets')).toMatchObject({ kind: 'control', control: 'mask-sensitive', section: 'privacy', tab: 'appearance' })
     expect(top('background sync')).toMatchObject({ kind: 'section', section: 'machines-background-sync', tab: 'machines' })
     expect(top('terminal notifications')).toMatchObject({ kind: 'section', section: 'terminal-activity', tab: 'notifications' })
+  })
+
+  test('appearance sections map to their sub-pages and merged window material keywords work', () => {
+    expect(top('dark theme')).toMatchObject({ kind: 'section', tab: 'appearance', section: 'window-material' })
+    expect(top('light theme')).toMatchObject({ kind: 'section', tab: 'appearance', section: 'window-material' })
+    expect(top('translucent composer')).toMatchObject({ kind: 'control', tab: 'appearance', section: 'composer-style', control: 'translucent-composer' })
+    const expected: Record<string, AppearancePage> = {
+      theme: 'theme',
+      'window-material': 'theme',
+      'color-theme': 'theme',
+      'background-canvas': 'background',
+      icons: 'interface',
+      size: 'interface',
+      motion: 'interface',
+      privacy: 'interface',
+      'composer-style': 'workspace',
+      transcript: 'workspace',
+      reading: 'workspace',
+      panels: 'workspace',
+      editor: 'workspace',
+      diffs: 'workspace',
+    }
+    const appearanceSections = SETTINGS_SECTIONS.filter((entry) => entry.tab === 'appearance')
+    expect(appearanceSections.map((entry) => entry.id).sort()).toEqual(Object.keys(expected).sort())
+    for (const entry of appearanceSections) {
+      expect(appearancePageFor(entry.id), entry.id).toBe(expected[entry.id])
+    }
   })
 })
 

@@ -221,6 +221,7 @@ impl Runner {
         let state = self.ensure_state_dir()?;
         let argv = cmd.argv();
         let mut command = Command::new(&binary.path).no_window();
+        koko_protocol::process::strip_spawn_env(&mut command);
         command
             .args(&argv)
             .env("AGENT_DESKTOP_HOME", &state)

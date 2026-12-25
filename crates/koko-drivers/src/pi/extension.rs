@@ -30,7 +30,7 @@ pub const APP_TOOL_TITLE_PREFIX: &str = "koko_app_tool_request:";
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALLOW_ALWAYS: &str = "Always allow this exact call";
 pub const DENY: &str = "Deny";
-pub const APP_TOOL_NAMES: [&str; 48] = [
+pub const APP_TOOL_NAMES: [&str; 49] = [
     "koko_thread_context",
     "koko_workspace_diff",
     "koko_read_file",
@@ -45,6 +45,7 @@ pub const APP_TOOL_NAMES: [&str; 48] = [
     "koko_thread_read",
     "koko_thread_send",
     "koko_thread_rename",
+    "koko_schedule_list",
     "koko_schedule_propose",
     "koko_agent_capabilities",
     "koko_agent_delegate",
@@ -142,6 +143,7 @@ impl StagedExtension {
     /// Add the supported Pi extension flag and fail-safe initial permission
     /// mode to a command before spawning it.
     pub fn configure(&self, command: &mut Command, bridge: Option<&NativeToolBridge>) {
+        koko_protocol::process::strip_spawn_env(command);
         command.arg("--extension").arg(&self.path);
         command.env("KOKO_PI_PERMISSION_MODE", mode_name(self.mode));
         command.env_remove("KOKO_PI_APP_TOOLS");

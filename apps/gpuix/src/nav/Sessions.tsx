@@ -1,11 +1,11 @@
 // Server-side search, debounced 180ms. ↑/↓ browse; Enter resumes the selected session.
+import { Working } from '../kit/Working.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { providerDisplayName, type MachineId, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Rise } from '../motion/kit.tsx'
 import { localClient, machineOfProjectId, useApp, useMachineView } from '../state.ts'
 import { useCurrentSpaceId } from '../spaces/current.ts'
@@ -19,7 +19,7 @@ import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
-import { LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionRow } from './sessionPickerModel.ts'
+import { collidingSessionLabels, LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionCollisionLabel, type SessionRow } from './sessionPickerModel.ts'
 import { sessionProjectId, useSessionSource } from './sessionSource.ts'
 import { getNav, setNav, useNav, type NavState } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -111,6 +111,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
   const [selection, setSelection] = useState<Selection | null>(null)
   const active = selectedSessionIndex(visible, selection && selection.search === search && selection.page === pageIndex ? selection.key : undefined)
   const selected = visible[active]
+  const collisionLabels = useMemo(() => collidingSessionLabels(visible), [visible])
   const displayed = useRef<{ search: Search; page: number; rows: readonly SessionRow[]; key?: string } | null>(null)
   const listRef = useRef<PublicInstance | null>(null)
   const [rowRefs] = useState(() => new Map<string, PublicInstance>())
@@ -250,7 +251,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
           testId="sessions-agent"
           rootStyle={{ flexGrow: 0 }}
           trigger={(open) => (
-            <PickerChip open={open} motion="filter" icon={provider === 'all' ? 'bot' : undefined} mark={provider === 'all' ? undefined : provider}>
+            <PickerChip open={open} motion="filter" icon={provider === 'all' ? 'robot-01' : undefined} mark={provider === 'all' ? undefined : provider}>
               {provider === 'all' ? 'All agents' : providerDisplayName(provider)}
             </PickerChip>
           )}
@@ -338,6 +339,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
             row={row}
             at={at}
             active={at === active}
+            collision={collisionLabels.get(row.key)}
             opening={opening}
             enter={result?.enter && at >= result.enter.from ? result.enter.kind : undefined}
             refs={rowRefs}
@@ -348,10 +350,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
         {(loading || visible.length === 0) && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: visible.length ? 0 : 144, paddingTop: 8, paddingBottom: 8 }}>
             {loading ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <MatrixLoader />
-                <Label color={small}>{source.loading ? 'Checking agents…' : q ? 'Searching sessions…' : 'Finding saved sessions…'}</Label>
-              </div>
+              <Working size={14} color={small} label={source.loading ? 'Checking agents' : q ? 'Searching sessions' : 'Finding saved sessions'} />
             ) : (
               <>
                 <Label color={t.text} weight={500}>
@@ -404,9 +403,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
         )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
           {opening ? (
-            <Label color={small} size={13}>
-              Opening the saved conversation…
-            </Label>
+            <Working color={small} label="Opening the saved conversation" />
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <Kbd keys={['↑']} />
@@ -436,10 +433,11 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
   )
 }
 
-const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, refs, onPoint, onResume }: {
+const PickerRow = memo(function PickerRow({ row, at, active, collision, opening, enter, refs, onPoint, onResume }: {
   row: SessionRow
   at: number
   active: boolean
+  collision?: SessionCollisionLabel
   opening: string | null
   enter?: 'row' | 'pane'
   refs: Map<string, PublicInstance>
@@ -456,6 +454,7 @@ const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, ref
         else refs.delete(key)
       }}
       testId={`session-${at}`}
+      aria-label={collision?.label}
       onMouseMove={() => onPoint(row)}
       onClick={() => void onResume(row)}
       style={{
@@ -480,6 +479,11 @@ const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, ref
           {session.title || 'Untitled session'}
         </Label>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+          {collision?.agent && (
+            <Label color={small} size={13} weight={500} truncate style={{ flexShrink: 0 }}>
+              {collision.agent}
+            </Label>
+          )}
           <Label color={small} size={13} weight={500} truncate style={{ flexShrink: 0, maxWidth: 220 }}>
             {folder}
           </Label>

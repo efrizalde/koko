@@ -109,7 +109,7 @@ async fn codex_catalog(bin: &std::path::Path, context: &ProbeContext) -> (Vec<Pr
     if let Some(cwd) = context.cwd.as_deref() {
         cmd.current_dir(cwd);
     }
-    cmd.envs(&context.env);
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     let child = match NdjsonChild::spawn(cmd) {
         Ok(child) => child,
         Err(_) => return (Vec::new(), None),
@@ -238,14 +238,37 @@ fn config_overrides(compaction: &crate::CompactionLaunch) -> Vec<String> {
 }
 
 /// Features a title or summary must not start: they would act on its prompt.
-const ONE_SHOT_FEATURES_OFF: [&str; 5] =
-    ["features.apps=false", "features.connectors=false", "features.plugins=false", "features.hooks=false", "features.codex_hooks=false"];
+/// The tool surface is named explicitly (#297): image reading, goals and
+/// user-input are off by name, not by whatever the CLI defaults to today, so
+/// config drift cannot silently re-offer them to a helper call. Verified on
+/// codex-cli 0.164.0-alpha.9, where `goals` and `view_image` default on and
+/// these overrides flip them off in `codex features list`.
+const ONE_SHOT_FEATURES_OFF: [&str; 8] = [
+    "features.apps=false",
+    "features.connectors=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.codex_hooks=false",
+    "features.goals=false",
+    "features.view_image=false",
+    "features.default_mode_request_user_input=false",
+];
 
 /// Config keys a one-shot passes with `-c`. A CLI that starts validating keys
 /// may refuse one it no longer knows; the refused key is dropped, the request
-/// retried, and the refusal remembered for that binary (#297).
-const ONE_SHOT_CONFIG_KEYS: [&str; 6] =
-    ["features.apps", "features.connectors", "features.plugins", "features.hooks", "features.codex_hooks", "model_reasoning_effort"];
+/// retried, and the refusal remembered for that CLI version (#297), so a key
+/// only older or only newer CLIs read never breaks the helper call.
+const ONE_SHOT_CONFIG_KEYS: [&str; 9] = [
+    "features.apps",
+    "features.connectors",
+    "features.plugins",
+    "features.hooks",
+    "features.codex_hooks",
+    "features.goals",
+    "features.view_image",
+    "features.default_mode_request_user_input",
+    "model_reasoning_effort",
+];
 
 /// Keys each CLI version has refused, remembered for the daemon's lifetime
 /// so later one-shots do not pay the failed attempt again. Keyed by binary
@@ -281,7 +304,7 @@ fn remember_refused_key(bin: &std::path::Path, version: Option<&str>, key: &str)
 /// modification time and length) for ten minutes, like the Claude driver's
 /// version cache: an in-place upgrade changes the identity and re-probes.
 async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
-    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, Option<String>)>;
+    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, String)>;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let metadata = std::fs::metadata(bin).ok();
@@ -294,11 +317,20 @@ async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
             })
             .map(|(_, _, _, version)| version.clone())
     }) {
-        return version;
+        return Some(version);
     }
     let version = version_of(bin, &["--version"]).await;
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), version.clone()));
+        // A failed probe is not cached, so fixing the launcher is picked
+        // up on the next ask instead of after the TTL.
+        match &version {
+            Some(found) => {
+                cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), found.clone()));
+            }
+            None => {
+                cache.remove(bin);
+            }
+        }
     }
     version
 }
@@ -320,6 +352,7 @@ fn refused_config_key(stderr: &str) -> Option<&'static str> {
 /// full effort inherited from the user's config).
 fn one_shot_args(
     last_message: &std::path::Path,
+    model: Option<&str>,
     mcp_servers: &[String],
     effort: Option<&str>,
     refused: &std::collections::HashSet<String>,
@@ -345,6 +378,9 @@ fn one_shot_args(
     }
     args.extend(["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--output-last-message"].map(Into::into));
     args.push(last_message.into());
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
     args.push("-".into());
     args
 }
@@ -358,7 +394,8 @@ async fn enabled_mcp_servers(
     refused: &std::collections::HashSet<String>,
 ) -> Vec<String> {
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     // A key this CLI version already refused would fail the listing too,
     // and a failed listing keeps the user's MCP servers in the one-shot.
     for feature in &ONE_SHOT_FEATURES_OFF[..3] {
@@ -444,7 +481,8 @@ pub async fn read_account_limits(
 ) -> Option<Vec<koko_protocol::UsageLimit>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if cfg!(windows) {
         // Plugin marketplace discovery can start Git and SSH during app-server startup.
         for feature in &ONE_SHOT_FEATURES_OFF[..3] {
@@ -482,7 +520,8 @@ pub async fn read_account_limits_with_credits(
 ) -> Option<(Vec<koko_protocol::UsageLimit>, Option<koko_protocol::methods::ResetCredits>)> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if cfg!(windows) {
         for feature in &ONE_SHOT_FEATURES_OFF[..3] {
             cmd.args(["-c", feature]);
@@ -546,7 +585,8 @@ pub async fn refresh_account_login(
 ) -> std::result::Result<(), String> {
     let bin = resolve(ProviderKind::Codex, binary).map_err(|error| error.to_string())?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     let child = NdjsonChild::spawn(cmd).map_err(|error| format!("Codex could not start to renew its login: {error}"))?;
     let initialized = catalog_call(
         &child,
@@ -579,7 +619,8 @@ pub async fn discover_skills(
 ) -> Option<Vec<SkillInfo>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     let child = NdjsonChild::spawn(cmd).ok()?;
     let initialized = catalog_call(
         &child,
@@ -813,6 +854,17 @@ impl AgentDriver for CodexDriver {
         binary: Option<&PathBuf>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
+        self.one_shot_model(cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::Codex, binary)?;
         let dir = tempfile_dir()?;
         let last = dir.join("last.txt");
@@ -821,16 +873,12 @@ impl AgentDriver for CodexDriver {
         let mcp_servers = enabled_mcp_servers(&bin, cwd, env, &refused).await;
         let mut effort = Some("low");
         let result = loop {
+            let mut command = crate::binary::command(&bin).no_window();
+            command.current_dir(cwd).args(one_shot_args(&last, requested, &mcp_servers, effort, &refused));
+            koko_protocol::process::apply_spawn_env(&mut command, env);
             let out = tokio::time::timeout(
                 std::time::Duration::from_secs(90),
-                crate::process_tree::output_with_input(
-                    crate::binary::command(&bin)
-                        .no_window()
-                        .current_dir(cwd)
-                        .args(one_shot_args(&last, &mcp_servers, effort, &refused))
-                        .envs(env),
-                    prompt.as_bytes(),
-                ),
+                crate::process_tree::output_with_input(&mut command, prompt.as_bytes()),
             )
             .await;
             let out = match out {
@@ -901,9 +949,7 @@ impl AgentDriver for CodexDriver {
         }
         let mut cmd = crate::binary::command(&bin).no_window();
         cmd.current_dir(&config.cwd).args(config_overrides(&config.compaction)).arg("app-server");
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         tracing::info!(bin = %bin.display(), cwd = %config.cwd.display(), "spawning codex app-server");
         let child = Arc::new(NdjsonChild::spawn(cmd)?);
 
@@ -1317,6 +1363,9 @@ struct State {
     file_changes: HashMap<String, Value>,
     /// Child Codex thread id -> active turn, when one is running.
     subagents: HashMap<String, Option<String>>,
+    /// MCP servers whose failed startup this session already warned about,
+    /// so a repeat failure adds no second notice.
+    mcp_startup_failures: HashSet<String>,
     /// Process ids returned by the experimental background terminal API.
     background_processes: HashMap<String, RuntimeTaskStats>,
     stopping_processes: HashSet<String>,
@@ -1354,6 +1403,7 @@ impl State {
             message_ids: HashMap::new(),
             file_changes: HashMap::new(),
             subagents: HashMap::new(),
+            mcp_startup_failures: HashSet::new(),
             background_processes: HashMap::new(),
             stopping_processes: HashSet::new(),
         }
@@ -2386,19 +2436,29 @@ impl CodexSession {
                 }
                 self.pending_approvals.lock().await.clear();
                 let ev = match status {
-                    "completed" => {
-                        DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: None, duration_ms, anchors }
-                    }
-                    "interrupted" => {
-                        DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: None, duration_ms, anchors }
-                    }
+                    "completed" => DriverEvent::TurnCompleted {
+                        stop_reason: StopReason::Completed,
+                        usage,
+                        cost_usd: None,
+                        duration_ms,
+                        anchors,
+                        partial: false,
+                    },
+                    "interrupted" => DriverEvent::TurnCompleted {
+                        stop_reason: StopReason::Interrupted,
+                        usage,
+                        cost_usd: None,
+                        duration_ms,
+                        anchors,
+                        partial: true,
+                    },
                     _ => {
                         let error = turn.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("turn failed").to_string();
                         let problem = crate::failure::classify_codex(turn.pointer("/error/codexErrorInfo"), &error);
                         DriverEvent::TurnFailed {
                             error,
                             problem,
-                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms })),
+                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms, partial: false })),
                         }
                     }
                 };
@@ -2456,6 +2516,35 @@ impl CodexSession {
                         data: Some(data),
                     })
                     .await;
+                }
+            }
+            "mcpServer/startupStatus/updated" => {
+                // A server that fails to start takes its tools with it, so
+                // say so once in the thread. Starting, ready and cancelled
+                // stay silent.
+                let failed_name = (p.get("status").and_then(Value::as_str) == Some("failed"))
+                    .then(|| p.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()))
+                    .flatten();
+                let first_failure = match failed_name {
+                    Some(name) => self.state.lock().await.mcp_startup_failures.insert(name.to_string()),
+                    None => false,
+                };
+                if let Some(name) = failed_name.filter(|_| first_failure) {
+                    let reason = p
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|error| !error.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (p.get("failureReason").and_then(Value::as_str) == Some("reauthenticationRequired"))
+                                .then(|| "sign in again to use its tools".to_string())
+                        });
+                    let text = match reason {
+                        Some(reason) => format!("The MCP server {name} failed to start: {reason}"),
+                        None => format!("The MCP server {name} failed to start, so its tools are missing."),
+                    };
+                    self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
                 }
             }
             "warning" | "configWarning" | "deprecationNotice" => {
@@ -2940,12 +3029,15 @@ fn usage_delta(previous: Option<&Usage>, total: &Usage, last: &Usage) -> Usage {
                 output_tokens: total.output_tokens - prev.output_tokens,
                 cache_read_tokens: total.cache_read_tokens - prev.cache_read_tokens,
                 cache_write_tokens: total.cache_write_tokens.saturating_sub(prev.cache_write_tokens),
+                ..Usage::default()
             }
         }
         _ => last.clone(),
     }
 }
 
+/// Basis: `inputTokens` includes cache reads and writes. Stored as reported;
+/// the store reduces it to fresh input, for old rows too.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
@@ -2953,6 +3045,7 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens: g("outputTokens"),
         cache_read_tokens: g("cachedInputTokens"),
         cache_write_tokens: g("cacheWriteInputTokens"),
+        ..Usage::default()
     }
 }
 
@@ -3091,31 +3184,36 @@ impl AgentSession for Handle {
             return Ok(());
         }
         if matches!(command, "/goal" | "/rename") {
-            if arguments.is_empty() {
-                return Err(DriverError::Protocol(format!("Add text after {command} and send again.")));
-            }
-            let (method, params) = if command == "/goal" {
-                ("thread/goal/set", json!({"threadId":thread_id, "objective":arguments}))
+            // Whole word only: "edition" and "editing" still set a goal.
+            let text = if command == "/goal" && arguments.split_whitespace().next() == Some("edit") {
+                let response = s.call("thread/goal/get", json!({"threadId":thread_id})).await?;
+                match response.pointer("/goal/objective").and_then(Value::as_str) {
+                    Some(objective) => format!("Current goal: {objective}"),
+                    None => "No goal is set for this thread.".into(),
+                }
             } else {
-                ("thread/name/set", json!({"threadId":thread_id, "name":arguments}))
+                if arguments.is_empty() {
+                    return Err(DriverError::Protocol(format!("Add text after {command} and send again.")));
+                }
+                let (method, params) = if command == "/goal" {
+                    ("thread/goal/set", json!({"threadId":thread_id, "objective":arguments}))
+                } else {
+                    ("thread/name/set", json!({"threadId":thread_id, "name":arguments}))
+                };
+                s.call(method, params).await?;
+                if command == "/rename" {
+                    s.emit(DriverEvent::SessionMetadata { title: Some(arguments.into()), effort: None }).await;
+                }
+                if command == "/goal" { format!("Goal set: {arguments}") } else { format!("Renamed to {arguments}") }
             };
-            s.call(method, params).await?;
-            if command == "/rename" {
-                s.emit(DriverEvent::SessionMetadata { title: Some(arguments.into()), effort: None }).await;
-            }
-            s.emit(DriverEvent::MessageCompleted {
-                message_id: message_id.into(),
-                origin: EventOrigin::Root,
-                text: if command == "/goal" { format!("Goal set: {arguments}") } else { format!("Renamed to {arguments}") },
-                thinking: None,
-            })
-            .await;
+            s.emit(DriverEvent::MessageCompleted { message_id: message_id.into(), origin: EventOrigin::Root, text, thinking: None }).await;
             s.emit(DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),
                 cost_usd: None,
                 duration_ms: 0,
                 anchors: crate::TurnAnchors::default(),
+                partial: false,
             })
             .await;
             return Ok(());
@@ -4148,6 +4246,55 @@ wait
     }
 
     #[tokio::test]
+    async fn goal_edit_shows_current_goal_without_setting_it() {
+        for (text, method, expected, response, message) in [
+            (
+                "/goal edit tighten the scope",
+                "thread/goal/get",
+                json!({"threadId":"test"}),
+                json!({"goal":{"objective":"Ship it"}}),
+                "Current goal: Ship it",
+            ),
+            ("/goal edit", "thread/goal/get", json!({"threadId":"test"}), json!({"goal":{"objective":"Ship it"}}), "Current goal: Ship it"),
+            ("/goal edit", "thread/goal/get", json!({"threadId":"test"}), json!({"goal":null}), "No goal is set for this thread."),
+            (
+                "/goal edition of the plan",
+                "thread/goal/set",
+                json!({"threadId":"test", "objective":"edition of the plan"}),
+                json!({}),
+                "Goal set: edition of the plan",
+            ),
+            (
+                "/goal editing the plan",
+                "thread/goal/set",
+                json!({"threadId":"test", "objective":"editing the plan"}),
+                json!({}),
+                "Goal set: editing the plan",
+            ),
+        ] {
+            let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+            let (events, mut rx) = mpsc::channel(8);
+            let session = test_session(child.clone(), events, Some("test"), None);
+            let handle = Handle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+            let sending = tokio::spawn(async move {
+                let result = handle.send_message("input", &UserMessage::text(text)).await;
+                (handle, result)
+            });
+            let request =
+                tokio::time::timeout(Duration::from_secs(2), async { child.lines.lock().await.recv().await.unwrap() }).await.unwrap();
+            assert_eq!(request["method"], method, "{text}");
+            assert_eq!(request["params"], expected, "{text}");
+            session.pending.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap().send(Ok(response)).unwrap();
+            let (handle, result) = sending.await.unwrap();
+            result.unwrap();
+            assert!(child.lines.lock().await.try_recv().is_err(), "{text} sent a second request");
+            assert!(matches!(rx.recv().await, Some(DriverEvent::MessageCompleted { text, .. }) if text == message), "{text}");
+            assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { .. })), "{text}");
+            handle.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn manual_compaction_uses_native_rpc_and_waits_for_turn_completion() {
         let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
         let (events, mut rx) = mpsc::channel(8);
@@ -4848,6 +4995,8 @@ printf '{"id":2,"result":{"data":[{"model":"slow-but-fine","displayName":"Slow"}
 
     /// Item 9: a title is generated without saving a session, without the
     /// user's MCP servers, apps, plugins or hooks, and with the prompt on stdin.
+    /// The tool surface is explicit (#297): image reading, goals and
+    /// user-input are off by name, not by CLI default.
     #[tokio::test]
     async fn one_shots_run_ephemeral_without_mcp_plugins_or_hooks() {
         let root = tempfile::tempdir().unwrap();
@@ -4881,7 +5030,15 @@ printf 'A short title\n' > "$last"
         let args = args.lines().collect::<Vec<_>>();
         assert!(args.contains(&"--ephemeral"), "{args:?}");
         assert!(args.contains(&r#"mcp_servers={"github"={enabled=false},"dotted.name"={enabled=false}}"#), "{args:?}");
-        for feature in ["features.plugins=false", "features.apps=false", "features.hooks=false", "features.codex_hooks=false"] {
+        for feature in [
+            "features.plugins=false",
+            "features.apps=false",
+            "features.hooks=false",
+            "features.codex_hooks=false",
+            "features.goals=false",
+            "features.view_image=false",
+            "features.default_mode_request_user_input=false",
+        ] {
             assert!(args.contains(&feature), "{feature} in {args:?}");
         }
         assert!(args.contains(&"model_reasoning_effort=\"low\""), "lightest effort, not the user's full effort: {args:?}");
@@ -4924,6 +5081,33 @@ printf 'Recovered title\n' > "$last"
         let args = std::fs::read_to_string(root.path().join("args")).unwrap();
         assert!(!args.contains("features.codex_hooks"), "{args}");
         assert!(args.contains("features.hooks=false"), "only the refused key is dropped: {args}");
+        // The explicit tool-surface keys ride the same drop-and-retry path, so
+        // a CLI too old to know one still generates instead of failing (#297).
+        for key in ["features.goals", "features.view_image", "features.default_mode_request_user_input"] {
+            assert_eq!(super::refused_config_key(&format!("unknown key {key}")), Some(key));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_probe_is_not_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex");
+        // The launcher prints its version either way; a marker file beside
+        // it makes it fail, so the binary itself never changes identity.
+        koko_protocol::process::write_executable(
+            &binary,
+            format!("#!/bin/sh\necho 'codex-cli 0.154.0'\nif [ -f '{}/broken' ]; then exit 1; fi\n", root.path().display()),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("broken"), "").unwrap();
+        assert_eq!(super::one_shot_cli_version(&binary).await, None, "a failed launcher reports no version");
+        std::fs::remove_file(root.path().join("broken")).unwrap();
+        assert_eq!(
+            super::one_shot_cli_version(&binary).await.as_deref(),
+            Some("codex-cli 0.154.0"),
+            "the failure was not cached, so the fixed launcher is seen at once"
+        );
     }
 
     /// Refused-key memory is keyed by CLI version (#297): an upgrade is
@@ -5090,6 +5274,43 @@ printf 'Versioned title\n' > "$last"
         // A later episode starts silent again.
         session.handle_notification("error", &reconnect(1)).await;
         assert!(drain(&mut rx).is_empty(), "a new episode's first attempt stays silent");
+        session.child.kill().await;
+    }
+
+    /// A Codex MCP server that fails to start warns once in the thread,
+    /// naming the server and the reason. Starting and ready stay silent,
+    /// and the same server failing again adds no duplicate.
+    #[tokio::test]
+    async fn a_failed_mcp_server_startup_warns_once() {
+        let (session, mut rx) = echo_session(PermissionMode::Supervised);
+        let status = |name: &str, status: &str, error: Value| json!({ "threadId": "root", "name": name, "status": status, "error": error, "failureReason": null });
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "starting", Value::Null)).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "ready", Value::Null)).await;
+        assert!(drain(&mut rx).is_empty(), "starting and ready stay silent");
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [(NoticeLevel::Warning, "The MCP server linear failed to start: subscription expired".to_string())],
+            "one warning, no duplicate on the repeat failure"
+        );
+        // A different server failing is its own warning.
+        session.handle_notification("mcpServer/startupStatus/updated", &status("figma", "failed", Value::Null)).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, [(NoticeLevel::Warning, "The MCP server figma failed to start, so its tools are missing.".to_string())]);
         session.child.kill().await;
     }
 

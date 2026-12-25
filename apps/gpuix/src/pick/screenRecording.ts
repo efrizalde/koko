@@ -13,12 +13,21 @@ export function screenRecordingGranted(): boolean | null {
   } catch { return null }
 }
 
+/** This app's bundle, when running packaged; null in development. */
+function ownBundle(): string | null {
+  const marker = '.app/Contents/MacOS/'
+  const at = process.execPath.indexOf(marker)
+  return at > 0 ? process.execPath.slice(0, at + 4) : null
+}
+
 /** The permission card's input for Koko's own Screen Recording grant (what `koko_request_permission` would send). */
 export const KOKO_SCREEN_RECORDING: PermissionRequestInput = {
   pane: 'screen_recording',
   app: 'Koko',
   bundle_id: 'dev.koko.gpuix',
-  app_path: null,
+  app_path: ownBundle(),
+  list_name: 'Koko',
+  app_icon: null,
   reason: '',
   pane_label: 'Privacy & Security › Screen & System Audio Recording',
   url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',

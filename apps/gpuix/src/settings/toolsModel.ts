@@ -1,6 +1,6 @@
 // Settings › Tools (#202): the MCP gateway's servers (#201). Everything here is pure, so the page's order,
 // wording and form checks are tested without a window (`toolsModel.test.ts`).
-import type { McpGatewayOperation, McpGatewayProcess, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import type { McpGatewayFoundServer, McpGatewayOperation, McpGatewayProcess, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
 
 /** The harnesses that receive gateway tools. Pi lists only Koko's own tools and Antigravity uses one global entry. */
@@ -10,7 +10,7 @@ export type Tone = 'normal' | 'warning' | 'danger'
 
 /** Servers that need the person come first: a missing token, then a failure, then the rest by name. */
 export function serverOrder(views: readonly McpGatewayServerView[]): McpGatewayServerView[] {
-  const rank = (view: McpGatewayServerView) => view.status.state === 'needs_sign_in' || view.status.missing_secrets?.length || view.status.missing_variables?.length ? 0 : view.status.state === 'failed' ? 1 : 2
+  const rank = (view: McpGatewayServerView) => needsAttention(view) && view.status.state !== 'failed' ? 0 : view.status.state === 'failed' ? 1 : 2
   return [...views].sort((a, b) => rank(a) - rank(b) || a.server.name.localeCompare(b.server.name))
 }
 
@@ -20,10 +20,10 @@ export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { 
   const missing = status.missing_secrets ?? []
   const variables = status.missing_variables ?? []
   // A missing secret and a missing environment variable are different fixes, so the line
-  // names each kind. Edit is already on the row; no second button for the variable case.
-  if (missing.length && variables.length) return { line: `Needs secret ${missing.join(', ')} and environment variable ${variables.join(', ')}. Edit it to enter the secret, and set the variable for Koko or add a default.`, tone: 'warning', fix: 'add_token' }
-  if (missing.length) return { line: `Needs ${missing.join(', ')}. Edit it to enter the value.`, tone: 'warning', fix: 'add_token' }
-  if (variables.length) return { line: `Needs environment variable${variables.length > 1 ? 's' : ''} ${variables.join(', ')}. Set ${variables.length > 1 ? 'them' : 'it'} for Koko, or edit the server to add a default.`, tone: 'warning', fix: null }
+  // names each kind. The row itself opens the sheet; no second button for the variable case.
+  if (missing.length && variables.length) return { line: `Needs secret ${missing.join(', ')} and environment variable ${variables.join(', ')}. Use Add token to enter the secret, and set the variable for Koko or add a default.`, tone: 'warning', fix: 'add_token' }
+  if (missing.length) return { line: `Needs ${missing.join(', ')}. Use Add token to enter the value.`, tone: 'warning', fix: 'add_token' }
+  if (variables.length) return { line: `Needs environment variable${variables.length > 1 ? 's' : ''} ${variables.join(', ')}. Set ${variables.length > 1 ? 'them' : 'it'} for Koko, or press the row to add a default.`, tone: 'warning', fix: null }
   if (!gatewayOn) return { line: 'Off while the gateway is off.', tone: 'normal', fix: null }
   if (server.enabled === false) return { line: 'Turned off.', tone: 'normal', fix: null }
   switch (status.state) {
@@ -47,6 +47,29 @@ export function transportSummary(server: McpGatewayServer): string {
   const transport = server.transport
   if (transport.kind === 'http') return transport.url
   return [transport.command, ...(transport.args ?? [])].join(' ')
+}
+
+/** A saved server the person has to act on: a missing value, a refused sign-in, or a failed start. */
+export function needsAttention(view: McpGatewayServerView): boolean {
+  return view.status.state === 'needs_sign_in' || view.status.state === 'failed' || !!view.status.missing_secrets?.length || !!view.status.missing_variables?.length
+}
+
+/** Whether a server matches the Tools search: its name, its address or command, or the agent it was found in. */
+export function serverMatches(server: McpGatewayServer, query: string, source = ''): boolean {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return true
+  return [server.name, transportSummary(server), source].some((field) => field.toLowerCase().includes(needle))
+}
+
+/** The Tools page under a search. An empty query keeps everything; `hiddenAttention` counts saved servers
+ *  the filter hides that need the person, so a filtered page never reads as all clear. */
+export function filterTools(servers: readonly McpGatewayServerView[], found: readonly McpGatewayFoundServer[], query: string): { servers: McpGatewayServerView[]; found: McpGatewayFoundServer[]; hiddenAttention: number } {
+  const kept = servers.filter((entry) => serverMatches(entry.server, query))
+  return {
+    servers: kept,
+    found: found.filter((entry) => serverMatches(entry.server, query, PROVIDER_DISPLAY_NAME[entry.harness] ?? entry.harness)),
+    hiddenAttention: servers.filter((entry) => needsAttention(entry) && !kept.includes(entry)).length,
+  }
 }
 
 /** How the server's processes run, for the row's second line. Only a command can run once per thread. */

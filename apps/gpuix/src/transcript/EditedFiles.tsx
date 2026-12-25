@@ -3,9 +3,10 @@
 // compact single card (`EditedFilesCard`, <=5 visible files) and as direct
 // `virtual-list` rows (`EditedFilesHeader`, `EditedFilesRepoRow`, `EditedFileRow`,
 // `EditedFilesMoreRow`) when expanded beyond 5 files so scroll stays O(viewport).
+import { Working } from '../kit/Working.tsx'
 import { Fragment, memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
-import { editedFilesTitle, groupFilesByRepo, includedMembers, stripRepoPrefix, type RepoFileGroup } from '../../../../packages/koko-client/src/groups.ts'
+import { editedFilesTitle, groupFilesByRepo, includedMembers, type RepoFileGroup } from '../../../../packages/koko-client/src/groups.ts'
 import type { Diff, FileChange, ThreadId, ThreadMember } from '../../../../packages/koko-client/src/types.ts'
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from '../dock/DiffComments.tsx'
 import { firstChangedLine } from '../dock/diffComments.ts'
@@ -13,7 +14,7 @@ import { staleDiffComments } from '../dock/diffCommentQueue.ts'
 import { BinaryDiff } from '../dock/BinaryDiff.tsx'
 import { diffRangeFor } from '../dock/binaryDiffInfo.ts'
 import { UnifiedDiff } from '../dock/UnifiedDiff.tsx'
-import { Icon } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -22,21 +23,21 @@ import type { IconMotion } from '../motion/iconMotion.ts'
 import { Collapse } from '../motion/kit.tsx'
 import { desktopDiffTheme } from '../native/diff.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
+import { fileIconColors } from '../native/file-icon-colors.ts'
 import { N } from '../nav/glyphs.ts'
-import { Menu, MenuItem } from '../nav/overlay.tsx'
+import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { raisedRim, useGlass } from '../platform/glass.ts'
 import { osLabels } from '../platform/os.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { plural } from '../shared/lib/format.ts'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
-import { useApp } from '../state.ts'
-import { openTab } from '../tabs/open.ts'
+import { useApp, usePaneAccess } from '../state.ts'
+import { openTab, openTabFromPane } from '../tabs/open.ts'
 import { MONO_ADVANCE, over, type Theme } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { useMessageColumnWidth } from './columnWidth.ts'
 import { T } from './glyphs.ts'
 import { alpha, Chevron, fg, muted, Para, TEXT } from './kit.tsx'
-import { Shimmer } from './motion.tsx'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { filePatch, loadFilePatch, reportError, revertTo, useRowState } from './store.ts'
 import { actOnThreadFile } from './threadFiles.ts'
@@ -51,6 +52,7 @@ const INLINE_DIFF_BOUNDED_HEIGHT = 360
 const INSTANT_COLLAPSE_THRESHOLD = 12
 const SCROLL_COOLDOWN_MS = 120
 const HOVER_REVEAL_DELAY_MS = 40
+const OPEN_TAB = glyph('square-arrow-expand-01')
 
 // ---- scroll-gated single-row hover controller ----
 
@@ -181,6 +183,17 @@ export function prepareEditedFiles(diff: Diff, members?: readonly ThreadMember[]
   return prepared
 }
 
+/**
+ * Split a changed file's path for its row: the directory (with its trailing
+ * slash, repository prefix included) truncates first, the file name stays
+ * whole. A root file, or a path with no name after the last slash, is all name.
+ */
+export function splitEditedFilePath(path: string): { directory: string; name: string } {
+  const slash = path.lastIndexOf('/')
+  if (slash < 0 || slash === path.length - 1) return { directory: '', name: path }
+  return { directory: path.slice(0, slash + 1), name: path.slice(slash + 1) }
+}
+
 /** Count all patch rows (including context and `@@` hunk headers) and max column width for inline `<diff>` bounding. */
 export function inlineDiffViewport(patch: string): { rows: number; bounded: boolean; columns: number } {
   let rows = 0
@@ -258,16 +271,19 @@ const RowActionButton = memo(function RowActionButton({
 })
 
 /** Defer mounting `<Menu>` (and its tree/keyboard hooks) until the trigger is activated. */
-const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath }: { threadId: ThreadId; filePath: string }) {
+const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath, deleted }: { threadId: ThreadId; filePath: string; deleted: boolean }) {
+  const pane = usePaneAccess()
   const [menuOpen, setMenuOpen] = useState(false)
   useTranscriptRowLease(menuOpen)
   const trigger = useCallback(() => <RowActionButton testId={menuOpen ? undefined : `edited-actions-${filePath}`} icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => setMenuOpen(true)} />, [menuOpen, filePath])
   if (!menuOpen) return trigger()
   return (
     <Menu open onOpenChange={setMenuOpen} testId={`edited-actions-${filePath}`} align="end" trigger={() => <RowActionButton icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => {}} />}>
+      <MenuItem id="open-tab" testId={`edited-open-tab-${filePath}`} label="Open in new tab" icon={OPEN_TAB} motion="openTab" disabled={deleted} onSelect={() => openTabFromPane(pane.id, { kind: 'file', path: filePath, root: 'thread' })} />
       <MenuItem id="review" testId={`edited-review-${filePath}`} label="Open diff in tab" icon={T.panelRight} motion="openChangesTab" onSelect={() => openTab(threadId, { kind: 'diff', path: filePath })} />
       <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
       <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
+      <MenuItem id="copy-file" testId={`edited-copy-file-${filePath}`} label="Copy file" icon={A.copyFile} motion="copyFile" disabled={deleted} onSelect={() => void actOnThreadFile(threadId, filePath, 'copy')} />
       <ShowInExplorerItem threadId={threadId} file={filePath} />
     </Menu>
   )
@@ -532,7 +548,7 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
         <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={columnWidth - 2} compact />
       ) : state === 'loading' ? (
         <div style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>
-          <Shimmer text="Loading changes…" color={muted(t, 0.75)} size={11} lineHeight={16} />
+          <Working size={11} lineHeight={16} label="Loading changes" />
         </div>
       ) : state === 'failed' ? (
         <Para color={t.red} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Unable to load this file’s changes.</Para>
@@ -571,7 +587,6 @@ export const EditedFileRow = memo(function EditedFileRow({
   diffRange,
   first = false,
   border: borderProp,
-  repo,
   discarded,
   framed = false,
 }: {
@@ -581,8 +596,6 @@ export const EditedFileRow = memo(function EditedFileRow({
   diffRange?: { from: string; to: string } | null
   first?: boolean
   border?: string
-  /** The member it belongs to: its path prefix is drawn muted. */
-  repo?: string
   /** The turn was reverted: the row stays inspectable as history, labeled discarded, with no live file actions. */
   discarded?: boolean
   /** Direct `virtual-list` row: draws card left/right borders and top hairline. */
@@ -593,8 +606,10 @@ export const EditedFileRow = memo(function EditedFileRow({
   const border = borderProp ?? cardBorder(t)
   // Every row starts collapsed (generated files included) and the reader's toggle persists per turn and file.
   const [open, setOpen] = useRowState(`file:${turnId}:${file.path}`, false)
-  const iconSource = useMemo(() => diffFileIcons[getFileIconName(file.path)] ?? T.file, [file.path])
+  const iconKind = getFileIconName(file.path)
+  const iconSource = useMemo(() => diffFileIcons[iconKind] ?? T.file, [iconKind])
   const generated = useMemo(() => isGeneratedFile(file), [file])
+  const { directory, name } = splitEditedFilePath(file.path)
   const openFile = useCallback(() => void actOnThreadFile(threadId, file.path, 'open'), [threadId, file.path])
   const toggle = () => setOpen(!open)
 
@@ -636,26 +651,27 @@ export const EditedFileRow = memo(function EditedFileRow({
           style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}
         >
           <Icon source={open ? N.chevronDown : N.chevronRight} size={14} color={muted(t, 0.6)} />
-          <Icon source={iconSource} size={16} color={t.text} style={{ opacity: discarded ? 0.45 : t.variant === 'dark' ? 0.8 : 0.7 }} />
-          {repo && repo !== '.' && file.path.startsWith(`${repo}/`) ? (
-            <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
-              <Label color={muted(t, 0.6)} lineHeight={TEXT.lineHeight} style={{ flexShrink: 0 }}>{`${repo}/`}</Label>
-              <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>{stripRepoPrefix(file.path, repo)}</Label>
+          <Icon source={iconSource} size={16} color={fileIconColors[iconKind] ?? t.text} style={{ opacity: discarded ? 0.45 : 1 }} />
+          {/* The directory truncates first so the file name stays whole at narrow widths;
+              the name itself only ellipsizes when it alone outgrows the row. Hover and the
+              row's accessible label carry the full path. */}
+          <Tip label={file.path} rootStyle={{ flexShrink: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', minWidth: 0 }}>
+              {directory && (
+                <Label color={muted(t, 0.6)} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>{directory}</Label>
+              )}
+              <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 0, maxWidth: '100%', hover: { textDecoration: 'underline' } }}>{name}</Label>
             </div>
-          ) : (
-            <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>
-              {file.path}
-            </Label>
-          )}
+          </Tip>
           {generated && <Label color={muted(t, 0.7)} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
           <div style={{ flexGrow: 1 }} />
-          {discarded && <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Discarded</Label>}
+          {discarded && <Label color={muted(t, 0.8)} size={11} lineHeight={16} style={{ flexShrink: 0 }}>Discarded</Label>}
           <DiffStat additions={file.additions} deletions={file.deletions} discarded={discarded} />
         </div>
         {!discarded && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
             <RowActionButton label="Open" icon={A.openFileExternal} motion="openFileExternal" onClick={openFile} />
-            <FileActionsMenu threadId={threadId} filePath={file.path} />
+            <FileActionsMenu threadId={threadId} filePath={file.path} deleted={file.status === 'deleted'} />
           </div>
         )}
       </div>
@@ -707,7 +723,7 @@ export const EditedFilesCard = memo(function EditedFilesCard({
     return (
       <Fragment key={f.path}>
         {first && repo && <EditedFilesRepoRow name={repo.repo.name} first={offset + i === 0} />}
-        <EditedFileRow file={f} threadId={threadId} turnId={turnId} diffRange={diffRangeFor(diff, f)} first={offset + i === 0 || first} border={border} repo={repo?.repo.path} discarded={discarded} />
+        <EditedFileRow file={f} threadId={threadId} turnId={turnId} diffRange={diffRangeFor(diff, f)} first={offset + i === 0 || first} border={border} discarded={discarded} />
       </Fragment>
     )
   })

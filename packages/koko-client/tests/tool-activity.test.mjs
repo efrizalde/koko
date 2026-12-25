@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import { diffRuns } from "../src/diffFence.ts"
-import { toolDiff } from "../src/toolDiff.ts"
-import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
+import { toolDiff, toolLineCounts } from "../src/toolDiff.ts"
+import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
 
@@ -56,6 +56,21 @@ test("OpenCode and Cursor handle metadata, patch text and before/after snapshots
   assert.equal(preview("edit", { filePath: "a", oldString: "x", newString: "y" }, { metadata: { diff: "-a\n+b" } }), "-a\n+b")
   assert.equal(preview("edit", {}, { diffs: [{ path: "a", old: "ctx\nx\nend", new: "ctx\ny\nend" }] }), "diff a\n-x\n+y")
   assert.equal(preview("Read", { content: "text" }, { details: { diff: "not an edit" } }), null)
+})
+
+test("a rebuilt preview stays single file, unambiguous and untruncated", () => {
+  const multi = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** Update File: b\n@@\n-p\n+q\n*** End Patch"
+  assert.equal(preview("apply_patch", { patchText: multi }, { content: "updated" }), null)
+  const gitMulti = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-p\n+q"
+  assert.equal(preview("apply_patch", { patch: gitMulti }, { content: "updated" }), null)
+  const edits = [{ file_path: "a", old_string: "x", new_string: "y" }, { file_path: "b", old_string: "p", new_string: "q" }]
+  assert.equal(preview("MultiEdit", { edits }, { content: "updated" }), null)
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y", replace_all: true }, { content: "updated" }), null)
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y" }, { content: "updated", truncated: true }), null)
+  // One file rebuilt from the arguments still previews, and a multi-file
+  // diff the provider reported in its result is not rebuilt, so it stays.
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y" }, { content: "updated" }), "-x\n+y")
+  assert.equal(preview("apply_patch", { patchText: multi }, { diff: gitMulti }), gitMulti)
 })
 
 test("completed Codex edits render as named diff runs in the work preview", () => {
@@ -444,6 +459,46 @@ test("image generation stays a deliverable without promoting inspection screensh
   for (const name of ["imageView", "view_image", "mcp__browser__screenshot", "exec_command"]) assert.equal(isImageGenerationTool({ name }), false, name)
 })
 
+test("reading an image says so, in either tense, and keeps the read kind", () => {
+  for (const path of ["shots/a.png", "shots/a.JPG", "shots/a.jpeg", "shots/a.gif", "shots/a.WebP", "shots/what?.png", "shots/a#b.png"]) {
+    assert.deepEqual(toolLine(call("Read", { file_path: path })), { verb: "Read image", detail: path, mono: true, kind: "read", image: true }, path)
+    assert.equal(toolLine(call("Read", { file_path: path }), false).verb, "Reading image", path)
+    assert.equal(toolVisualKind(call("Read", { file_path: path })), "image", path)
+    assert.deepEqual(toolTarget(call("Read", { file_path: path })), { kind: "files", paths: [path] }, path)
+  }
+  // An svg opens as text, and an image extension in a folder name names no image.
+  for (const path of ["assets/logo.svg", "shots.png/notes.ts", "src/main.ts"]) {
+    assert.deepEqual(toolLine(call("Read", { file_path: path })), { verb: "Read", detail: path, mono: true, kind: "read" }, path)
+  }
+})
+
+test("the image viewer tools read like an image read", () => {
+  for (const name of ["imageView", "view_image"]) {
+    assert.deepEqual(toolLine(call(name, { path: "/w/shots/a.png" })), { verb: "Read image", detail: "…/shots/a.png", mono: true, kind: "read", image: true }, name)
+    assert.equal(toolLine(call(name, { path: "/w/shots/a.png" }), false).verb, "Reading image", name)
+    assert.deepEqual(toolLine(call(name, {})), { verb: "Read", detail: "an image", mono: false, kind: "read", image: true }, name)
+    assert.equal(toolLine(call(name, {}), false).verb, "Reading", name)
+    assert.deepEqual(toolTarget(call(name, { path: "/w/shots/a.png" })), { kind: "files", paths: ["/w/shots/a.png"] }, name)
+  }
+  // Generation keeps its own row.
+  assert.deepEqual(toolLine(call("image_generation", { prompt: "a cat" })), { verb: "Viewed", detail: "an image", mono: false, kind: "image" })
+})
+
+test("a settled run counts distinct images apart from files", () => {
+  const settled = (name, input) => ({ call: call(name, input), complete: true, isError: false })
+  assert.equal(
+    summarizeToolCalls([
+      settled("Read", { file_path: "src/a.ts" }),
+      settled("Read", { file_path: "shots/a.png" }),
+      settled("view_image", { path: "shots/a.png" }),
+      settled("Read", { file_path: "shots/b.jpg" }),
+    ])?.label,
+    "Read 1 file · read 2 images",
+  )
+  assert.deepEqual(toolSummaryPhrases([settled("view_image", {}), settled("view_image", {})]), ["read 2 images"], "unnamed images count per call")
+  assert.deepEqual(toolSummaryPhrases([settled("image_generation", { prompt: "a cat" })]), ["used 1 tool"], "generation summary unchanged")
+})
+
 test("Koko notes and tasks tools get their own labels, icons and summary", () => {
   const call = (name, input = {}) => ({ id: name, name, input })
   assert.equal(toolVisualKind(call("mcp__koko__koko_task_create")), "task")
@@ -482,7 +537,7 @@ test("tool targets name the files, command or query a chip shows", () => {
   assert.deepEqual(toolTarget(call("shell", { command: `/bin/zsh -lc "pnpm typecheck"` })), { kind: "command", command: "pnpm typecheck" })
   assert.deepEqual(toolTarget(call("Bash", { command: "cat src/system.css" })), { kind: "files", paths: ["src/system.css"] }, "a reading command names its file")
   assert.deepEqual(toolTarget(call("Grep", { pattern: "chunkWork", path: "src" })), { kind: "query", query: "chunkWork", scope: "src" })
-  assert.deepEqual(toolTarget(call("Bash", { command: "rg useFresh src" })), { kind: "query", query: "useFresh" })
+  assert.deepEqual(toolTarget(call("Bash", { command: "rg useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
   assert.deepEqual(toolTarget(call("WebSearch", { query: "gpui list" })), { kind: "query", query: "gpui list", scope: "the web" })
   assert.equal(toolTarget(call("Bash", { command: "git status" })), null, "git status keeps its own label")
   assert.equal(toolTarget(call("TodoWrite", { todos: [] })), null)
@@ -490,10 +545,55 @@ test("tool targets name the files, command or query a chip shows", () => {
 
 test("line counts of an edit skip the lines both sides share", () => {
   assert.deepEqual(toolLineCounts(call("Edit", { file_path: "a", old_string: "a\nb\nc", new_string: "a\nB\nc\nd" })), { additions: 2, deletions: 1 })
+  assert.deepEqual(toolLineCounts(call("Edit", { input: { arguments: { file_path: "a", old_string: "old", new_string: "new\nline" } } })), { additions: 2, deletions: 1 })
   assert.deepEqual(toolLineCounts(call("MultiEdit", { file_path: "a", edits: [{ old_string: "x", new_string: "y" }, { old_string: "", new_string: "z\nw" }] })), { additions: 3, deletions: 1 })
   assert.deepEqual(toolLineCounts(call("Write", { file_path: "a", content: "one\ntwo\n" })), { additions: 2, deletions: 0 })
   assert.deepEqual(toolLineCounts(call("apply_patch", { changes: [{ path: "a", diff: "--- a\n+++ a\n@@\n-old\n+new\n+more\n ctx" }] })), { additions: 2, deletions: 1 })
   assert.equal(toolLineCounts(call("Read", { file_path: "a" })), null)
+})
+
+test("Grok's search_replace is an edit, not a search", () => {
+  const edit = call("search_replace", { title: "Edit a", raw: { file_path: "src/a.ts", old_string: "x", new_string: "y" } })
+  assert.deepEqual(toolLine(edit, true), { verb: "Edited", detail: "src/a.ts", mono: true, kind: "edit" })
+})
+
+test("every provider's edits count, from the result's diff or else the input", () => {
+  const counts = (name, input, output) => {
+    const found = toolLineCounts(call(name, input), output)
+    return found && `+${found.additions} -${found.deletions}`
+  }
+  const text = [{ type: "text", text: "updated" }]
+  const claude = { file_path: "a", old_string: "x", new_string: "y", replace_all: true }
+  const patchText = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** Add File: b\n+p\n+q\n*** End Patch"
+  for (const [label, expected, name, input, output] of [
+    ["Claude: a replace-all counts every match", "+2 -2", "Edit", claude, { structured: { structuredPatch: [{ lines: ["-x", "+y"] }, { lines: [" k", "-x", "+y"] }] } }],
+    ["Claude: a replace-all without a result is unknown", null, "Edit", claude, "updated"],
+    ["Claude: overwriting a file", "+1 -1", "Write", { file_path: "a", content: "a\nb\nc" }, { structured: { structuredPatch: [{ lines: [" a", "-x", "+b", " c"] }] } }],
+    ["Codex: an update, a new and a deleted file", "+3 -3", "apply_patch", { changes: [
+      { path: "a", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-x\n+y" },
+      { path: "b", kind: { type: "add" }, diff: "- item\nplain\n" },
+      { path: "c", kind: { type: "delete" }, diff: "gone\n+ too\n" },
+    ] }, null],
+    ["OpenCode: result metadata", "+1 -2", "edit", { filePath: "a", oldString: "x", newString: "y" }, { metadata: { diff: "@@\n-x\n-x\n+y" } }],
+    ["OpenCode: patch text over several files", "+3 -1", "apply_patch", { patchText }, null],
+    ["Pi", "+2 -1", "edit", { path: "a", edits: [{ oldText: "x", newText: "y" }, { oldText: "k", newText: "k\nz" }] }, { content: text }],
+    ["OMP: result diff", "+1 -1", "edit", { input: "[a#1A2B]\nPUT 3.=9:\n+y" }, { content: text, details: { diff: " 2|k\n-3|x\n+3|y" } }],
+    ["OMP: line ranges when the result has no diff", "+4 -5", "edit", { input: "*** Begin Patch\n[a#1A2B]\nPUT 3.=5:\n+y\n+- z\nPUT >8:\n+n\nPUT <2:\n+\nCUT 11.=12\n*** End Patch" }, text],
+    ["OMP: a whole block has no known size", null, "edit", { input: "[a#1A2B]\nPUT 3*:\n+y" }, text],
+    ["OMP: anchored lines are unknown until the result", null, "edit", { input: "@@:a\nk\ny" }, null],
+    ["Antigravity", "+2 -1", "Edit", { file_path: "a", raw: { Path: "a", Target: "x\n", Replacement: "y\nz\n" } }, "updated"],
+    ["Antigravity: several edits", "+2 -2", "Edit", { file_path: "a", raw: { Edits: [{ Target: "x", Replacement: "y" }, { Target: "p", Replacement: "q" }] } }, "updated"],
+    ["Antigravity: a replaced span reported whole", "+1 -0", "Edit", { file_path: "a", raw: {} }, { diff: "-a\n-b\n+a\n+n\n+b" }],
+    ["Antigravity: a new file", "+2 -0", "Write", { file_path: "a", raw: { Path: "a", Content: "x\ny\n" } }, "created"],
+    ["Cursor ACP: file snapshots", "+2 -1", "edit", { title: "Edit", raw: null }, { diffs: [{ path: "a", old: "k\nx\nm\nz", new: "k\ny\nm\nn\nz" }] }],
+    ["Cursor SDK: result diff", "+1 -1", "edit", { path: "a" }, { status: "success", value: { diffString: "--- a\n+++ a\n@@ -1 +1 @@\n-x\n+y" } }],
+    ["Cursor SDK: a new file", "+2 -0", "write", { path: "a", fileText: "x\ny" }, { status: "success", value: { linesCreated: 2 } }],
+    ["Grok", "+2 -1", "search_replace", { title: "Edit a", raw: { file_path: "a", old_string: "x", new_string: "y\nz" } }, null],
+    ["a nested copy of the same edit counts once", "+2 -1", "edit", { old_string: "x", new_string: "y\nz", raw: { old_string: "x", new_string: "y\nz" } }, null],
+    ["a truncated result falls back to the input", "+1 -1", "Edit", { file_path: "a", old_string: "x", new_string: "y" }, { truncated: true, diff: "-x" }],
+    ["changed lines that look like file headers", "+1 -1", "edit", {}, { diff: "@@ -1 +1 @@\n--- note\n+++ note 2" }],
+  ])
+    assert.equal(counts(name, input, output), expected, label)
 })
 
 test("an ACP request's locations name its files", () => {
@@ -540,6 +640,8 @@ test("an approval headline asks the question, by kind and file count", () => {
   assert.equal(approvalHeadline(call("WebFetch", { url: "https://example.com" })), "Open a web page?")
   assert.equal(approvalHeadline(call("Task", { description: "look", prompt: "look" })), "Start another agent?")
   assert.equal(approvalHeadline(call("TodoWrite", { todos: [] })), "Update the plan?")
+  assert.equal(approvalHeadline(call("TaskCreate", { subject: "Read the code" })), "Update the plan?")
+  assert.notEqual(approvalHeadline(call("mcp__koko__koko_task_create", { title: "Read the code" })), "Update the plan?", "a board task is not the agent's plan")
   assert.equal(approvalHeadline(call("ExitPlanMode", { plan: "do it" })), "Start implementing this plan?")
   assert.equal(approvalHeadline(call("image_generation", { prompt: "a cat" })), "Create an image?")
 })
@@ -577,4 +679,80 @@ test("a harness skill tool names the skill it loads", () => {
     assert.equal(toolLine(call(name, input), false).verb, "Using skill", name)
   }
   assert.equal(toolLine(call("Skill", {}), true).detail, "Skill")
+})
+
+test("patch targets come from the arguments even when the tool failed", () => {
+  const input = '[src/a.ts#1a2b]\r\n+[[body]]\r\n["src/with space.ts"]\r\n[src/a.ts#ABCD]'
+  assert.deepEqual(toolTarget(call("edit", { input })), { kind: "files", paths: ["src/a.ts", "src/with space.ts"] })
+  assert.deepEqual(toolTarget(call("apply_patch", { input: "*** Begin Patch\n*** Update File: a#1234\n*** End Patch" })), { kind: "files", paths: ["a#1234"] })
+  assert.equal(toolTarget(call("write", { input })), null)
+  assert.equal(toolTarget(call("edit", { input: "text\n[body]" })), null)
+})
+
+test("timed and priority wrapped commands name the wrapped program", () => {
+  const wrapped = [
+    "time bun test",
+    "time -p bun test",
+    "time --verbose bun test",
+    "time -f '%e seconds' bun test",
+    "time --format=%e bun test",
+    "time -o timing.txt bun test",
+    "time >timing.txt bun test",
+    "time 2> timing.txt bun test",
+    "/usr/bin/time bun test",
+    "nice bun test",
+    "nice -n 5 bun test",
+    "nice -n5 bun test",
+    "nice --adjustment=-5 bun test",
+    "nice -5 bun test",
+    "time nice -n 5 bun test",
+    "nice time -p bun test",
+    "time sudo bun test",
+  ]
+  for (const command of wrapped) {
+    const expected = command.includes("sudo") ? "sudo bun test" : "bun test"
+    assert.equal(toolLine(call("Bash", { command }), false).detail, expected, command)
+    assert.deepEqual(toolTarget(call("Bash", { command })), { kind: "command", command: expected }, command)
+  }
+  assert.deepEqual(toolTarget(call("Bash", { command: "cd /repo && time bun test" })), { kind: "command", command: "cd /repo && bun test" })
+  // Kind follows the program, so a timed read or search counts as one.
+  assert.deepEqual(toolLine(call("Bash", { command: "time cat src/a.ts" }), false), { verb: "Reading", detail: "src/a.ts", mono: true, kind: "read" })
+  assert.equal(toolLine(call("Bash", { command: "nice rg useFresh" }), false).kind, "search")
+  assert.equal(toolLine(call("Bash", { command: "time git status" }), false).detail, "repository status")
+  assert.equal(toolLine(call("Bash", { command: "sudo time cat src/a.ts" }), false).kind, "read")
+})
+
+test("an unrecognized wrapper keeps today's label exactly", () => {
+  for (const command of [
+    "time",
+    "time -p",
+    "time --bogus bun test",
+    "time -f",
+    "time FOO=bar bun test",
+    "nice",
+    "nice -n soon bun test",
+    "nice --bogus bun test",
+    "time nice --bogus bun test",
+  ]) {
+    assert.equal(toolLine(call("Bash", { command }), false).detail, command, command)
+    assert.deepEqual(toolTarget(call("Bash", { command })), { kind: "command", command }, command)
+  }
+})
+
+test("a search limited to a file pattern names the pattern when there is no folder", () => {
+  assert.equal(toolLine(call("Grep", { pattern: "useFresh", glob: "**/*.ts" }), false).detail, "for useFresh in **/*.ts")
+  assert.equal(toolLine(call("grep", { pattern: "useFresh", include: "*.ts" }), false).detail, "for useFresh in *.ts")
+  assert.deepEqual(toolTarget(call("Grep", { pattern: "useFresh", glob: "**/*.ts" })), { kind: "query", query: "useFresh", scope: "**/*.ts" })
+  assert.deepEqual(toolTarget(call("grep", { pattern: "useFresh", include: "*.ts" })), { kind: "query", query: "useFresh", scope: "*.ts" })
+  // A folder wins over the pattern.
+  assert.equal(toolLine(call("Grep", { pattern: "useFresh", path: "src", glob: "*.ts" }), false).detail, "for useFresh in src")
+  assert.deepEqual(toolTarget(call("Grep", { pattern: "useFresh", path: "src", glob: "*.ts" })), { kind: "query", query: "useFresh", scope: "src" })
+  assert.deepEqual(toolTarget(call("Grep", { pattern: "useFresh" })), { kind: "query", query: "useFresh" })
+  // Shell searches read the glob flag the same way.
+  for (const command of ["rg -g '*.ts' useFresh", "rg -g'*.ts' useFresh", "rg --glob '*.ts' useFresh", "rg --glob=*.ts useFresh"]) {
+    assert.equal(toolLine(call("Bash", { command }), false).detail, "for useFresh in *.ts", command)
+    assert.deepEqual(toolTarget(call("Bash", { command })), { kind: "query", query: "useFresh", scope: "*.ts" }, command)
+  }
+  assert.deepEqual(toolTarget(call("Bash", { command: "rg -g '*.ts' useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
+  assert.equal(toolLine(call("Bash", { command: "rg useFresh" }), false).detail, "for useFresh")
 })

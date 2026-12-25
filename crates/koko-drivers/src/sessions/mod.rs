@@ -271,7 +271,8 @@ fn home(context: &ProbeContext) -> Result<PathBuf> {
 fn command(kind: ProviderKind, context: &ProbeContext) -> Result<Command> {
     let bin = crate::binary::resolve(kind, context.binary.as_ref())?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.envs(&context.env).kill_on_drop(true);
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
+    cmd.kill_on_drop(true);
     if let Some(cwd) = &context.cwd {
         cmd.current_dir(cwd);
     }
@@ -571,7 +572,14 @@ impl History {
         }
         self.push(
             at,
-            EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error },
+            EventPayload::ToolCallCompleted {
+                tool_call_id: id.into(),
+                output,
+                output_omitted: false,
+                stream_recoverable: false,
+                is_error,
+                result_unknown: false,
+            },
         );
     }
 

@@ -93,6 +93,7 @@ export class FakeClient {
     queueMicrotask(() => {
       if (this.closed) return;
       if (this.host.rejectToken && this.host.rejectToken(this.token)) { this.failure = "auth"; return this.setStatus("failed", "Access to this computer was revoked. Pair it again"); }
+      if (this.host.failure) { this.failure = this.host.failure; return this.setStatus("failed", "This computer refused the connection"); }
       if (!this.host.online) return; // never opens: the machine set's timeout decides
       this.info = { ...this.host.info };
       this.setStatus("open");
@@ -175,6 +176,7 @@ export function fakeWorld(clock) {
         answerAs: options.answerAs,
         badProof: options.badProof,
         rejectToken: options.rejectToken,
+        failure: options.failure,
         staleBy: options.staleBy,
       };
       world.hosts.set(base, host);

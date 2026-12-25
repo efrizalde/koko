@@ -1,6 +1,7 @@
 import { posix, win32 } from 'node:path'
 import {
   isFreeChatProject,
+  providerDisplayName,
   type Project,
   type ProviderKind,
   type SavedSession,
@@ -52,6 +53,35 @@ export class SessionProjectIndex {
 }
 
 export type SessionRow = { key: string; session: SavedSession; folder: string }
+
+export type SessionCollisionLabel = { agent?: string; label: string }
+
+/**
+ * Agent names for rows whose shown title collides within `rows` only, so a
+ * search or filter that leaves one row drops the label with the collision.
+ * Unique titles get no entry and render as before. An agent name that repeats
+ * the title is left out of both the row text and the accessible label.
+ */
+export function collidingSessionLabels(rows: readonly SessionRow[]): Map<string, SessionCollisionLabel> {
+  const titleOf = (row: SessionRow) => row.session.title.trim() || 'Untitled session'
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    const key = titleOf(row).toLowerCase()
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const labels = new Map<string, SessionCollisionLabel>()
+  for (const row of rows) {
+    const title = titleOf(row)
+    if ((counts.get(title.toLowerCase()) ?? 0) < 2) continue
+    const name = providerDisplayName(row.session.provider)
+    const agent = name.toLowerCase() === title.toLowerCase() ? undefined : name
+    const label = [title, agent, row.folder, row.session.thread_id ? 'In Koko' : undefined]
+      .filter(Boolean)
+      .join(', ')
+    labels.set(row.key, { agent, label })
+  }
+  return labels
+}
 
 export function selectedSessionIndex(rows: readonly SessionRow[], key: string | undefined): number {
   if (!rows.length) return -1

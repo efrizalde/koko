@@ -81,3 +81,34 @@ export function useQuestionDrafts(): QuestionDrafts {
     () => drafts,
   );
 }
+
+// Lines a declined question returns to its thread composer as an unsent draft.
+// The card queues them; the thread screen hands them to the composer, which
+// merges them after whatever is already typed. Nothing here sends anything.
+let pendingRestores: Record<string, string[]> = {};
+const restoreListeners = new Set<() => void>();
+
+export function queueQuestionRestore(threadId: string, lines: string[]) {
+  if (!lines.length) return;
+  pendingRestores = { ...pendingRestores, [threadId]: [...(pendingRestores[threadId] ?? []), ...lines] };
+  restoreListeners.forEach((fn) => fn());
+}
+
+export function clearQuestionRestore(threadId: string) {
+  if (!(threadId in pendingRestores)) return;
+  const next = { ...pendingRestores };
+  delete next[threadId];
+  pendingRestores = next;
+  restoreListeners.forEach((fn) => fn());
+}
+
+export function usePendingQuestionRestore(threadId: string): string[] | undefined {
+  return useSyncExternalStore(
+    (fn) => {
+      restoreListeners.add(fn);
+      return () => { restoreListeners.delete(fn); };
+    },
+    () => pendingRestores[threadId],
+    () => pendingRestores[threadId],
+  );
+}

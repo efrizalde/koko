@@ -5,6 +5,7 @@ import type { MachineId, Thread } from '../../../../packages/koko-client/src/typ
 import { Button } from '../kit/Button.tsx'
 import { Icon } from '../icons.tsx'
 import { unarchiveThread } from '../nav/actions.ts'
+import { archivedBatchCount } from '../nav/archiveSearch.ts'
 import { N } from '../nav/glyphs.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { requireThreadClient } from '../state.ts'
@@ -17,7 +18,9 @@ export function ArchivedBar({ thread, machineId }: { thread: Thread; machineId?:
   const unarchive = async () => {
     setBusy(true)
     try {
-      await unarchiveThread(thread.id, requireThreadClient(thread.id, machineId))
+      // A child that went with its parent is in the Archived count, so
+      // restoring it alone takes one off; its siblings stay counted (#457).
+      await unarchiveThread(thread.id, requireThreadClient(thread.id, machineId), undefined, archivedBatchCount(thread, 0))
     } catch (e) {
       toastProblem(e, { action: 'bring the thread back', projectId: thread.project_id })
     } finally {

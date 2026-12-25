@@ -42,6 +42,23 @@ pub enum FoldersCmd {
         #[arg(value_enum)]
         access: AccessArg,
     },
+    /// Point a folder at its new home, keeping its name and access.
+    Locate {
+        /// A project id, name or path.
+        project: String,
+        /// The folder's alias or id.
+        folder: String,
+        /// The folder's new home (relative paths are resolved against this directory).
+        path: PathBuf,
+    },
+    /// Point the project's main folder at its new home, when it is missing. The project, its
+    /// chats and its additional folders stay as they are.
+    LocateMain {
+        /// A project id, name or path.
+        project: String,
+        /// The main folder's new home (relative paths are resolved against this directory).
+        path: PathBuf,
+    },
     /// Remove a folder from the project. Its files are not touched.
     Remove {
         /// A project id, name or path.
@@ -112,6 +129,40 @@ pub async fn run(client: &Client, project_id: ProjectId, cmd: FoldersCmd, json: 
                 }
             }
             apply(client, project_id, project.roots_revision, drafts).await?
+        }
+        FoldersCmd::Locate { folder, path, .. } => {
+            require_feature(client, features::PROJECT_ROOTS_LOCATE_V1).await?;
+            let id = find(&project.roots, &folder)?.id;
+            let here = std::env::current_dir()?;
+            let path = absolute(&here, &path);
+            let others: Vec<String> = project.roots.iter().filter(|root| root.id != id).map(|root| root.path.clone()).collect();
+            let preview = client
+                .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id, paths: vec![path], draft: Some(others) })
+                .await?;
+            if let Some(problem) = preview.candidates.first().and_then(|candidate| candidate.problem.as_ref()) {
+                bail!("Nothing was changed. {}", problem.message);
+            }
+            let canonical = preview.candidates.into_iter().next().and_then(|candidate| candidate.canonical);
+            let mut drafts = kept(&project.roots);
+            for draft in &mut drafts {
+                if draft.id == Some(id) {
+                    draft.path = canonical.clone().unwrap_or_else(|| draft.path.clone());
+                }
+            }
+            apply(client, project_id, preview.revision, drafts).await?
+        }
+        FoldersCmd::LocateMain { path, .. } => {
+            require_feature(client, features::PROJECT_ROOTS_LOCATE_MAIN_V1).await?;
+            let here = std::env::current_dir()?;
+            let saved = client
+                .call::<ProjectsLocateMain>(ProjectsLocateMainParams { project_id, path: absolute(&here, &path), draft: None })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&saved)?);
+            } else {
+                println!("{} main folder: {}", saved.name, saved.path);
+            }
+            return Ok(());
         }
         FoldersCmd::Remove { folder, .. } => {
             let id = find(&project.roots, &folder)?.id;
@@ -219,10 +270,11 @@ pub fn create_roots(project: &Project, folders: &[String], none: bool) -> Result
         .map(Some)
 }
 
-/// The `root_id` of a thread's folder for `koko git --folder` and `koko commit --folder`.
-pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&str>) -> Result<Option<ProjectRootId>> {
+/// The `root_id` of a thread's folder for `koko git --folder`, `koko commit --folder` and
+/// `koko pr create --folder`, each gated on the feature that makes the daemon honor it.
+pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&str>, feature: &str) -> Result<Option<ProjectRootId>> {
     let Some(key) = key else { return Ok(None) };
-    require_feature(client, features::PROJECT_ROOTS_GIT_V1).await?;
+    require_feature(client, feature).await?;
     let thread = client.call::<ThreadsGet>(ThreadsGetParams { thread_id, transcript_limit: Some(0), ..Default::default() }).await?.thread;
     Ok(Some(find(&thread.roots, key)?.root_id))
 }

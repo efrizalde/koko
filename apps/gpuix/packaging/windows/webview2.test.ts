@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { defaultCache, pinned, signerMatches, WEBVIEW2_BOOTSTRAPPER } from './webview2.ts'
+import { acceptedDownload, defaultCache, pinned, signerMatches, WEBVIEW2_BOOTSTRAPPER } from './webview2.ts'
 
 test('the bootstrapper is pinned by SHA-256 and size', () => {
   const bytes = new TextEncoder().encode('not the bootstrapper')
@@ -28,4 +28,14 @@ test('the cache lives in the user cache folder of each OS', () => {
   expect(defaultCache('win32', { LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, 'C:\\Users\\a')).toBe('C:\\Users\\a\\AppData\\Local\\koko-gpuix-packaging')
   expect(defaultCache('darwin', {}, '/Users/a')).toBe('/Users/a/Library/Caches/koko-gpuix-packaging')
   expect(defaultCache('linux', { XDG_CACHE_HOME: '/c' }, '/home/a')).toBe('/c/koko-gpuix-packaging')
+})
+
+test('a rotated bootstrapper ships only with a valid Microsoft signature and a sane size', () => {
+  const subject = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+  const good = `Valid|${subject}|CN=Microsoft Code Signing PCA 2024, O=Microsoft Corporation, C=US`
+  const rotated = new Uint8Array(2_001_120)
+  expect(acceptedDownload(rotated, good).rotated).toBe(true)
+  expect(acceptedDownload(rotated).rotated).toBe(false)
+  expect(acceptedDownload(rotated, `HashMismatch|${subject}|CN=Microsoft Code Signing PCA 2024, O=Microsoft Corporation, C=US`).rotated).toBe(false)
+  expect(acceptedDownload(new Uint8Array(10), good).rotated).toBe(false)
 })

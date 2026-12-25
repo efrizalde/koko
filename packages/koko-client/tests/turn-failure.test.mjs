@@ -20,6 +20,52 @@ test("a failed turn carries its problem into the turn end for every kind", () =>
   }
 });
 
+test("a failed turn reports how long it worked, from its message to the failure", () => {
+  const started = applyEvent(emptyThreadState(), {
+    seq: 1, turn_id: T, at: AT, kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "go" }] },
+  });
+  const failed = applyEvent(started, { seq: 2, turn_id: T, at: "2026-11-06T10:47:30Z", kind: "turn_failed", error: "out of credits" });
+  assert.equal(endOf(failed).durationMs, 47.5 * 60_000);
+  // Without the turn's message in view there is nothing to measure from.
+  assert.equal(endOf(fold({ kind: "turn_failed", error: "out of credits" })).durationMs, 0);
+});
+
+test("a resumed turn that fails is timed from its reopening", () => {
+  let state = applyEvent(emptyThreadState(), {
+    seq: 1, turn_id: T, at: AT, kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "go" }] },
+  });
+  state = applyEvent(state, {
+    seq: 2, turn_id: T, at: "2026-11-06T10:05:00Z", kind: "turn_completed", stop_reason: "completed",
+    usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }, cost_usd: null, duration_ms: 300_000,
+  });
+  state = applyEvent(state, { seq: 3, turn_id: T, at: "2026-11-06T10:30:00Z", kind: "turn_resumed" });
+  state = applyEvent(state, { seq: 4, turn_id: T, at: "2026-11-06T10:32:00Z", kind: "turn_failed", error: "out of credits" });
+  const ends = state.blocks.filter((block) => block.kind === "turn_end");
+  assert.deepEqual(ends.map((end) => end.durationMs), [300_000, 120_000]);
+});
+
+test("a failed turn folds the usage it reported, marked partial", () => {
+  const usage = { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 50, cache_write_tokens: 0 };
+  const end = endOf(fold({ kind: "turn_failed", error: "boom", usage, cost_usd: 1.25 }));
+  assert.deepEqual(end.usage, usage);
+  assert.equal(end.costUsd, 1.25);
+  assert.equal(end.partial, true);
+  // The stored summary a reload seeds from carries the same figures.
+  const [summary] = seeded(
+    { role: "turn_summary", turn_id: T, seq: 2, stop_reason: "error", usage, cost_usd: 1.25, duration_ms: 0, at: AT, error: "boom", partial: true },
+  );
+  assert.deepEqual(summary.usage, usage);
+  assert.equal(summary.costUsd, 1.25);
+  assert.equal(summary.partial, true);
+});
+
+test("a failed turn that reported nothing shows no usage figure", () => {
+  const end = endOf(fold({ kind: "turn_failed", error: "boom" }));
+  assert.deepEqual(end.usage, { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 });
+  assert.equal(end.costUsd, null);
+  assert.equal("partial" in end, false);
+});
+
 test("a failure from before problems existed projects without one", () => {
   const end = endOf(fold({ kind: "turn_failed", error: "Provider disconnected" }));
   assert.equal(end.error, "Provider disconnected");

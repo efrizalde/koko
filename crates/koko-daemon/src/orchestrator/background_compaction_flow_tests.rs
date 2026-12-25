@@ -79,7 +79,8 @@ impl Background {
                 } else {
                     TurnAnchors { turn_id: Some(end.into()), previous_end: None }
                 },
-            })
+                partial: false,
+})
             .await
             .unwrap();
         eventually(|| async { (self.current().status == ThreadStatus::Idle).then_some(()) }).await;
@@ -104,6 +105,7 @@ impl Background {
                 cost_usd: Some(0.25),
                 duration_ms: 1,
                 anchors: TurnAnchors::default(),
+                partial: false,
             })
             .await
             .unwrap();
@@ -125,6 +127,7 @@ impl Background {
                 cost_usd: Some(0.1),
                 duration_ms: 1,
                 anchors: TurnAnchors::default(),
+                partial: false,
             })
             .await
             .unwrap();

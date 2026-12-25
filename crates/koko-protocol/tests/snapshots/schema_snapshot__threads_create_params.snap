@@ -45,6 +45,17 @@ expression: schema_for!(ThreadsCreateParams)
         }
       ]
     },
+    "interaction_mode": {
+      "description": "The interaction mode the thread starts in (#111), persisted on the\nthread so a first message in this same call already runs in it.\nAbsent starts in `default`, as every create did before.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InteractionMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "use_worktree": {
       "description": "Create a git worktree for this thread. Defaults to the project override, then global off.",
       "type": [
@@ -203,6 +214,15 @@ expression: schema_for!(ThreadsCreateParams)
           "type": "string",
           "const": "full-access"
         }
+      ]
+    },
+    "InteractionMode": {
+      "description": "How a turn itself should work, orthogonal to [`PermissionMode`] (#111):\n`default` is today's behavior, `plan` inspects and proposes without\nmutating, and `debug` follows an evidence-first loop. The mode never\ngrants permission; it only steers the turn and, for `plan`, refuses\napproval-gated mutations. Persisted per thread, overridable per turn, and\nrecorded on `turn_started` so transcripts explain themselves.",
+      "type": "string",
+      "enum": [
+        "default",
+        "plan",
+        "debug"
       ]
     },
     "UserMessage": {

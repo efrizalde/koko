@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
-import { followDelayMs, followEnded, followEvents, readFollows, signatureOf, type FollowSignature } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, githubRateLimitPauseMs, inQuietHours, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
 
 const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
   state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
@@ -55,6 +55,89 @@ test('persisted follows drop malformed entries and duplicates', () => {
     .toEqual([{ projectId: 'p', repo: 'core', number: 8, title: '', url: '', signature: null }])
 })
 
+test('auto-follow is on unless turned off, and adds a baseline-free record once', () => {
+  expect([undefined, true, 'yes', null].map(readAutoFollow)).toEqual([true, true, true, true])
+  expect(readAutoFollow(false)).toBe(false)
+  const opened: FollowRecord = { projectId: 'p', number: 9, title: 'New', url: 'u', signature: null }
+  const followed = withAutoFollow([], opened)
+  expect(followed).toEqual([opened])
+  // Already followed: the same list, so the existing baseline is kept.
+  const withBaseline = [{ ...opened, signature: sig() }]
+  expect(withAutoFollow(withBaseline, opened)).toBe(withBaseline)
+  // A group member is its own follow, apart from the same number elsewhere.
+  expect(withAutoFollow(followed, { ...opened, repo: 'core' })).toHaveLength(2)
+  // The cap drops the oldest follows first.
+  const many = Array.from({ length: 50 }, (_, index) => ({ ...opened, number: index + 1 }))
+  const capped = withAutoFollow(many, { ...opened, number: 99 })
+  expect(capped).toHaveLength(50)
+  expect(capped[0]?.number).toBe(2)
+  expect(capped.at(-1)?.number).toBe(99)
+})
+
 test('polling backs off from a minute to fifteen', () => {
   expect([0, 1, 2, 3, 4, 9].map(followDelayMs)).toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000])
+})
+
+test('every event kind announces unless turned off, and malformed prefs stay on', () => {
+  const all = { checks: true, verdict: true, comments: true, conflict: true, ready: true, merged: true, closed: true }
+  expect(readFollowEventPrefs(undefined)).toEqual(all)
+  expect(readFollowEventPrefs({ comments: false, checks: 'no', bogus: false })).toEqual({ ...all, comments: false })
+  const events = followEvents(sig(), sig({ review: 'APPROVED', comments: 4 }))
+  expect(events.map(event => event.kind)).toEqual(['verdict', 'comments'])
+  expect(filterFollowEvents(events, readFollowEventPrefs({ comments: false }))).toEqual([{ kind: 'verdict', text: 'Approved' }])
+  expect(filterFollowEvents(events, readFollowEventPrefs({ verdict: false, comments: false }))).toEqual([])
+})
+
+test('quiet hours are off by default and run past midnight', () => {
+  expect(readQuietHours(undefined)).toEqual({ enabled: false, start: 22, end: 7 })
+  expect(readQuietHours({ enabled: true, start: 99, end: -1 })).toEqual({ enabled: true, start: 22, end: 7 })
+  const night = { enabled: true, start: 22, end: 7 }
+  const at = (hour: number, minute = 0) => new Date(2026, 11, 21, hour, minute)
+  expect([at(21, 59), at(22), at(23, 30), at(0), at(6, 59), at(7), at(12)].map(time => inQuietHours(night, time)))
+    .toEqual([false, true, true, true, true, false, false])
+  expect(inQuietHours({ ...night, enabled: false }, at(23))).toBe(false)
+  // Equal start and end is no window, so a stray pick never silences a full day.
+  expect(inQuietHours({ enabled: true, start: 22, end: 22 }, at(22))).toBe(false)
+  const day = { enabled: true, start: 9, end: 17 }
+  expect([at(8), at(9), at(16, 59), at(17)].map(time => inQuietHours(day, time))).toEqual([false, true, true, false])
+})
+
+test('the quiet window ends at the next end hour, so checks resume then', () => {
+  const night = { enabled: true, start: 22, end: 7 }
+  expect(quietEndsAt(night, new Date(2026, 11, 21, 23, 30))).toBe(new Date(2026, 11, 22, 7).getTime())
+  expect(quietEndsAt(night, new Date(2026, 11, 21, 3, 15))).toBe(new Date(2026, 11, 21, 7).getTime())
+  expect(quietEndsAt(night, new Date(2026, 11, 21, 12))).toBeNull()
+  expect(quietEndsAt({ enabled: true, start: 9, end: 17 }, new Date(2026, 11, 21, 10))).toBe(new Date(2026, 11, 21, 17).getTime())
+})
+
+test('a rate limit pauses polling until its reset, other failures do not', () => {
+  const now = Date.parse('2026-12-20T23:00:00Z') - 42 * 60_000
+  const daemon = (params: object) => ({ message: 'GitHub rate limit reached.', data: { problem: { kind: 'permission', subject: 'gh_rate_limit', action: { id: 'retry', label: 'Check again', params }, detail: 'HTTP 403: API rate limit exceeded' } } })
+  expect(githubRateLimitPauseMs(daemon({ retry_at_ms: now + 42 * 60_000 }), now)).toBe(42 * 60_000)
+  expect(githubRateLimitPauseMs(daemon({ retry_after_seconds: 300 }), now)).toBe(300_000)
+  expect(githubRateLimitPauseMs(daemon({}), now)).toBe(900_000)
+  // Older daemons: the wait and reset are read from the text.
+  expect(githubRateLimitPauseMs(new Error('gh api x: secondary rate limit. Please wait 5 minutes.'), now)).toBe(300_000)
+  expect(githubRateLimitPauseMs(new Error('gh pr list: API rate limit exceeded. Rate limit will reset at 2026-12-20T23:00:00Z.'), now)).toBe(Date.parse('2026-12-20T23:00:00Z') - now)
+  expect(githubRateLimitPauseMs(new Error('gh pr list: HTTP 403: Resource not accessible'), now)).toBeNull()
+  expect(githubRateLimitPauseMs(new Error('gh pr list: please run: gh auth login'), now)).toBeNull()
+})
+
+test('unknown mergeability keeps the last known conflict and announces nothing twice', () => {
+  const unknown = signatureOf(detail({ mergeable: 'UNKNOWN' }))
+  expect(mergeUnknown(unknown)).toBe(true)
+  expect(mergeUnknown(signatureOf(detail({ mergeable: 'MERGEABLE', merge_state_status: 'CLEAN' })))).toBe(false)
+  const conflicting = sig({ conflict: true, mergeState: 'DIRTY' })
+  const carried = withKnownMergeState(conflicting, { ...unknown, mergeState: 'UNKNOWN' })
+  expect(carried).toMatchObject({ conflict: true, mergeState: 'DIRTY', mergeUnknown: true })
+  expect(followEvents(conflicting, carried)).toEqual([])
+  // The next known read still conflicting is the same conflict, not a new one.
+  expect(followEvents(carried, conflicting)).toEqual([])
+  // Unknown alone never announces a conflict or readiness.
+  expect(followEvents(sig(), sig({ conflict: true, mergeState: 'UNKNOWN' }))).toEqual([])
+  expect(followEvents(sig({ mergeState: 'CLEAN' }), sig({ mergeState: 'UNKNOWN' }))).toEqual([])
+  // A conflict first seen after an unknown baseline announces once.
+  expect(followEvents(carried, sig({ conflict: true, mergeState: 'DIRTY', head: 'def' }))).toEqual([])
+  expect(followEvents(withKnownMergeState(null, unknown), conflicting))
+    .toEqual([{ kind: 'conflict', text: 'Now has conflicts' }])
 })

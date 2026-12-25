@@ -7,7 +7,7 @@ import type { Pal, Thread, ThreadId } from '../../../../packages/koko-client/src
 import { palThreads } from '../../../../packages/koko-client/src/pals.ts'
 import { Icon } from '../icons.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { muted } from '../nav/overlay.tsx'
@@ -101,7 +101,7 @@ export const PalThinkingRow = memo(function PalThinkingRow({ pal, group }: { pal
       style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 2, paddingBottom: 4 }}
     >
       <div style={{ display: 'flex', width: 16, justifyContent: 'center', flexShrink: 0 }}>
-        <MatrixLoader alpha={0.65} />
+        <WorkingGlyph size={14} color={muted(t, 0.72)} />
       </div>
       <Shimmer text={phrase} color={muted(t, 0.85)} size={13.5} lineHeight={20} />
     </div>

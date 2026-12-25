@@ -25,6 +25,7 @@ import type { Theme } from '../theme.ts'
 import { ringValue } from '../motion/success.ts'
 import { refreshContext, useRefreshPoint, useRotationPending } from '../coordinator/rotation.ts'
 import { formatTokens, ROTATION_COPY } from '../../../../packages/koko-client/src/rotation.ts'
+import { autoCompactMark } from '../../../../packages/koko-client/src/compaction.ts'
 import { Button } from '../kit/Button.tsx'
 
 type Limits = NonNullable<ProviderUsage['limits']>
@@ -51,6 +52,7 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
   })
   const activity = last?.at
   const turn = last?.kind === 'turn_end' ? last.usage : null
+  const turnPartial = last?.kind === 'turn_end' && !!last.partial
   const settings = useComposer(s => s.settings)
   const env = settings?.providers[provider.kind]?.env
   const kind = provider.kind
@@ -97,6 +99,8 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
   const compactAtMs = window && !running && compactable ? idleCompactionAt(window, idleCompactionFor(settings, { kind, instance }), kind, usage?.context?.used_tokens ?? null, now) : null
   const compactAt = compactAtMs === null ? null : clockTime(new Date(compactAtMs).toISOString())
   const context = contextUsage(usage?.context)
+  const meter = useApp(s => draft ? undefined : s.open.contextMeter)
+  const autoMark = autoCompactMark(settings?.compaction?.auto_compact_tokens?.[kind], context?.window)
   // A project Coordinator refreshes its context at a budget: a tick on the ring and a row in the popover (spec §10.1).
   const thread = useApp(s => draft ? null : s.open.thread)
   const refreshAt = useRefreshPoint(thread, context?.window)
@@ -122,7 +126,9 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
   const head = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
   // The budget tick: a short radial stroke across the ring at the share of the window where the refresh happens.
   const budgetTick = tick ? `<path d="M12 .8v3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" transform="rotate(${Math.round(tick * 3600) / 10} 12 12)"/>` : ''
-  const backdrop = `${head}<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" opacity=".2"/>${cache && cache.state !== 'cold' ? `<circle cx="12" cy="12" r="2.5" fill="currentColor" opacity="${cacheDotOpacity(cache)}"/>` : ''}${budgetTick}</svg>`
+  // Auto-compact mark: a short warning tick, distinct from the Coordinator refresh tick above.
+  const autoTick = autoMark ? `<path d="M12 1.6v1.8" stroke="${t.warning}" stroke-width="2" stroke-linecap="round" transform="rotate(${Math.round(autoMark.fraction * 3600) / 10} 12 12)"/>` : ''
+  const backdrop = `${head}<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" opacity=".2"/>${cache && cache.state !== 'cold' ? `<circle cx="12" cy="12" r="2.5" fill="currentColor" opacity="${cacheDotOpacity(cache)}"/>` : ''}${budgetTick}${autoTick}</svg>`
   // Context used: eases from the old share to the new one after each turn (native ring, N2); it mounts at its value.
   const ring = context ? ringValue({ size: 24, radius: 9, strokeWidth: 2.5, fraction: context.percent / 100 }) : null
   const trigger = (
@@ -188,7 +194,7 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
                 </div>
               })}
               <Label size={12} color={t.textSecondary}>Preview limits here. Switch accounts in the model picker.</Label>
-            </div> : <UsagePopover draft={draft} turn={turn} usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limitsFor(viewed)} accountName={multi ? viewedName : null} accountColor={(viewed ?? account)?.color ?? null} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />}
+            </div> : <UsagePopover draft={draft} turn={turn} turnPartial={turnPartial} usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limitsFor(viewed)} accountName={multi ? viewedName : null} accountColor={(viewed ?? account)?.color ?? null} meter={meter} autoMark={autoMark} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />}
           </HoverScopeProvider>
         </PopupLayer>
       )}</PopupPresence>
@@ -214,6 +220,7 @@ function useOpenClock(): number {
 function UsagePopover({
   draft,
   turn,
+  turnPartial,
   usage,
   kind,
   window,
@@ -224,9 +231,13 @@ function UsagePopover({
   accountName,
   accountColor,
   refresh,
+  meter,
+  autoMark,
 }: {
   draft: boolean
   turn?: Usage | null
+  /** The last turn failed after reporting these figures, so they may be incomplete. */
+  turnPartial?: boolean
   usage?: ProviderUsage
   kind: ProviderInstance['kind']
   window: PromptCacheWindow | null
@@ -239,6 +250,8 @@ function UsagePopover({
   accountColor: string | null
   /** A project Coordinator: where it refreshes (0 is off), as a share of the window, and the manual refresh. */
   refresh?: { point: number; tick: number | null; disabled: boolean; onRefresh: () => void }
+  meter?: 'unknown' | 'cleared'
+  autoMark?: { tokens: number; fraction: number; label: string } | null
 }) {
   const t = useTheme()
   const now = useOpenClock()
@@ -257,12 +270,13 @@ function UsagePopover({
             {context ? <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
               <Label size={24} color={t.text} weight={600}>{formatTokens(context.used)}</Label>
               <Label size={14} color={muted}>{'/ ' + formatTokens(context.window)}</Label>
-            </div> : <Caption color={muted}>Context usage hasn’t been reported yet.</Caption>}
+            </div> : <Caption color={muted}>{meter === 'unknown' ? 'Unknown after compaction. It updates on the next reply.' : meter === 'cleared' ? 'Cleared. It updates on the next reply.' : 'Context usage hasn’t been reported yet.'}</Caption>}
+            {context && autoMark && <Caption color={muted} style={{ fontSize: 12, lineHeight: 16 }}>{autoMark.label}</Caption>}
             {cache && detail && <Caption color={muted} style={{ fontSize: 12, lineHeight: 16 }}>{'Cache ' + cacheValue(cache).toLowerCase() + ' · ' + detail}</Caption>}
           </div>
         </div>
-        {context && refresh?.tick != null && <div style={{ marginTop: 10 }}>
-          <UsageMeter percent={context.percent} tone={ctxTone} label="Context used" tick={refresh.tick} />
+        {context && (refresh?.tick != null || autoMark) && <div style={{ marginTop: 10 }}>
+          <UsageMeter percent={context.percent} tone={ctxTone} label="Context used" tick={refresh?.tick ?? undefined} autoTick={autoMark?.fraction} />
         </div>}
         {refresh && (
           <div testId="composer-status-refresh" style={{ display: 'flex', flexDirection: 'column', marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderColor: ink(t, 0.06) }}>
@@ -307,7 +321,7 @@ function UsagePopover({
         }) : <Caption color={muted}>Account limits haven’t been reported yet.</Caption>}
       </div>
       {tokens && (tokens.input > 0 || tokens.output > 0) && <div testId="composer-last-turn" style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12, marginTop: 12, borderTopWidth: 1, borderColor: t.borderLight }}>
-        <Heading label="Last turn" muted={muted}><Label color={muted} size={12}>Tokens</Label></Heading>
+        <Heading label="Last turn" muted={muted}><Label color={muted} size={12}>{turnPartial ? 'Tokens, partial' : 'Tokens'}</Label></Heading>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
           {([['Input', tokens.input], ['Output', tokens.output]] as const).map(([label, value]) =>
             <div key={label} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1 }}>
@@ -360,7 +374,7 @@ function Caption({ children, color, style }: { children: string; color: string; 
 }
 
 /** `provider-usage-meter`: a 4px pill, ink 10% track, ink 65% fill (warning or destructive near the limit). */
-function UsageMeter({ percent, tone, label, tick }: { percent: number; tone: 'normal' | 'warning' | 'critical'; label: string; /** Where a Coordinator refreshes, as a share of the window (0-1): a 2 × 12 px mark across the track. */ tick?: number }) {
+function UsageMeter({ percent, tone, label, tick, autoTick }: { percent: number; tone: 'normal' | 'warning' | 'critical'; label: string; /** Where a Coordinator refreshes, as a share of the window (0-1): a 2 × 12 px mark across the track. */ tick?: number; /** Where auto-compaction starts, as a share of the window (0-1): a shorter warning mark. */ autoTick?: number }) {
   const t = useTheme()
   const fill = tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.65)
   const meter = (
@@ -368,14 +382,18 @@ function UsageMeter({ percent, tone, label, tick }: { percent: number; tone: 'no
       <div style={{ width: `${Math.max(0, Math.min(100, percent))}%`, height: 4, borderRadius: 2, backgroundColor: fill }} />
     </div>
   )
-  if (tick === undefined) return meter
+  if (tick === undefined && autoTick === undefined) return meter
+  const mark = (share: number, testId: string, height: number, top: number, color: string) => (
+    <div style={{ position: 'absolute', top, left: 0, right: 0, display: 'flex', pointerEvents: 'none' }}>
+      <div style={{ width: `${Math.max(0, Math.min(100, share * 100))}%`, flexShrink: 0 }} />
+      <div testId={testId} style={{ marginLeft: -1, width: 2, height, borderRadius: 1, backgroundColor: color, flexShrink: 0 }} />
+    </div>
+  )
   return (
     <div style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
       {meter}
-      <div style={{ position: 'absolute', top: -4, left: 0, right: 0, display: 'flex', pointerEvents: 'none' }}>
-        <div style={{ width: `${Math.max(0, Math.min(100, tick * 100))}%`, flexShrink: 0 }} />
-        <div testId="composer-status-tick" style={{ marginLeft: -1, width: 2, height: 12, borderRadius: 1, backgroundColor: t.text, flexShrink: 0 }} />
-      </div>
+      {tick !== undefined && mark(tick, 'composer-status-tick', 12, -4, t.text)}
+      {autoTick !== undefined && mark(autoTick, 'composer-status-auto-tick', 8, -2, t.warning)}
     </div>
   )
 }

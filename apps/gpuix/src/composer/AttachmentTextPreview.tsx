@@ -3,6 +3,7 @@
 // fetch is bounded (`assetTextHead`); a longer file says it shows only the
 // first part. Content renders as inert text, never as HTML, whatever the
 // file holds.
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useMemo, useState } from 'react'
 import { formatBytes, textPreviewOf, truncatedNote, type TextPreview } from '../../../../packages/koko-client/src/textPreview.ts'
 import { useApp, useThreadLive } from '../state.ts'
@@ -26,7 +27,7 @@ function CopyPreview({ text }: { text: string }) {
   return (
     <IconButton
       testId="attachment-text-copy"
-      label="Copy preview text"
+      label={copied ? 'Copied' : 'Copy preview text'}
       icon={G.copyPreview}
       motion="copyPreview"
       size="sm"
@@ -96,7 +97,7 @@ export function AttachmentTextPreview({ assetId, name, size, machineId, onClose 
           ) : loaded?.preview.kind === 'binary' ? (
             <Label color={t.text}>This file doesn't look like text, so it can't preview.</Label>
           ) : (
-            <Label color={t.textSecondary}>Loading preview…</Label>
+            <Working size={14} label="Loading preview" />
           )}
         </div>
       )}

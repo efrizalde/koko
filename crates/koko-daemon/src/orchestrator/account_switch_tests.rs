@@ -33,7 +33,7 @@ fn codex_accounts(fixture: &Fixture) -> Thread {
         .unwrap();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None })
+        .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, usage: None, cost_usd: None })
         .unwrap();
     fixture.store.thread_get(thread.id).unwrap().unwrap()
 }
@@ -346,4 +346,81 @@ async fn only_when_i_choose_holds_for_the_terminal_login_too() {
     );
     fixture.orchestrator.inner.settings.set(settings).unwrap();
     assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().suggested_account.as_deref(), Some("spare"));
+}
+
+#[tokio::test]
+async fn a_refused_reset_continuation_retries_a_bounded_number_of_times() {
+    let fixture = Fixture::new();
+    let thread = codex_accounts(&fixture);
+    // The provider repeats the window that just expired: no later reset.
+    set_limits(&fixture, "default", vec![five_hours(100.0, -60)]);
+
+    // The first failure was not a wait continuation, so nothing retries.
+    fixture.orchestrator.recover_limited_turn(thread.id).await.unwrap();
+    assert!(fixture.orchestrator.pending_wait(thread.id).unwrap().is_none());
+
+    // One cycle: a wait fired, its continuation turn was refused again.
+    let refused_cycle = |fixture: &Fixture| {
+        let turn = Uuid::now_v7();
+        for payload in [
+            EventPayload::AccountWait { until: chrono::Utc::now(), account: Some(codex("default")), text: "Waiting".into() },
+            EventPayload::AccountWaitEnded { account: Some(codex("default")), cancelled: false, text: "Continuing".into() },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(CONTINUE), interaction_mode: Default::default() },
+            EventPayload::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, usage: None, cost_usd: None },
+        ] {
+            let turn_id = matches!(payload, EventPayload::TurnStarted { .. } | EventPayload::TurnFailed { .. }).then_some(turn);
+            fixture.orchestrator.emit(thread.id, turn_id, payload).unwrap();
+        }
+    };
+    let clear_wait = |fixture: &Fixture| {
+        fixture.store.meta_set(&format!("account_wait:{}", thread.id), "").unwrap();
+        for (_, handle) in fixture.orchestrator.inner.account_switch.waits.lock().unwrap().drain() {
+            handle.abort();
+        }
+    };
+    let retry_in_seconds = |fixture: &Fixture| {
+        let wait = fixture.orchestrator.pending_wait(thread.id).unwrap().expect("a retry wait");
+        (wait.until - chrono::Utc::now()).num_seconds()
+    };
+
+    // A manual snooze that ends later than the first retry wins.
+    refused_cycle(&fixture);
+    let snoozed_until = chrono::Utc::now() + chrono::Duration::minutes(30);
+    fixture.store.thread_set_snooze(thread.id, Some(snoozed_until), false).unwrap();
+    fixture.orchestrator.recover_limited_turn(thread.id).await.unwrap();
+    assert_eq!(fixture.orchestrator.pending_wait(thread.id).unwrap().unwrap().until, snoozed_until);
+    let banner = wait_for_event(&fixture, thread.id, |p| matches!(p, EventPayload::AccountWait { text, .. } if text.contains("Retrying at"))).await;
+    assert!(matches!(banner.payload, EventPayload::AccountWait { until, .. } if until == snoozed_until));
+    fixture.store.thread_wake_snooze(thread.id, None).unwrap();
+    clear_wait(&fixture);
+
+    // Growing gaps for the next two refusals, then it gives up paused.
+    refused_cycle(&fixture);
+    fixture.orchestrator.recover_limited_turn(thread.id).await.unwrap();
+    assert!((300..=360).contains(&retry_in_seconds(&fixture)));
+    clear_wait(&fixture);
+    refused_cycle(&fixture);
+    fixture.orchestrator.recover_limited_turn(thread.id).await.unwrap();
+    assert!((660..=720).contains(&retry_in_seconds(&fixture)));
+    clear_wait(&fixture);
+    refused_cycle(&fixture);
+    fixture.orchestrator.recover_limited_turn(thread.id).await.unwrap();
+    assert!(fixture.orchestrator.pending_wait(thread.id).unwrap().is_none());
+
+    // A snooze set while a wait is armed defers the timer instead of
+    // continuing into the snooze.
+    set_limits(&fixture, "default", vec![five_hours(100.0, 3600)]);
+    fixture.orchestrator.recover_limited_turn(thread.id).await.unwrap();
+    let wait = fixture.orchestrator.pending_wait(thread.id).unwrap().expect("a reset wait");
+    let snoozed_until = chrono::Utc::now() + chrono::Duration::minutes(45);
+    fixture.store.thread_set_snooze(thread.id, Some(snoozed_until), false).unwrap();
+    let due = super::account_switch::PendingWait { until: chrono::Utc::now() - chrono::Duration::minutes(1), ..wait };
+    fixture.store.meta_set(&format!("account_wait:{}", thread.id), &serde_json::to_string(&due).unwrap()).unwrap();
+    for (_, handle) in fixture.orchestrator.inner.account_switch.waits.lock().unwrap().drain() {
+        handle.abort();
+    }
+    fixture.orchestrator.account_waits_recover_after_restart().unwrap();
+    wait_for_event(&fixture, thread.id, |p| matches!(p, EventPayload::AccountWait { text, .. } if text.starts_with("Snoozed."))).await;
+    assert_eq!(fixture.orchestrator.pending_wait(thread.id).unwrap().unwrap().until, snoozed_until);
+    assert_eq!(count(&fixture, thread.id, |p| matches!(p, EventPayload::AccountWaitEnded { cancelled: false, .. })), 4);
 }

@@ -10,6 +10,7 @@ import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
 import { getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
+import { archivedBatchCount } from './archiveSearch.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { isArchiveNewActivity } from '../../../../packages/koko-client/src/problems.ts'
@@ -17,11 +18,12 @@ import { toast } from '../shell/toasts.tsx'
 import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
-import { isSnoozed, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, snoozeAdvanceTarget, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
 import { undoToast } from './undo.ts'
 import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
 import { openThread } from './history.ts'
 import { sessionClient, sessionProjectId } from './sessionSource.ts'
+import { migrationSeed } from './migrate.ts'
 
 function rpc(owner: { thread?: ThreadId; project?: string }) {
   const client = owner.project ? projectClient(owner.project) : threadClient(owner.thread)
@@ -117,6 +119,18 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   })
 }
 
+/** Settle the thread, or reopen it when settled (the assignable shortcut, #1).
+ *  False when settling cannot act, so the chord is not consumed: running,
+ *  waiting, archived, coordinator, pending and busy threads stay active,
+ *  the same guard the row and palette actions apply. */
+export function toggleThreadSettled(thread: StateThread): boolean {
+  const nav = getNav()
+  const settled = !!thread.older_at || !!nav.settled[settlementKey(thread)]
+  if (!settled && (thread.coordinator_project_id || thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'archived' || nav.pending[thread.id] || nav.activity[thread.id])) return false
+  void setThreadSettled(thread, !settled).catch(e => toastProblem(e, { action: settled ? 'reopen the thread' : 'settle the thread', projectId: thread.project_id }))
+  return true
+}
+
 /** The sidebar's Archived row counts this machine's archived threads; it moves at once, and the next list read corrects it. */
 function countArchived(projectId: string, by: number) {
   const counts = { ...getState().archivedCounts }
@@ -126,8 +140,14 @@ function countArchived(projectId: string, by: number) {
   set({ archivedCounts: counts })
 }
 
-/** Archive a saved thread with Undo, or dismiss a failed chat the daemon never saved. */
-export async function archiveThread(threadId: ThreadId) {
+/**
+ * Archive a saved thread with Undo, or dismiss a failed chat the daemon never saved.
+ * False when the archive was refused and the thread stays as it was, so a caller
+ * that closes a surface on archive can keep it open instead. `title` names the
+ * Undo toast for callers whose verb is not Archive, and `onUndo` runs after the
+ * thread is back, for reopening the surface the archive closed.
+ */
+export async function archiveThread(threadId: ThreadId, options?: { title?: string; onUndo?: () => void }): Promise<boolean> {
   const attempt = newChats.get(threadId)
   const owner = rpc({ thread: threadId })
   const listed = getState().threads.find((t) => t.id === threadId) as StateThread | undefined
@@ -149,7 +169,7 @@ export async function archiveThread(threadId: ThreadId) {
         setNav({ automaticUnread: { ...getNav().automaticUnread, [threadId]: true } })
       void refreshLists()
       toast('Not archived: this thread has new activity')
-      return
+      return false
     }
     // A failed create may have saved its row before failing. Dismiss only when its owner confirms it is missing.
     if (!(error instanceof RpcCallError) || error.code !== codes.NOT_FOUND ||
@@ -159,25 +179,37 @@ export async function archiveThread(threadId: ThreadId) {
     }
     for (const send of pendingFor(threadId)) removePending(threadId, send.id)
     newChats.forget(threadId)
-    return
+    return true
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
   if (listed?.machineId) machineHub().set.removeThread(listed.machineId, threadId)
   else noteConfirmedArchive(threadId)
-  if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1 + archivedChildren)
+  // The Archived count moves by the whole batch (#457): a child thread lives
+  // only in the children map, and archiving one counts its finished children
+  // even though the child itself is not counted. Another machine's threads
+  // are not in this machine's count. Undo takes the same number back off.
+  const child = listed ? undefined : (getNav().children[threadId] as (Thread & { machineId?: MachineId }) | undefined)
+  const counted = listed && !listed.machineId ? archivedBatchCount(listed, archivedChildren) : child && !child.machineId ? archivedBatchCount(child, archivedChildren) : 0
+  const countedProjectId = listed?.project_id ?? child?.project_id
+  if (counted && countedProjectId) countArchived(countedProjectId, counted)
   if (!listed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
     // place in the lists instead of jumping to the top.
-    undoToast(archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived', () =>
-      void unarchiveThread(threadId, owner, listed?.updated_at).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
+    undoToast(options?.title ?? (archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived'), () =>
+      void unarchiveThread(threadId, owner, listed?.updated_at, counted)
+        .then(() => options?.onUndo?.())
+        .catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
     )
   }
   // Hold the project in place (#722): if this was its last visible thread,
   // hide-empty or a filter would drop the header and shift every row below
-  // it up under the pointer. Navigation clears the hold; more archives add.
-  if (listed && !isFreeChatProject(listed.project_id) && !getNav().heldProjects.includes(listed.project_id))
-    setNav({ heldProjects: [...getNav().heldProjects, listed.project_id] })
+  // it up under the pointer. A child thread lives only in the children map,
+  // so its project comes from there. Navigation clears the hold; more
+  // archives add to it.
+  const heldProjectId = listed?.project_id ?? getNav().children[threadId]?.project_id
+  if (heldProjectId && !isFreeChatProject(heldProjectId) && !getNav().heldProjects.includes(heldProjectId))
+    setNav({ heldProjects: [...getNav().heldProjects, heldProjectId] })
   set({ threads: getState().threads.filter((t) => t.id !== threadId) })
   if (getNav().children[threadId]) {
     const children = { ...getNav().children }
@@ -185,22 +217,28 @@ export async function archiveThread(threadId: ThreadId) {
     setNav({ children })
   }
   // Archiving the open thread leaves it on screen, as the desktop does; it reopens from history.
+  return true
 }
 
 /** Bring an archived thread back (`threads.unarchive`): idle, at the top of its list, ready to continue. `owner` is the
- *  machine it is on when that is not the one the user is at. */
-export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string): Promise<Thread> {
+ *  machine it is on when that is not the one the user is at. `knownRestored` is how many of the restored batch the
+ *  Archived count carries, when the caller knows it (the archive Undo, the archived list's folded row); the result
+ *  does not name the children that came back with it (#457), so a caller that does not know leaves it out and the
+ *  list read below settles the count. */
+export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string, knownRestored?: number): Promise<Thread> {
   const thread = await owner.call('threads.unarchive', { thread_id: threadId, ...(restoreUpdatedAt ? { restore_updated_at: restoreUpdatedAt } : {}) })
   markUnarchived(threadId)
   const local = owner === threadClient(null)
   if (local) noteConfirmedThread(thread)
+  if (local) {
+    const restored = knownRestored ?? (thread.parent_thread_id ? 0 : 1)
+    if (restored) countArchived(thread.project_id, -restored)
+  }
   if (local && !thread.parent_thread_id) {
-    countArchived(thread.project_id, -1)
     if (!getState().threads.some((t) => t.id === threadId && !(t as StateThread).machineId)) set({ threads: [thread, ...getState().threads].sort(byPinnedThenRecent) })
     else replaceThread(thread)
-  } else {
-    void refreshLists()
   }
+  void refreshLists()
   return thread
 }
 
@@ -221,12 +259,11 @@ function priorSnoozePatch(thread: Thread) {
   return { ...WAKE_PATCH }
 }
 
-/** The next active (not snoozed) thread after this one in visible sidebar order. */
+/** The next active (not snoozed) thread in visible sidebar order, wrapping past the last row. */
 function nextActiveThreadId(currentId: ThreadId): ThreadId | null {
   const rows = visibleSidebarRows().filter((row) => row.kind === 'thread' && !isSnoozed(row.thread))
   const ids = rows.map((row) => (row as Extract<typeof row, { kind: 'thread' }>).thread.id)
-  const at = ids.indexOf(currentId)
-  return at >= 0 ? (ids[at + 1] ?? null) : (ids[0] ?? null)
+  return snoozeAdvanceTarget(ids, currentId)
 }
 
 /**
@@ -259,11 +296,8 @@ export async function wakeThread(thread: Thread) {
   )
 }
 
-/** Start a new thread with another agent, seeded with the conversation so far (`handOff`). */
-export async function handOff(threadId: ThreadId, provider: ProviderInstance, model?: string): Promise<ThreadId> {
-  const client = rpc({ thread: threadId })
-  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
-  if (!thread) throw new Error('Thread not found')
+/** The conversation so far as plain text (user and assistant turns, tool calls in one line), to seed a new thread. */
+async function transcriptText(client: KokoClient, threadId: ThreadId): Promise<string> {
   const open = getState().selectedId === threadId && getState().open.loaded ? getState().open : null
   const t = open ?? seedFromGet(await client.call('threads.get', { thread_id: threadId, include_tool_output: false }))
   const lines: string[] = []
@@ -290,13 +324,22 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
       lines.push(`Tool ${b.call.name}: ${detail}`)
     }
   }
+  return lines.join('\n\n')
+}
+
+/** Start a new thread with another agent, seeded with the conversation so far (`handOff`). */
+export async function handOff(threadId: ThreadId, provider: ProviderInstance, model?: string): Promise<ThreadId> {
+  const client = rpc({ thread: threadId })
+  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
+  if (!thread) throw new Error('Thread not found')
+  const transcript = await transcriptText(client, threadId)
   const seed = [
     'You are taking over a coding session that another agent started in this repository. Continue from where it left off.',
     'Do not redo completed work. Read the transcript, then ask what to do next if the last request is already done.',
     '',
     'Transcript so far:',
     '',
-    lines.join('\n\n'),
+    transcript,
   ].join('\n')
   const created = await client.call('threads.create', {
     project_id: thread.project_id,
@@ -309,6 +352,39 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
   set({ threads: [created, ...getState().threads.filter((x) => x.id !== created.id)] })
   setNav({ page: 'home' })
   void selectThread(created.id)
+  return created.id
+}
+
+/**
+ * "Migrate to project…": continue a thread started in the wrong project in the right one. A new thread on the same
+ * agent, model and permission mode starts in `projectId`, seeded with the conversation so far and told the folder
+ * changed; with `archive`, the original is archived (the toast's Undo brings it back). Both live on the same machine.
+ */
+export async function migrateThread(threadId: ThreadId, projectId: string, opts: { archive: boolean }): Promise<ThreadId> {
+  const client = rpc({ thread: threadId })
+  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
+  if (!thread) throw new Error('Thread not found')
+  if (thread.project_id === projectId) throw new Error('The thread is already in that project')
+  const target = getState().projects.find((p) => p.id === projectId)
+  if (!target) throw new Error('Project not found')
+  const source = getState().projects.find((p) => p.id === thread.project_id)
+  const seed = migrationSeed({ name: source && !isFreeChatProject(source.id) ? source.name : null, path: thread.cwd }, target, await transcriptText(client, threadId))
+  const created = await client.call('threads.create', {
+    project_id: target.id,
+    provider: thread.provider,
+    permission_mode: thread.permission_mode,
+    ...(thread.model ? { model: thread.model } : {}),
+    ...(thread.effort ? { effort: thread.effort } : {}),
+    ...(thread.title ? { title: thread.title } : {}),
+    message: { parts: [{ type: 'text', text: seed }] },
+  })
+  set({ threads: [created, ...getState().threads.filter((x) => x.id !== created.id)] })
+  setNav({ page: 'home' })
+  void selectThread(created.id)
+  if (opts.archive) {
+    // The new thread already runs: a refused archive leaves the original listed and says so.
+    await archiveThread(threadId).catch((e) => toastProblem(e, { action: 'archive the original thread', projectId: thread.project_id }))
+  }
   return created.id
 }
 

@@ -11,9 +11,12 @@ import {
   loginRequestInput,
   passwordCopy,
   passwordMeta,
+  permissionAppName,
+  permissionRecoveryLine,
   permissionRequestInput,
   permissionStillOffMeta,
   permissionTitle,
+  permissionWaitingLine,
   promptRequestInput,
   questionDeadline,
   recordText,
@@ -67,8 +70,23 @@ test("wrong password: tries left for sudo only", () => {
 
 test("permission copy", () => {
   assert.equal(permissionTitle(CAMERA), "Let Anamorphia use the camera")
-  assert.equal(permissionStillOffMeta({ ...CAMERA, relaunch: true }), "In Privacy & Security › Camera, turn on Anamorphia. macOS applies it after Anamorphia restarts.")
+  assert.match(permissionStillOffMeta({ ...CAMERA, relaunch: true }), /turn on the switch next to Anamorphia\..*minus button.*macOS applies it after Anamorphia restarts\./)
   assert.match(permissionStillOffMeta({ ...CAMERA, needs_app_added: true }), /add Anamorphia with \+/)
+  assert.equal(permissionWaitingLine(CAMERA), "Waiting for the switch next to Anamorphia in Camera…")
+  assert.match(permissionRecoveryLine(CAMERA), /Select Anamorphia in the list, click the minus button/)
+})
+
+test("permission identity: the list name and icon win, bad values fall back", () => {
+  const listed = { ...CAMERA, list_name: "Anamorphia Gallery", app_icon: "data:image/png;base64,iVBORw0KGgo=", step: 1, steps: 2 }
+  const input = permissionRequestInput(approval("koko_request_permission", listed))
+  assert.equal(permissionAppName(input), "Anamorphia Gallery")
+  assert.equal(permissionTitle(input), "Let Anamorphia Gallery use the camera")
+  assert.equal(input.app_icon, listed.app_icon)
+  assert.deepEqual([input.step, input.steps], [1, 2])
+  const bad = permissionRequestInput(approval("koko_request_permission", { ...CAMERA, app_icon: "https://example.com/x.png", step: 3, steps: 2 }))
+  assert.equal(bad.app_icon, null)
+  assert.deepEqual([bad.step, bad.steps], [null, null])
+  assert.equal(permissionAppName(bad), "Anamorphia")
 })
 
 test("countdown text and state", () => {

@@ -46,7 +46,8 @@ async fn call(child: &NdjsonChild, id: i64, method: &str, params: Value) -> Resu
 async fn open(context: &ProbeContext) -> Result<NdjsonChild> {
     let bin = crate::binary::resolve(ProviderKind::Codex, context.binary.as_ref())?;
     let mut command = crate::binary::command(bin).no_window();
-    command.arg("app-server").envs(&context.env);
+    command.arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }

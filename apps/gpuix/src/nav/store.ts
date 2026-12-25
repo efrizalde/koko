@@ -3,7 +3,7 @@
 // threads and activity, and the reader's sidebar preferences. App state
 // (projects, threads, the open thread) stays in `state.ts`.
 import { useSyncExternalStore } from 'react'
-import { mergeUnread, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { manualUnreadRecord, mergeUnread, type AttentionSignals, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
 import type { MentionReminder } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import type {
   MachineId,
@@ -76,8 +76,9 @@ export interface NavState {
   hideEmptyProjects: boolean
   /** Projects an archive just emptied (#722): held in place so rows below do
    *  not jump under the pointer during cleanup. Intentional navigation
-   *  (opening or creating a thread, switching space, sort, or filter) clears
-   *  the hold in `setNav` and `nav/history.ts`; repeated archives add to it. */
+   *  (opening or creating a thread, switching project, page, or space, back
+   *  or forward, sort, or filter) clears the hold in `setNav` and in the
+   *  history recorder (`nav/history.ts`); repeated archives add to it. */
   heldProjects: string[]
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>
@@ -88,6 +89,8 @@ export interface NavState {
   sidebarExpanded: Record<string, boolean>
   /** The Hand off dialog for a thread, with the agent picked in the menu. */
   handoff: { threadId: ThreadId; target: ProviderKind | null } | null
+  /** "Migrate to project…": the thread whose conversation moves to another project's folder. */
+  migrate: { threadId: ThreadId } | null
   /** Provider subagent and delegated child threads, which `threads.list` leaves out. */
   children: Record<ThreadId, Thread>
   activity: Record<ThreadId, ThreadActivityState>
@@ -156,6 +159,7 @@ const initialNav: NavState = {
   sidebarShowAll: {},
   sidebarExpanded: {},
   handoff: null,
+  migrate: null,
   children: {},
   activity: {},
   pending: {},
@@ -183,6 +187,19 @@ let nav = initialNav
 const listeners = new Set<() => void>()
 
 export const getNav = () => nav
+
+/** The signals the shared attention model reads, from one nav state: every surface builds them here so grouping matches. */
+export function navAttentionSignals(
+  state: Pick<NavState, 'unread' | 'attentionDismissals'> & Partial<Pick<NavState, 'manualUnread' | 'pending' | 'attentionNow'>> = nav,
+): AttentionSignals {
+  return {
+    unread: state.unread,
+    manualUnread: manualUnreadRecord(state.manualUnread),
+    attentionDismissals: state.attentionDismissals,
+    pending: state.pending,
+    now: state.attentionNow,
+  }
+}
 
 export function setNav(patch: Partial<NavState> | ((s: NavState) => Partial<NavState>)) {
   const given = typeof patch === 'function' ? patch(nav) : patch

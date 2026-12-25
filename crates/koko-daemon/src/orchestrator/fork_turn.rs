@@ -268,6 +268,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             latest_reply_preview: None,
             read_only: false,
@@ -385,6 +386,10 @@ impl Orchestrator {
                 },
             )?;
         }
+
+        // The fork inherits the source's current goal (#114) as its own
+        // copy, even when the goal was set after the fork boundary.
+        self.inherit_thread_goal(source.id, thread.id)?;
 
         // Per-turn settings the transcript markers and handoff labels read.
         for turn in &live[..=chosen_index] {

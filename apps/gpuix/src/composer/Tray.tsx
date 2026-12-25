@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { Tip } from '../nav/overlay.tsx'
 // The home screen's tray docked on the composer (`LandingTray` in
 // `views/Composer.tsx`, chips in `views/trayChips.tsx`, wiring in
@@ -20,7 +21,8 @@ import { Label, useTheme } from '../ui.tsx'
 import { alpha } from '../transcript/kit.tsx'
 import type { GitBranchesResult, MachineId, Project, ProjectId, TaskItem } from '../../../../packages/koko-client/src/types.ts'
 import type { ReactNode } from 'react'
-import { useApp } from '../state.ts'
+import { useApp, usePaneId } from '../state.ts'
+import { useWindowChrome } from '../shell/windowChrome.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { foldSearchText, prepareSearchQuery, searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
@@ -44,7 +46,7 @@ export function parentPath(p: string): string {
 /** Whether `LandingTray` draws anything: a free chat with no task attached has no chips, so the card sits alone. */
 export const landingTrayShown = (projectId: ProjectId | null, task: TaskItem | null | undefined) => !!projectId || !!task
 
-export function LandingTray({ inline = false, projectId, useWorktree, task, onRemoveTask, still = false, remote }: {
+export function LandingTray({ inline = false, projectId, useWorktree, task, onRemoveTask, onBranchPicked, still = false, remote }: {
   inline?: boolean
   projectId: ProjectId | null
   /** The chat is made on another machine: its checkout of the project, whose branches the branch chip lists. */
@@ -53,6 +55,7 @@ export function LandingTray({ inline = false, projectId, useWorktree, task, onRe
   /** The Up next task attached to the message. */
   task?: TaskItem | null
   onRemoveTask?: () => void
+  onBranchPicked: () => void
   /** A frozen copy (the send transition's ghost): no entrance and no loading. */
   still?: boolean
 }) {
@@ -68,9 +71,10 @@ export function LandingTray({ inline = false, projectId, useWorktree, task, onRe
   // The branches are the ones of the machine the chat runs on (its checkout's id, read through its own client).
   const branchProjectId = remote ? remote.project.id : projectId
   const branchMachine = remote?.machineId
+  const active = useWindowChrome()?.active ?? true
   useEffect(() => {
-    if (!still && branchProjectId && isGit && !group) void loadBranches(branchProjectId, branchMachine)
-  }, [branchProjectId, branchMachine, isGit, group, still])
+    if (active && !still && branchProjectId && isGit && !group) void loadBranches(branchProjectId, branchMachine)
+  }, [branchProjectId, branchMachine, isGit, group, still, active])
   // The chip stays through its 120 ms fade after ×; it is not animated away by a send (the tray leaves as a whole).
   const [shownTask, setShownTask] = useState(task ?? null)
   if (task && task !== shownTask) setShownTask(task)
@@ -86,7 +90,7 @@ export function LandingTray({ inline = false, projectId, useWorktree, task, onRe
       {project && <WorkspaceChip inline={inline} useWorktree={useWorktree} isGit={isGit || group} checkoutHint={parentPath(project.path)} />}
       {project && group && <GroupBranchChip project={project} choiceProjectId={projectId ?? project.id} machineId={branchMachine} useWorktree={useWorktree} still={still} />}
       {project && group && useWorktree && <ReposChip project={project} choiceProjectId={projectId ?? project.id} machineId={branchMachine} still={still} />}
-      {project && isGit && !group && branchProjectId && <BranchChip inline={inline} projectId={branchProjectId} machineId={branchMachine} useWorktree={useWorktree} />}
+      {project && isGit && !group && branchProjectId && <BranchChip onBranchPicked={onBranchPicked} inline={inline} projectId={branchProjectId} machineId={branchMachine} useWorktree={useWorktree} />}
       {/* Additional folders live on this machine's project; a chat made on another machine has its own. */}
       {project && !remote && <FoldersChip project={project} useWorktree={useWorktree} kind={draftKind} fullAccess={draftMode === 'full-access'} />}
     </>
@@ -199,11 +203,12 @@ export function WorkspaceTrayChip({ inline, useWorktree, isGit, checkoutHint, on
   )
 }
 
-function BranchChip({ inline, projectId, machineId, useWorktree }: { inline?: boolean; projectId: ProjectId; machineId?: MachineId | undefined; useWorktree: boolean }) {
+function BranchChip({ inline, projectId, machineId, useWorktree, onBranchPicked }: { onBranchPicked: () => void; inline?: boolean; projectId: ProjectId; machineId?: MachineId | undefined; useWorktree: boolean }) {
   const branches = useComposer((d) => (d.branches?.projectId === projectId && d.branches.machineId === machineId ? d.branches.result : null))
   const fetching = useComposer((d) => d.branches?.projectId === projectId && d.branches.machineId === machineId && !!d.branches.fetching)
   const failed = useComposer((d) => d.branches?.projectId === projectId && d.branches.machineId === machineId && !!d.branches.failed)
-  const baseBranch = useComposer((d) => d.draft.baseBranch)
+  const paneId = usePaneId()
+  const baseBranch = useApp(s => s.draft.baseBranch)
   return (
     <BranchTrayChip
       inline={inline}
@@ -212,9 +217,13 @@ function BranchChip({ inline, projectId, machineId, useWorktree }: { inline?: bo
       failed={failed}
       baseBranch={baseBranch}
       useWorktree={useWorktree}
-      onOpen={() => void loadBranches(projectId, machineId)}
-      onBranch={(name) => patchDraft({ baseBranch: name })}
-      onWorktree={(worktree) => patchDraft({ worktree })}
+      onOpen={() => void loadBranches(projectId, machineId, true)}
+      onBranch={(name) => {
+        patchDraft({ baseBranch: name }, paneId)
+        // PickerMenu restores focus to its trigger synchronously when the row closes.
+        queueMicrotask(onBranchPicked)
+      }}
+      onWorktree={(worktree) => patchDraft({ worktree }, paneId)}
     />
   )
 }
@@ -244,14 +253,15 @@ export function BranchTrayChip({
   baseBranch: string | null | undefined
   useWorktree: boolean
   onOpen: () => void
-  /** The chosen branch. Picking the current one is a pick too: it is remembered. */
+  /** An explicit pick for this draft. */
   onBranch: (name: string | null) => void
   onWorktree: (useWorktree: boolean) => void
 }) {
   const t = useTheme()
   const [query, setQuery] = useState('')
-  // No pick yet: the branch remembered for this project, then the checked-out one.
-  const shown = baseBranch ?? branches?.remembered ?? branches?.current ?? 'Current branch'
+  const [menuOpen, setMenuOpen] = useState(false)
+  const selected = baseBranch ?? (useWorktree ? branches?.remembered : null) ?? branches?.current
+  const shown = selected ?? 'Current branch'
   const [page, setPage] = useState(0)
   const searchable = !!query.trim()
   const index = useMemo(() => searchable ? branches?.branches.map(branch => ({
@@ -278,7 +288,9 @@ export function BranchTrayChip({
       align="start"
       sideOffset={8}
       width={288}
+      open={menuOpen}
       onOpenChange={(open) => {
+        setMenuOpen(open)
         setPage(0)
         setQuery('')
         if (open) onOpen()
@@ -297,12 +309,17 @@ export function BranchTrayChip({
       {branches !== null && branches.branches.length > 0 && (
         <div style={{ display: 'flex', paddingLeft: 4, paddingRight: 4, paddingBottom: 4 }}>
           <SearchField testId="tray-branch-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={value => { setPage(0); setQuery(value) }}
-            onSubmit={() => { const first = matches[start]; if (first) onBranch(first.name) }} />
+            onSubmit={() => {
+              const first = matches[start]
+              if (!first) return
+              onBranch(first.name)
+              setMenuOpen(false)
+            }} />
         </div>
       )}
       {branches === null ? (
         <PickerItem id="__loading" disabled onSelect={() => {}}>
-          <Label color={t.textSecondary}>Loading branches…</Label>
+          <Working size={14} label="Loading branches" />
         </PickerItem>
       ) : branches.branches.length === 0 ? (
         <>
@@ -329,7 +346,7 @@ export function BranchTrayChip({
                   {b.is_current ? 'current' : 'remote'}
                 </Label>
               )}
-              <CheckMark color={t.text} visible={(baseBranch ?? branches.remembered ?? branches.current) === b.name} />
+              <CheckMark color={t.text} visible={selected === b.name} />
             </PickerItem>
           ))}
         </div>

@@ -24,7 +24,7 @@ import {
   type ProviderKind,
   type Thread,
 } from '../../../../packages/koko-client/src/types.ts'
-import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
+import { navAttentionSignals, type ActivitySection, type NavState, type SidebarFilter } from '../nav/store.ts'
 import { activityRows, settlementKey } from './activity.ts'
 import { byRecentLiveDesktop } from '../liveProgress.ts'
 import { frameRows } from './cards.ts'
@@ -137,7 +137,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'heldProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'manualUnread' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'heldProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -163,7 +163,7 @@ export function buildRows(input: SidebarInput): Row[] {
   const rows: Row[] = []
 
   // The attention signals every row decision reads, judged at the build's clock so failed claims expire on time.
-  const signals = { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending, mentions: newestMentionAtByGroup(nav.mentionReminders ?? []), now: input.now }
+  const signals = { ...navAttentionSignals(nav), mentions: newestMentionAtByGroup(nav.mentionReminders ?? []), now: input.now }
 
   // Threads the bell and the filter both allow; null when neither is on.
   let shown: Set<string> | null = null
@@ -231,7 +231,9 @@ export function buildRows(input: SidebarInput): Row[] {
   // the pointer. Project order itself is the reader's, never activity based.
   const held = new Set(nav.heldProjects ?? [])
   const visibleProjects = shown
-    ? ordered.filter((p) => held.has(p.id) || byProject.get(p.id)?.some((t) => shown!.has(t.id)))
+    ? // The draft's project stays too: new-thread releases the hold (#722),
+      // and its header must not vanish under a filter in the same click.
+      ordered.filter((p) => held.has(p.id) || p.id === input.draft?.projectId || byProject.get(p.id)?.some((t) => shown!.has(t.id)))
     : nav.hideEmptyProjects
       ? ordered.filter((p) => held.has(p.id) || hasVisibleContent(p))
       : ordered

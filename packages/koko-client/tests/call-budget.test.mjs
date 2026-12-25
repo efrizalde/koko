@@ -12,7 +12,10 @@ import {
   SLOW_PREFIXES,
   TURN_START_TIMEOUT_MS,
   busyDelay,
+  isListRead,
+  isTaskRead,
   laneFor,
+  listCallKey,
   requestTimeoutFor,
 } from "../src/callLanes.ts";
 import { PROTOCOL_VERSION, codes } from "../src/types.ts";
@@ -81,6 +84,38 @@ test("slow calls cannot take the budget of cheap reads", async () => {
   await wait();
   assert.deepEqual(methods(sent).filter((m) => m === "git.status").length, 2);
   assert.ok(methods(sent).includes("tasks.items.list") && methods(sent).includes("settings.get"), "cheap reads are not starved");
+  client.close();
+});
+
+test("task reads take the reserved part of the lane a burst cannot fill (#434)", async () => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 6, slow: 6 } });
+  for (let i = 0; i < 6; i++) void client.call("threads.get", { thread_id: `t${i}` }).catch(() => {});
+  await wait();
+  assert.equal(sent.length, 4, "other calls stop two short of the lane");
+  void client.call("tasks.items.list", {}).catch(() => {});
+  void client.call("tasks.items.get", { id: "task-1" }).catch(() => {});
+  await wait();
+  assert.deepEqual(methods(sent).slice(4), ["tasks.items.list", "tasks.items.get"], "task reads fill the reserve");
+  // The lane is full now: both queue, and the queued task read takes the next reserved slot first.
+  void client.call("threads.get", { thread_id: "t6" }).catch(() => {});
+  void client.call("tasks.items.list", {}).catch(() => {});
+  await wait();
+  assert.equal(sent.length, 6, "a full lane queues task reads too");
+  answer("threads.get", { result: { n: 1 } });
+  await wait();
+  assert.equal(methods(sent).at(-1), "tasks.items.list", "the queued task read goes before the queued thread read");
+  assert.ok(!sent.some((m) => m.params.thread_id === "t6"), "the thread read still waits for a slot it may use");
+  client.close();
+});
+
+test("a federated task list takes the reserved part of the slow lane (#434)", async () => {
+  const { client, sent } = await connected({ callBudget: { standard: 6, slow: 6 } });
+  for (let i = 0; i < 6; i++) void client.call("git.status", { thread_id: `t${i}` }).catch(() => {});
+  void client.call("tasks.items.list", { machine: "all" }).catch(() => {});
+  void client.call("tasks.items.list", { machine: "all" }).catch(() => {});
+  await wait();
+  assert.equal(methods(sent).filter((m) => m === "git.status").length, 4, "slow calls stop two short of the lane");
+  assert.equal(methods(sent).filter((m) => m === "tasks.items.list").length, 2, "task reads fill the reserve");
   client.close();
 });
 
@@ -234,6 +269,10 @@ test("the lane of a call follows its method and the parameters that make it slow
   assert.equal(laneFor("github.pr.list", {}), "slow");
   assert.equal(laneFor("providers.accounts.login.cancel", {}), "control");
   assert.equal(laneFor("threads.list", undefined), "standard");
+  assert.equal(isTaskRead("tasks.items.list"), true);
+  assert.equal(isTaskRead("tasks.items.get"), true);
+  assert.equal(isTaskRead("tasks.items.create"), false, "a task write is not a read");
+  assert.equal(isTaskRead("threads.list"), false);
 });
 
 test("turn-starting calls outwait the daemon's agent-update bound, others keep the normal timeout", () => {
@@ -255,4 +294,78 @@ test("a send answered after the normal timeout still resolves, a read does not",
   answer("threads.send", { result: { ok: true } });
   assert.deepEqual(await send, { ok: true });
   client.close();
+});
+
+test("identical list reads still queued share one call, different ones do not (#434)", async () => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 1, slow: 1 } });
+  const blocker = client.call("threads.get", { thread_id: "a" });
+  const first = client.call("threads.list", { limit: 10, archived: false });
+  const second = client.call("threads.list", { archived: false, limit: 10 });
+  const other = client.call("threads.list", { limit: 20 });
+  await wait();
+  assert.deepEqual(methods(sent), ["threads.get"], "the lists wait behind the budget");
+  answer("threads.get", { result: { n: 1 } });
+  await blocker;
+  await wait();
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 1, "the identical pair went out once");
+  answer("threads.list", { result: { threads: ["t1"] } });
+  assert.deepEqual(await first, { threads: ["t1"] });
+  assert.deepEqual(await second, { threads: ["t1"] }, "both callers get the shared answer");
+  await wait();
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 2, "the different list goes out on its own");
+  // A list already sent takes no new callers: this one queues and reads fresh after.
+  const late = client.call("threads.list", { limit: 20 });
+  answer("threads.list", { result: { threads: ["t2"] } });
+  assert.deepEqual(await other, { threads: ["t2"] });
+  await wait();
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 3, "the late caller sent its own read");
+  answer("threads.list", { result: { threads: ["t3"] } });
+  assert.deepEqual(await late, { threads: ["t3"] });
+  client.close();
+});
+
+test("coalesced list callers keep separate queue deadlines (#434)", async () => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 1, slow: 1 } });
+  const blocker = client.callRaw("threads.get", { thread_id: "a" }, 2_000);
+  const short = client.callRaw("threads.list", {}, 40).catch((e) => e);
+  const long = client.callRaw("threads.list", {}, 2_000);
+  const shortError = await short;
+  assert.match(shortError.message, /did not answer/);
+  assert.equal(isOutcomeUnknown(shortError), false, "expired in the queue, never sent for that caller");
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 0, "still queued for the remaining caller");
+  answer("threads.get", { result: { n: 1 } });
+  await blocker;
+  await wait();
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 1, "the shared call outlived the short deadline");
+  answer("threads.list", { result: { threads: [] } });
+  assert.deepEqual(await long, { threads: [] });
+  client.close();
+});
+
+test("a coalesced list whose callers all expire in the queue is never sent (#434)", async () => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 1, slow: 1 } });
+  const blocker = client.callRaw("threads.get", { thread_id: "a" }, 2_000);
+  const first = client.callRaw("threads.list", {}, 40).catch((e) => e);
+  const second = client.callRaw("threads.list", {}, 80).catch((e) => e);
+  assert.match((await first).message, /did not answer/);
+  assert.match((await second).message, /did not answer/);
+  answer("threads.get", { result: { n: 1 } });
+  await blocker;
+  await wait();
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 0, "nobody was left waiting, so nothing was sent");
+  client.close();
+});
+
+test("list call identity ignores key order and undefined, and only plain JSON coalesces (#434)", () => {
+  assert.equal(listCallKey("threads.list", { a: 1, b: { c: [1, 2] } }), listCallKey("threads.list", { b: { c: [1, 2] }, a: 1, d: undefined }));
+  assert.notEqual(listCallKey("threads.list", { a: [1, 2] }), listCallKey("threads.list", { a: [2, 1] }), "array order is part of the request");
+  assert.notEqual(listCallKey("threads.list", {}), listCallKey("notes.list", {}));
+  assert.equal(listCallKey("threads.list", { fn: () => 1 }), undefined);
+  const cycle = {};
+  cycle.self = cycle;
+  assert.equal(listCallKey("threads.list", cycle), undefined);
+  assert.equal(isListRead("threads.list"), true);
+  assert.equal(isListRead("tasks.items.list"), true);
+  assert.equal(isListRead("approvals.list"), false, "a control call never queues, so it never coalesces");
+  assert.equal(isListRead("tasks.items.create"), false);
 });

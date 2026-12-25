@@ -22,6 +22,7 @@ import { relativeTime, type ThreadRow } from "../state/threadList";
 import { restoredSortTime } from "../state/restoredPlace";
 import { ContextMenu } from "../ui/ActionMenu";
 import { DisclosureRow, ListRow, rowInset, type SwipeAction } from "../ui/List";
+import { haptics } from "../ui/haptics";
 import type { MenuItem } from "../ui/menuModel";
 import { Icon, T, Tap } from "../ui/primitives";
 import { ProviderMark } from "../ui/ProviderMark";
@@ -434,8 +435,15 @@ function ThreadListRowView({
             icon: "pin",
             tone: "accent",
             full: true,
-            onPress: () => {
-              void togglePinThread(thread).catch(fail);
+            onPress: (via) => {
+              // A tapped pin confirms by feel once it lands; a full swipe
+              // already fired its threshold and commit haptics, and a
+              // failure keeps the error with no success haptic.
+              void togglePinThread(thread)
+                .then(() => {
+                  if (via === "tap") haptics.success();
+                })
+                .catch(fail);
             },
           },
         ],

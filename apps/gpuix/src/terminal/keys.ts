@@ -19,7 +19,7 @@ export function terminalCommand(event: Pick<EventPayload, 'key' | 'modifiers'>):
   if (key === 'h' && (isMacKeys() ? m?.cmd && m.shift && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return 'history'
   // Explain / fix the selection (#104) take Shift on macOS too, like history.
   if ((key === 'i' || key === 'x') && (isMacKeys() ? m?.cmd && m.shift && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return key === 'i' ? 'explain' : 'fix'
-  if (!(isMacKeys() ? m?.cmd : isPrimaryChord(m, { shift: true }))) return null
+  if (!(isMacKeys() ? m?.cmd && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return null
   return key === 'c' ? 'copy' : key === 'v' ? 'paste' : key === 'f' ? 'find' : key === 'end' ? 'latest' : null
 }
 /**
@@ -97,6 +97,13 @@ export interface TerminalMouseEvent { kind: 'down' | 'up' | 'move' | 'wheel'; co
  * default (single byte, up to 223) or SGR encodings. UTF-8 and urxvt encodings are not supported there either.
  * Shift is Koko's override to select text in the scrollback instead of reporting (xterm.js has none on macOS).
  */
+/** The cell a wheel event over the terminal surface reports: the scrollbar strip and the padding clamp to the nearest edge cell, so wheel there behaves like wheel over the grid. */
+export function terminalWheelCell(localX: number, localY: number, cell: number, rowHeight: number, cols: number, rows: number): { column: number; row: number } {
+  return {
+    column: Math.max(0, Math.min(cols - 1, Math.floor(localX / cell))),
+    row: Math.max(0, Math.min(rows - 1, Math.floor(localY / rowHeight))),
+  }
+}
 export function terminalMouse(event: TerminalMouseEvent, modes: MouseModes): string | null {
   const { kind, modifiers: m } = event, mode = modes.mouseTracking
   if (!mode || m?.shift || m?.cmd || event.column < 0 || event.row < 0) return null

@@ -100,6 +100,12 @@ impl Resends {
         self.lock().get(&thread_id).cloned()
     }
 
+    /// Every thread whose turn is between two sessions, for a revocation
+    /// that must stop retries as well as running turns (#720).
+    pub(super) fn thread_ids(&self) -> Vec<ThreadId> {
+        self.lock().keys().copied().collect()
+    }
+
     /// Remove `entry` if it is still the thread's.
     fn remove(&self, thread_id: ThreadId, entry: &Arc<ResendEntry>) {
         let mut entries = self.lock();
@@ -300,7 +306,7 @@ impl Orchestrator {
                 delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
             ),
             ResentTurnEnd::Failed { error, problem } => (
-                EventPayload::TurnFailed { error: error.clone(), problem: problem.map(|problem| *problem) },
+                EventPayload::TurnFailed { error: error.clone(), problem: problem.map(|problem| *problem), usage: None, cost_usd: None },
                 ThreadStatus::Failed,
                 delegation::TurnOutcome::Failed(error),
             ),

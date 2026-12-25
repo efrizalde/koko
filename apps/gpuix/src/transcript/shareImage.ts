@@ -96,6 +96,8 @@ const ID = 'share-renderer'
 const JOB_MS = 30_000
 const IDLE_MS = 10_000
 const SCALE = 2
+// All three native hosts drop JSON over 64 KiB. Leave room for the message envelope.
+export const SHARE_CHUNK_SIZE = 60 * 1024
 
 // The card SVG is self-contained (data URIs only), so the canvas is never tainted and
 // nothing reaches the network: CSP refuses everything but inline script and data/blob.
@@ -108,15 +110,15 @@ window.kokoRaster = async job => {
     const img = new Image()
     await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error('The card did not draw.')); img.src = url })
     const canvas = document.createElement('canvas')
-    canvas.width = job.width * job.scale
-    canvas.height = job.height * job.scale
+    canvas.width = Math.round(job.width * job.scale)
+    canvas.height = Math.round(job.height * job.scale)
     const g = canvas.getContext('2d')
     g.fillStyle = job.background
     g.fillRect(0, 0, canvas.width, canvas.height)
     g.drawImage(img, 0, 0, canvas.width, canvas.height)
     URL.revokeObjectURL(url)
     const data = canvas.toDataURL('image/png').split(',')[1]
-    const CHUNK = 262144
+    const CHUNK = ${SHARE_CHUNK_SIZE}
     const chunks = Math.ceil(data.length / CHUNK)
     for (let i = 0; i < chunks; i++) send({ kind: 'share-chunk', id: job.id, index: i, data: data.slice(i * CHUNK, (i + 1) * CHUNK) })
     send({ kind: 'share-done', id: job.id, chunks })
@@ -131,6 +133,7 @@ interface RasterJob {
   width: number
   height: number
   background: string
+  scale: number
   parts: Map<number, string>
   resolve: (png: Uint8Array) => void
   reject: (error: Error) => void
@@ -204,14 +207,15 @@ function pump() {
   active = job
   clearTimeout(deadline)
   deadline = setTimeout(() => release(Error('The image took too long to render.')), JOB_MS)
-  webHost.post(ID, `window.kokoRaster(${JSON.stringify({ id: job.id, svg: job.svg, width: job.width, height: job.height, scale: SCALE, background: job.background })})`)
+  webHost.post(ID, `window.kokoRaster(${JSON.stringify({ id: job.id, svg: job.svg, width: job.width, height: job.height, scale: job.scale, background: job.background })})`)
 }
 
-/** Rasterize one SVG page to PNG bytes on `background` (the share card's pages, a diagram copied as an image). */
-export function rasterizeSvg(svg: string, width: number, height: number, background: string): Promise<Uint8Array> {
+/** Rasterize one SVG page to PNG bytes on `background` (the share card's pages, a diagram copied as an image).
+ *  `scale` defaults to 2x; a marked-up image passes its own so the burn lands at full resolution. */
+export function rasterizeSvg(svg: string, width: number, height: number, background: string, scale = SCALE): Promise<Uint8Array> {
   if (!webHost.available) return Promise.reject(Error('Sharing as an image needs the embedded web view, which this build does not have. Copy the message instead.'))
   return new Promise((resolve, reject) => {
-    queue.push({ id: nextId++, svg, width, height, background, parts: new Map(), resolve, reject })
+    queue.push({ id: nextId++, svg, width, height, background, scale, parts: new Map(), resolve, reject })
     listen()
     if (!created) { created = true; webHost.createDocument(ID, WRAPPER) }
     else pump()

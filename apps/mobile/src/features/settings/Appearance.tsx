@@ -1,6 +1,8 @@
+import { HomeStylePicker } from "./HomeStylePicker";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
+import { Segmented } from "../../ui/Segmented";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
 import { Toggle } from "../../ui/Toggle";
 import { Icon, IconButton, T } from "../../ui/primitives";
@@ -32,7 +34,10 @@ import {
   DENSITY_MODES,
 } from "../../state/transcriptDensityModel";
 import { useDiffDisplay } from "../../state/diffDisplay";
+import { useSpokenStatus } from "../../state/turnAnnounce";
 import type { DiffPalette } from "../../state/diffDisplayModel";
+import { MATERIAL_MODES } from "../../ui/materialModel";
+import { useMaterial } from "../../ui/useMaterial";
 import { ToggleRow } from "./common";
 
 export const APPEARANCE_LABELS: Record<Appearance, string> = {
@@ -59,14 +64,16 @@ function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
 }
 
 function coverageNote(pack: IconPack): string {
-  return pack.glyphCount < 215
-    ? ` · ${pack.glyphCount} of 215 glyphs, the rest Anime`
+  return pack.glyphCount < 216
+    ? ` · ${pack.glyphCount} of 216 glyphs, the rest Anime`
     : "";
 }
 
 export function AppearanceSettings() {
+  const material = useMaterial();
   const { appearance, setAppearance, colors } = useTheme();
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
+  const { spokenStatus, setSpokenStatus } = useSpokenStatus();
   const { textScale, setTextScale } = useTextScale();
   const { mathEnabled, setMathEnabled } = useMathSetting();
   const { iconSet, setIconSet, installedIndex, setInstalledIndex, iconAnimation, setIconAnimation } = useIconSetSetting();
@@ -231,6 +238,35 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
+      <HomeStylePicker />
+      <SectionHeader title="Surface effects" inset />
+      <InsetGroup>
+        {MATERIAL_MODES.map(mode => (
+          <ListRow
+            key={mode}
+            title={{ adaptive: "Adaptive Glass", native: "Native Glass", frosted: "Frosted", solid: "Solid" }[mode]}
+            subtitle={{
+              adaptive: "Lightweight edges and blur on supported overlays",
+              native: "Live blur behind navigation and New thread on iOS and Android 12+. May slow scrolling.",
+              frosted: "Translucent tint without blur",
+              solid: "Opaque controls for the best performance",
+            }[mode]}
+            checked={material.mode === mode}
+            onPress={() => material.setMode(mode)}
+          />
+        ))}
+      </InsetGroup>
+      {!material.solid && (
+        <>
+          <SectionHeader title="Glass thickness" inset />
+          <Segmented compact label="Glass thickness" value={String(material.level)}
+            onChange={value => material.setLevel(Number(value))}
+            options={["Clear", "Light", "Medium", "Thick"].map((label, i) => ({ label, value: String(i) }))} />
+        </>
+      )}
+      {material.edge && (
+        <SectionFooter inset>Device accessibility settings keep surfaces solid.</SectionFooter>
+      )}
       <SectionHeader
         title="Icons"
         inset
@@ -383,6 +419,18 @@ export function AppearanceSettings() {
       </InsetGroup>
       <SectionFooter inset>
         Applies to diffs on this phone as soon as you change it, without reloading them.
+      </SectionFooter>
+      <SectionHeader title="Accessibility" inset />
+      <InsetGroup>
+        <ToggleRow
+          title="Spoken status"
+          subtitle="A screen reader hears started, needs approval or input, finished, and failed, including background threads."
+          value={spokenStatus}
+          onChange={setSpokenStatus}
+        />
+      </InsetGroup>
+      <SectionFooter inset>
+        Applies on this phone only. Silent without a screen reader.
       </SectionFooter>
     </>
   );

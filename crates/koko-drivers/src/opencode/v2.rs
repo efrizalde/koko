@@ -23,9 +23,10 @@ use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc};
 
 use super::{
-    CHILD_RULES_TIMEOUT, FIRST_SUBSCRIBE_TIMEOUT, MAX_LISTED_CHILDREN, OPENCODE_READ_ONLY_TOOLS, RECONCILE_CALL_TIMEOUT, RULE_WRITE_TRIES,
-    SILENT_STREAM_TIMEOUT, SUBSCRIBE_TIMEOUT, StartFailure, StderrTail, is_database_locked, mcp_config, model_window, net, read_frames,
-    retry_locked_start, split_model, unruled_child_notice,
+    CHILD_RULES_TIMEOUT, DisconnectNotice, FIRST_SUBSCRIBE_TIMEOUT, MAX_LISTED_CHILDREN, OPENCODE_READ_ONLY_TOOLS, RECONCILE_CALL_TIMEOUT,
+    RULE_WRITE_TRIES, SILENT_STREAM_TIMEOUT, SUBSCRIBE_TIMEOUT, StartFailure, StderrTail, StreamEnd, compacted_notice, compaction_trigger,
+    is_database_locked, mcp_config, model_window, net, now_ms, read_frames, retry_detail, retry_locked_start, retry_notice, split_model,
+    unruled_child_notice,
 };
 use crate::{
     AgentSession, DriverError, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, NativeToolBridge, Result, SessionConfig,
@@ -82,7 +83,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        cmd.envs(env.iter().copied());
+        koko_protocol::process::apply_spawn_env(&mut cmd, env.iter().copied());
         for (key, value) in extra {
             cmd.env(key, value);
         }
@@ -488,7 +489,7 @@ struct State {
     effort: Option<String>,
     active: bool,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     /// OpenCode id of the current turn's user message: the rewind anchor.
     current_message_id: Option<String>,
@@ -520,7 +521,7 @@ impl State {
             effort: None,
             active: false,
             turn_usage: Usage::default(),
-            turn_cost: 0.0,
+            turn_cost: None,
             turn_started: None,
             current_message_id: None,
             pending: HashMap::new(),
@@ -787,23 +788,44 @@ impl OpencodeSession {
     async fn event_loop_with(self: Arc<Self>, mut first: Option<reqwest::Response>, silence: std::time::Duration) {
         let mut backoff = 200u64;
         let mut reconnect = false;
+        let mut notice = DisconnectNotice::default();
         loop {
+            let mut detail = None;
             let response = match first.take() {
                 Some(response) => Some(response),
-                None => tokio::time::timeout(SUBSCRIBE_TIMEOUT, self.server.request(Method::GET, "/api/event").send())
-                    .await
-                    .ok()
-                    .and_then(|response| response.ok()),
+                None => match tokio::time::timeout(SUBSCRIBE_TIMEOUT, self.server.request(Method::GET, "/api/event").send()).await {
+                    Ok(Ok(response)) => Some(response),
+                    Ok(Err(error)) => {
+                        detail = Some(error.to_string());
+                        None
+                    }
+                    Err(_) => {
+                        detail = Some("event endpoint did not answer".into());
+                        None
+                    }
+                },
             };
-            if let Some(response) = response.filter(|response| response.status().is_success()) {
-                backoff = 200;
-                if reconnect {
-                    self.resync_requests().await;
-                    self.settle_after_reconnect().await;
+            match response {
+                Some(response) if response.status().is_success() => {
+                    backoff = 200;
+                    if reconnect {
+                        self.resync_requests().await;
+                        self.settle_after_reconnect().await;
+                    }
+                    reconnect = true;
+                    let this = &*self;
+                    let (end, delivered) =
+                        read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                    if delivered > 0 {
+                        notice.delivered();
+                    }
+                    detail = match end {
+                        StreamEnd::Closed(detail) => detail,
+                        StreamEnd::Silent => Some(format!("no events for {silence:?}")),
+                    };
                 }
-                reconnect = true;
-                let this = &*self;
-                read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                Some(response) => detail = Some(format!("event endpoint answered {}", response.status())),
+                None => {}
             }
             if let Ok(Some(status)) = self.child.lock().await.try_wait() {
                 let code = status.code();
@@ -813,6 +835,9 @@ impl OpencodeSession {
                 })
                 .await;
                 return;
+            }
+            if let Some(event) = notice.disconnected(detail) {
+                self.emit(event).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
             backoff = (backoff * 2).min(5000);
@@ -933,9 +958,14 @@ impl OpencodeSession {
                     let count = |path: &str| reply.pointer(path).and_then(Value::as_u64).unwrap_or(0);
                     state.turn_usage.input_tokens += count("/tokens/input");
                     state.turn_usage.output_tokens += count("/tokens/output") + count("/tokens/reasoning");
+                    state.turn_usage.reasoning_tokens += count("/tokens/reasoning");
                     state.turn_usage.cache_read_tokens += count("/tokens/cache/read");
                     state.turn_usage.cache_write_tokens += count("/tokens/cache/write");
-                    state.turn_cost += reply["cost"].as_f64().unwrap_or(0.0);
+                    // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
+                    // No cost is no reported cost, not a reported zero.
+                    if let Some(cost) = reply["cost"].as_f64() {
+                        *state.turn_cost.get_or_insert(0.0) += cost;
+                    }
                 }
             }
         }
@@ -988,10 +1018,18 @@ impl OpencodeSession {
             let duration = state.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let anchors = crate::TurnAnchors { turn_id: state.current_message_id.take(), previous_end: None };
             state.counted_messages.clear();
-            (std::mem::take(&mut state.turn_usage), state.turn_cost, duration, active, anchors)
+            (std::mem::take(&mut state.turn_usage), state.turn_cost.take(), duration, active, anchors)
         };
         if active {
-            self.emit(DriverEvent::TurnCompleted { stop_reason, usage, cost_usd: Some(cost), duration_ms, anchors }).await;
+            self.emit(DriverEvent::TurnCompleted {
+                stop_reason,
+                usage,
+                cost_usd: cost,
+                duration_ms,
+                anchors,
+                partial: stop_reason != StopReason::Completed,
+            })
+            .await;
         }
     }
 
@@ -1078,7 +1116,7 @@ impl OpencodeSession {
                     state.active = true;
                     state.turn_started = Some(std::time::Instant::now());
                     state.turn_usage = Usage::default();
-                    state.turn_cost = 0.0;
+                    state.turn_cost = None;
                 }
             }
             "session.text.delta" | "session.refusal.delta" => {
@@ -1156,9 +1194,13 @@ impl OpencodeSession {
                     }
                     state.turn_usage.input_tokens += count("/input");
                     state.turn_usage.output_tokens += count("/output") + count("/reasoning");
+                    state.turn_usage.reasoning_tokens += count("/reasoning");
                     state.turn_usage.cache_read_tokens += count("/cache/read");
                     state.turn_usage.cache_write_tokens += count("/cache/write");
-                    state.turn_cost += data["cost"].as_f64().unwrap_or(0.0);
+                    // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
+                    if let Some(cost) = data["cost"].as_f64() {
+                        *state.turn_cost.get_or_insert(0.0) += cost;
+                    }
                     state.step_model.as_ref().and_then(|model| state.context_windows.get(model).copied())
                 };
                 if let Some(window_tokens) = window {
@@ -1172,12 +1214,15 @@ impl OpencodeSession {
                 }
             }
             "session.retry.scheduled" => {
-                let text = data.pointer("/error/message").or_else(|| data.get("message")).and_then(Value::as_str).unwrap_or("retrying");
-                let notice_data = Some(crate::retry_notice_data(text));
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: text.to_string(), data: notice_data }).await;
+                let reason = data.pointer("/error/message").or_else(|| data.get("message")).and_then(Value::as_str).unwrap_or("retrying");
+                let attempt = data.get("attempt").and_then(Value::as_u64);
+                let at = data.get("at").and_then(Value::as_u64);
+                let (text, notice_data) = retry_notice(attempt, at, reason, now_ms());
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(notice_data) }).await;
             }
             "session.compaction.ended" => {
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "context compacted".into(), data: None }).await
+                let (text, data) = compacted_notice(compaction_trigger(data.get("reason").and_then(Value::as_str)));
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text, data }).await
             }
             "session.compaction.failed" => {
                 // Name the failure, not just its error.
@@ -1517,8 +1562,10 @@ impl OpencodeSession {
                 self.update_child(session_id, Some(RuntimeTaskStatus::Running), None, None, Some(stats), false).await;
             }
             "session.retry.scheduled" => {
-                let detail = data.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
-                self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), detail, None, None, false).await;
+                let reason = data.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
+                let attempt = data.get("attempt").and_then(Value::as_u64);
+                let detail = retry_detail(attempt, reason);
+                self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), Some(detail), None, None, false).await;
             }
             "session.execution.succeeded" | "session.execution.interrupted" | "session.execution.failed" => {
                 let stop_requested = self.state.lock().await.children.get(session_id).is_some_and(|child| child.stop_requested);
@@ -1583,7 +1630,7 @@ impl OpencodeSession {
         state.active = true;
         state.turn_started = Some(std::time::Instant::now());
         state.turn_usage = Usage::default();
-        state.turn_cost = 0.0;
+        state.turn_cost = None;
         state.current_message_id = None;
         state.completed_blocks.clear();
         state.counted_messages.clear();

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePromptLink, promptLinkHref } from "../src/promptLinks.ts";
+import { parsePromptLink, promptLinkFromParams, promptLinkHref } from "../src/promptLinks.ts";
 import { chatLink } from "../src/chatLinks.ts";
+import { parseThreadLink, threadLinkHref } from "../src/forkMachine.ts";
 
 test("prompt links round trip and only prefill", () => {
   const href = promptLinkHref({ text: "Fix the flaky test", repo: "koko", provider: "codex", model: "gpt-5", pullRequest: "efrizalde/koko#45" });
@@ -38,4 +39,40 @@ test("unknown hosts and empty prompts are refused", () => {
   for (const href of ["koko://evil?text=hi", "koko://prompt", "koko://prompt?text=%20", "https://example.com/?text=hi", "koko://prompt/extra?text=hi"])
     assert.equal(parsePromptLink(href), null, href);
   assert.deepEqual(chatLink("koko://evil?text=hi"), { kind: "unsupported" });
+});
+
+test("a thread link can carry a prompt for that thread's draft", () => {
+  const id = "01900000-0000-7000-8000-000000000009";
+  const href = threadLinkHref("mac-1", id, "Continue with the tests");
+  assert.deepEqual(parseThreadLink(href), { machineId: "mac-1", threadId: id, text: "Continue with the tests", removedInvisible: 0 });
+  assert.deepEqual(chatLink(href), { kind: "thread", threadId: id, machineId: "mac-1", text: "Continue with the tests", removedInvisible: 0 });
+  // No prompt, no text field: plain thread links read as before.
+  assert.deepEqual(parseThreadLink(`koko://thread/${id}`), { threadId: id });
+  assert.equal(threadLinkHref("mac-1", id), `koko://thread/mac-1/${id}`);
+});
+
+test("thread prompt links strip invisible characters and ignore dangerous parameters", () => {
+  const id = "01900000-0000-7000-8000-000000000009";
+  const parsed = parseThreadLink(`koko://thread/${id}?text=hi%E2%80%8Bthere&send=1&permission=full-access&branch=main&worktree=1`);
+  assert.deepEqual(parsed, { threadId: id, text: "hithere", removedInvisible: 1 });
+  // A fragment never injects a prompt, and an empty prompt prefills nothing.
+  assert.deepEqual(parseThreadLink(`koko://thread/${id}#?text=hi`), { threadId: id });
+  assert.deepEqual(parseThreadLink(`koko://thread/${id}?text=%20#&send=1`), { threadId: id });
+  assert.equal(parseThreadLink(`koko://thread/not-a-uuid?text=hi`), null);
+});
+
+test("router-decoded prompt link params follow the same rules as the raw link", () => {
+  // How a mobile deep link arrives: query already decoded, repeats as arrays.
+  const parsed = promptLinkFromParams({
+    text: ["hi\u200bthere", "second value is not read"],
+    repo: "koko", provider: "codex", model: "gpt-5", pr: "efrizalde/koko#45",
+    permission: "full-access", branch: "main", worktree: "1", send: "1",
+  });
+  assert.deepEqual(parsed, {
+    text: "hithere", repo: "koko", provider: "codex", model: "gpt-5",
+    pullRequest: "efrizalde/koko#45", removedInvisible: 1,
+  });
+  assert.equal(promptLinkFromParams({}), null);
+  assert.equal(promptLinkFromParams({ text: "  " }), null);
+  assert.equal(promptLinkFromParams({ text: [] }), null);
 });

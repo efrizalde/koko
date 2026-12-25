@@ -132,6 +132,7 @@ export const A = {
   copyBranchName: glyph('copy-01'),
   copyFolderPath: glyph('copy-01'),
   copyPath: glyph('copy-01'),
+  copyFile: glyph('copy-01'),
   duplicateSchedule: glyph('copy-01'),
   askApproval: glyph('shield-check'),
   editAnswer: glyph('edit-03'),
@@ -142,7 +143,7 @@ export const A = {
   previousMatch: glyph('chevron-up'),
   pushCommits: glyph('cloud-upload'),
   reorderSections: glyph('drag-drop-vertical'),
-  showCommitHistory: glyph('git-commit'),
+  showCommitHistory: glyph('git-graph'),
   customizeThreadDetails: glyph('layout-panel-top'),
   scheduleMoreOptions: glyph('more'),
   createRepository: glyph('plus-sign'),
@@ -152,6 +153,9 @@ export const A = {
   threadMoreActions: glyph('more'),
   moveFollowUpDown: glyph('arrow-down-01'),
   nextMatch: glyph('chevron-down'),
+  // Show or hide the replace row: opposing repeat arrows name replace, and
+  // keep a contour apart from menu lines, unfold, and the match chevrons.
+  toggleReplace: glyph('refresh-cw'),
   pullFastForward: glyph('download-02'),
   deleteScript: glyph('trash'),
   deleteSchedule: glyph('trash'),

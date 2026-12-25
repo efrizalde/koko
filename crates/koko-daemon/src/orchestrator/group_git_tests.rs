@@ -100,6 +100,7 @@ impl Group {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }
     }
 
@@ -145,6 +146,13 @@ async fn group_worktree_thread_gets_a_container_with_one_worktree_per_included_m
     let mut seen = Vec::new();
     while let Ok(p) = progress.try_recv() {
         assert_eq!(p.thread_id, thread.id, "progress never lands on another thread");
+        // Git may report checkout percentages on slower runs. They must
+        // describe the repository announced by the preceding milestone.
+        if p.phase.as_deref() == Some("checking-out") {
+            assert!(!p.finished && p.current.is_some() && p.percent.is_some_and(|percent| percent <= 100));
+            assert_eq!(seen.last(), Some(&(p.done, p.total, p.current, p.name, Some("preparing".into()), false)));
+            continue;
+        }
         seen.push((p.done, p.total, p.current, p.name, p.phase, p.finished));
     }
     assert_eq!(

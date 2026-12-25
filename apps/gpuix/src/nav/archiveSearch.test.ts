@@ -1,7 +1,7 @@
 // Archive search filters compose into one daemon call; hits say why they matched.
 import { expect, test } from 'bun:test'
 import type { ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
-import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, updatedAfterFor } from './archiveSearch.ts'
+import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, archivedBatchCount, filtersActive, foldArchivedHits, matchReason, updatedAfterFor, withoutRestoredHits } from './archiveSearch.ts'
 
 const now = new Date('2026-12-08T12:00:00Z')
 
@@ -33,6 +33,13 @@ test('a hit says whether its title or a message matched', () => {
   expect(matchReason(hit('Something else', '…a needle in the log…'), 'needle')).toBe('message')
   expect(matchReason(hit('Something else'), 'needle')).toBeNull()
   expect(matchReason(hit('Needle'), '')).toBeNull()
+  expect(matchReason(hit('beta notes on alpha', 'alpha in a message'), 'alpha beta')).toBe('title')
+  expect(matchReason(hit('beta only', 'alpha in a message'), 'alpha beta')).toBe('message')
+  expect(matchReason(hit('Café notes', 'x'), 'cafe')).toBe('title')
+  // Widest tier: one title word matched, the snippet is an unrelated
+  // latest message. The row reads as a title match, not a message one.
+  expect(matchReason(hit('Installer size audit', 'latest message about lunch'), 'installer windows')).toBe('title')
+  expect(matchReason(hit('Something else', 'latest message about lunch'), 'installer windows')).toBeNull()
 })
 
 test('the empty state knows whether filters narrowed anything', () => {
@@ -51,4 +58,25 @@ test('children archived with a parent fold into its row; a child-title match kee
   ])
   const orphan = foldArchivedHits([hit('c1', 'Child one', 'p')])
   expect(orphan.map((row) => row.hit.thread.id)).toEqual(['c1'])
+})
+
+test('restoring a parent drops its cascaded children from the hits, separately archived threads stay', () => {
+  const hit = (id: string, archived_with?: string) =>
+    ({ thread: { id, title: id, ...(archived_with ? { archived_with } : {}) } }) as unknown as ThreadSearchHit
+  const hits = [hit('p'), hit('c1', 'p'), hit('c2', 'p'), hit('separate'), hit('other-child', 'q')]
+  expect(withoutRestoredHits(hits, 'p').map((h) => h.thread.id)).toEqual(['separate', 'other-child'])
+  // Restoring a cascaded child on its own drops only that child.
+  expect(withoutRestoredHits(hits, 'c1').map((h) => h.thread.id)).toEqual(['p', 'c2', 'separate', 'other-child'])
+})
+
+test('the archived count carries a batch whole, on archive and on restore', () => {
+  // A top-level thread and the finished children that went with it.
+  expect(archivedBatchCount({}, 2)).toBe(3)
+  expect(archivedBatchCount({}, 0)).toBe(1)
+  // A child archived on its own is not counted; its finished children are.
+  expect(archivedBatchCount({ parent_thread_id: 'p', delegation: {} }, 2)).toBe(2)
+  expect(archivedBatchCount({ parent_thread_id: 'p', delegation: {} }, 0)).toBe(0)
+  // A child that went with its parent is counted, so restoring it alone
+  // takes one off the count.
+  expect(archivedBatchCount({ parent_thread_id: 'p', delegation: {}, archived_with: 'p' }, 0)).toBe(1)
 })

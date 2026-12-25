@@ -61,6 +61,8 @@ export const ENTER = {
   send: { distance: DISTANCE.small, duration: 0.26, scale: 0.985, blur: BLUR.small, origin: [1, 1] as [number, number] },
   /** `t-pane`: the content of a tab or pane that was just switched to. */
   pane: { distance: DISTANCE.micro, duration: DURATION.fast, scale: 0.995 },
+  /** Returning from Settings, stagger the first screen without a blur pass per row. */
+  sidebarRow: { distance: DISTANCE.micro, duration: 0.16, ease: EASE.out, delayStep: 0.008 },
   /** `sidebar-surface-enter`: the sidebar list after its surface changed (`--ease-out`, 160 ms). */
   surface: { distance: DISTANCE.micro, duration: 0.16, ease: EASE.out },
   /** A status row's label arriving in the transcript (rotation row): opacity and a 4 px rise, 250 ms `--ease-out`. */
@@ -75,7 +77,7 @@ type EnterKind = keyof typeof ENTER
 
 /**
  * The paint-only entrance of an `ENTER` kind (`paintTransform`): opacity 0 → 1, `distance` px low → rest, plus the kind's
- * scale and blur. `index` staggers (`stagger` only: `index × 70 ms`, no blur from index 4). Reduce Motion fades 150 ms with
+ * scale and blur. `index` staggers (`stagger` by 70 ms, `sidebarRow` by 8 ms). Reduce Motion fades 150 ms with
  * no movement; `undefined` with the stock addon (the content simply appears). Spread it on any host `div`:
  * `<div paintTransform={play ? enterTransform('pane') : undefined}>`.
  */

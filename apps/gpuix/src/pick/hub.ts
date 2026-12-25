@@ -11,6 +11,7 @@ import { insertChipIntoComposer, uploadBytes } from '../composer/store.ts'
 import { anchorMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import { toast } from '../shell/toasts.tsx'
 import { PICKER_SOURCE } from './pickerScript.ts'
+import { resolvedAppearance } from '../settings/appearance.ts'
 
 export interface ElementBox { x: number; y: number; width: number; height: number }
 /** The inspector readout: computed style values, each bounded like every other page string. */
@@ -29,11 +30,13 @@ export interface ElementPayload {
   /** The page viewport (CSS px) the element was picked in. */
   viewport?: { width: number; height: number }
   styles?: ElementStyles
+  /** The box was drawn by hand; selector and tag name the element under its centre. */
+  region?: boolean
 }
 export interface ElementShot { assetId: string; dataUri: string }
 
 export type PickSource = 'preview' | 'visual'
-export type PickMessage = { hostId: string; event: 'picked' | 'cancelled' | 'anchor'; payload: ElementPayload | null }
+export type PickMessage = { hostId: string; event: 'picked' | 'cancelled' | 'anchor' | 'region'; payload: ElementPayload | null }
 
 const LIMITS = { selector: 400, tag: 40, text: 300, html: 1500, page_url: 500, id: 200 } as const
 const bounded = (value: unknown, max: number) => typeof value === 'string' && value.trim() ? value.slice(0, max) : undefined
@@ -65,6 +68,7 @@ export function cleanPayload(raw: unknown): ElementPayload | null {
     }
     if (Object.keys(styles).length) out.styles = styles
   }
+  if (data.region === true && out.box) out.region = true
   return out
 }
 
@@ -94,7 +98,7 @@ export function startPickHub() {
     if (event.type === 'navigation') { endUserPickFor(event.id); void installPicker(event.id).catch(() => {}); return }
     if (event.type !== 'frameMessage' || event.data?.kind !== 'pick') return
     const name = event.data.event
-    if (name !== 'picked' && name !== 'cancelled' && name !== 'anchor') return
+    if (name !== 'picked' && name !== 'cancelled' && name !== 'anchor' && name !== 'region') return
     const payload = cleanPayload(event.data.payload)
     if (name !== 'cancelled' && !payload) return
     for (const listener of listeners) { try { listener({ hostId: event.id, event: name, payload }) } catch (error) { console.error('[pick]', error) } }
@@ -106,8 +110,9 @@ export const installPicker = (hostId: string) => webHost.frame(hostId, PICKER_SO
 
 /** Draw the overlay in the page and hand it the keyboard, so Esc reaches it. */
 export async function startPicking(hostId: string, label: string) {
+  const variant = resolvedAppearance()
   await installPicker(hostId)
-  await webHost.frame(hostId, `window.__kokoPicker.start(${JSON.stringify(label)})`)
+  await webHost.frame(hostId, `window.__kokoPicker.start(${JSON.stringify(label)}, ${JSON.stringify(variant)})`)
   webHost.focus(hostId)
 }
 
@@ -132,6 +137,7 @@ export async function captureElement(hostId: string, box: ElementBox | undefined
 
 /** `tag "text"`, or the visual's own id. */
 export function anchorLabel(payload: ElementPayload): string {
+  if (payload.region && payload.box) return `Region ${Math.round(payload.box.width)} × ${Math.round(payload.box.height)}`
   if (payload.id) return payload.id
   const text = (payload.text ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()
   const tag = payload.tag ?? 'element'
@@ -182,11 +188,11 @@ export function startUserPick(threadId: string) {
   const off = onPickMessage(message => {
     if (message.hostId !== hostId || message.event === 'anchor') return
     endUserPick(threadId)
-    if (message.event === 'picked' && message.payload) void anchorFromPage(hostId, message.payload)
+    if ((message.event === 'picked' || message.event === 'region') && message.payload) void anchorFromPage(hostId, message.payload)
   })
   userPicks.set(threadId, off)
   emitUserPicks()
-  startPicking(hostId, 'Click an element, or Tab through them and press Enter').catch(() => {
+  startPicking(hostId, 'Click an element, drag a region, or Tab and Enter').catch(() => {
     endUserPick(threadId)
     toast('The page is not ready to pick from', { description: 'Reload it, then pick again.' })
   })

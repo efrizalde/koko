@@ -391,6 +391,18 @@ fn tool_names_and_inputs_are_normalised_with_the_original_kept() {
         normalize("call_mcp_tool", &json!({"ServerName": "git hub", "ToolName": "list_issues", "Arguments": {"repo": "x"}}), none);
     assert_eq!(name, "mcp__git_hub__list_issues");
     assert_eq!(input["repo"], "x");
+    let (name, input) = normalize(
+        "invoke_subagent",
+        &json!({"Role": "Docs & Overview Scout", "TypeName": "research", "Model": "inherit", "Prompt": "check README"}),
+        none,
+    );
+    assert_eq!(name, "Task");
+    assert_eq!(input["description"], "Docs & Overview Scout");
+    assert_eq!(input["subagent_type"], "research");
+    assert_eq!(input["prompt"], "check README");
+    assert!(input.get("model").is_none(), "inherit is not a concrete model name");
+    let (_, input) = normalize("invoke_subagent", &json!({"Role": "Builder", "Model": "gemini-4-neon-high", "Prompt": "build"}), none);
+    assert_eq!(input["model"], "gemini-4-neon-high");
     let (name, input) = normalize("generate_image", &json!({"Prompt": "a cat"}), none);
     assert_eq!((name.as_str(), input["Prompt"].as_str()), ("generate_image", Some("a cat")));
     // The edit-path guard understands the mapped calls.
@@ -714,9 +726,9 @@ async fn read_account_usage_handles_missing_binary_without_reading_token_files()
     let env =
         BTreeMap::from([("HOME".into(), root.path().display().to_string()), ("USERPROFILE".into(), root.path().display().to_string())]);
 
-    let first = read_account_usage(root.path(), Some(&missing), &env).await.unwrap_err();
+    let first = read_account_usage(root.path(), Some(&missing), &env, false).await.unwrap_err();
     assert_eq!(first.reason, LimitsStale::Unavailable);
-    let second = read_account_usage(root.path(), Some(&missing), &env).await.unwrap_err();
+    let second = read_account_usage(root.path(), Some(&missing), &env, false).await.unwrap_err();
     assert_eq!(second.reason, LimitsStale::Throttled);
 }
 
@@ -809,7 +821,7 @@ async fn windows_native_agy_usage_reads_limits_and_pauses_signed_out_until_metad
     std::fs::write(home.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
     let env =
         BTreeMap::from([("HOME".into(), home.path().display().to_string()), ("USERPROFILE".into(), home.path().display().to_string())]);
-    let limits = read_account_usage(home.path(), Some(&binary), &env).await.unwrap();
+    let limits = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(limits[0].name, "Gemini Models · 5-hour");
     assert_eq!(read_calls(), ["usage --json"]);
@@ -824,10 +836,10 @@ async fn windows_native_agy_usage_reads_limits_and_pauses_signed_out_until_metad
         ("HOME".into(), signed_out_home.path().display().to_string()),
         ("USERPROFILE".into(), signed_out_home.path().display().to_string()),
     ]);
-    let err = read_account_usage(signed_out_home.path(), Some(&binary), &so_env).await.unwrap_err();
+    let err = read_account_usage(signed_out_home.path(), Some(&binary), &so_env, false).await.unwrap_err();
     assert_eq!(err.reason, LimitsStale::SignedOut);
     assert_eq!(read_calls(), ["usage --json", "usage --json"]);
-    let err2 = read_account_usage(signed_out_home.path(), Some(&binary), &so_env).await.unwrap_err();
+    let err2 = read_account_usage(signed_out_home.path(), Some(&binary), &so_env, false).await.unwrap_err();
     assert_eq!(err2.reason, LimitsStale::SignedOut);
     assert_eq!(read_calls().len(), 2, "SignedOut pause must prevent re-spawning `agy`");
 
@@ -836,7 +848,7 @@ async fn windows_native_agy_usage_reads_limits_and_pauses_signed_out_until_metad
     let so_dir = signed_out_home.path().join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&so_dir).unwrap();
     std::fs::write(so_dir.join("antigravity-oauth-token"), b"opaque").unwrap();
-    let limits = read_account_usage(signed_out_home.path(), Some(&binary), &so_env).await.unwrap();
+    let limits = read_account_usage(signed_out_home.path(), Some(&binary), &so_env, false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(read_calls(), ["usage --json", "usage --json", "usage --json"]);
 
@@ -849,7 +861,7 @@ async fn windows_native_agy_usage_reads_limits_and_pauses_signed_out_until_metad
         ("HOME".into(), legacy_home.path().display().to_string()),
         ("USERPROFILE".into(), legacy_home.path().display().to_string()),
     ]);
-    let err3 = read_account_usage(legacy_home.path(), Some(&binary), &legacy_env).await.unwrap_err();
+    let err3 = read_account_usage(legacy_home.path(), Some(&binary), &legacy_env, false).await.unwrap_err();
     assert_eq!(err3.reason, LimitsStale::SignedOut);
     assert_eq!(
         read_calls(),
@@ -860,7 +872,7 @@ async fn windows_native_agy_usage_reads_limits_and_pauses_signed_out_until_metad
     let legacy_dir = legacy_home.path().join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&legacy_dir).unwrap();
     std::fs::write(legacy_dir.join("antigravity-oauth-token"), b"opaque").unwrap();
-    let limits = read_account_usage(legacy_home.path(), Some(&binary), &legacy_env).await.unwrap();
+    let limits = read_account_usage(legacy_home.path(), Some(&binary), &legacy_env, false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(
         read_calls(),
@@ -884,12 +896,25 @@ async fn windows_native_agy_usage_reads_limits_and_pauses_signed_out_until_metad
         ("HOME".into(), fail_home.path().display().to_string()),
         ("USERPROFILE".into(), fail_home.path().display().to_string()),
     ]);
-    let failed = read_account_usage(fail_home.path(), Some(&binary), &fail_env).await.unwrap_err();
+    let failed = read_account_usage(fail_home.path(), Some(&binary), &fail_env, false).await.unwrap_err();
     assert_eq!(failed.reason, LimitsStale::Unavailable);
     assert_eq!(read_calls().len(), 9);
-    let paused = read_account_usage(fail_home.path(), Some(&binary), &fail_env).await.unwrap_err();
+    let paused = read_account_usage(fail_home.path(), Some(&binary), &fail_env, false).await.unwrap_err();
     assert_eq!(paused.reason, LimitsStale::Throttled);
     assert_eq!(read_calls().len(), 9, "Throttled pause must prevent re-spawning `agy`");
+
+    std::fs::remove_file(fail_home.path().join("rate-limit")).unwrap();
+    std::fs::write(fail_home.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
+    let limits = read_account_usage(fail_home.path(), Some(&binary), &fail_env, true).await.unwrap();
+    assert_eq!(limits.len(), 5);
+    assert_eq!(read_calls().len(), 10);
+
+    std::fs::write(fail_home.path().join("signed-out"), "").unwrap();
+    for force in [true, false, true] {
+        let error = read_account_usage(fail_home.path(), Some(&binary), &fail_env, force).await.unwrap_err();
+        assert_eq!(error.reason, LimitsStale::SignedOut);
+        assert_eq!(read_calls().len(), 11, "only the first refresh should run `agy`");
+    }
 }
 
 #[test]
@@ -1276,6 +1301,66 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
         assert_eq!(names(driver.probe_fresh_with_context(&own).await), ["Gemini 4 Neon", "Gemini 4 Hydrogen"]);
     }
 
+    /// An empty Antigravity model list says why, and the provider stays available for its configured model.
+    #[tokio::test]
+    async fn an_empty_antigravity_model_list_says_why() {
+        async fn listing(models_script: &str, timeout: Duration) -> (Vec<ProviderModel>, Option<String>) {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join("agy");
+            koko_protocol::process::write_executable(&binary, format!("#!/bin/sh\n{models_script}\n")).unwrap();
+            AntigravityDriver::default().models_with_timeout(&binary, &ProbeContext::default(), true, timeout).await
+        }
+
+        // Nonzero exit: a reason with the exit code, and agy's own output stays out.
+        let (models, reason) = listing("echo 'boom at /home/me/.agy' >&2; exit 3", Duration::from_secs(5)).await;
+        assert!(models.is_empty());
+        let reason = reason.expect("the failed listing is reported");
+        assert!(reason.contains("could not be listed (exit code 3)") && reason.contains("signed in"), "{reason}");
+        assert!(!reason.contains("/home/me"), "{reason}");
+
+        // Timeout: the reason names the timeout.
+        let (models, reason) = listing("sleep 5", Duration::from_millis(50)).await;
+        assert!(models.is_empty());
+        assert!(reason.expect("the timeout is reported").contains("timed out"));
+
+        // Empty success: still a reason, not a silent empty list.
+        let (models, reason) = listing("echo 'Fetching available models...'", Duration::from_secs(5)).await;
+        assert!(models.is_empty());
+        assert!(reason.expect("the empty list is reported").contains("listed no models"));
+
+        // Signed out: the reason names sign-in as the thing to try.
+        let (models, reason) = listing("echo 'Please sign in to continue' >&2; exit 1", Duration::from_secs(5)).await;
+        assert!(models.is_empty());
+        let reason = reason.expect("the signed-out listing is reported");
+        assert!(reason.contains("isn't signed in") && reason.contains("Sign in from Settings"), "{reason}");
+
+        // Normal success: models and no reason. A later failure keeps that list, still with no reason.
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("agy");
+        koko_protocol::process::write_executable(
+            &binary,
+            "#!/bin/sh\nprintf 'Fetching available models...\\ngemini-3.8-flash-low\\tGemini 3.8 Flash (Low)\\n'\n",
+        )
+        .unwrap();
+        let driver = AntigravityDriver::default();
+        let (models, reason) = driver.models_with_timeout(&binary, &ProbeContext::default(), true, Duration::from_secs(5)).await;
+        assert_eq!(models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["gemini-3.8-flash-low"]);
+        assert_eq!(reason, None);
+        koko_protocol::process::write_executable(&binary, "#!/bin/sh\nexit 1\n").unwrap();
+        let (models, reason) = driver.models_with_timeout(&binary, &ProbeContext::default(), true, Duration::from_secs(5)).await;
+        assert_eq!(models.len(), 1);
+        assert_eq!(reason, None);
+
+        // The probe carries the reason while keeping the provider available.
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("agy");
+        koko_protocol::process::write_executable(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.4.12; exit 0; fi\nexit 1\n")
+            .unwrap();
+        let status = AntigravityDriver::default().probe(Some(&binary)).await;
+        assert!(status.available && status.models.is_empty());
+        assert!(status.unavailable_reason.expect("the probe reports the empty list").contains("could not be listed"));
+    }
+
     #[tokio::test]
     async fn one_shot_answers_from_the_result_in_plan_mode() {
         let root = tempfile::tempdir().unwrap();
@@ -1630,14 +1715,14 @@ async fn limits_come_from_agy_usage_and_reads_that_arrive_together_share_one_pro
     let home = account_home(Some(&agy_usage_json()));
     let env = env_for(home.path());
     let (a, b, c) = tokio::join!(
-        read_account_usage(home.path(), Some(&binary), &env),
-        read_account_usage(home.path(), Some(&binary), &env),
-        read_account_usage(home.path(), Some(&binary), &env)
+        read_account_usage(home.path(), Some(&binary), &env, false),
+        read_account_usage(home.path(), Some(&binary), &env, false),
+        read_account_usage(home.path(), Some(&binary), &env, false)
     );
     assert_eq!(a.unwrap().len(), 5);
     assert!(b.is_ok() && c.is_ok());
     // A repeat inside the minute is served from the account's cache too.
-    assert!(read_account_usage(home.path(), Some(&binary), &env).await.is_ok());
+    assert!(read_account_usage(home.path(), Some(&binary), &env, false).await.is_ok());
     assert_eq!(logged_calls(&calls), ["usage --json"]);
 }
 
@@ -1650,7 +1735,7 @@ async fn an_agy_older_than_the_usage_command_is_read_through_the_prompt_command(
     let binary = fake_agy(tools.path(), &calls);
     let home = account_home(Some(&agy_usage_json()));
     std::fs::write(home.path().join("old"), "").unwrap();
-    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap();
+    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(logged_calls(&calls), ["usage --json", "models", "-p /usage --output-format json"]);
 }
@@ -1673,10 +1758,10 @@ async fn a_signed_out_agy_is_not_asked_again_right_away_and_opens_no_browser() {
     let binary = fake_agy(tools.path(), &calls);
     let home = account_home(Some(&agy_usage_json()));
     std::fs::write(home.path().join("signed-out"), "").unwrap();
-    let first = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap_err();
+    let first = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap_err();
     assert_eq!(first.reason, LimitsStale::SignedOut);
     assert_eq!(logged_calls(&calls), ["usage --json"]);
-    let again = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap_err();
+    let again = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap_err();
     assert_eq!(again.reason, LimitsStale::SignedOut);
     assert_eq!(logged_calls(&calls), ["usage --json"], "remembered: not asked again right away");
 
@@ -1686,11 +1771,11 @@ async fn a_signed_out_agy_is_not_asked_again_right_away_and_opens_no_browser() {
     std::fs::write(old.path().join("signed-out"), "").unwrap();
     let mut env = env_for(old.path());
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", browser.display()));
-    let first = read_account_usage(old.path(), Some(&binary), &env).await.unwrap_err();
+    let first = read_account_usage(old.path(), Some(&binary), &env, false).await.unwrap_err();
     assert_eq!(first.reason, LimitsStale::SignedOut);
     assert!(!opened.exists(), "no browser opened: {:?}", std::fs::read_to_string(&opened).ok());
     let calls_before = logged_calls(&calls).len();
-    let again = read_account_usage(old.path(), Some(&binary), &env).await.unwrap_err();
+    let again = read_account_usage(old.path(), Some(&binary), &env, false).await.unwrap_err();
     assert_eq!(again.reason, LimitsStale::SignedOut);
     assert_eq!(logged_calls(&calls).len(), calls_before, "asked once");
 }
@@ -1704,7 +1789,7 @@ async fn an_expired_token_reads_the_limits_from_agy_instead_of_going_stale() {
     let binary = fake_agy(tools.path(), &calls);
     let home = home_with_token(-1);
     std::fs::write(home.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
-    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap();
+    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(limits[0].name, "Gemini Models · 5-hour");
     assert_eq!(call_count(&calls), 1);
@@ -1720,7 +1805,7 @@ async fn a_token_koko_cannot_find_reads_the_limits_from_agy_too() {
     // The login lives in a keyring Koko doesn't read: no token file at all.
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
-    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap();
+    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(call_count(&calls), 1);
 }
@@ -1738,23 +1823,23 @@ async fn accounts_keep_their_own_agy_answers_and_pauses() {
     one.pointer_mut("/command/data/groups/0/buckets/1/remaining_fraction").unwrap().clone_from(&json!(0.5));
     std::fs::write(first.path().join("answer.json"), one.to_string()).unwrap();
     std::fs::write(second.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
-    let a = read_account_usage(first.path(), Some(&binary), &env_for(first.path())).await.unwrap();
-    let b = read_account_usage(second.path(), Some(&binary), &env_for(second.path())).await.unwrap();
+    let a = read_account_usage(first.path(), Some(&binary), &env_for(first.path()), false).await.unwrap();
+    let b = read_account_usage(second.path(), Some(&binary), &env_for(second.path()), false).await.unwrap();
     assert_ne!(a[0].used_percent, b[0].used_percent, "one account's cached answer must not serve the other");
     assert_eq!(call_count(&calls), 2);
     // A repeat inside a minute is served from the account's own cache.
-    read_account_usage(first.path(), Some(&binary), &env_for(first.path())).await.unwrap();
+    read_account_usage(first.path(), Some(&binary), &env_for(first.path()), false).await.unwrap();
     assert_eq!(call_count(&calls), 2);
     // One account failing must not pause the other: a third account with no answer file fails,
     // and the first two still read.
     let third = tempfile::tempdir().unwrap();
-    let failed = read_account_usage(third.path(), Some(&binary), &env_for(third.path())).await.unwrap_err();
+    let failed = read_account_usage(third.path(), Some(&binary), &env_for(third.path()), false).await.unwrap_err();
     assert_eq!(failed.reason, LimitsStale::Unavailable);
-    let paused = read_account_usage(third.path(), Some(&binary), &env_for(third.path())).await.unwrap_err();
+    let paused = read_account_usage(third.path(), Some(&binary), &env_for(third.path()), false).await.unwrap_err();
     assert_eq!(paused.reason, LimitsStale::Throttled);
     std::fs::remove_file(second.path().join("answer.json")).unwrap();
     assert!(
-        read_account_usage(second.path(), Some(&binary), &env_for(second.path())).await.is_ok(),
+        read_account_usage(second.path(), Some(&binary), &env_for(second.path()), false).await.is_ok(),
         "cached, and not paused by the third account"
     );
 }
@@ -1771,12 +1856,12 @@ async fn a_signed_out_agy_is_asked_once_and_remembered_until_a_login_appears() {
     std::fs::write(home.path().join("old"), "").unwrap();
     std::fs::write(home.path().join("signed-out"), "").unwrap();
     std::fs::write(home.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
-    let first = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap_err();
+    let first = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap_err();
     assert_eq!(first.reason, LimitsStale::SignedOut);
     // A signed-out `/usage` opens a browser sign-in: `agy models` said so first, so `/usage` never ran.
     assert_eq!(models_count(&calls), 1);
     assert_eq!(logged_calls(&calls).iter().filter(|l| l.contains("/usage")).count(), 0);
-    let again = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap_err();
+    let again = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap_err();
     assert_eq!(again.reason, LimitsStale::SignedOut);
     assert_eq!(models_count(&calls), 1, "remembered: not asked again right away");
     // Signing in leaves a token file (expired here, so `agy` is asked once more): the pause lifts.
@@ -1785,7 +1870,7 @@ async fn a_signed_out_agy_is_asked_once_and_remembered_until_a_login_appears() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("oauth_creds.json"), json!({"access_token": "ya29.test", "expiry": "2020-01-01T00:00:00Z"}).to_string())
         .unwrap();
-    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path())).await.unwrap();
+    let limits = read_account_usage(home.path(), Some(&binary), &env_for(home.path()), false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(logged_calls(&calls).iter().filter(|l| l.contains("/usage")).count(), 1);
 }
@@ -1838,7 +1923,7 @@ async fn a_usage_that_asks_to_sign_in_opens_no_browser_and_is_not_repeated_for_t
     let mut env = env_for(home.path());
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", browser.display()));
 
-    let first = read_account_usage(home.path(), Some(&binary), &env).await.unwrap_err();
+    let first = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap_err();
     assert_eq!(first.reason, LimitsStale::Throttled, "`agy models` is signed in, so this is not a sign-out: {first:?}");
     assert!(first.retry_at.is_some(), "the caption says when the next check is");
     let usage_calls = || logged_calls(&calls).into_iter().filter(|line| line.contains("/usage")).count();
@@ -1846,7 +1931,7 @@ async fn a_usage_that_asks_to_sign_in_opens_no_browser_and_is_not_repeated_for_t
     assert!(!opened.exists(), "no browser opened: {:?}", std::fs::read_to_string(&opened).ok());
 
     // The next reads don't start `/usage` again for the same login metadata.
-    let again = read_account_usage(home.path(), Some(&binary), &env).await.unwrap_err();
+    let again = read_account_usage(home.path(), Some(&binary), &env, true).await.unwrap_err();
     assert_eq!(again.reason, LimitsStale::Throttled);
     assert!(read_agy_usage(Some(&binary), &env, home.path(), None).await.is_empty());
     let mark = super::login::shared_login_mark(Some(home.path())).await;
@@ -1858,7 +1943,7 @@ async fn a_usage_that_asks_to_sign_in_opens_no_browser_and_is_not_repeated_for_t
     std::fs::write(dir.join("oauth_creds.json"), json!({"access_token": "ya29.renewed", "expiry": "2020-01-01T00:00:00Z"}).to_string())
         .unwrap();
     std::fs::write(home.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
-    let after = read_account_usage(home.path(), Some(&binary), &env).await.unwrap_err();
+    let after = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap_err();
     assert_eq!(usage_calls(), 2, "the new login metadata gets `/usage` back: {after:?}");
     assert!(!opened.exists());
 }
@@ -1887,7 +1972,7 @@ async fn read_account_usage_never_opens_locked_credential_files_and_makes_no_htt
     env.insert("HTTP_PROXY".into(), "http://127.0.0.1:1".into());
     env.insert("HTTPS_PROXY".into(), "http://127.0.0.1:1".into());
 
-    let limits = read_account_usage(home.path(), Some(&binary), &env).await.unwrap();
+    let limits = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap();
     assert_eq!(limits.len(), 5);
     assert_eq!(call_count(&calls), 1);
 
@@ -1918,14 +2003,60 @@ async fn failing_or_rate_limited_agy_usage_pauses_subsequent_reads() {
     let home = tempfile::tempdir().unwrap();
     let env = env_for(home.path());
 
-    let first = read_account_usage(home.path(), Some(&binary), &env).await.unwrap_err();
+    let first = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap_err();
     assert_eq!(first.reason, LimitsStale::Unavailable);
     assert_eq!(call_count(&calls), 1);
 
-    let second = read_account_usage(home.path(), Some(&binary), &env).await.unwrap_err();
+    let second = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap_err();
     assert_eq!(second.reason, LimitsStale::Throttled);
     assert!(second.retry_at.is_some());
     assert_eq!(call_count(&calls), 1, "rate-limited/failed read is paused until retry");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn a_forced_refresh_bypasses_the_failed_pause_and_fresh_cache_but_not_sign_out() {
+    use super::usage::read_account_usage;
+    use koko_protocol::methods::LimitsStale;
+
+    let tools = tempfile::tempdir().unwrap();
+    let calls = tools.path().join("calls");
+    let binary = fake_agy(tools.path(), &calls);
+    let home = account_home(Some(&agy_usage_json()));
+    let env = env_for(home.path());
+
+    // A successful read fills the 60 s cache: a normal repeat uses it, a forced read spawns `agy` again.
+    let limits = read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap();
+    assert_eq!(limits.len(), 5);
+    read_account_usage(home.path(), Some(&binary), &env, false).await.unwrap();
+    assert_eq!(call_count(&calls), 1);
+    read_account_usage(home.path(), Some(&binary), &env, true).await.unwrap();
+    assert_eq!(call_count(&calls), 2, "a forced read skips the answer cache");
+
+    // A failed read pauses normal repeats; a forced read tries `agy` again at once.
+    let failing = tempfile::tempdir().unwrap();
+    let fail_env = env_for(failing.path());
+    let failed = read_account_usage(failing.path(), Some(&binary), &fail_env, false).await.unwrap_err();
+    assert_eq!(failed.reason, LimitsStale::Unavailable);
+    let after_fail = call_count(&calls);
+    let paused = read_account_usage(failing.path(), Some(&binary), &fail_env, false).await.unwrap_err();
+    assert_eq!(paused.reason, LimitsStale::Throttled);
+    assert_eq!(call_count(&calls), after_fail, "a normal read stays paused");
+    let retried = read_account_usage(failing.path(), Some(&binary), &fail_env, true).await.unwrap_err();
+    assert_eq!(retried.reason, LimitsStale::Unavailable, "a forced read attempts `agy` despite the failure pause");
+    assert_eq!(call_count(&calls), after_fail + 1);
+
+    // Forcing keeps a sign-out pause: a signed-out account must not be spawned again.
+    let signed_out = tempfile::tempdir().unwrap();
+    std::fs::write(signed_out.path().join("signed-out"), "").unwrap();
+    std::fs::write(signed_out.path().join("answer.json"), agy_usage_json().to_string()).unwrap();
+    let so_env = env_for(signed_out.path());
+    let first = read_account_usage(signed_out.path(), Some(&binary), &so_env, false).await.unwrap_err();
+    assert_eq!(first.reason, LimitsStale::SignedOut);
+    let calls_so = call_count(&calls);
+    let again = read_account_usage(signed_out.path(), Some(&binary), &so_env, true).await.unwrap_err();
+    assert_eq!(again.reason, LimitsStale::SignedOut);
+    assert_eq!(call_count(&calls), calls_so, "a forced read keeps the sign-out pause");
 }
 
 #[test]

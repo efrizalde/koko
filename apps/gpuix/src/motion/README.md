@@ -16,9 +16,9 @@ Respect reduced motion when changing collapse, hover, shell swaps, and zoom. Ver
 
 The zoom surface preserves the image point under a cursor or pinch and clamps scaling and panning. Verify resize, fit, reset, and reduced motion on both normal and oversized content.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>paintTransform: scale, rotate, translate, opacity, blur on a whole subtree</summary>
@@ -62,7 +62,7 @@ These listings preserve recorded values and reproducible command or code example
 
 |  `kind` | On | Does |
 |  --- | --- | --- |
-|  `matrix` (`cycleMs`, `delayMs`) | div fill | The matrix-loader dot pulse (rest 22% → full at 15% → rest at 45%). |
+|  `matrix` (`cycleMs`, `delayMs`) | div fill or SVG | A staggered pulse (rest 22% → full at 15% → rest at 45%): the sparkles and the pixel ring. |
 |  `breathe` (`cycleMs`) | div fill or SVG | Opacity 1 → 0.45 → 1, ease-in-out. |
 |  `shimmer` (`cycleMs`, `highlight`) | `Label` text | `.t-shimmer`: a soft band of `highlight` sweeps across the text, glyph by glyph (the live label, 2 s). Without `highlight`, a brightness pulse 1 → 1.6 → 1. |
 |  `hue` (`cycleMs`) | div fill, SVG or `Label` | `hue-rotate(0 → 360deg) saturate(1.2)`; scene only (not composited). |

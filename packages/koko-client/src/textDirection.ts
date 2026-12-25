@@ -90,20 +90,77 @@ function isLeftToRightLetter(code: number): boolean {
  * text has none (digits, punctuation, and emoji only). Explicit left-to-right
  * and right-to-left marks count as strong, as they do for `dir="auto"`.
  */
+function strongLetterDirection(code: number): TextDirection | null {
+  if (isWeakDigit(code)) return null;
+  // Old South Arabian and Old North Arabian are right to left.
+  if ((code >= 0x10a60 && code <= 0x10a9f) || (code >= 0x10ac0 && code <= 0x10aff)) return "rtl";
+  for (const [low, high] of RTL_RANGES) {
+    if (code >= low && code <= high) return "rtl";
+  }
+  return isLeftToRightLetter(code) ? "ltr" : null;
+}
+
 export function firstStrongDirection(text: string): TextDirection | null {
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;
     if (code === 0x200e) return "ltr"; // left-to-right mark
     if (code === 0x200f || code === 0x061c) return "rtl"; // right-to-left / Arabic letter mark
-    if (isWeakDigit(code)) continue;
-    // Old South Arabian and Old North Arabian are right to left.
-    if ((code >= 0x10a60 && code <= 0x10a9f) || (code >= 0x10ac0 && code <= 0x10aff)) return "rtl";
-    for (const [low, high] of RTL_RANGES) {
-      if (code >= low && code <= high) return "rtl";
-    }
-    if (isLeftToRightLetter(code)) return "ltr";
+    const direction = strongLetterDirection(code);
+    if (direction) return direction;
   }
   return null;
+}
+
+/**
+ * `text` with fenced code blocks removed. A fence opens with three or more
+ * backticks or tildes, optionally followed by an info string on the same
+ * line, and closes with at least as many of the same marker alone on a line.
+ * An unclosed fence runs to the end, as it does while a draft is being typed.
+ */
+function stripFencedCode(text: string): string {
+  const kept: string[] = [];
+  let fence: { marker: string; length: number } | null = null;
+  for (const line of text.split("\n")) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (match && match[1]![0] === fence.marker && match[1]!.length >= fence.length && !match[2]!.trim()) {
+        fence = null;
+      }
+      continue;
+    }
+    if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) {
+      fence = { marker: match[1]![0]!, length: match[1]!.length };
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+/**
+ * The direction most of the prose in `text` is written in, for a block of
+ * prose rather than a name: a paragraph that is mostly Arabic or Hebrew
+ * reads right to left even when it opens with an English term, and one
+ * English sentence inside it does not flip the rest. Code, display math,
+ * and URLs do not count, since they stay left to right either way. Null
+ * when no letters decide it (none, or an even split), so the block keeps
+ * the surrounding direction instead of guessing.
+ */
+export function majorityDirection(text: string): TextDirection | null {
+  const prose = stripFencedCode(text)
+    .replace(/\$\$[\s\S]*?\$\$/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/\]\([^)]*\)/g, "]")
+    .replace(/https?:\/\/\S+/g, " ");
+  let rtl = 0;
+  let ltr = 0;
+  for (const char of prose) {
+    const direction = strongLetterDirection(char.codePointAt(0) ?? 0);
+    if (direction === "rtl") rtl += 1;
+    else if (direction === "ltr") ltr += 1;
+  }
+  if (rtl === ltr) return null;
+  return rtl > ltr ? "rtl" : "ltr";
 }
 
 /** True when `text` is written right to left by its first strong character. */

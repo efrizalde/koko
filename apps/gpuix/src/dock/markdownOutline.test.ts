@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { activeHeadingIndex, collapsibleHeadings, footnoteDefinitionLabels, headingHasChildren, inlineHeadingText, splitMarkdownSections, visibleHeadings } from './markdownOutline.ts'
+import { collapsibleHeadings, footnoteDefinitionLabels, headingHasChildren, hiddenHeadingCount, inlineHeadingText, outlineMoveTarget, splitMarkdownSections, visibleHeadings } from './markdownOutline.ts'
 
 const outline = (body: string) => splitMarkdownSections(body).headings.map((h) => [h.level, h.text])
 
@@ -60,14 +60,6 @@ test('depth filter applies immediately and collapsed subtrees fold', () => {
   expect(collapsibleHeadings(headings)).toEqual([0, 1, 4])
 })
 
-test('the active heading is the last section top above the reading line', () => {
-  expect(activeHeadingIndex([100, 300, 600], 50)).toBe(-1)
-  expect(activeHeadingIndex([100, 300, 600], 100)).toBe(0)
-  expect(activeHeadingIndex([100, 300, 600], 599)).toBe(1)
-  expect(activeHeadingIndex([100, undefined, 600], 700)).toBe(2)
-  expect(activeHeadingIndex([], 700)).toBe(-1)
-})
-
 test('inline heading text decodes entities and escapes', () => {
   expect(inlineHeadingText('Fish &amp; Chips \\#1 &lt;tag&gt;')).toBe('Fish & Chips #1 <tag>')
   expect(inlineHeadingText('snake_case stays, _emphasis_ goes')).toBe('snake_case stays, emphasis goes')
@@ -75,4 +67,29 @@ test('inline heading text decodes entities and escapes', () => {
 
 test('footnote definition labels skip fenced code', () => {
   expect([...footnoteDefinitionLabels('text[^a]\n\n[^a]: note\n\n```\n[^b]: fenced\n```')]).toEqual(['a'])
+})
+
+test('a folded entry counts what unfolding reveals, within depth and nested folds', () => {
+  const { headings } = splitMarkdownSections('# A\n## B\n### C\n## D\n# E\n## F')
+  expect(hiddenHeadingCount(headings, 0, 6, new Set([0]))).toBe(3)
+  expect(hiddenHeadingCount(headings, 0, 2, new Set([0]))).toBe(2)
+  expect(hiddenHeadingCount(headings, 0, 1, new Set([0]))).toBe(0)
+  // B stays folded under A, so unfolding A reveals B and D, not C.
+  expect(hiddenHeadingCount(headings, 0, 6, new Set([0, 1]))).toBe(2)
+  expect(hiddenHeadingCount(headings, 1, 6, new Set([1]))).toBe(1)
+  expect(hiddenHeadingCount(headings, 2, 6, new Set())).toBe(0)
+})
+
+test('arrow, Home and End targets move between visible entries and stop at the ends', () => {
+  const { headings } = splitMarkdownSections('# A\n## B\n### C\n## D\n# E')
+  const visible = visibleHeadings(headings, 6, new Set([1]))
+  expect(visible.map((h) => h.text)).toEqual(['A', 'B', 'D', 'E'])
+  expect(outlineMoveTarget(visible, 0, 'down')).toBe(1)
+  expect(outlineMoveTarget(visible, 1, 'down')).toBe(3)
+  expect(outlineMoveTarget(visible, 3, 'up')).toBe(1)
+  expect(outlineMoveTarget(visible, 0, 'up')).toBe(0)
+  expect(outlineMoveTarget(visible, 4, 'down')).toBe(4)
+  expect(outlineMoveTarget(visible, 3, 'home')).toBe(0)
+  expect(outlineMoveTarget(visible, 3, 'end')).toBe(4)
+  expect(outlineMoveTarget(visible, 2, 'down')).toBeNull()
 })

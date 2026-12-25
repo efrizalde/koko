@@ -3,9 +3,6 @@
 // announcement in the bottom-right corner, and the release details dialog.
 // State and actions are `platform/update.ts`; copy and order match the desktop.
 import { FencedMarkdown } from '../transcript/markdown.tsx'
-import { existsSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
@@ -13,7 +10,7 @@ import { releasePresentation } from '@/lib/releaseNotes'
 import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { Dialog, Tip, muted } from '../nav/overlay.tsx'
 import { PopupLayer, surfaceShadow } from '../composer/Menu.tsx'
-import { Spinner } from '../shell/Connection.tsx'
+import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
@@ -32,23 +29,10 @@ import { Presence } from '../motion/Presence.tsx'
 import { frostBackdrop, frostFill, useGlass } from './glass.ts'
 import { writeClipboardText } from './os.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
+import { GargantuaBanner, gargantuaRimColor, gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
 import { NOTIFICATION_INSET } from '../shell/toastPlacement.ts'
 
 const ICON = { download: glyph('download-04'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), x: identityGlyph('cancel-01') }
-
-/**
- * `release-background.png` (AGENTS.md: the branded artwork), from the desktop's public folder or the app's Resources.
- * Off macOS copies pre-filtered near their drawn size (`sips -Z`): 420 px for the compact card (`release-artwork-card.jpg`),
- * 768 px for the dialog (`release-artwork.jpg`). The art is a fine dot grid and the renderer samples images bilinearly
- * without mipmaps, so the 2560 px original drawn into the 326 px card at 1x (8x smaller) showed heavy moire on Windows.
- * macOS draws at 2x from the original as before.
- */
-const OFF_MAC_ARTWORK = { card: 'release-artwork-card.jpg', dialog: 'release-artwork.jpg' } as const
-const artwork = (compact: boolean) => process.platform !== 'darwin' ? fileURLToPath(new URL(`../assets/${OFF_MAC_ARTWORK[compact ? 'card' : 'dialog']}`, import.meta.url)) : ARTWORK
-const ARTWORK = (() => {
-  const packaged = process.env.KOKO_GPUIX_RESOURCES && path.join(process.env.KOKO_GPUIX_RESOURCES, 'release-background.png')
-  return packaged && existsSync(packaged) ? packaged : fileURLToPath(new URL('../../../../assets/release-background.png', import.meta.url))
-})()
 
 /** `--toast-open` 350 ms / `--toast-close` 250 ms, `--toast-ease`, 16px rise, scale `--scale-medium` and a 2px blur (motion.css:68-96). */
 const TOAST_HIDDEN = { opacity: 0, translateY: 16, scale: SCALE.medium, blur: BLUR.small } as const
@@ -56,6 +40,9 @@ const TOAST_ENTER = (): PaintTransformProps | undefined => PATCHED_NATIVE && !RE
   ? { initial: TOAST_HIDDEN, animate: { opacity: 1, translateY: 0, scale: 1, blur: 0 }, transition: { duration: 0.35, ease: [...EASE.smoothOut] } }
   : undefined
 const TOAST_EXIT = { to: TOAST_HIDDEN, duration: 0.25, ease: EASE.smoothOut } as const
+
+const WAITING = 'Waiting for running tasks to finish…'
+const RESTART = 'Koko will restart. If tasks need to finish first, Koko will wait.'
 
 function useUpdateLabel() {
   const phase = useAppUpdate(s => s.phase)
@@ -67,27 +54,39 @@ function useUpdateLabel() {
   const manual = useAppUpdate(s => s.manual)
   // Downloading does not disable installing: choosing it queues behind the download already running.
   const busy = phase === 'installing' || phase === 'checking'
-  const label = manual ? 'Download update'
+  const waiting = useAppUpdate(s => s.waitingForIdle)
+  const label = waiting ? 'Waiting…' : manual ? 'Download update'
     : phase === 'installing' ? (progress === null ? 'Updating…' : `Updating… ${Math.round(progress * 100)}%`)
     : downloading ? (progress === null ? 'Downloading…' : `Downloading… ${Math.round(progress * 100)}%`)
     : downloaded ? 'Install and restart'
     : errorKind === 'install' ? 'Retry update' : 'Update and restart'
-  return { busy, label, errorKind, manual, downloading, downloaded }
+  return { busy, waiting, label, errorKind, manual, downloading, downloaded }
 }
 
-export function ReleaseArtwork({ compact = false }: { compact?: boolean }) {
+export function ReleaseArtwork({ compact = false, active = true }: { compact?: boolean; active?: boolean }) {
+  const t = useTheme()
   const size = useWindowSize({ intervalMs: 250 })
   // `h-36` compact, `h-[clamp(5rem,20vh,11rem)]` in the dialog.
-  const height = compact ? 144 : Math.min(176, Math.max(80, size.height * 0.2))
-  return <div style={{ display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'center', marginLeft: 12, marginRight: 12, marginTop: 12, height, flexShrink: 0, borderRadius: 16, overflow: 'hidden', pointerEvents: 'none' }}>
-    <img src={artwork(compact)} objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
-    <svg source={LOGO_SVG} style={{ width: compact ? 76 : 96, height: compact ? 76 : 96, color: '#ffffff', pointerEvents: 'none' }} />
+  const maxWidth = compact ? 352 : 576
+  const width = Math.max(120, Math.min(maxWidth, size.width - 32) - 24)
+  const height = compact ? 144 : Math.round(Math.min(176, Math.max(80, size.height * 0.2)))
+  const voidBg = gargantuaVoidBg(t.variant)
+  const logoColor = t.variant === 'dark' ? '#FFFFFF' : '#141414'
+  const logoSize = compact ? 56 : Math.round(Math.min(68, height * 0.42))
+  const scrimSize = Math.round(logoSize * 2.1)
+  const scrimSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${scrimSize} ${scrimSize}"><defs><radialGradient id="g" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#000" stop-opacity="0.86"/><stop offset="48%" stop-color="#000" stop-opacity="0.55"/><stop offset="100%" stop-color="#000" stop-opacity="0"/></radialGradient></defs><rect width="${scrimSize}" height="${scrimSize}" fill="url(#g)"/></svg>`
+  return <div style={{ display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'center', marginLeft: 12, marginRight: 12, marginTop: 12, height, flexShrink: 0, borderRadius: 16, borderWidth: 1, borderColor: gargantuaRimColor(t.variant), backgroundColor: voidBg, overflow: 'hidden', pointerEvents: 'none' }}>
+    <GargantuaBanner width={width} height={height} compact={compact} active={active} testId={compact ? 'release-artwork-compact' : 'release-artwork'} />
+    <svg source={scrimSvg} style={{ position: 'absolute', width: scrimSize, height: scrimSize, color: voidBg, pointerEvents: 'none' }} />
+    <svg source={LOGO_SVG} style={{ position: 'relative', width: logoSize, height: logoSize, color: logoColor, pointerEvents: 'none' }} />
   </div>
 }
 
-/** The round dark button over the artwork (`!size-8 !rounded-full !bg-black/35`). */
+/** The round close button over the artwork, tuned for both dark and light Gargantua voids. */
 export function ArtworkClose({ label, onClick, testId }: { label: string; onClick: () => void; testId: string }) {
-  return <IconButton testId={testId} label={label} icon={ICON.x} size="lg" color="#ffffff" onClick={onClick} style={{ position: 'absolute', right: 20, top: 20, borderRadius: 16, backgroundColor: 'rgba(0, 0, 0, 0.35)', hover: { backgroundColor: 'rgba(0, 0, 0, 0.55)' }, active: { backgroundColor: 'rgba(0, 0, 0, 0.65)' } }} />
+  const t = useTheme()
+  const dark = t.variant === 'dark'
+  return <IconButton testId={testId} label={label} icon={ICON.x} size="lg" color={dark ? '#ffffff' : '#141414'} onClick={onClick} style={{ position: 'absolute', right: 20, top: 20, borderRadius: 16, backgroundColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(20, 20, 20, 0.08)', hover: { backgroundColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(20, 20, 20, 0.15)' }, active: { backgroundColor: dark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(20, 20, 20, 0.22)' } }} />
 }
 
 /** The card's depth without a border: a hairline ring of shadow, a close contact shadow and a soft ambient one. */
@@ -118,7 +117,7 @@ export function RailUpdateButton() {
   const t = useTheme()
   const c = useControls()
   const version = useAppUpdate(s => s.version)
-  const { busy, label, errorKind, manual, downloading } = useUpdateLabel()
+  const { busy, waiting, label, errorKind, manual, downloading } = useUpdateLabel()
   const progress = useAppUpdate(s => s.progress)
   const { rows, starting } = useUpdateRows()
   const [open, setOpen] = useState(false)
@@ -130,10 +129,10 @@ export function RailUpdateButton() {
   const short = version?.replace(/^v/, '')
   const both = rows.length > 0
   const anyBusy = (app && (busy || downloading)) || rows.some((row) => row.busy || starting.includes(row.kind))
-  const tip = both ? 'Updates available' : downloading ? label : busy ? label : `Koko v${short} is ready`
+  const tip = waiting ? WAITING : both ? 'Updates available' : downloading ? label : busy ? label : `Koko v${short} is ready`
   const idle = idleKinds(rows, starting)
   // The capsule's word: Restart, or Download for a deb or rpm install, Retry after a failed install, the percent while installing.
-  const capsuleText = busy || downloading ? (progress === null ? '' : `${Math.round(progress * 100)}%`) : manual ? 'Download' : errorKind === 'install' ? 'Retry' : 'Restart'
+  const capsuleText = waiting ? 'Waiting' : busy || downloading ? (progress === null ? '' : `${Math.round(progress * 100)}%`) : manual ? 'Download' : errorKind === 'install' ? 'Retry' : 'Restart'
   return <div style={{ display: 'flex', position: 'relative' }}>
     <Tip label={tip} side="right" sideOffset={6} size={36} disabled={open}>
       <div testId="rail-update" role="button" aria-label={name} aria-expanded={open} tabIndex={0}
@@ -166,11 +165,11 @@ export function RailUpdateButton() {
         <Label color={t.text} size={13} lineHeight={18} weight={600}>Updates</Label>
         {rows.length > 1 && <UpdateAllButton disabled={idle.length === 0} onClick={() => void updateHarnesses(idle)} />}
       </div>}
-      {app && <UpdateListRow testId="rail-update-app" label={`Koko v${short} is ready`} name="Koko"
+      {app && <UpdateListRow testId="rail-update-app" label={waiting ? WAITING : `Koko v${short} is ready`} name="Koko"
         tile={<UpdateTile><svg source={LOGO_SVG} style={{ width: 18, height: 18, color: t.text, pointerEvents: 'none' }} /></UpdateTile>}
-        tip={manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : 'Restarts Koko. Running tasks continue.'}
+        tip={waiting ? WAITING : manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : RESTART}
         onOpen={() => { setOpen(false); openUpdateDetails() }}
-        capsule={<UpdateCapsule testId="rail-update-install" label={label} busy={busy} onClick={() => void installAppUpdate()}>{capsuleText}</UpdateCapsule>}
+        capsule={<UpdateCapsule testId="rail-update-install" label={waiting ? WAITING : label} busy={busy && !waiting} disabled={waiting} onClick={() => void installAppUpdate()}>{capsuleText}</UpdateCapsule>}
         menu={<MenuItem id="details" testId="rail-update-details-menu" label="See What’s New" onSelect={() => { setOpen(false); openUpdateDetails() }} />} />}
       {rows.map((row) => <HarnessUpdateRow key={row.kind} row={row} starting={starting} />)}
     </PopupLayer>}
@@ -200,7 +199,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
   return <anchored position={{ x: size.width - NOTIFICATION_INSET, y: size.height - NOTIFICATION_INSET }} anchor="bottomRight" fit="snap" snapMargin={NOTIFICATION_INSET} deferred priority={5} occlude style={{ borderRadius: 24 }}>
     <Presence show={!leaving} enter={TOAST_ENTER()} exit={TOAST_EXIT} onGone={onGone} style={{ borderRadius: 24 }}>
     <div testId="update-announcement" aria-label="Koko update available" backdrop={frostBackdrop(g, 'menus', 24)} style={{ display: 'flex', flexDirection: 'column', position: 'relative', width: Math.min(352, size.width - 32), borderRadius: 24, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), boxShadow: surfaceShadow(t), overflow: 'hidden' }}>
-      <ReleaseArtwork compact />
+      <ReleaseArtwork compact active={!leaving} />
       <ArtworkClose testId="update-announcement-dismiss" label="Dismiss update announcement" onClick={dismissUpdateAnnouncement} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 20 }}>
         <Label color={muted(t, 1)} size={12} weight={500}>{`New · v${version.replace(/^v/, '')}`}</Label>
@@ -208,7 +207,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
         <Label color={muted(t, 1)} size={14} lineHeight={22} style={{ lineClamp: 3 }}>{release.summary}</Label>
         <Button testId="update-announcement-details" variant="ghost" iconAfter={ICON.arrowRight} onClick={openUpdateDetails} style={{ alignSelf: 'flex-start', marginTop: 8, marginLeft: -12 }}>See what’s new</Button>
         {(downloading || installing) && <div testId="update-announcement-progress" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-          <Label color={muted(t, 1)} size={12}>{waiting ? 'Waiting for running work to finish…' : installing && !downloading ? 'Installing…' : percent === null ? 'Downloading the update…' : percent >= 100 ? 'Verifying the download…' : `Downloading the update… ${percent}%`}</Label>
+          <Label color={muted(t, 1)} size={12}>{waiting ? WAITING : installing && !downloading ? 'Installing…' : percent === null ? 'Downloading the update…' : percent >= 100 ? 'Verifying the download…' : `Downloading the update… ${percent}%`}</Label>
           {progress !== null && <div style={{ height: 4, borderRadius: 2, backgroundColor: ink(t, 0.12), overflow: 'hidden' }}><div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 4, backgroundColor: t.text }} /></div>}
         </div>}
         {!downloading && !installing && downloaded && !manual && <Label color={muted(t, 1)} size={12} lineHeight={19}>Downloaded and verified. Install it whenever you can restart.</Label>}
@@ -258,7 +257,7 @@ function UpdateDetails({ version, notes }: { version: string; notes: string | nu
   const phase = useAppUpdate(s => s.phase)
   const progress = useAppUpdate(s => s.progress)
   const error = useAppUpdate(s => s.error)
-  const { label, manual, downloading, downloaded } = useUpdateLabel()
+  const { label, manual, downloading, downloaded, waiting } = useUpdateLabel()
   return <Dialog onClose={closeUpdateDetails} width={576} radius={24} testId="update-details">
     <div style={{ display: 'flex', flexDirection: 'column', position: 'relative', maxHeight: size.height - 32, minHeight: 0 }}>
       <ReleaseArtwork />
@@ -276,11 +275,11 @@ function UpdateDetails({ version, notes }: { version: string; notes: string | nu
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 8, flexShrink: 0 }}>
         {phase === 'installing' || downloading
           ? <div testId="update-progress" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Label color={muted(t, 1)} size={12}>{phase === 'installing' && !downloading ? 'Finishing installation…' : progress === 1 ? 'Verifying the download…' : 'Downloading the update…'}</Label>
+            <Label color={muted(t, 1)} size={12}>{waiting ? WAITING : phase === 'installing' && !downloading ? 'Finishing installation…' : progress === 1 ? 'Verifying the download…' : 'Downloading the update…'}</Label>
             {progress !== null && <div style={{ height: 4, borderRadius: 2, backgroundColor: ink(t, 0.12), overflow: 'hidden' }}><div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 4, backgroundColor: t.text }} /></div>}
           </div>
           : manual ? <Label color={muted(t, 1)} size={12} lineHeight={19} style={{ userSelect: 'text' }}>{manualUpdateText(manual)}</Label>
-          : <Label color={muted(t, 1)} size={12} lineHeight={19}>{downloaded ? 'Downloaded and verified. Installing restarts Koko. Running tasks continue.' : 'Installing restarts Koko. Running tasks continue.'}</Label>}
+          : <Label color={muted(t, 1)} size={12} lineHeight={19}>{downloaded ? `Downloaded and verified. ${RESTART}` : RESTART}</Label>}
         {error && <Label color={t.red} size={12} lineHeight={19}>{error}</Label>}
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 16, paddingBottom: 20, flexShrink: 0 }}>

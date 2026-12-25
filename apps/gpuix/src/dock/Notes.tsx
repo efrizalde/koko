@@ -1,3 +1,6 @@
+import { useGpuix, type PublicInstance } from '@gpuix/react'
+import { Working } from '../kit/Working.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { memo, useEffect, useRef, useState } from 'react'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { isEmptyThreadNote, noteTitle } from '@/state/notesModel'
@@ -62,7 +65,7 @@ export function NotesPane({ thread }: { thread: Thread }) {
     <DockSection label="This thread">{own && !isEmptyThreadNote(own) && <Tip label="Open in Notes" side="top" size={24}><IconButton icon={ARROW_UP_RIGHT} motion="openNotes" size="sm" glyph={14} label="Open in Notes" onClick={() => openNote(own.id)} /></Tip>}</DockSection>
     <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 16 }}><ThreadNote key={thread.id} threadId={thread.id} noteId={own?.id} /></div>
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshNotes()} />
-    {!loaded ? <Section label="Loading notes…" /> : entries.length ? <TaskWindow entries={entries} testId="dock-notes-list" /> : <Section label={`Other notes for ${project ? projectName ?? 'this project' : 'Global'} appear here.`} />}
+    {!loaded ? <Working size={11} label="Loading notes" style={{ height: 32, flexShrink: 0, paddingLeft: 14 }} /> : entries.length ? <TaskWindow entries={entries} testId="dock-notes-list" /> : <Section label={`Other notes for ${project ? projectName ?? 'this project' : 'Global'} appear here.`} />}
   </div>
 }
 const NoteRow = memo(function NoteRow({ note, historySince }: { note: NoteSummary; historySince: string | null }) {
@@ -80,6 +83,8 @@ const NoteRow = memo(function NoteRow({ note, historySince }: { note: NoteSummar
 })
 function ThreadNote({ threadId, noteId }: { threadId: string; noteId?: string }) {
   const t = useTheme()
+  const { renderer } = useGpuix()
+  const field = useRef<PublicInstance>(null)
   const key = `koko.notes.threadDraft:${threadId}`
   const [body, setBody] = useState(() => load<string>(key, ''))
   const draft = useRef(body)
@@ -103,11 +108,12 @@ function ThreadNote({ threadId, noteId }: { threadId: string; noteId?: string })
   }
   useEffect(() => { if (!body || noteId || created) return; const timer = setTimeout(() => void flush(), 500); return () => clearTimeout(timer) }, [body, noteId, created])
   useEffect(() => () => { void flush() }, [])
+  const editMenu = useEditMenu({ value: () => draft.current, testId: 'thread-note-new', elementId: () => field.current?.id ?? null, focus: () => { if (field.current) renderer?.focusElement?.(field.current.id) } })
   if ((noteId || created) && !saving) return <NoteEditor id={(noteId ?? created)!} compact />
   // The textarea's own placeholder has a fixed colour; draw the desktop's (muted 14px) over the empty field.
   return <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', height: 96, paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8, borderRadius: 10, backgroundColor: ink(t, 0.05) }}>
     {!body && <div style={{ position: 'absolute', left: 10, top: 8, right: 10, pointerEvents: 'none' }}><Label color={muted(t, 0.45)} size={14} lineHeight={20} truncate>Ideas, reminders, to-dos. Type / for formatting</Label></div>}
-    <DecoratedTextarea decorations={markdownInputDecorations(body, noteInputMarkColors(t))} testId="thread-note-new" aria-label="Thread note" value={body} minRows={3} maxRows={6} onChange={e => { draft.current = e.value ?? ''; setBody(draft.current); save(key, draft.current) }} onBlur={() => void flush()} theme={{ text: t.text, caret: t.text }} style={{ flexGrow: 1, width: '100%', fontSize: 14, lineHeight: 20, color: t.text, backgroundColor: 'transparent' }} /><ErrorLine error={error} action="save the note" retry={() => void flush()} /></div>
+    <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}><DecoratedTextarea ref={field} decorations={markdownInputDecorations(body, noteInputMarkColors(t))} testId="thread-note-new" aria-label="Thread note" value={body} minRows={3} maxRows={6} onChange={e => { draft.current = e.value ?? ''; setBody(draft.current); save(key, draft.current) }} onBlur={() => { if (!editMenu.isOpen()) void flush() }} theme={{ text: t.text, caret: t.text }} style={{ flexGrow: 1, width: '100%', fontSize: 14, lineHeight: 20, color: t.text, backgroundColor: 'transparent' }} /></div>{editMenu.menu}<ErrorLine error={error} action="save the note" retry={() => void flush()} /></div>
 }
 
 export function DockSection({ label, count, children }: { label: string; count?: number; children?: React.ReactNode }) {

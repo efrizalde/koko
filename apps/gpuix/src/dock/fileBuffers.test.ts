@@ -7,14 +7,23 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-async function isolated(source: string) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-test-'))
+async function isolated(source: string, sharedDir?: string) {
+  const dir = sharedDir ?? mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-test-'))
   try {
-    const child = Bun.spawn(['bun', '-e', `import { openBuffer, adoptRead, noteGone, reloadBuffer, saveBuffer, setBufferText, bufferKey, getBuffer, noteFileReloading, fileTabActivity, discardBuffer, parseFileTabActivities } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
+    const child = Bun.spawn(['bun', '-e', `import { openBuffer, adoptRead, noteGone, reloadBuffer, saveBuffer, setBufferText, bufferKey, getBuffer, noteFileReloading, fileTabActivity, discardBuffer, parseFileTabActivities, flushDrafts } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
     const output = await new Response(child.stdout).text()
     const errors = await new Response(child.stderr).text()
     expect(await child.exited, errors).toBe(0)
     return JSON.parse(output)
+  } finally { if (!sharedDir) rmSync(dir, { recursive: true, force: true }) }
+}
+
+/** Two sessions over one data dir: the first edits and dies unsaved, the second reopens. */
+async function crashAndReopen(first: string, second: string) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-crash-'))
+  try {
+    await isolated(first, dir)
+    return await isolated(second, dir)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -106,4 +115,73 @@ test('a stale read of a superseded version never reverts the buffer or fakes a c
     conflict: { content: 'v3 text', version: 'v3', encoding: null },
     reloaded: 'v3 text', staleAfterReload: [null, null], afterText: 'v3 text', afterVersion: 'v3', afterDirty: false,
   })
+})
+
+const editAndDie = (text: string) => `
+  const root = { threadId: 't1' }, key = bufferKey(root, 'app.ts')
+  openBuffer(root, 'app.ts', ${read('disk text', 'v1')})
+  setBufferText(key, ${JSON.stringify(text)})
+  flushDrafts()
+  console.log(JSON.stringify({ dirty: getBuffer(key).dirty }))
+`
+const reopen = (content: string, version: string, extra = '') => `
+  const root = { threadId: 't1' }, key = bufferKey(root, 'app.ts')
+  const buffer = openBuffer(root, 'app.ts', ${read(content, version)})
+  ${extra}
+  console.log(JSON.stringify({ text: buffer.text, base: buffer.base, dirty: buffer.dirty, restored: !!buffer.restored, conflict: buffer.conflict }))
+`
+
+test('unsaved edits survive a kill and come back as a restored draft', async () => {
+  const result = await crashAndReopen(editAndDie('my edits'), reopen('disk text', 'v1'))
+  expect(result).toEqual({ text: 'my edits', base: 'disk text', dirty: true, restored: true, conflict: null })
+})
+
+test('a kept copy identical to the disk text restores nothing and clears', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-crash-'))
+  try {
+    await isolated(editAndDie('saved text'), dir)
+    const first = await isolated(reopen('saved text', 'v2'), dir)
+    const second = await isolated(reopen('saved text', 'v2'), dir)
+    expect(first).toEqual({ text: 'saved text', base: 'saved text', dirty: false, restored: false, conflict: null })
+    expect(second).toEqual(first)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('a disk version that moved on since the kept copy raises a conflict, overwriting neither', async () => {
+  const result = await crashAndReopen(editAndDie('my edits'), reopen('newer disk', 'v2'))
+  expect(result).toEqual({ text: 'my edits', base: 'newer disk', dirty: true, restored: true, conflict: { content: 'newer disk', version: 'v2', encoding: null } })
+})
+
+test('discarding a restored draft clears the kept copy for the next open', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-crash-'))
+  try {
+    await isolated(editAndDie('my edits'), dir)
+    await isolated(reopen('disk text', 'v1', 'discardBuffer(key)'), dir)
+    const result = await isolated(reopen('disk text', 'v1'), dir)
+    expect(result).toEqual({ text: 'disk text', base: 'disk text', dirty: false, restored: false, conflict: null })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('typing back to the disk text clears the kept copy', async () => {
+  const result = await crashAndReopen(`
+    const root = { threadId: 't1' }, key = bufferKey(root, 'app.ts')
+    openBuffer(root, 'app.ts', ${read('disk text', 'v1')})
+    setBufferText(key, 'my edits')
+    flushDrafts()
+    setBufferText(key, 'disk text')
+    flushDrafts()
+    console.log(JSON.stringify({ dirty: getBuffer(key).dirty }))
+  `, reopen('disk text', 'v1'))
+  expect(result).toEqual({ text: 'disk text', base: 'disk text', dirty: false, restored: false, conflict: null })
+})
+
+test('a save landing on disk clears the kept copy when the read comes back', async () => {
+  const result = await crashAndReopen(editAndDie('my edits'), `
+    const root = { threadId: 't1' }, key = bufferKey(root, 'app.ts')
+    openBuffer(root, 'app.ts', ${read('disk text', 'v1')})
+    adoptRead(key, ${read('my edits', 'v2')})
+    const buffer = getBuffer(key)
+    console.log(JSON.stringify({ text: buffer.text, dirty: buffer.dirty, restored: !!buffer.restored }))
+  `)
+  expect(result).toEqual({ text: 'my edits', dirty: false, restored: false })
 })

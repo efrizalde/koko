@@ -5,6 +5,9 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Goal | Jump to |
 | :--- | :--- |
 | Inspect a thread from the shell | [Terminal commands](#command-line) |
+| Redirect an agent that is mid-turn | [While it works](#while-it-works) |
+| Undo a turn or try another path | [Go back](#go-back) |
+| Keep notes, tasks and timed runs | [Plan the work](#plan-the-work) |
 | Bring back a native session | [Import and continue](#resume-a-conversation-started-elsewhere) |
 | Give an agent the right amount of access | [Permissions](#full-access) |
 | Work across repositories and folders elsewhere | [Project folders](#project-folders) |
@@ -14,9 +17,69 @@ Start with [installation and a first session](README.md#start-a-session). Return
 
 ## Keep the thread list short
 
-Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread or stops what it started.
+Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread. It stops what the thread started only when the project asks for that under **Settings, Projects, When a thread settles**.
 
 **Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+
+<a id="while-it-works"></a>
+
+## Talk to an agent while it works
+
+A running turn does not lock the composer.
+
+| You want to | Do this |
+| :--- | :--- |
+| Send something for later | **Queue follow-up**. It goes when the current work finishes. You can edit a queued message in place. |
+| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
+| Ask without interrupting | `/btw` asks a side question, answered from the transcript so far. The running agent never sees it. |
+| Stop | **Stop generation**, or `/stop`. |
+| Keep it on one objective | Set a thread goal. It is sent with every turn until you pause or clear it. |
+
+Type `/` in the composer to see the commands. The agent's own commands appear there too, labelled with its name, and some show only when the agent or daemon supports them.
+
+| Command | What it does |
+| :--- | :--- |
+| `/new`, `/fork` | Start a thread in this project, or branch from the last reply. |
+| `/resume`, `/sessions` | Continue or browse saved sessions. |
+| `/compact`, `/clear` | Compact context and keep the history, or start a fresh agent session with the transcript left in place. |
+| `/reconnect` | Release an idle agent process and resume its history on your next message. |
+| `/agents`, `/activity` | Start helpers, or see agents and background processes. |
+| `/changes`, `/files`, `/terminal`, `/attach` | Open the diff, the file browser or a terminal, or attach files. |
+| `/environment`, `/pr` | Branch, commit and pull request controls. |
+| `/usage`, `/settings`, `/archive` | Tokens and cost, settings, or put the thread away. |
+
+**Modes.** Beside the permission setting, the interaction mode changes how the agent approaches the turn. **Default** works as usual. **Plan** inspects and proposes, and refuses edits and mutating commands. **Debug** reproduces first, fixes the smallest root cause, then checks the original symptom.
+
+**Compare models.** In the model picker, choose **Compare models** or Shift-click rows to send one prompt to several models, each run in its own worktree. It needs a Git project, and every run uses your quota.
+
+<a id="go-back"></a>
+
+## Go back when it goes wrong
+
+- **Edit from here** on an earlier message. **Rewind** moves only the conversation. **Revert** also restores files, which undoes later edits, including yours.
+- **Fork from here** on any settled reply tries another approach and leaves this one alone.
+- The **Changes** panel shows the diff for the thread, the turn, uncommitted, staged, branch or a commit, and stages or unstages one hunk at a time.
+
+Checkpoints cover files and the conversation. They cannot undo what a command did elsewhere, such as a push, a database change or a request already sent.
+
+<a id="plan-the-work"></a>
+
+## Plan the work: notes, tasks and schedules
+
+**Notes** are Markdown, scoped to everything, a project or one thread. Agents can search and write them, filed as Preference, Decision, Convention or Gotcha, so what was settled once does not have to be explained again. Deleted notes are kept for 30 days.
+
+**Tasks** show as a list or a board: Inbox, To do, Running, Needs review, Done and Canceled. Running and Needs review follow the latest run on their own; you set the rest. Give a task acceptance criteria and linked notes, then choose **Send to agent** or **Schedule**.
+
+**Schedules** run a prompt daily, on chosen days, every few hours, after a run finishes, once, or on a cron line. An agent can propose one, and nothing runs until you approve it. The computer has to be on. For a missed run choose **Run once when possible** or **Skip that run**.
+
+```sh
+koko schedules list
+koko schedules run <schedule-id>
+koko schedules pause <schedule-id>
+koko schedules resume <schedule-id>
+```
+
+`koko schedules create` takes exactly one of `--at`, `--every-hours`, `--after-finish-minutes`, `--daily`, `--weekly` or `--cron`; `--help` lists the rest.
 
 ## Work on two changes at once
 
@@ -44,6 +107,8 @@ A project can include more folders than its main one: a service in another check
 
 Open the project's **Folders**: on the desktop, use **Add projects or folders…** in the project's menu, or the same command in the palette; on the phone, use **Folders** on the project's screen. Then add the folders, and choose an access for each:
 
+**Add a project…** in **Folders** adds another project on the same computer by its main folder alone. Its own additional folders, chats and settings stay its own, and a project that already includes this one is refused, so access never goes through a cycle.
+
 | Access | What an agent can do |
 | :--- | :--- |
 | Read and write | Read and edit the folder. This is the default for a Git checkout. |
@@ -54,7 +119,9 @@ A new chat gets every folder that can be reached, at the project's access. The c
 - **Harnesses.** Claude Code and Codex receive additional folders, and both enforce read-only access. Other harnesses don't receive them, so the default leaves the folders out, and an explicit choice is refused.
 - **Full access** can't keep a folder read-only, so read-only folders stay out of a Full access chat.
 - **Worktree chats** never write to a folder's shared checkout. Each read-write Git folder gets the chat's own worktree, on the chat's `koko/<thread>` branch. A plain folder can't be isolated, so it is read only. Removing the chat's worktree removes these worktrees too. Their work is kept first in the folder repository's `refs/koko/worktree-recovery/<thread>/folders/<folder>` refs.
-- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push and staging rows use. A read-only folder shows its status, but refuses commits, pushes and staging.
+- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push, staging, stash, branch and pull request rows use. In the Changes tab, the **Commit** source has a folder picker when the chat has Git folders, so its history and commit diffs read the folder you pick. Switching branches works in a folder's shared checkout; a folder with its own worktree for the chat keeps the chat's branch. A read-only folder shows its status, branches and stashes, but refuses commits, pushes, staging, stashes, branch switches and pull requests.
+
+If a folder moves, **Locate** in **Folders** points the same folder record at its new home, keeping its name and access. Chats that already started keep the old path and lose the folder; new chats get the new home. The same goes for the main folder: when it is missing, **Locate** on the Main row points the same project at its new home, keeping its name, icon, chats and additional folders. A main folder that is still there never moves this way.
 
 From a shell:
 
@@ -62,11 +129,14 @@ From a shell:
 koko projects folders list <project>
 koko projects folders add <project> ~/src/api ~/docs/specs --read-only
 koko projects folders access <project> specs read-write
+koko projects folders locate <project> specs ~/docs/specs
+koko projects folders locate-main <project> ~/src/web
 koko projects folders remove <project> specs
 koko new -p <project> --folder api --folder specs:ro "Update the checkout flow and its spec."
 koko new -p <project> --no-folders "Only the main folder this time."
 koko git <thread> --folder api
 koko commit <thread> --folder api -m "Add the checkout route"
+koko pr create <thread> --folder api
 ```
 
 `--folder` takes a folder's alias or id. Add `:ro` for read only. Older daemons without folder support reject these commands with a message, and nothing is changed.
@@ -83,6 +153,7 @@ Enable the terminal command from **Settings → About**. The Mac symlink goes to
 koko status
 koko providers
 koko new -p . --worktree "Trace how the first screen opens."
+koko new -p . --interaction plan "Plan the export change before touching code."
 koko threads
 koko send <thread-id> "Summarize the changes and their checks."
 koko ls <project-id> src
@@ -249,6 +320,7 @@ Moving to another account or harness keeps the Koko thread, draft, files, and ta
 | :--- | :--- | :--- |
 | `session_idle_minutes` | 10 minutes | Release an idle provider process while retaining resumable history. |
 | `max_idle_sessions` | 4 | Keep the most recently used idle processes warm. |
+| `prewarm_first_turn` | on | While a new local chat's first message is being written, start its provider session early. It counts against `max_idle_sessions`, is released when the draft is abandoned, and is used only when the first turn starts exactly as predicted; worktree, group, and additional-folder chats start cold. |
 | `terminal_idle_minutes` | 60 minutes | Close unattended terminals when they have no foreground work. |
 | `daemon_idle_exit_minutes` | 0, disabled | Optional exit for desktop-started daemons. External clients cannot restart one that exits. |
 

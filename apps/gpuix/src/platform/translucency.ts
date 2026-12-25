@@ -64,7 +64,7 @@ export const DEFAULT_SIDEBAR_ONLY = true
 export const defaultBlur = (platform: NodeJS.Platform = process.platform): number | null => platform === 'darwin' ? 64 : null
 export function defaultVariantMaterial(platform: NodeJS.Platform = process.platform, desktop: DesktopMaterial = DESKTOP_MATERIAL): VariantMaterial {
   const sharp = platform === 'linux' && desktop !== 'linux-blur'
-  return { contrastBoost: 0, clearBackdrop: false, material: sharp ? 'solid' : 'translucent', sidebarOpacity: sharp ? 97 : 90, contentOpacity: DEFAULT_SIDEBAR_ONLY ? 100 : 90, lastContentOpacity: sharp ? 97 : 90, blur: defaultBlur(platform), surfaceOpacity: sharp ? 95 : null }
+  return { contrastBoost: 0, clearBackdrop: false, material: sharp ? 'solid' : 'translucent', sidebarOpacity: sharp ? 97 : 80, contentOpacity: DEFAULT_SIDEBAR_ONLY ? 100 : 90, lastContentOpacity: sharp ? 97 : 90, blur: defaultBlur(platform), surfaceOpacity: sharp ? 95 : null }
 }
 export const DEFAULT_VARIANT_MATERIAL = defaultVariantMaterial()
 /** Content opacity 100 is the "Sidebar only" preset. */
@@ -100,7 +100,8 @@ function migrateV2(value: unknown): VariantMaterial {
     material: old.material,
     sidebarOpacity: old.opacity,
     contentOpacity: old.sidebarOnly ? 100 : old.opacity,
-    lastContentOpacity: old.opacity < 100 ? old.opacity : 90,
+    // Only a saved opacity is worth restoring: the fallback one is the sidebar's default, not the content's.
+    lastContentOpacity: typeof v.opacity !== 'number' ? DEFAULT_VARIANT_MATERIAL.lastContentOpacity : old.opacity < 100 ? old.opacity : 90,
     blur: old.blur,
   })
 }

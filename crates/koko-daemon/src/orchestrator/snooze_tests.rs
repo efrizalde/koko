@@ -16,6 +16,7 @@ fn snooze_update(thread: &Thread, snoozed_until: Option<Option<chrono::DateTime<
         snoozed_until,
         snooze_indefinitely,
         interaction_mode: None,
+        promote_side_chat: false,
     }
 }
 
@@ -106,7 +107,7 @@ async fn a_failure_wakes_a_snoozed_thread_early() {
     let thread = fixture.thread(ThreadStatus::Idle);
     o.update_thread_fields(snooze_update(&thread, None, Some(true))).unwrap();
 
-    o.emit(thread.id, None, EventPayload::TurnFailed { error: "boom".into(), problem: None }).unwrap();
+    o.emit(thread.id, None, EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None }).unwrap();
     let woke = fixture.store.thread_get(thread.id).unwrap().unwrap();
     assert!(!woke.snoozed_indefinitely, "a failure never waits behind a snooze");
     assert!(woke.snooze_woke_at.is_none(), "an early wake needs no reminder marker");

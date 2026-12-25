@@ -80,11 +80,19 @@ export function permissionRequestInput(approval: Approvalish): PermissionRequest
   const input = record(approval.input)
   const pane = text(input?.pane)
   if (!input || !pane) return null
+  const step = typeof input.step === "number" && input.step >= 1 ? Math.floor(input.step) : null
+  const steps = typeof input.steps === "number" && input.steps >= 1 ? Math.floor(input.steps) : null
+  const icon = maybe(input.app_icon)
   return {
     pane,
     app: text(input.app) || "This app",
     bundle_id: maybe(input.bundle_id),
     app_path: maybe(input.app_path),
+    list_name: maybe(input.list_name),
+    // Only a small PNG data URI the daemon read from the bundle; anything else is the generic tile.
+    app_icon: icon && icon.length <= 131072 && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(icon) ? icon : null,
+    step: step !== null && steps !== null && step <= steps ? step : null,
+    steps: step !== null && steps !== null && step <= steps ? steps : null,
     reason: text(input.reason),
     pane_label: text(input.pane_label) || `Privacy & Security › ${permissionPane(pane).name}`,
     url: text(input.url),
@@ -136,19 +144,32 @@ export function permissionPane(pane: string): PermissionPane {
   return PANES[pane] ?? { verb: `use ${pane.replace(/_/g, " ")}`, name: pane.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) }
 }
 
-export const permissionTitle = (input: Pick<PermissionRequestInput, "app" | "pane">) => `Let ${input.app} ${permissionPane(input.pane).verb}`
-export const permissionGrantedTitle = (input: Pick<PermissionRequestInput, "app" | "pane">) => `${input.app} can ${permissionPane(input.pane).verb}`
-export const permissionStillOffTitle = (input: Pick<PermissionRequestInput, "app" | "pane">) => `${permissionPane(input.pane).name} is still off for ${input.app}`
+/** The name to show: the one the System Settings list uses, when the daemon could read it. */
+export const permissionAppName = (input: Pick<PermissionRequestInput, "app" | "list_name">) => input.list_name || input.app
+
+export const permissionTitle = (input: Pick<PermissionRequestInput, "app" | "list_name" | "pane">) => `Let ${permissionAppName(input)} ${permissionPane(input.pane).verb}`
+export const permissionGrantedTitle = (input: Pick<PermissionRequestInput, "app" | "list_name" | "pane">) => `${permissionAppName(input)} can ${permissionPane(input.pane).verb}`
+export const permissionStillOffTitle = (input: Pick<PermissionRequestInput, "app" | "list_name" | "pane">) => `${permissionPane(input.pane).name} is still off for ${permissionAppName(input)}`
 
 /** What to click in System Settings, and what happens after. */
-export function permissionStillOffMeta(input: Pick<PermissionRequestInput, "app" | "pane_label" | "needs_app_added" | "relaunch">): string {
+export function permissionStillOffMeta(input: Pick<PermissionRequestInput, "app" | "list_name" | "pane_label" | "needs_app_added" | "relaunch">): string {
+  const name = permissionAppName(input)
   const where = input.needs_app_added
-    ? `In ${input.pane_label}, add ${input.app} with + or by dragging it into the list, then turn it on.`
-    : `In ${input.pane_label}, turn on ${input.app}.`
-  return input.relaunch ? `${where} macOS applies it after ${input.app} restarts.` : where
+    ? `In ${input.pane_label}, add ${name} with + or by dragging it into the list, then turn on the switch next to it.`
+    : `In ${input.pane_label}, turn on the switch next to ${name}.`
+  const stale = ` ${permissionRecoveryLine(input)}`
+  return input.relaunch ? `${where}${stale} macOS applies it after ${name} restarts.` : `${where}${stale}`
 }
 
-export const permissionWaitingLine = (input: Pick<PermissionRequestInput, "app" | "pane">) => `Waiting for ${permissionPane(input.pane).name} to be turned on for ${input.app}…`
+/** The exact row to switch on, while the card waits. */
+export const permissionWaitingLine = (input: Pick<PermissionRequestInput, "app" | "list_name" | "pane" | "needs_app_added">) =>
+  input.needs_app_added
+    ? `Waiting for ${permissionAppName(input)} to be added in ${permissionPane(input.pane).name} and switched on…`
+    : `Waiting for the switch next to ${permissionAppName(input)} in ${permissionPane(input.pane).name}…`
+
+/** When the switch is on but the grant never registers: the stale entry recovery. */
+export const permissionRecoveryLine = (input: Pick<PermissionRequestInput, "app" | "list_name">) =>
+  `Switch already on? Select ${permissionAppName(input)} in the list, click the minus button to remove it, then add it again.`
 
 export type PasswordPurpose = "sudo" | "ssh_passphrase" | "ssh_host_key" | "git_username" | "git_password" | "other"
 
@@ -451,7 +472,7 @@ function promptRecord(input: PromptRequestInput, decision: ApprovalDecision | nu
 }
 
 function permissionRecord(input: PermissionRequestInput, decision: ApprovalDecision | null, live: boolean): RequestRecord {
-  const app: RecordPart = { text: input.app, strong: true }
+  const app: RecordPart = { text: permissionAppName(input), strong: true }
   const pane = permissionPane(input.pane)
   if (decision?.decision === "submit") {
     const status = record(decision.response)?.status

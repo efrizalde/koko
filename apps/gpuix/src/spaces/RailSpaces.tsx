@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SPACE_COPY, SPACE_LIMIT, canDeleteSpace } from '../../../../packages/koko-client/src/spaces.ts'
 import type { Project, Space, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { ATTENTION_RANK, attentionKind, type AttentionKind } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { ATTENTION_RANK, attentionKind, manualUnreadRecord, type AttentionKind } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { N } from '../nav/glyphs.ts'
 import { ContextMenu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { useNav, type NavState } from '../nav/store.ts'
@@ -39,18 +39,19 @@ export function useRailSpacesVisible(): boolean {
   return useSpaces((s) => s.supported === true)
 }
 
-type AttentionInputs = [threads: readonly Thread[], projects: readonly Project[], unread: NavState['unread'], dismissals: NavState['attentionDismissals'], now: NavState['attentionNow']]
+type AttentionInputs = [threads: readonly Thread[], projects: readonly Project[], unread: NavState['unread'], manualUnread: NavState['manualUnread'], dismissals: NavState['attentionDismissals'], now: NavState['attentionNow']]
 let attentionMemo: { inputs: AttentionInputs; key: string } | null = null
 /** Each space's attention as `space:kind|…`, recomputed only when its inputs change. */
 function attentionKey(...inputs: AttentionInputs): string {
   if (attentionMemo && inputs.every((value, index) => value === attentionMemo!.inputs[index])) return attentionMemo.key
-  const [threads, projects, unread, attentionDismissals, now] = inputs
+  const [threads, projects, unread, manualUnread, attentionDismissals, now] = inputs
   const spaceOf = new Map(projects.map((project) => [project.id, project.space_id ?? null]))
   const out: Record<string, AttentionKind> = {}
+  const manualRecord = manualUnreadRecord(manualUnread)
   for (const thread of threads) {
     const space = spaceOf.get(thread.project_id)
     if (!space) continue
-    const kind = attentionKind(thread, { unread, attentionDismissals, now })
+    const kind = attentionKind(thread, { unread, manualUnread: manualRecord, attentionDismissals, now })
     if (kind && (out[space] === undefined || ATTENTION_RANK[kind] < ATTENTION_RANK[out[space]!])) out[space] = kind
   }
   attentionMemo = { inputs, key: Object.entries(out).map(([space, kind]) => `${space}:${kind}`).join('|') }
@@ -63,9 +64,10 @@ function attentionKey(...inputs: AttentionInputs): string {
  */
 function useSpaceAttention(): Record<string, AttentionKind> {
   const unread = useNav((s) => s.unread)
+  const manualUnread = useNav((s) => s.manualUnread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
   const attentionNow = useNav((s) => s.attentionNow)
-  const key = useApp((s) => attentionKey(s.threads, s.projects, unread, attentionDismissals, attentionNow))
+  const key = useApp((s) => attentionKey(s.threads, s.projects, unread, manualUnread, attentionDismissals, attentionNow))
   return useMemo(() => Object.fromEntries(key ? key.split('|').map((entry) => entry.split(':') as [string, AttentionKind]) : []), [key])
 }
 
@@ -180,7 +182,7 @@ const SpaceRow = memo(function SpaceRow({ space, index, count, active, switching
         {ring && (
           <div style={{ position: 'absolute', left: 8, top: 2, width: 36, height: 36, borderRadius: 11, borderWidth: target ? 2 : 1, borderColor: target ? t.link : ink(t, 0.18), pointerEvents: 'none' }} />
         )}
-        {switching && <div style={{ position: 'absolute', right: 2, top: 2, pointerEvents: 'none' }}><Spinner size={12} color={t.textSecondary} label="Switching project" testId={`rail-space-switching-${space.id}`} /></div>}
+        {switching && <div style={{ position: 'absolute', right: 2, top: 2, pointerEvents: 'none' }}><Spinner size={12} label="Switching project" testId={`rail-space-switching-${space.id}`} /></div>}
         {dot && !switching && <div testId={`rail-space-dot-${space.id}`} style={{ position: 'absolute', right: 7, top: 1, width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot === 'done' ? t.text : t.taskReview, borderWidth: 2, borderColor: over(fills.frame, t.variant === 'light' ? '#ffffff' : '#000000'), pointerEvents: 'none' }} />}
       </div>
     </Tip>

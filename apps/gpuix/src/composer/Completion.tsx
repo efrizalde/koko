@@ -47,6 +47,7 @@ import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
   chipInsertionEdit,
+  COMPOSER_TRIGGER_AFTER,
   createComposerMentionReference,
   insideFencedCode,
   skillTriggerAt,
@@ -74,11 +75,16 @@ import { useControls } from '../kit/controls.ts'
 import { attachmentQuery, inPromptOrder, removalEdit, standingTokens, type Range } from './attached.ts'
 import { getState, localClient, machineOfProjectId, ownProjectId, projectClientOrNull, threadClientOrNull, useApp } from '../state.ts'
 import { useMachineLive } from '../machines/away.ts'
+import { Working } from '../kit/Working.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
+import { EDGE_FADE } from '../native/local-build.ts'
 import { G } from './glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
 import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
+
+/** Closing punctuation or a closing bracket: a completed chip sits against it with no space between. */
+const CLOSING_AFTER_CARET = new RegExp(`[${COMPOSER_TRIGGER_AFTER}]`)
 
 export interface SlashCommand {
   name: string
@@ -203,13 +209,16 @@ export function useCompletion({
   const [picked, setPicked] = useState<Map<string, SkillInfo>>(() => referenceDrafts.get(draftKey)?.picked ?? new Map())
   const [threadRefs, setThreadRefs] = useState<ComposerThreadReference[]>(() => referenceDrafts.get(draftKey)?.threads ?? [])
   const [pullRefs, setPullRefs] = useState<ComposerPullReference[]>(() => referenceDrafts.get(draftKey)?.pulls ?? [])
+  const hasText = text.length > 0
   useEffect(() => {
-    if (!text) { referenceDrafts.delete(draftKey); return }
     referenceDrafts.delete(draftKey)
+    if (!hasText) return
     referenceDrafts.set(draftKey, { mentioned, picked, threads: threadRefs, mentions: mentionRefs, pulls: pullRefs })
     if (referenceDrafts.size > 100) referenceDrafts.delete(referenceDrafts.keys().next().value!)
-  }, [draftKey, text, mentioned, picked, threadRefs, mentionRefs, pullRefs])
+  }, [draftKey, hasText, mentioned, picked, threadRefs, mentionRefs, pullRefs])
   const [dismissed, setDismissed] = useState<string | null>(null)
+  // Keyboard dismissal (Escape, Enter, Tab pick) unmounts at once; a click pick plays the exit.
+  const [instantClose, setInstantClose] = useState(false)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
   const [files, setFiles] = useState<{ query: string; files: string[]; folders: string[] }>({ query: '', files: [], folders: [] })
   // This panel's mention searches supersede each other on the daemon: a new
@@ -537,7 +546,7 @@ export function useCompletion({
     : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
-      ? 'Loading pull requests…'
+      ? 'Loading pull requests'
       : pullList.error
         ? 'Pull requests could not be loaded from this machine'
         : hash.query.trim()
@@ -545,10 +554,10 @@ export function useCompletion({
           : 'No pull requests in this repository'
     : mention && term !== null
       ? loading
-        ? 'Searching…'
+        ? 'Searching'
         : attachmentsOnly ? 'No attachments in this draft' : mentionEmptyText(filter, term, !!projectId)
       : loading
-        ? 'Loading agent skills…'
+        ? 'Loading agent skills'
         : skill
           ? 'No matching skills'
           : 'No matching commands or skills'
@@ -590,6 +599,7 @@ export function useCompletion({
   const items = useMemo<Item[]>(() => (mention ? [...listed.filter((item) => attachedIds.has(item.id)), ...listed.filter((item) => !attachedIds.has(item.id))] : listed), [listed, attachedIds, mention !== null])
   const attachedCount = mention ? attachedIds.size : 0
   const open = !composing && !!menuKey && dismissed !== menuKey
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const itemIds = useMemo(() => items.map(item => item.id).join('|'), [items])
   const signature = `${menuKey}:${mention ? filter : ''}:${itemIds}`
   const index = sel.sig === signature ? sel.index : Math.max(0, items.findIndex((item) => item === listed[0]))
@@ -607,6 +617,9 @@ export function useCompletion({
     // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
     const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
     if (end > caret) token = token.slice(0, -1) + text[caret]
+    // Closing punctuation right after the caret takes no space before it, so a
+    // chip completed mid-sentence hugs the punctuation instead of leaving a gap.
+    else if (token.endsWith(' ') && CLOSING_AFTER_CARET.test(text[caret] ?? '')) token = token.slice(0, -1)
     if (edit) return edit(start, end, token, added ? [added] : undefined)
     setText(`${text.slice(0, start)}${token}${text.slice(end)}`)
     return true
@@ -625,9 +638,10 @@ export function useCompletion({
     return true
   }
 
-  const pick = (i: number) => {
+  const pick = (i: number, instant = false) => {
     const item = items[i]
     if (!item) return
+    setInstantClose(instant)
     // Drilling into a folder (or back up) never attaches it; only Use this folder, or a folder row under All, does.
     if (item.type === 'folder' && (item.browse === 'open' || item.browse === 'parent')) {
       if (mentionKey) setBrowse({ key: mentionKey, dir: item.path })
@@ -728,6 +742,7 @@ export function useCompletion({
     const key = emacs && raw === 'n' ? 'down' : emacs && raw === 'p' ? 'up' : raw
     if (key === 'escape') {
       setDismissed(menuKey)
+      setInstantClose(true)
       return true
     }
     if (!items.length) return false
@@ -737,7 +752,7 @@ export function useCompletion({
       return true
     }
     if (key === 'enter' && !shift) {
-      pick(index)
+      pick(index, true)
       return true
     }
     // Only plain Tab picks: a modified Tab belongs to the system or the app
@@ -745,7 +760,7 @@ export function useCompletion({
     // unhandled, as modified arrows do, and leaves the draft alone.
     if (key === 'tab' && !shift && !ctrl && !alt && !cmd) {
       // Native interception cancels the tab before it reaches the edit buffer.
-      pick(index)
+      pick(index, true)
       return true
     }
     return false
@@ -835,7 +850,7 @@ export function useCompletion({
 
   /** `width` is the composer card's width from a layout observer; unmeasured, the list sizes to its content (never wider than the window). */
   const menu = (width: number | null) =>
-    <PopupPresence>{open && <CompletionList
+    <PopupPresence instant={instantClose}>{open && <CompletionList
       width={width}
       items={items}
       index={index}
@@ -846,6 +861,7 @@ export function useCompletion({
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
+      loading={loading}
       projects={projects}
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
@@ -929,7 +945,7 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
   if (item.type === 'task') return <StatusGlyph status={item.task.status} />
   if (item.type === 'file' || item.type === 'attachment') {
     const kind = item.type === 'file' ? getFileIconName(item.path) : getAttachmentIconName({ name: item.name, mimeType: item.mediaType })
-    const color = fileIconColors[kind] ?? (kind === 'vercel' ? t.text : fileIconColors['code-brackets']!)
+    const color = fileIconColors[kind] ?? t.text
     return <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={16} color={color} />
   }
   // A skill on another machine is dimmed until it is copied here.
@@ -978,6 +994,7 @@ function CompletionList({
   filter,
   onFilter,
   empty,
+  loading,
   projects,
   threads,
   onHover,
@@ -995,6 +1012,7 @@ function CompletionList({
   filter: MentionFilter
   onFilter: (filter: MentionFilter) => void
   empty: string
+  loading: boolean
   projects: { id: string; name: string }[]
   threads: Thread[]
   onHover: (i: number) => void
@@ -1008,6 +1026,9 @@ function CompletionList({
     threads: Object.fromEntries(threads.map((th) => [th.id, th])),
   }), [projects, threads])
   const projectName = (id: string | null | undefined) => (id && !isFreeChatProject(id) ? lookups.projects[id]?.name : undefined)
+  // Ten 36px rows, one section label and the 6px list padding: the compact row must not push Agents below the fold.
+  const listMax = 402
+  const capped = windowHeight * 0.5 < listMax && items.length > 9
   return (
     // The shared popup layer, so the list frosts like every menu on glass (ADE-71). It takes no focus: the composer keeps typing.
     <PopupLayer
@@ -1022,12 +1043,10 @@ function CompletionList({
       style={{ ...popoverStyle(t), borderRadius: PICKER_RADIUS, display: 'flex', flexDirection: 'column', ...(width === null ? {} : { width: Math.min(width, windowWidth - 16) }), maxWidth: windowWidth - 16, overflow: 'hidden' }}
     >
       {chips.length > 1 && <MentionChips chips={chips.map((id) => ({ id, label: MENTION_FILTER_LABEL[id] }))} active={filter} onSelect={onFilter} />}
-      <div style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(352, windowHeight * 0.45) }}>
+      <div edgeFade={capped && EDGE_FADE ? { bottom: 28 } : undefined} style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(listMax, windowHeight * 0.5) }}>
       {items.length === 0 ? (
         <div style={{ display: 'flex', paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8 }}>
-          <Label color={muted(t, 0.6)} size={13} lineHeight={20}>
-            {empty}
-          </Label>
+          {loading ? <Working lineHeight={20} label={empty} /> : <Label color={muted(t, 0.6)} size={13} lineHeight={20}>{empty}</Label>}
         </div>
       ) : (
         <>

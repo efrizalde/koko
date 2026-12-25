@@ -47,6 +47,7 @@ const HOOK_EVENTS_MIN_VERSION: (u64, u64, u64) = (2, 1, 286);
 /// honestly which client started them. The label is identification only: Koko never sets another
 /// client's label, and it is not meant to change how Anthropic meters or limits usage.
 pub(crate) const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
+const TODO_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// Claude Code's auto-compact window (100k..=1M tokens), ahead of its `autoCompactWindow` setting.
 pub(crate) const AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 pub(crate) const KOKO_ENTRYPOINT: &str = "koko";
@@ -76,7 +77,7 @@ struct KnownVersion {
     modified: Option<std::time::SystemTime>,
     len: u64,
     checked: std::time::Instant,
-    version: Option<String>,
+    version: String,
 }
 
 impl ClaudeDriver {
@@ -122,12 +123,23 @@ impl ClaudeDriver {
                 .filter(|k| k.modified == modified && k.len == len && k.checked.elapsed() < VERSION_TTL)
                 .map(|k| k.version.clone())
         }) {
-            return known;
+            return Some(known);
         }
         let version = version_of(bin, &["--version"]).await;
         if let Ok(mut versions) = self.versions.lock() {
-            versions
-                .insert(bin.to_path_buf(), KnownVersion { modified, len, checked: std::time::Instant::now(), version: version.clone() });
+            // A failed probe is not cached, so fixing the launcher is picked
+            // up on the next ask instead of after the TTL.
+            match &version {
+                Some(found) => {
+                    versions.insert(
+                        bin.to_path_buf(),
+                        KnownVersion { modified, len, checked: std::time::Instant::now(), version: found.clone() },
+                    );
+                }
+                None => {
+                    versions.remove(bin);
+                }
+            }
         }
         version
     }
@@ -162,39 +174,45 @@ impl AgentDriver for ClaudeDriver {
         binary: Option<&PathBuf>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
+        self.one_shot_model(cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::ClaudeCode, binary)?;
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            crate::process_tree::output(
-                crate::binary::command(&bin)
-                    .no_window()
-                    .current_dir(cwd)
-                    .args([
-                        "-p",
-                        "--output-format",
-                        "text",
-                        "--model",
-                        "haiku",
-                        "--max-turns",
-                        "1",
-                        "--no-session-persistence",
-                        "--permission-mode",
-                        "dontAsk",
-                        "--disallowedTools",
-                        "*",
-                        // `--disallowedTools` is variadic: without the
-                        // terminator it swallows the prompt as deny rules.
-                        "--",
-                    ])
-                    .arg(prompt)
-                    .envs(env)
-                    .env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)))
-                    .env_remove("NODE_OPTIONS")
-                    .stdin(std::process::Stdio::null()),
-            ),
-        )
-        .await
-        .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
+        let mut command = crate::binary::command(&bin).no_window();
+        command
+            .current_dir(cwd)
+            .args([
+                "-p",
+                "--output-format",
+                "text",
+                "--model",
+                requested.unwrap_or("haiku"),
+                "--max-turns",
+                "1",
+                "--no-session-persistence",
+                "--permission-mode",
+                "dontAsk",
+                "--disallowedTools",
+                "*",
+                // `--disallowedTools` is variadic: without the
+                // terminator it swallows the prompt as deny rules.
+                "--",
+            ])
+            .arg(prompt)
+            .stdin(std::process::Stdio::null());
+        koko_protocol::process::apply_spawn_env(&mut command, env);
+        command.env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)));
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), crate::process_tree::output(&mut command))
+            .await
+            .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
         if !out.status.success() {
             return Err(DriverError::Protocol(format!(
                 "claude exited with {}: {}",
@@ -342,20 +360,20 @@ impl AgentDriver for ClaudeDriver {
         if version.as_deref().is_some_and(|v| at_least(v, HOOK_EVENTS_MIN_VERSION)) {
             cmd.arg("--include-hook-events");
         }
-        cmd.env_remove("NODE_OPTIONS");
         // stream-json makes Claude Code an `sdk-cli` session, where the
         // Artifact tools are off unless explicitly enabled. Session env may
         // still turn them off.
         cmd.env("CLAUDE_CODE_ARTIFACT", "1");
         cmd.env("CLAUDE_CODE_ARTIFACT_AUTO_OPEN", "0");
+        // Its to-do tools (`TaskCreate`, `TaskUpdate`) are off in an `sdk-cli`
+        // session too; the checklist above the composer is read from them.
+        cmd.env(TODO_TOOLS_ENV, "1");
         // Koko's auto-compact threshold. Claude reads it before its own
         // `autoCompactWindow` setting; a value in the account's env still wins.
         if let Some(tokens) = config.compaction.auto_compact_tokens {
             cmd.env(AUTO_COMPACT_WINDOW_ENV, tokens.to_string());
         }
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd.env(ENTRYPOINT_ENV, entrypoint(config.env.get(ENTRYPOINT_ENV)));
         // A resumed session's first request otherwise goes out before its MCP servers connect, and Claude
         // Code tells the agent they disconnected. A value the account or the daemon sets still wins.
@@ -399,7 +417,16 @@ impl AgentDriver for ClaudeDriver {
             events: tx,
             pending_control: Mutex::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
-            state: Mutex::new(TurnState { cli_version: version, ultracode, selected_model: config.model.clone(), ..TurnState::default() }),
+            state: Mutex::new(TurnState {
+                cli_version: version,
+                ultracode,
+                selected_model: config.model.clone(),
+                model_usage_baseline: config.resume_session_id.is_none().then(Usage::default),
+                // A resumed session's first total already includes earlier
+                // turns, so it has no known baseline. A fresh one starts at zero.
+                last_total_cost: config.resume_session_id.is_none().then_some(0.0),
+                ..TurnState::default()
+            }),
             child_inbox: Mutex::new(ChildInbox::default()),
             model_generation: Default::default(),
             session_id: Mutex::new(session_id.clone()),
@@ -825,7 +852,8 @@ pub(crate) fn contextual_command(binary: &std::path::Path, context: &ProbeContex
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.env_remove("NODE_OPTIONS").envs(&context.env).env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
+    command.env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
     command
 }
 
@@ -1144,7 +1172,10 @@ struct TurnState {
     /// PreToolUse hooks that failed without refusing a call, oldest first, until the
     /// `hook_no_verdict` warning that stands for each of them arrives.
     hook_failures: VecDeque<HookFailure>,
-    last_total_cost: f64,
+    /// The running session total last reported. `None` when no baseline is
+    /// known, as on the first result after a resume: that turn's cost is
+    /// unknown unless the result carries its own figure, never the total.
+    last_total_cost: Option<f64>,
     last_bound: Option<(String, Option<String>)>,
     /// `system/init` listed every capability MCP Apps need (`mcp_apps::CLAUDE_MCP_APP_CAPABILITIES`).
     mcp_apps: bool,
@@ -1154,10 +1185,25 @@ struct TurnState {
     last_assistant_uuid: Option<String>,
     /// Our uuid for the current turn's user message.
     current_user_uuid: Option<String>,
+    steered: bool,
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
-    queued_cost: f64,
+    queued_partial: bool,
+    /// A model refused this turn and Claude Code retried on a fallback: the
+    /// refused attempt's tokens ride in the result ledger, and the turn is
+    /// marked partial.
+    refused_this_turn: bool,
+    /// The cumulative per-model ledger at the last result, so the next
+    /// result's growth is this turn's whole-tree spend. `None` when the
+    /// baseline is unknown (a resumed session before its first result):
+    /// the ledger then already holds earlier turns and must not be charged
+    /// again, so only a per-result segment can widen the main figures.
+    model_usage_baseline: Option<Usage>,
+    queued_cost: Option<f64>,
+    /// A queued notification result had no known cost, so the merged turn
+    /// cost stays unknown instead of silently dropping that part.
+    queued_cost_unknown: bool,
     queued_duration_ms: u64,
     /// Claude Code never answered `initialize` and Koko stopped it; its exit is no fault of its own.
     startup_stalled: bool,
@@ -1289,6 +1335,18 @@ fn hook_no_verdict_notice(frame: &Value, failure: Option<HookFailure>) -> Option
     }
     let text = frame.get("content").and_then(Value::as_str).unwrap_or("A hook gave no usable answer, so it didn't check this action.");
     Some((text.to_string(), json!({ "hook_no_verdict": warning })))
+}
+
+/// The notice for a `permission_denied` frame: the tool, then why it was denied. The decision
+/// reason is the reviewer's own words, so it wins over the frame message. With neither, say so
+/// plainly instead of leaving a trailing colon.
+fn permission_denied_text(frame: &Value) -> String {
+    let tool = frame.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
+    let reason = ["decision_reason", "message"]
+        .into_iter()
+        .find_map(|key| frame.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()))
+        .unwrap_or("the automatic permission reviewer denied the action.");
+    format!("{tool} denied: {reason}")
 }
 
 /// The notice for an `informational` frame, or `None` for one only Claude Code's transcript view shows:
@@ -2046,6 +2104,9 @@ impl ClaudeSession {
                     if let Some((_, used)) = st.last_context.as_mut() {
                         *used = 0;
                     }
+                    // The running ledger and cost total start over with the conversation.
+                    st.model_usage_baseline = Some(Usage::default());
+                    st.last_total_cost = Some(0.0);
                     st.context_window
                 };
                 if let Some(window_tokens) = window {
@@ -2319,16 +2380,7 @@ impl ClaudeSession {
                 .await;
             }
             "permission_denied" => {
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!(
-                        "{} denied: {}",
-                        v.get("tool_name").and_then(|s| s.as_str()).unwrap_or("tool"),
-                        v.get("message").and_then(|s| s.as_str()).unwrap_or("")
-                    ),
-                    data: None,
-                })
-                .await;
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: permission_denied_text(v), data: None }).await;
             }
             "hook_response" => {
                 if let Some(failure) = hook_failure(v) {
@@ -2367,6 +2419,7 @@ impl ClaudeSession {
                 let mut corrective = None;
                 if !local {
                     let mut st = self.state.lock().await;
+                    st.refused_this_turn = true;
                     // The person's selector is what goes back; without one, the model the frame
                     // says was refused. A person-initiated switch clears this before it lands.
                     st.pending_model_restore = st.selected_model.clone().or_else(|| original.clone());
@@ -2726,24 +2779,58 @@ impl ClaudeSession {
         }
 
         let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
-        let mut usage = v.get("usage").map(parse_usage).unwrap_or_default();
+        let main_usage = v.get("usage").map(parse_usage).unwrap_or_default();
         let mut duration_ms = v.get("duration_ms").and_then(|d| d.as_u64()).unwrap_or(0);
-        let total_cost = v.get("total_cost_usd").and_then(|c| c.as_f64()).unwrap_or(0.0);
-        let (cost_usd, anchors) = {
+        // `total_cost_usd` is a running session total, restored on resume.
+        // `cost_usd`, when a version reports it, is this result's own cost.
+        // No figure at all is no reported cost, not a reported zero, so the
+        // turn stores no cost and its tokens can price from the model rate.
+        let reported = |key: &str| v.get(key).and_then(Value::as_f64).filter(|cost| cost.is_finite() && *cost >= 0.0);
+        let total_cost = reported("total_cost_usd");
+        let result_cost = reported("cost_usd");
+        let (usage, cost_usd, anchors, partial) = {
             let mut st = self.state.lock().await;
-            let delta = (total_cost - st.last_total_cost).max(0.0);
-            st.last_total_cost = total_cost;
+            // `usage` counts only the main loop. The per-model ledger counts
+            // subagents, compaction, and side requests too: widen the main
+            // figures by that segment and keep the excess apart as other.
+            let (mut usage, baseline) = result_usage(v, main_usage, st.model_usage_baseline.as_ref());
+            if baseline.is_some() {
+                st.model_usage_baseline = baseline;
+            }
+            let partial = std::mem::take(&mut st.refused_this_turn) || subtype != "success";
+            let growth = match (total_cost, st.last_total_cost) {
+                (Some(total), Some(baseline)) if total >= baseline => Some(total - baseline),
+                // A reported zero total holds no earlier spend to recount.
+                (Some(0.0), None) => Some(0.0),
+                _ => None,
+            };
+            if let Some(total) = total_cost {
+                st.last_total_cost = Some(total);
+            }
+            let delta = result_cost.or(growth);
             st.announced_limits.clear();
             st.text.clear();
             st.thinking.clear();
             st.current_message = None;
             st.thinking_block = None;
-            if subtype == "success"
-                && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
-                && st.current_user_uuid.is_some()
-            {
+            // Claude can end a tool response with this diagnostic before it
+            // answers queued input. Never swallow an abort or a real error.
+            let notification = subtype == "success" && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
+            let steer_boundary = st.steered
+                && subtype == "error_during_execution"
+                && !matches!(v.get("terminal_reason").and_then(Value::as_str), Some("aborted" | "aborted_streaming"))
+                && matches!(v.get("errors").and_then(Value::as_array).map(Vec::as_slice), Some([error])
+                    if error.as_str().is_some_and(|error| error.starts_with("[ede_diagnostic] result_type=user") && error.contains("stop_reason=tool_use")));
+            if steer_boundary || (notification && (st.current_user_uuid.is_some() || st.steered)) {
+                if steer_boundary {
+                    st.steered = false;
+                }
                 st.queued_usage.add(&usage);
-                st.queued_cost += delta;
+                st.queued_partial |= partial;
+                match delta {
+                    Some(delta) => *st.queued_cost.get_or_insert(0.0) += delta,
+                    None => st.queued_cost_unknown = true,
+                }
                 st.queued_duration_ms = st.queued_duration_ms.saturating_add(duration_ms);
                 drop(st);
                 self.restore_selected_model().await;
@@ -2751,10 +2838,18 @@ impl ClaudeSession {
                 return;
             }
             usage.add(&std::mem::take(&mut st.queued_usage));
+            let partial = partial || std::mem::take(&mut st.queued_partial);
             duration_ms = duration_ms.saturating_add(std::mem::take(&mut st.queued_duration_ms));
-            let cost = delta + std::mem::take(&mut st.queued_cost);
+            let queued_cost = st.queued_cost.take();
+            let queued_unknown = std::mem::take(&mut st.queued_cost_unknown);
+            let cost = match (delta, queued_cost) {
+                (Some(delta), Some(queued)) if !queued_unknown => Some(delta + queued),
+                (Some(delta), None) if !queued_unknown => Some(delta),
+                _ => None,
+            };
+            st.steered = false;
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
-            (Some(cost), anchors)
+            (usage, cost, anchors, partial)
         };
         let terminal = v.get("terminal_reason").and_then(|t| t.as_str()).unwrap_or("");
         let errors = v
@@ -2786,17 +2881,19 @@ impl ClaudeSession {
             _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
                 failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
-                crate::TurnAccounting { usage, cost_usd, duration_ms },
+                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
             ),
-            "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },
-            "error_max_turns" => DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors },
+            "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors, partial },
+            "error_max_turns" => {
+                DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors, partial: true }
+            }
             _ if terminal == "aborted_streaming" || terminal == "aborted" => {
-                DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors }
+                DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors, partial: true }
             }
             _ => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
                 if errors.is_empty() { format!("claude: {subtype}") } else { errors },
-                crate::TurnAccounting { usage, cost_usd, duration_ms },
+                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
             ),
         };
         self.restore_selected_model().await;
@@ -2869,6 +2966,7 @@ fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
     }
 }
 
+/// Basis: `input_tokens` is fresh input; cache reads and writes are apart.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
@@ -2876,7 +2974,83 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens: g("output_tokens"),
         cache_read_tokens: g("cache_read_input_tokens"),
         cache_write_tokens: g("cache_creation_input_tokens"),
+        // Reasoning reported apart stays a subset of output, never added.
+        reasoning_tokens: g("thinking_tokens").max(g("reasoning_tokens")).min(g("output_tokens")),
+        ..Usage::default()
     }
+}
+
+/// Sum a per-model ledger (`modelUsage` cumulative, or
+/// `model_usage_since_last_result` for one result) across models. The shape
+/// varies by agent version, so anything unreadable reads as no ledger and
+/// the caller keeps the main-only figures rather than dropping the turn.
+fn parse_model_ledger(value: Option<&Value>) -> Option<Usage> {
+    let models = value?.as_object()?;
+    if models.is_empty() {
+        return None;
+    }
+    let mut total = Usage::default();
+    let mut saw_tokens = false;
+    for entry in models.values() {
+        let entry = entry.as_object()?;
+        let get = |keys: &[&str]| keys.iter().find_map(|key| entry.get(*key).and_then(Value::as_u64));
+        let fields = [
+            get(&["inputTokens", "input_tokens"]),
+            get(&["outputTokens", "output_tokens"]),
+            get(&["cacheReadInputTokens", "cache_read_input_tokens"]),
+            get(&["cacheCreationInputTokens", "cache_creation_input_tokens"]),
+        ];
+        if fields.iter().all(Option::is_none) {
+            continue;
+        }
+        saw_tokens = true;
+        total.input_tokens = total.input_tokens.saturating_add(fields[0].unwrap_or(0));
+        total.output_tokens = total.output_tokens.saturating_add(fields[1].unwrap_or(0));
+        total.cache_read_tokens = total.cache_read_tokens.saturating_add(fields[2].unwrap_or(0));
+        total.cache_write_tokens = total.cache_write_tokens.saturating_add(fields[3].unwrap_or(0));
+        total.reasoning_tokens = total
+            .reasoning_tokens
+            .saturating_add(get(&["thinkingTokens", "thinking_tokens", "reasoningTokens", "reasoning_tokens"]).unwrap_or(0));
+    }
+    saw_tokens.then_some(total)
+}
+
+/// This result's whole-tree usage: the main loop figures widened by the
+/// per-model ledger segment, with the excess kept apart as other tokens.
+/// Returns the usage and the cumulative ledger to baseline the next result
+/// on, when the result carried one.
+fn result_usage(v: &Value, main: Usage, baseline: Option<&Usage>) -> (Usage, Option<Usage>) {
+    let cumulative = parse_model_ledger(v.get("modelUsage"));
+    let segment = parse_model_ledger(v.get("model_usage_since_last_result")).or_else(|| {
+        let (cumulative, baseline) = (cumulative.as_ref()?, baseline?);
+        // Growth since the last result. A ledger that shrank (a reset the
+        // driver did not see) cannot be differenced: fail soft to main only.
+        let grown = |now: u64, before: u64| now.checked_sub(before);
+        Some(Usage {
+            input_tokens: grown(cumulative.input_tokens, baseline.input_tokens)?,
+            output_tokens: grown(cumulative.output_tokens, baseline.output_tokens)?,
+            cache_read_tokens: grown(cumulative.cache_read_tokens, baseline.cache_read_tokens)?,
+            cache_write_tokens: grown(cumulative.cache_write_tokens, baseline.cache_write_tokens)?,
+            reasoning_tokens: grown(cumulative.reasoning_tokens, baseline.reasoning_tokens).unwrap_or(0),
+            ..Usage::default()
+        })
+    });
+    let Some(segment) = segment else {
+        return (main, cumulative);
+    };
+    let mut usage = Usage {
+        input_tokens: main.input_tokens.max(segment.input_tokens),
+        output_tokens: main.output_tokens.max(segment.output_tokens),
+        cache_read_tokens: main.cache_read_tokens.max(segment.cache_read_tokens),
+        cache_write_tokens: main.cache_write_tokens.max(segment.cache_write_tokens),
+        ..Usage::default()
+    };
+    usage.other_input_tokens = usage.input_tokens - main.input_tokens;
+    usage.other_output_tokens = usage.output_tokens - main.output_tokens;
+    usage.other_cache_read_tokens = usage.cache_read_tokens - main.cache_read_tokens;
+    usage.other_cache_write_tokens = usage.cache_write_tokens - main.cache_write_tokens;
+    usage.reasoning_tokens = segment.reasoning_tokens.max(main.reasoning_tokens).min(usage.output_tokens);
+    (usage, cumulative)
 }
 
 fn claude_task_started(value: &Value) -> Option<DriverRuntimeTask> {
@@ -3124,6 +3298,22 @@ fn claude_block(part: &ContentPart) -> Option<Value> {
     }
 }
 
+impl SessionHandle {
+    async fn write_user_message(&self, message_id: &str, message: &UserMessage) -> Result<()> {
+        let session_id = self.0.session_id.lock().await.clone();
+        self.0
+            .child
+            .write(&json!({
+                "type": "user",
+                "uuid": message_id,
+                "session_id": session_id,
+                "message": { "role": "user", "content": content_blocks(message) },
+                "parent_tool_use_id": null,
+            }))
+            .await
+    }
+}
+
 #[async_trait]
 impl AgentSession for SessionHandle {
     fn background_compaction(&self) -> crate::BackgroundCompaction {
@@ -3176,26 +3366,20 @@ impl AgentSession for SessionHandle {
     }
 
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> Result<()> {
-        let session_id = self.0.session_id.lock().await.clone();
         self.0.state.lock().await.current_user_uuid = Some(message_id.to_string());
-        self.0
-            .child
-            .write(&json!({
-                "type": "user",
-                "uuid": message_id,
-                "session_id": session_id,
-                "message": { "role": "user", "content": content_blocks(message) },
-                "parent_tool_use_id": null,
-            }))
-            .await
+        self.write_user_message(message_id, message).await
     }
 
     async fn steer(&self, message_id: &str, message: &UserMessage) -> Result<()> {
         // Claude's stream-json input remains writable while native background
         // work is active. A task-notification result may arrive before Claude
-        // consumes this prompt; handle_result keeps that notification as a
-        // response boundary and leaves current_user_uuid attached to this input.
-        self.send_message(message_id, message).await
+        // consumes this prompt. The latest steer is the anchor for the resulting response.
+        {
+            let mut state = self.0.state.lock().await;
+            state.current_user_uuid = Some(message_id.to_string());
+            state.steered = true;
+        }
+        self.write_user_message(message_id, message).await
     }
 
     async fn interrupt(&self) -> Result<()> {
@@ -3353,6 +3537,79 @@ impl AgentSession for SessionHandle {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_probe_is_not_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("claude");
+        // The launcher prints its version either way; a marker file beside
+        // it makes it fail, so the binary itself never changes identity.
+        koko_protocol::process::write_executable(
+            &binary,
+            format!("#!/bin/sh\necho '2.1.300 (Claude Code)'\nif [ -f '{}/broken' ]; then exit 1; fi\n", root.path().display()),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("broken"), "").unwrap();
+        let driver = super::ClaudeDriver::default();
+        assert_eq!(driver.cli_version(&binary).await, None, "a failed launcher reports no version");
+        std::fs::remove_file(root.path().join("broken")).unwrap();
+        assert_eq!(
+            driver.cli_version(&binary).await.as_deref(),
+            Some("2.1.300 (Claude Code)"),
+            "the failure was not cached, so the fixed launcher is seen at once"
+        );
+    }
+
+    #[test]
+    fn result_usage_counts_subagents_apart_from_the_main_loop() {
+        // Recorded shape: main usage counts the main loop, the cumulative
+        // per-model ledger also counts the subagent it launched.
+        let result = serde_json::json!({
+            "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5},
+            "modelUsage": {
+                "main-model": {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 10, "cacheCreationInputTokens": 5},
+                "sub-model": {"inputTokens": 900, "outputTokens": 400, "cacheReadInputTokens": 90, "cacheCreationInputTokens": 45}
+            }
+        });
+        let main = super::parse_usage(&result["usage"]);
+        let (usage, baseline) = super::result_usage(&result, main, Some(&koko_protocol::Usage::default()));
+        assert_eq!((usage.input_tokens, usage.output_tokens), (1000, 450));
+        assert_eq!((usage.other_input_tokens, usage.other_output_tokens), (900, 400));
+        assert_eq!((usage.other_cache_read_tokens, usage.other_cache_write_tokens), (90, 45));
+        assert!(baseline.is_some());
+        // The next result only charges its own growth, not the subagent again.
+        let next = serde_json::json!({
+            "usage": {"input_tokens": 20, "output_tokens": 10},
+            "modelUsage": {"main-model": {"inputTokens": 1020, "outputTokens": 460, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 50}}
+        });
+        let (usage, _) = super::result_usage(&next, super::parse_usage(&next["usage"]), baseline.as_ref());
+        assert_eq!((usage.input_tokens, usage.other_input_tokens), (20, 0));
+    }
+
+    #[test]
+    fn compaction_result_records_ledger_tokens_instead_of_zero() {
+        let result = serde_json::json!({
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "modelUsage": {"main-model": {"inputTokens": 8000, "outputTokens": 600, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}
+        });
+        let (usage, _) = super::result_usage(&result, super::parse_usage(&result["usage"]), Some(&koko_protocol::Usage::default()));
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.other_input_tokens), (8000, 600, 8000));
+    }
+
+    #[test]
+    fn unreadable_or_resumed_ledger_fails_soft_to_main_figures() {
+        let main = koko_protocol::Usage { input_tokens: 7, output_tokens: 3, ..Default::default() };
+        let odd = serde_json::json!({"modelUsage": {"main-model": {"contextWindow": 200000}}});
+        let (usage, _) = super::result_usage(&odd, main.clone(), Some(&koko_protocol::Usage::default()));
+        assert_eq!(usage, main);
+        // A resumed session has no baseline: its first ledger already holds
+        // earlier turns and must not be charged to this one.
+        let resumed = serde_json::json!({"modelUsage": {"main-model": {"inputTokens": 9999, "outputTokens": 9999}}});
+        let (usage, baseline) = super::result_usage(&resumed, main.clone(), None);
+        assert_eq!(usage, main);
+        assert!(baseline.is_some());
+    }
     #[test]
     fn additional_folders_are_added_and_read_only_ones_refuse_edits() {
         use crate::AdditionalDir;
@@ -3582,6 +3839,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_total_cost_is_no_cost_and_reported_zero_stays_zero() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "duration_ms":1,
+            "usage":{"input_tokens":10, "cache_read_input_tokens":900}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!((usage.input_tokens, usage.cache_read_tokens), (10, 900));
+        assert_eq!(cost_usd, None, "no reported cost is not a reported zero");
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "total_cost_usd":0, "duration_ms":1,
+            "usage":{"input_tokens":10}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!(cost_usd, Some(0.0), "a reported zero stays zero");
+    }
+
+    #[tokio::test]
     async fn notification_result_does_not_finish_a_queued_user_request() {
         use super::*;
         let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
@@ -3669,6 +3961,84 @@ mod tests {
         child.kill().await;
     }
 
+    /// A resumed session's first total includes earlier turns. With a per
+    /// result figure only that figure is charged; without one the cost is
+    /// unknown, not zero and not the total, and the next turn charges the
+    /// exact growth. A clear starts the total over.
+    #[tokio::test]
+    async fn resumed_result_never_recounts_earlier_turn_cost() {
+        use super::*;
+        fn resumed_session() -> (Arc<ClaudeSession>, Arc<NdjsonChild>, mpsc::Receiver<DriverEvent>) {
+            let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+            let (events, rx) = mpsc::channel(32);
+            let session = Arc::new(ClaudeSession {
+                child: child.clone(),
+                events,
+                pending_control: Mutex::new(HashMap::new()),
+                pending_permissions: Mutex::new(HashMap::new()),
+                // No baseline, as spawn leaves a resumed session.
+                state: Mutex::new(TurnState::default()),
+                child_inbox: Mutex::new(ChildInbox::default()),
+                model_generation: Default::default(),
+                session_id: Mutex::new("test".into()),
+                catalog: None,
+                decline_resume_prompt: false,
+                background_opted_out: false,
+                delete_scope: Default::default(),
+                _native_mcp_config: None,
+            });
+            (session, child, rx)
+        }
+        async fn turn_cost(session: &ClaudeSession, rx: &mut mpsc::Receiver<DriverEvent>, frame: Value) -> (Usage, Option<f64>) {
+            session.handle_frame(frame).await;
+            let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+            (usage, cost_usd)
+        }
+
+        let (session, child, mut rx) = resumed_session();
+        let (_, cost) = turn_cost(
+            &session,
+            &mut rx,
+            json!({"type":"result", "subtype":"success", "total_cost_usd":5.02, "cost_usd":0.02,
+            "duration_ms":1, "usage":{"input_tokens":10}}),
+        )
+        .await;
+        assert!((cost.unwrap() - 0.02).abs() < 1e-10, "only this turn, not the restored total: {cost:?}");
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":5.05, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.03).abs() < 1e-10, "exact growth from the new baseline: {cost:?}");
+        child.kill().await;
+
+        // An older result with only the running total: unknown first, exact next.
+        let (session, child, mut rx) = resumed_session();
+        let (usage, cost) = turn_cost(
+            &session,
+            &mut rx,
+            json!({"type":"result", "subtype":"success", "total_cost_usd":5.02,
+            "duration_ms":1, "usage":{"input_tokens":10}}),
+        )
+        .await;
+        assert_eq!(cost, None, "no baseline is unknown, not zero and not the session total");
+        assert_eq!(usage.input_tokens, 10, "tokens still record so they can price from the model rate");
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":5.05, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.03).abs() < 1e-10, "exact growth from the new baseline: {cost:?}");
+
+        // A clear starts a fresh baseline, so the next turn is not charged
+        // for pre clear work.
+        session
+            .handle_frame(json!({"type":"conversation_reset","new_conversation_id":"n","uuid":"n","session_id":"s","trigger":"clear"}))
+            .await;
+        while rx.try_recv().is_ok() {}
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":0.04, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.04).abs() < 1e-10, "only the post clear turn: {cost:?}");
+        child.kill().await;
+    }
+
     /// Frames recorded from Claude Code 2.1.327 (`--include-hook-events`) for two settings.json
     /// hooks that use `${CLAUDE_PLUGIN_ROOT}`: each hook's failure, then one `hook_no_verdict`
     /// warning per hook. The warning names no hook, so each takes the next failure in order.
@@ -3741,6 +4111,31 @@ mod tests {
         assert!(data["hook_no_verdict"].get("error").is_none());
         let other = json!({"type":"system","subtype":"informational","level":"warning","content":"x"});
         assert!(hook_no_verdict_notice(&other, None).is_none(), "an ordinary warning stays an ordinary notice");
+    }
+
+    #[test]
+    fn a_denied_tool_call_always_says_why_it_was_denied() {
+        use super::*;
+        let frame = |extra: Value| {
+            let mut frame = json!({"type":"system","subtype":"permission_denied","tool_name":"Bash"});
+            frame.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            frame
+        };
+        assert_eq!(
+            permission_denied_text(&frame(json!({"decision_reason":"Deletes files outside the project."}))),
+            "Bash denied: Deletes files outside the project."
+        );
+        assert_eq!(
+            permission_denied_text(&frame(
+                json!({"decision_reason":"  Deletes files outside the project.  ","message":"Bash was denied."})
+            )),
+            "Bash denied: Deletes files outside the project."
+        );
+        assert_eq!(
+            permission_denied_text(&frame(json!({"decision_reason":"  ","message":"  "}))),
+            "Bash denied: the automatic permission reviewer denied the action."
+        );
+        assert_eq!(permission_denied_text(&frame(json!({"message":"Bash was denied."}))), "Bash denied: Bash was denied.");
     }
 
     /// Frames recorded from Claude Code 2.1.290 (haiku, `--include-partial-messages`) while a
@@ -4273,7 +4668,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_enable_artifacts_unless_the_session_env_disables_them() {
+    async fn sessions_enable_artifacts_and_todos_unless_the_session_env_disables_them() {
         use crate::{AgentDriver, SessionConfig};
         for (env, expected) in [(None, "1"), (Some("0"), "0")] {
             let root = tempfile::tempdir().unwrap();
@@ -4290,7 +4685,10 @@ mod tests {
                     fork: false,
                     rewind: None,
                     binary: Some(binary),
-                    env: env.map(|value| ("CLAUDE_CODE_ARTIFACT".to_string(), value.to_string())).into_iter().collect(),
+                    env: env
+                        .into_iter()
+                        .flat_map(|value| ["CLAUDE_CODE_ARTIFACT", super::TODO_TOOLS_ENV].map(|key| (key.to_string(), value.to_string())))
+                        .collect(),
                     compaction: Default::default(),
                     additional_dirs: Vec::new(),
                 })
@@ -4307,6 +4705,7 @@ mod tests {
             let seen: serde_json::Value = serde_json::from_slice(&std::fs::read(env_path).unwrap()).unwrap();
             spawned.session.close().await.unwrap();
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT"], expected);
+            assert_eq!(seen[super::TODO_TOOLS_ENV], expected);
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT_AUTO_OPEN"], "0");
             assert_eq!(seen["CLAUDE_CODE_ENTRYPOINT"], "koko");
         }
@@ -4682,9 +5081,9 @@ mod tests {
         let finished = temp.path().join("finished");
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
-            ("KOKO_TEST_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
         // Due for refresh and holding a refresh token: no process starts, even
@@ -4707,14 +5106,14 @@ mod tests {
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
-            env.insert("KOKO_TEST_CLAUDE_USAGE".into(), mode.into());
+            env.insert("FIXTURE_CLAUDE_USAGE".into(), mode.into());
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
 
         // A read that does run lets the process finish saving before returning:
         // the exit marker, written after the result, is already there.
-        env.insert("KOKO_TEST_CLAUDE_USAGE".into(), "limits_slow_exit".into());
+        env.insert("FIXTURE_CLAUDE_USAGE".into(), "limits_slow_exit".into());
         let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.len(), 2);
         assert!(finished.exists(), "the usage process must finish before the read returns");
@@ -4733,7 +5132,7 @@ mod tests {
         let binary = crate::test_process::binary().to_path_buf();
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
         ]);
         for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
             env.entry(key.to_string()).or_default();
@@ -5065,6 +5464,29 @@ pub(crate) mod harness_gap_tests {
     #[cfg(unix)]
     async fn next_event(rx: &mut mpsc::Receiver<DriverEvent>) -> DriverEvent {
         tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.expect("an event").expect("the stream is open")
+    }
+
+    #[tokio::test]
+    async fn interrupted_tool_before_steered_reply_is_a_response_boundary() {
+        let (session, child, mut rx) = echo_session();
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("compact-base", &UserMessage::text("test")).await.unwrap();
+        handle.compact().await.unwrap();
+        assert!(!session.state.lock().await.steered, "compaction is not a user steer");
+        let diagnostic = json!({"type":"result","subtype":"error_during_execution","duration_ms":10,
+            "errors":["[ede_diagnostic] result_type=user stop_reason=tool_use"]});
+        handle.send_message("prompt", &UserMessage::text("test")).await.unwrap();
+        handle.steer("one", &UserMessage::text("stop")).await.unwrap();
+        handle.steer("two", &UserMessage::text("report")).await.unwrap();
+        session.handle_frame(diagnostic.clone()).await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::ResponseBoundary)));
+        session.handle_frame(json!({"type":"result","subtype":"success","duration_ms":20})).await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { anchors, duration_ms: 30, .. })
+            if anchors.turn_id.as_deref() == Some("two")));
+        handle.send_message("next", &UserMessage::text("test")).await.unwrap();
+        session.handle_frame(diagnostic).await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::TurnFailed { .. })));
+        child.kill().await;
     }
 
     /// A Claude Code that never answers `initialize` (an MCP server or gateway that hangs) fails its

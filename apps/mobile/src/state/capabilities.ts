@@ -1,8 +1,12 @@
 import {
   chipInsertionEdit,
+  COMPOSER_TRIGGER_AFTER,
+  COMPOSER_TRIGGER_BEFORE,
+  FULLWIDTH_PUNCTUATION,
   isSkillTriggerQuery,
   partToken,
 } from "../../../../packages/koko-client/src/composerTokens.ts";
+import { foldSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 import type { ContentPart, SkillInfo } from "./protocol";
 /** Preserve the provider's native skill/plugin distinction on the wire. */
 export function capabilityPart(skill: SkillInfo): ContentPart {
@@ -19,28 +23,94 @@ export function commandText(name: string) {
   return `/${name.replace(/^\/+/, "")} `;
 }
 
+/** Lower is better; null is no match. Exact, prefix, word start, substring, then in-order letters, as on the desktop. */
+function skillNameScore(value: string, needle: string): number | null {
+  const haystack = foldSearchText(value);
+  if (haystack === needle) return 0;
+  if (haystack.startsWith(needle)) return 1;
+  const boundary = haystack.search(
+    new RegExp(`(?:^|[\\s:_-])${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+  );
+  if (boundary >= 0) return 2 + boundary / 100;
+  const included = haystack.indexOf(needle);
+  if (included >= 0) return 4 + included / 100;
+  let at = 0;
+  for (const character of needle) {
+    at = haystack.indexOf(character, at);
+    if (at < 0) return null;
+    at += 1;
+  }
+  return 10 + (haystack.length - needle.length) / 100;
+}
+
+/**
+ * Skills matching `query`, best first. Names and display names match by
+ * in-order letters, so an abbreviation finds its skill; a description only
+ * matches as plain text, a step lower, so letters strewn through a long
+ * description never rank a row. An empty query keeps the catalog order.
+ */
+export function rankSkillMatches<T extends Pick<SkillInfo, "name" | "display_name" | "description">>(
+  skills: readonly T[],
+  query: string,
+): T[] {
+  const needle = foldSearchText(query.trim());
+  if (!needle) return [...skills];
+  const scored: { skill: T; score: number }[] = [];
+  for (const skill of skills) {
+    const scores = [
+      skillNameScore(skill.name, needle),
+      skill.display_name ? skillNameScore(skill.display_name, needle) : null,
+      // A description match ranks a step below the same match on a name,
+      // and scattered letters in a description do not count.
+      skill.description
+        ? (() => {
+            const score = skillNameScore(skill.description, needle);
+            return score != null && score < 10 ? score + 1 : null;
+          })()
+        : null,
+    ].filter((score): score is number => score != null);
+    if (scores.length) scored.push({ skill, score: Math.min(...scores) });
+  }
+  return scored
+    .sort((a, b) => a.score - b.score || a.skill.name.localeCompare(b.skill.name))
+    .map(({ skill }) => skill);
+}
+
 export interface ComposerTrigger {
   marker: "$" | "@" | "/" | "#";
   query: string;
   start: number;
   end: number;
 }
+// Groups: 1 whitespace prefix, 2 punctuation or bracket prefix, 3 marker, 4 query.
+// Full-width punctuation inside the query closes the picker: the sentence moved on.
+const COMPOSER_TRIGGER = new RegExp(
+  String.raw`(?:^|(\s)|([${COMPOSER_TRIGGER_BEFORE}]))([$@/#])([^\s$@#${FULLWIDTH_PUNCTUATION}]*)$`,
+);
+/** Text ending here needs no space before an inserted chip. */
+const NO_PREFIX_SPACE = new RegExp(`[\\s${COMPOSER_TRIGGER_BEFORE}]$`);
+/** Text starting here needs no space after an inserted chip. */
+const NO_SUFFIX_SPACE = new RegExp(`^[\\s${COMPOSER_TRIGGER_AFTER}]`);
+/** Closing punctuation or a closing bracket right after the insertion point. */
+const CLOSING_AFTER = new RegExp(`^[${COMPOSER_TRIGGER_AFTER}]`);
 /** Match the token at the caret, never email addresses or a selected range. */
 export function composerTrigger(
   text: string,
   selection: { start: number; end: number },
 ): ComposerTrigger | null {
   if (selection.start !== selection.end) return null;
-  const match = /(?:^|\s)([$@/#])([^\s$@#]*)$/.exec(
-    text.slice(0, selection.start),
-  );
+  const match = COMPOSER_TRIGGER.exec(text.slice(0, selection.start));
   if (!match) return null;
+  // Full-width punctuation and opening brackets open the skill, mention and
+  // pull request pickers, as on the desktop. The slash marker still needs
+  // whitespace or the start, so a path typed mid-sentence stays prose.
+  if (match[2] && match[3] === "/") return null;
   // Prices are prose: a `$` query must be letter-led, as on the desktop.
-  if (match[1] === "$" && !isSkillTriggerQuery(match[2]!)) return null;
+  if (match[3] === "$" && !isSkillTriggerQuery(match[4]!)) return null;
   return {
-    marker: match[1] as ComposerTrigger["marker"],
-    query: match[2]!,
-    start: selection.start - match[2]!.length - 1,
+    marker: match[3] as ComposerTrigger["marker"],
+    query: match[4]!,
+    start: selection.start - match[4]!.length - 1,
     end: selection.start,
   };
 }
@@ -77,9 +147,15 @@ export function insertComposerPart(
     };
   const before = text.slice(0, start);
   const after = text.slice(end);
-  const prefix = before && !/\s$/.test(before) ? " " : "";
-  const suffix = /\s$/.test(literal) || /^\s/.test(after) ? "" : " ";
-  const insertion = prefix + literal + suffix;
+  // A chip hugs the punctuation around it: no space after full-width
+  // punctuation or an opening bracket, and none before closing punctuation.
+  const prefix = before && !NO_PREFIX_SPACE.test(before) ? " " : "";
+  const trimmed =
+    CLOSING_AFTER.test(after) && literal.endsWith(" ")
+      ? literal.slice(0, -1)
+      : literal;
+  const suffix = /\s$/.test(trimmed) || NO_SUFFIX_SPACE.test(after) ? "" : " ";
+  const insertion = prefix + trimmed + suffix;
   return {
     text: before + insertion + after,
     caret:
