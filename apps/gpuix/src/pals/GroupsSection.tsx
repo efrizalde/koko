@@ -13,23 +13,26 @@ import { iconGap, rowIndent } from '../sidebar/marks.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { askDeleteGroup, openCreateGroup, openGroup, useGroups, useGroupsUi } from './groups.ts'
 import { PalAvatar } from './PalAvatar.tsx'
+import { SectionToggle, usePalSectionOpen } from './SectionToggle.tsx'
 import { usePals } from './store.ts'
 
 export function PalGroupsArea() {
   const t = useTheme()
   const supported = useGroups((s) => s.supported)
   const groups = useGroups((s) => s.groups)
+  const open = usePalSectionOpen('groups')
   if (supported !== true) return null
   return (
     <div testId="pal-groups" style={{ display: 'flex', flexDirection: 'column', paddingTop: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
-        <Label color={muted(t, 0.5)} size={12} style={{ flexGrow: 1 }}>Groups</Label>
+        <SectionToggle section="groups" label="Groups" color={muted(t, 0.5)} size={12} />
+        <div style={{ flexGrow: 1 }} />
         <Tip label="New group" side="bottom">
           <IconButton icon={N.plus} label="New group" size="sm" glyph={14} testId="pal-groups-new" onClick={openCreateGroup} />
         </Tip>
       </div>
-      {groups.map((group) => <GroupRow key={group.id} group={group} />)}
-      {groups.length === 0 && (
+      {open && groups.map((group) => <GroupRow key={group.id} group={group} />)}
+      {open && groups.length === 0 && (
         <div style={{ display: 'flex', alignItems: 'center', height: 26, paddingLeft: rowIndent(0) + INSET.paddingLeft + 20 }}>
           <Label color={muted(t, 0.48)} size={12}>Chat with several Pals at once</Label>
         </div>
