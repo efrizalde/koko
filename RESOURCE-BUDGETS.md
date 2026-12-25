@@ -22,7 +22,8 @@ Update this file in the same change that moves a number.
 
 Authorization runs after parsing and before dispatch on every request, and a revoked or
 expired principal is refused per request and disconnected. Malformed frames get a parse
-error with no frame content in it.
+error carrying line and column only, never frame content: the parser's own message is
+not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 
 ## Machine relay (`crates/koko-daemon/src/network/relay.rs`)
 
