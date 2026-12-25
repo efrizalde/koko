@@ -26,6 +26,8 @@ import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.t
 import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
 import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { enterTransform, Rise } from './motion/kit.tsx'
+import { Presence } from './motion/Presence.tsx'
+import { pillExit } from './sidebar/pillExit.ts'
 import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
 import {
@@ -471,7 +473,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   const [enter] = useState(() => returning ? 'panel' : surfaceEnters() ? 'rows' : null)
   // The below-the-fold pill (#50): waiting threads below the viewport take
   // precedence over unread ones; it tracks rows entering and leaving both
-  // sets live and disappears when none remain below.
+  // sets live, and once none remain below it shrinks into the thread it named.
   const belowFold = useMemo(() => {
     const visible = new Set(visibleKeys)
     const rowByKey = new Map(rows.map((row) => [row.key, row]))
@@ -483,6 +485,15 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       { unread, manualUnread: manualRecord, attentionDismissals, pending, now: attentionNow },
     )
   }, [entries, rows, visibleKeys, unread, manualRecord, attentionDismissals, pending, attentionNow])
+  const pill = useRef<PublicInstance | null>(null)
+  const named = useRef('')
+  if (belowFold) named.current = belowFold.threadId
+  // Measured once, on the render where nothing is left below: the named row has just come into view.
+  const nothingBelow = !belowFold
+  const pillLeave = useMemo(() => {
+    const boundsOf = (node: PublicInstance | null | undefined) => node ? renderer?.getElementBounds?.(node.id) : null
+    return pillExit(boundsOf(pill.current), boundsOf(rowRefs.current.get(named.current)), boundsOf(boxNode))
+  }, [nothingBelow])
 
   return (
     <div paintTransform={enter === 'panel' ? enterTransform('surface') : undefined}
@@ -534,8 +545,10 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         <SidebarMachines.Provider value={machineNames}>
           <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
+        <Presence show={!!belowFold} exit={pillLeave} style={{ position: 'absolute', bottom: 10, alignSelf: 'center' }}>
         {belowFold && (
           <div
+            ref={pill}
             testId="sidebar-below-fold-pill"
             role="button"
             tabIndex={0}
@@ -545,7 +558,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
             onClick={() => focusRow(belowFold.threadId)}
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') focusRow(belowFold.threadId) }}
             style={{
-              position: 'absolute', bottom: 10, alignSelf: 'center', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 248,
+              display: 'flex', alignItems: 'center', gap: 6, maxWidth: 248,
               height: 26, paddingLeft: 10, paddingRight: 10, borderRadius: 999, cursor: 'pointer',
               backgroundColor: t.surface, borderWidth: 1, borderColor: t.border,
               boxShadow: [{ offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.18)' }],
@@ -559,6 +572,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
             </Label>
           </div>
         )}
+        </Presence>
       </div>
       </Rise>
       <MachinesFooter />
