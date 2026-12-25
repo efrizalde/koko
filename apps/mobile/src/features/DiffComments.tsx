@@ -70,7 +70,7 @@ function useDiffInk() {
 
 function QuotedLines({ quoted }: { quoted: readonly QuotedLine[] }) {
   const { textScale } = useTextScale();
-  const { ink, fill } = useDiffInk();
+  const { colorblind, ink, fill } = useDiffInk();
   return (
     <ScrollView
       horizontal
@@ -78,28 +78,39 @@ function QuotedLines({ quoted }: { quoted: readonly QuotedLine[] }) {
       contentContainerStyle={{ flexGrow: 1 }}
     >
       <View style={{ flexGrow: 1 }}>
-        {quoted.map((line, i) => (
-          <View
-            key={i}
-            style={{
-              flexGrow: 1,
-              paddingHorizontal: space.md,
-              backgroundColor: line.kind === "ctx" ? undefined : fill[line.kind],
-            }}
-          >
-            <Text
-              selectable
+        {quoted.map((line, i) => {
+          const edgeBar = colorblind && (line.kind === "add" || line.kind === "del");
+          return (
+            <View
+              key={i}
               style={{
-                fontFamily: MONO,
-                fontSize: scaleFont(13, textScale),
-                lineHeight: scaleLine(21, textScale),
-                color: ink[line.kind],
+                flexGrow: 1,
+                paddingStart: edgeBar ? 9 : space.md,
+                paddingEnd: space.md,
+                backgroundColor: line.kind === "ctx" ? undefined : fill[line.kind],
+                ...(edgeBar
+                  ? {
+                      borderStartWidth: 3,
+                      borderStartColor: ink[line.kind],
+                      borderStyle: line.kind === "del" ? ("dashed" as const) : ("solid" as const),
+                    }
+                  : null),
               }}
             >
-              {`${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}${line.text || " "}`}
-            </Text>
-          </View>
-        ))}
+              <Text
+                selectable
+                style={{
+                  fontFamily: MONO,
+                  fontSize: scaleFont(13, textScale),
+                  lineHeight: scaleLine(21, textScale),
+                  color: ink[line.kind],
+                }}
+              >
+                {`${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}${line.text || " "}`}
+              </Text>
+            </View>
+          );
+        })}
       </View>
     </ScrollView>
   );
