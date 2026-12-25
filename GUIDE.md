@@ -132,6 +132,7 @@ koko projects folders access <project> specs read-write
 koko projects folders locate <project> specs ~/docs/specs
 koko projects folders locate-main <project> ~/src/web
 koko projects folders remove <project> specs
+koko projects folders import-workspace <project> ~/src/checkout.code-workspace
 koko new -p <project> --folder api --folder specs:ro "Update the checkout flow and its spec."
 koko new -p <project> --no-folders "Only the main folder this time."
 koko git <thread> --folder api
@@ -140,6 +141,8 @@ koko pr create <thread> --folder api
 ```
 
 `--folder` takes a folder's alias or id. Add `:ro` for read only. Older daemons without folder support reject these commands with a message, and nothing is changed.
+
+`import-workspace` reads only the folder entries of a `.code-workspace` file, resolving relative paths against the file. It previews each folder with its access and asks before saving, unless `--yes` is given. The main folder and folders already in the project are skipped. Settings, tasks and extension lists in the file are ignored and never run.
 
 **Mixed versions.** Each part works only where the daemon advertises it: `projects.roots.v1` for the folder list and new-chat choices, `projects.roots.files.v1` for files, search and terminals, and `projects.roots.git.v1` for folder worktrees and Git. An app connected to an older daemon hides these controls. An older app connected to a newer daemon gives new chats the project's default folders, and doesn't show the folder views. Removing a folder from a project never deletes its files.
 
