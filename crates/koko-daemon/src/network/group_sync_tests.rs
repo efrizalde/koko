@@ -429,7 +429,7 @@ async fn a_repository_added_empty_stays_one_folder_after_its_first_commit_and_a_
         round(&t.p).await;
         until(|| !adding(&t.p.a) && !adding(&t.p.b)).await;
     }
-    assert_eq!(member_paths(&t.p.b, t.on_b), vec!["api", "web", "docs"]);
+    assert_eq!(member_paths(&t.p.b, t.on_b), vec!["api", "docs", "web"]);
     assert!(!t.fedora.join("docs-2").exists(), "no numbered copy beside it");
     assert!(pending(&t.p.b.state, t.on_b).is_empty());
 }
@@ -447,7 +447,7 @@ async fn the_recorded_names_tie_a_repository_on_a_machine_whose_local_memory_is_
         round(&t.p).await;
         until(|| !adding(&t.p.a) && !adding(&t.p.b)).await;
     }
-    assert_eq!(member_paths(&t.p.b, t.on_b), vec!["api", "web", "docs"]);
+    assert_eq!(member_paths(&t.p.b, t.on_b), vec!["api", "docs", "web"]);
     assert!(!t.fedora.join("docs-2").exists(), "no numbered copy beside it");
     assert!(pending(&t.p.b.state, t.on_b).is_empty());
 }

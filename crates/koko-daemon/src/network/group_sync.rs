@@ -816,11 +816,13 @@ async fn add_one(
     folder: &Path,
     lineage: &str,
     member: &MemberValue,
-    ties: &[RepoIdentity],
     copy_large: bool,
     shallow: bool,
 ) -> Result<String, AddFailure> {
     let refuse = |kind, hint: &str| AddFailure::lasting(problem(project_id, member, kind, hint.to_string(), String::new()));
+    let ties = load(state)
+        .map(|registers| full_ties(members(&registers, lineage).into_iter().map(|(_, m)| m.repo).chain([member.repo.clone()])))
+        .unwrap_or_default();
     if member.path == "." {
         return Err(refuse(
             ProblemKind::Conflict,
@@ -847,11 +849,11 @@ async fn add_one(
             }
             Ok(meta) if meta.is_dir() && candidate.join(".git").exists() => {
                 let identity = git_transfer::identity_of(&candidate).await;
-                if same_tied(&member.repo, &identity, ties) {
+                if same_tied(&member.repo, &identity, &ties) {
                     dir = Some((candidate, true));
                     break;
                 }
-                if n == 1 && indistinguishable(&member.repo, &identity, ties) {
+                if n == 1 && indistinguishable(&member.repo, &identity, &ties) {
                     let hint = if member.repo.remote.is_some() && identity.remote.is_none() {
                         "A folder with its name is already in this group folder, and Koko can't tell if it is this repository. If it is, set that folder's origin remote to this repository's remote, then try again. If it is not, move that folder away, then try again."
                     } else {
@@ -881,7 +883,7 @@ async fn add_one(
         let url = member.remote_url.as_deref().filter(|url| plain_remote(url));
         let cloned = match url {
             Some(url) => match clone_member(state, project_id, member, &dir, url, shallow).await {
-                Ok(()) if same_tied(&member.repo, &git_transfer::identity_of(&dir).await, ties) => Ok(()),
+                Ok(()) if same_tied(&member.repo, &git_transfer::identity_of(&dir).await, &ties) => Ok(()),
                 Ok(()) => {
                     let _ = std::fs::remove_dir_all(&dir);
                     Err(refuse(
@@ -1162,7 +1164,7 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
     let mut added = Vec::new();
     let mut failed = Vec::new();
     for member in due {
-        match add_one(&state, project_id, &folder, &lineage, &member, &ties, copy_large, shallow).await {
+        match add_one(&state, project_id, &folder, &lineage, &member, copy_large, shallow).await {
             Ok(path) => added.push((path, member)),
             Err(AddFailure { problem, passing, cancelled }) => {
                 tracing::info!(project = %project_id, member = %member.name, hint = ?problem.hint, passing, cancelled, "could not add a repository another machine added to a group");
