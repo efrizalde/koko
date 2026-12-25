@@ -48,22 +48,26 @@ describe('app consent queue', () => {
     void first.then(() => { settled = true })
     await Promise.resolve()
     expect(settled).toBe(false)
-    queue.answer(true)
+    const { seq } = queue.current!
+    queue.answer(seq, true)
     expect(await first).toBe(true)
     expect(queue.current?.request).toBe('send message')
-    queue.answer(false)
+    // The dialog's closing answers the same question again: the next one still waits for the person.
+    queue.answer(seq, false)
+    expect(queue.current?.request).toBe('send message')
+    queue.answer(queue.current!.seq, false)
     expect(await second).toBe(false)
     expect(queue.current).toBeNull()
     expect(changes).toBeGreaterThan(0)
   })
 
-  test('ending the app declines every waiting question', async () => {
+  test('ending the app leaves every waiting question unanswered, not refused', async () => {
     const queue = new AppAskQueue<string>(() => {})
     const first = queue.ask('run tool')
     const second = queue.ask('save files')
-    queue.declineAll()
-    expect(await first).toBe(false)
-    expect(await second).toBe(false)
+    queue.dropAll()
+    expect(await first).toBeUndefined()
+    expect(await second).toBeUndefined()
     expect(queue.current).toBeNull()
   })
 })
