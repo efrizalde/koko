@@ -1,5 +1,337 @@
 [
   {
+    "version": "0.5.0",
+    "channel": "Stable",
+    "date": "2026-12-26",
+    "summary": "Koko Pals arrive across daemon, protocol, desktop, and mobile: create Pals, chat one to one or in groups, and keep them beside your threads. This big release also brings Grok Build and Cursor as one native provider, rebindable dock, thread panel, and Settings shortcuts, archive settled threads, per project auto-settle, Plan and Debug interaction modes, prompt and thread links, mobile diff comments and note saving, group sync and worktree reliability, and broad security, release, and provider fixes across 81 updates.",
+    "links": [
+      {
+        "label": "Add Koko Pals across daemon, protocol, desktop, and mobile (#248)",
+        "url": "https://github.com/efrizalde/koko/pull/1859"
+      },
+      {
+        "label": "Flush settings before rename so power loss cannot empty settings.json",
+        "url": "https://github.com/efrizalde/koko/pull/1782"
+      },
+      {
+        "label": "Skip unknown event kinds when reading a stored thread log",
+        "url": "https://github.com/efrizalde/koko/pull/1783"
+      },
+      {
+        "label": "Stop cloning a second copy of a group repository",
+        "url": "https://github.com/efrizalde/koko/pull/1784"
+      },
+      {
+        "label": "Offer UltraCode on Claude 5.6 models",
+        "url": "https://github.com/efrizalde/koko/pull/1785"
+      },
+      {
+        "label": "Keep a thread pinned when it moves to another machine",
+        "url": "https://github.com/efrizalde/koko/pull/1786"
+      },
+      {
+        "label": "Honor the silent-turn setting for every agent",
+        "url": "https://github.com/efrizalde/koko/pull/1787"
+      },
+      {
+        "label": "End the Select All claim on a press outside the preview",
+        "url": "https://github.com/efrizalde/koko/pull/1788"
+      },
+      {
+        "label": "Polish fullscreen layout, card heights, and workspace skip",
+        "url": "https://github.com/efrizalde/koko/pull/1789"
+      },
+      {
+        "label": "Ask once when a reloaded app repeats its own call",
+        "url": "https://github.com/efrizalde/koko/pull/1790"
+      },
+      {
+        "label": "Anchor whole-message saves to their message",
+        "url": "https://github.com/efrizalde/koko/pull/1791"
+      },
+      {
+        "label": "Name why a subagent provider is locked",
+        "url": "https://github.com/efrizalde/koko/pull/1792"
+      },
+      {
+        "label": "Seed a side chat with the selected part",
+        "url": "https://github.com/efrizalde/koko/pull/1793"
+      },
+      {
+        "label": "Keep held input when shutdown ends a login refresh wait",
+        "url": "https://github.com/efrizalde/koko/pull/1794"
+      },
+      {
+        "label": "Copy prompt and thread links from menus",
+        "url": "https://github.com/efrizalde/koko/pull/1795"
+      },
+      {
+        "label": "Toast when a snooze ends",
+        "url": "https://github.com/efrizalde/koko/pull/1796"
+      },
+      {
+        "label": "Switch comment side from the keyboard",
+        "url": "https://github.com/efrizalde/koko/pull/1797"
+      },
+      {
+        "label": "Make sidebar undo rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1798"
+      },
+      {
+        "label": "Archive side chats with their parent",
+        "url": "https://github.com/efrizalde/koko/pull/1799"
+      },
+      {
+        "label": "Pick Plan or Debug for a new chat",
+        "url": "https://github.com/efrizalde/koko/pull/1800"
+      },
+      {
+        "label": "Switch between comparison runs",
+        "url": "https://github.com/efrizalde/koko/pull/1801"
+      },
+      {
+        "label": "Add the edit menu to the composer",
+        "url": "https://github.com/efrizalde/koko/pull/1802"
+      },
+      {
+        "label": "Generate messages from the staged set",
+        "url": "https://github.com/efrizalde/koko/pull/1803"
+      },
+      {
+        "label": "Stop followed polling after a GitHub refusal",
+        "url": "https://github.com/efrizalde/koko/pull/1804"
+      },
+      {
+        "label": "Strip preset and terminal control-plane keys in any casing",
+        "url": "https://github.com/efrizalde/koko/pull/1805"
+      },
+      {
+        "label": "Clean build output when a thread settles",
+        "url": "https://github.com/efrizalde/koko/pull/1806"
+      },
+      {
+        "label": "Mark code excerpts as code and bound them",
+        "url": "https://github.com/efrizalde/koko/pull/1807"
+      },
+      {
+        "label": "Stale tool updates do not pause the watchdog",
+        "url": "https://github.com/efrizalde/koko/pull/1810"
+      },
+      {
+        "label": "Speak why a thread cannot take a message",
+        "url": "https://github.com/efrizalde/koko/pull/1811"
+      },
+      {
+        "label": "Make the dock toggle rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1812"
+      },
+      {
+        "label": "Answer malformed frames without echoing content",
+        "url": "https://github.com/efrizalde/koko/pull/1813"
+      },
+      {
+        "label": "Fail fast on dead endpoints and missing ready markers",
+        "url": "https://github.com/efrizalde/koko/pull/1814"
+      },
+      {
+        "label": "Extract Plan tool policy module",
+        "url": "https://github.com/efrizalde/koko/pull/1815"
+      },
+      {
+        "label": "Check generated Android package config",
+        "url": "https://github.com/efrizalde/koko/pull/1816"
+      },
+      {
+        "label": "Import folders from a workspace file",
+        "url": "https://github.com/efrizalde/koko/pull/1817"
+      },
+      {
+        "label": "Require daemon compatibility file in the asset gate",
+        "url": "https://github.com/efrizalde/koko/pull/1818"
+      },
+      {
+        "label": "Keep the picker open across spaces in a name",
+        "url": "https://github.com/efrizalde/koko/pull/1819"
+      },
+      {
+        "label": "Inventory the HTTP resource budgets",
+        "url": "https://github.com/efrizalde/koko/pull/1820"
+      },
+      {
+        "label": "Name each note author in the list",
+        "url": "https://github.com/efrizalde/koko/pull/1821"
+      },
+      {
+        "label": "Pick several folders for a new project",
+        "url": "https://github.com/efrizalde/koko/pull/1822"
+      },
+      {
+        "label": "Fail closed on bad thresholds and empty ingest",
+        "url": "https://github.com/efrizalde/koko/pull/1823"
+      },
+      {
+        "label": "Extract asset intake module",
+        "url": "https://github.com/efrizalde/koko/pull/1824"
+      },
+      {
+        "label": "Verify the APK signature in release verification",
+        "url": "https://github.com/efrizalde/koko/pull/1825"
+      },
+      {
+        "label": "Check generated iOS package config",
+        "url": "https://github.com/efrizalde/koko/pull/1826"
+      },
+      {
+        "label": "Pin embedded PDF.js asset provenance",
+        "url": "https://github.com/efrizalde/koko/pull/1827"
+      },
+      {
+        "label": "Label comparison runs in thread lists",
+        "url": "https://github.com/efrizalde/koko/pull/1828"
+      },
+      {
+        "label": "Link external pipeline jobs to their external page",
+        "url": "https://github.com/efrizalde/koko/pull/1829"
+      },
+      {
+        "label": "Archive settled threads after a chosen time",
+        "url": "https://github.com/efrizalde/koko/pull/1830"
+      },
+      {
+        "label": "Name the unknown host a link is refused for",
+        "url": "https://github.com/efrizalde/koko/pull/1831"
+      },
+      {
+        "label": "Restore the snooze when an archive is undone",
+        "url": "https://github.com/efrizalde/koko/pull/1832"
+      },
+      {
+        "label": "Comment on diff lines and queue them for the composer",
+        "url": "https://github.com/efrizalde/koko/pull/1833"
+      },
+      {
+        "label": "Default side chats to supervised",
+        "url": "https://github.com/efrizalde/koko/pull/1834"
+      },
+      {
+        "label": "Make the thread panel toggle rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1835"
+      },
+      {
+        "label": "Give spoken status the desktop levels",
+        "url": "https://github.com/efrizalde/koko/pull/1836"
+      },
+      {
+        "label": "Refuse symlink and gitlink modes",
+        "url": "https://github.com/efrizalde/koko/pull/1837"
+      },
+      {
+        "label": "Pick Plan or Debug for one sent turn",
+        "url": "https://github.com/efrizalde/koko/pull/1838"
+      },
+      {
+        "label": "Adopt the configured HTTPS port for SSH remotes",
+        "url": "https://github.com/efrizalde/koko/pull/1839"
+      },
+      {
+        "label": "Show section counts and each note author in the dock",
+        "url": "https://github.com/efrizalde/koko/pull/1840"
+      },
+      {
+        "label": "Carry comparison group in peer list snapshots",
+        "url": "https://github.com/efrizalde/koko/pull/1841"
+      },
+      {
+        "label": "Post a system reminder when a snooze ends",
+        "url": "https://github.com/efrizalde/koko/pull/1842"
+      },
+      {
+        "label": "Extract account keys module",
+        "url": "https://github.com/efrizalde/koko/pull/1843"
+      },
+      {
+        "label": "Speak the search result count and empty line",
+        "url": "https://github.com/efrizalde/koko/pull/1844"
+      },
+      {
+        "label": "Let a project set its own auto-settle time",
+        "url": "https://github.com/efrizalde/koko/pull/1845"
+      },
+      {
+        "label": "Make the Settings shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1846"
+      },
+      {
+        "label": "Answer malformed snapshot bodies without echoing content",
+        "url": "https://github.com/efrizalde/koko/pull/1847"
+      },
+      {
+        "label": "Discard an unused side chat when its tab closes",
+        "url": "https://github.com/efrizalde/koko/pull/1848"
+      },
+      {
+        "label": "Refuse a rename discard over a recreated original",
+        "url": "https://github.com/efrizalde/koko/pull/1849"
+      },
+      {
+        "label": "Run every script test in the full list",
+        "url": "https://github.com/efrizalde/koko/pull/1850"
+      },
+      {
+        "label": "Cross-check manifest and SBOM identity in verification",
+        "url": "https://github.com/efrizalde/koko/pull/1851"
+      },
+      {
+        "label": "Keep Plan and Debug in history",
+        "url": "https://github.com/efrizalde/koko/pull/1852"
+      },
+      {
+        "label": "Pin bundled font provenance",
+        "url": "https://github.com/efrizalde/koko/pull/1853"
+      },
+      {
+        "label": "Reconcile child updates after session replacement",
+        "url": "https://github.com/efrizalde/koko/pull/1854"
+      },
+      {
+        "label": "Check packaged macOS bundle config",
+        "url": "https://github.com/efrizalde/koko/pull/1855"
+      },
+      {
+        "label": "Save a selected part to a note",
+        "url": "https://github.com/efrizalde/koko/pull/1856"
+      },
+      {
+        "label": "Typeset bare TeX environments in quotes",
+        "url": "https://github.com/efrizalde/koko/pull/1857"
+      },
+      {
+        "label": "Preview Claude Bash file writes and refresh provider availability",
+        "url": "https://github.com/efrizalde/koko/pull/1858"
+      },
+      {
+        "label": "Make Grok Build and Cursor one native provider",
+        "url": "https://github.com/efrizalde/koko/pull/1863"
+      },
+      {
+        "label": "Audit provider edit previews",
+        "url": "https://github.com/efrizalde/koko/pull/1864"
+      },
+      {
+        "label": "Stop provider servers when the daemon is gone",
+        "url": "https://github.com/efrizalde/koko/pull/1865"
+      },
+      {
+        "label": "Finish or restore a removal cut short",
+        "url": "https://github.com/efrizalde/koko/pull/1866"
+      },
+      {
+        "label": "Shrink the unread pill into its thread once it shows",
+        "url": "https://github.com/efrizalde/koko/pull/1867"
+      }
+    ]
+  },
+  {
     "version": "0.4.6",
     "channel": "Stable",
     "date": "2026-12-25",
