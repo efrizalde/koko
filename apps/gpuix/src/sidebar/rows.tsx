@@ -2,6 +2,7 @@ import { WorkingGlyph } from '../kit/Working.tsx'
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
 import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
@@ -172,7 +173,8 @@ const focusRing = highlightRing
 
 /**
  * Roving focus for one row: only the cursor row is tabbable, focus leases the
- * row so the windowed list keeps it mounted, F2 renames and Shift+F10 (or the
+ * row so the windowed list keeps it mounted, the Rename chord (F2 by
+ * default) renames and Shift+F10 (or the
  * context-menu key) opens the row's menu; everything else goes to the list.
  * While the row's rename field is open the field keeps its keys.
  */
@@ -189,7 +191,8 @@ function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { ren
       onBlur: () => setFocused(false),
       onKeyDown: (e: RowKeyEvent) => {
         if (!active || !kb) return
-        if (e.key === 'f2' && actions.rename) { actions.rename(); return }
+        const renameChord = commandChord('rename-thread')
+        if (renameChord && chordMatches(renameChord, e) && actions.rename) { actions.rename(); return }
         if (e.key === 't' && !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && actions.tags) { actions.tags(); return }
         if (((e.key === 'f10' && e.modifiers?.shift) || e.key === 'contextmenu') && actions.menu) { actions.menu(); return }
         kb.onKey(rowKey, e)
