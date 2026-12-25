@@ -599,6 +599,7 @@ impl Orchestrator {
             from_title: thread.title.clone(),
             tags: thread.tags.clone(),
             goal: self.inner.store.thread_goal(thread.id).ok().flatten(),
+            pinned: thread.pinned,
             items: history.items,
             omitted: history.omitted,
         };
@@ -1115,7 +1116,7 @@ impl Orchestrator {
             worktree: Some(worktree),
             cwd: path,
             provider_session_id: None,
-            pinned: false,
+            pinned: params.pinned,
             created_at: now,
             updated_at: now,
             last_seq: 0,

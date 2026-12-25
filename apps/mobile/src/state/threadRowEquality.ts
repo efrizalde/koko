@@ -18,6 +18,7 @@ export interface ThreadRowShown<Thread> {
   showProject: boolean;
   selected: boolean;
   projectName: string;
+  compareLabel: string;
   machineId: string;
   machineName: string;
   machineOffline: boolean;
@@ -33,6 +34,7 @@ export function threadRowShown<Thread>(input: {
   showProject?: boolean;
   selected: boolean;
   projectName: string;
+  compareLabel?: string;
   machine?: { machineId: string; name: string; offline: boolean; showGlyph: boolean };
   working: boolean | undefined;
 }): ThreadRowShown<Thread> {
@@ -47,6 +49,7 @@ export function threadRowShown<Thread>(input: {
     showProject: !!input.showProject,
     selected: input.selected,
     projectName: input.projectName,
+    compareLabel: input.compareLabel ?? "",
     machineId: input.machine?.machineId ?? "",
     machineName: input.machine?.name ?? "",
     machineOffline: !!input.machine?.offline,
@@ -67,6 +70,7 @@ export function sameThreadRowShown<Thread>(a: ThreadRowShown<Thread>, b: ThreadR
     a.showProject === b.showProject &&
     a.selected === b.selected &&
     a.projectName === b.projectName &&
+    a.compareLabel === b.compareLabel &&
     a.machineId === b.machineId &&
     a.machineName === b.machineName &&
     a.machineOffline === b.machineOffline &&

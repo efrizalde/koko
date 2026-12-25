@@ -800,11 +800,41 @@ fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) 
             }
         }
     }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(kept))?)?;
-    std::fs::rename(&tmp, file)?;
+    write_durable(file, &serde_json::to_string_pretty(&Value::Object(kept))?)
+}
+
+/// Replace `path` with `text` so a crash or power loss leaves the old file or the new one, never
+/// an empty or partial one: the temporary file is flushed to disk before the rename makes it
+/// visible, and the containing directory is synced after, where the platform supports it.
+fn write_durable(path: &Path, text: &str) -> Result<()> {
+    write_durable_flushing(path, text, |file| file.sync_all())
+}
+
+fn write_durable_flushing(path: &Path, text: &str, flush: impl FnOnce(&std::fs::File) -> std::io::Result<()>) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        flush(&file)?;
+    }
+    std::fs::rename(&tmp, path)?;
+    sync_dir(path);
     Ok(())
 }
+
+#[cfg(unix)]
+fn sync_dir(path: &Path) {
+    // Best effort: a directory that cannot be synced does not fail the save.
+    if let Some(dir) = path.parent()
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_path: &Path) {}
 
 fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
     write_atomic_with_unknown(path, settings, &serde_json::Map::new())
@@ -819,10 +849,7 @@ fn write_atomic_with_unknown(path: &Path, settings: &Settings, unknown: &serde_j
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&document)?)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    write_durable(path, &serde_json::to_string_pretty(&document)?)
 }
 
 /// Profile overrides use the registered project, never a temporary worktree cwd.
@@ -844,6 +871,35 @@ pub fn provider_settings(
         provider.env = env;
     }
     provider
+}
+
+#[cfg(test)]
+mod durable_write_tests {
+    use super::*;
+
+    #[test]
+    fn the_temporary_file_is_flushed_before_the_rename() {
+        let dir = std::env::temp_dir().join(format!("koko-settings-durable-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "old").unwrap();
+        let tmp = path.with_extension("json.tmp");
+        // At flush time the new text is whole in the temporary file and the old file is still
+        // the visible one, so the rename is what publishes already flushed bytes.
+        write_durable_flushing(&path, "new", |_file| {
+            assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "new");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert!(!tmp.exists(), "the temporary file became the settings file");
+        // A failed flush fails the save and leaves the old file in place.
+        let error = write_durable_flushing(&path, "newer", |_file| Err(std::io::Error::other("flush failed"))).unwrap_err();
+        assert!(error.to_string().contains("flush failed"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[cfg(test)]

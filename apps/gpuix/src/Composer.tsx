@@ -127,6 +127,7 @@ import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type St
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
 import { clearNativeSelection, readClipboardPaste, writeClipboardText, writeClipboardTextSync } from './platform/os.ts'
+import { promptLinkHref, PROMPT_LINK_MAX } from '../../../packages/koko-client/src/promptLinks.ts'
 import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
@@ -401,7 +402,14 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const client = threadClientOrNull(threadId, thread.machineId)
         return client ? loadPickerRefusals(client, target, ownProjectId(thread), thread.provider_session_id ?? undefined) : {}
       }}
-      onReloadModels={(force) => loadCatalog(threadId, provider, ownProjectId(thread), force, thread.machineId).then(() => {})}
+      onReloadModels={async (force) => {
+        // The account catalog only updates the selected row. Refresh the other agents on this machine too.
+        const projectId = ownProjectId(thread)
+        await Promise.all([
+          loadCatalog(threadId, provider, projectId, force, thread.machineId),
+          thread.machineId ? loadMachineLists(thread.machineId, force, projectId) : loadProviders(force, projectId),
+        ])
+      }}
       onBrowseCatalog={async (next, force) => requireThreadClient(threadId, thread.machineId).call('providers.accounts.catalog', {
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
@@ -477,6 +485,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   }, [status])
   const coordinator = useApp(s => s.draft.purpose === 'coordinator')
   const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
+  // Plan or Debug for the new chat (#111). A task run and the Coordinator have no create field
+  // for it, so their composer shows no picker and their thread starts in Default.
+  const interactionMode: InteractionMode = !coordinator && !extras.task && (draft.interactionMode === 'plan' || draft.interactionMode === 'debug') ? draft.interactionMode : 'default'
   // An unedited group spans every target member without needing to translate any source paths, even offline.
   const groupNeedsMapping = machine.groupPathsReady === false && draft.group?.projectId === projectId &&
     (draft.group.members !== null || Object.keys(draft.group.baseBranches).length > 0)
@@ -576,6 +587,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       focusRef={extras.focusRef}
       mode={mode}
       onModeChange={(m) => patchDraft({ mode: m }, pane.id)}
+      interactionMode={coordinator || extras.task ? undefined : interactionMode}
+      onInteractionModeChange={(m) => patchDraft({ interactionMode: m }, pane.id)}
       provider={provider}
       providers={providers}
       accounts={accounts}
@@ -734,7 +747,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           } })
         }
         const account = draftSendAccount(draft.provider, provider).provider
-        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
+        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, interactionMode, message, quotedFrom: draft.quotedFrom ?? undefined }
         const task = extras.task
         if (task && !coordinator) {
           // `RunComposer`'s single-task send: the thread is recorded as the task's next run and the task becomes running.
@@ -832,7 +845,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
                 : mode
             const optimistic = optimisticThread({
               id: runThreadId, provider: run.provider, model: run.model, effort: run.effort,
-              permissionMode: runMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
+              permissionMode: runMode, interactionMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
               comparisonGroupId: groupId,
             })
             const thread: StateThread = target
@@ -842,6 +855,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               provider: run.provider,
               pin_account: run.pinAccount,
               permission_mode: runMode,
+              interaction_mode: interactionMode,
               model: run.model,
               effort: run.effort,
               ...draftBranchParams(true, baseBranch),
@@ -885,6 +899,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree && !freeChat, baseBranch),
@@ -902,6 +917,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree, baseBranch),
@@ -1503,6 +1519,19 @@ export function ComposerView(input: ComposerViewProps) {
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
     seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
+
+  /** Copies a shareable prompt link for the draft text (#45). The link only prefills a draft; it never sends. Attachments and quotes stay out of the link, and the feedback says so. */
+  const copyPromptLink = () => {
+    if (secretCatchRef.current.length) { setFeedback(secretCatchRef.current.length > 1 ? 'Choose what to do with the keys first' : 'Choose what to do with the key first'); return }
+    if (!text.trim()) { setFeedback('Write a prompt first'); return }
+    void writeClipboardText(promptLinkHref({ text })).then(() => {
+      const notes = [
+        ...(text.length > PROMPT_LINK_MAX ? ['the prompt was cut to fit the link'] : []),
+        ...(attachments.length || quotes.length ? ['attachments and quotes are not in the link'] : []),
+      ]
+      setFeedback(notes.length ? `Prompt link copied, ${notes.join(', ')}` : 'Prompt link copied')
+    }).catch(() => setFeedback('Could not copy the prompt link'))
+  }
 
   /** Stashes the current draft and clears the composer. False when there is nothing to stash or the stash is full. */
   const stashCurrent = (): boolean => {
@@ -2483,6 +2512,7 @@ export function ComposerView(input: ComposerViewProps) {
     addFiles: () => void addFiles(),
     addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
+    copyPromptLink: () => copyPromptLink(),
     openStash: () => setStashOpen(true),
     toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
     sendClipboard: (target) => void sendClipboardTo(target),
@@ -2494,7 +2524,7 @@ export function ComposerView(input: ComposerViewProps) {
     registerModelPicker,
     openChange: (open) => {
       // Self-heal a stale catalog without re-probing on every open.
-      if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
+      if (!open || (!canReload && !canPickProvider) || Date.now() - lastModelRefresh.current < 60_000) return
       lastModelRefresh.current = Date.now()
       void props.onReloadModels(false).catch(() => {})
     },
@@ -3043,6 +3073,7 @@ interface ComposerFooterActions {
   addFiles: () => void
   addFolder: () => void
   stashCurrent: () => void
+  copyPromptLink: () => void
   openStash: () => void
   toggleStash: () => void
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
@@ -3092,6 +3123,9 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
     <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
       <Label color={t.text}>Stash prompt</Label>
       <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+    </PickerItem>
+    <PickerItem id="copy-prompt-link" testId="copy-prompt-link" icon={A.copyReference} motion="copyReference" disabled={empty || readOnly} onSelect={() => actionsRef.current.copyPromptLink()}>
+      <Label color={t.text}>Copy prompt link</Label>
     </PickerItem>
     {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" icon={G.stash} motion="stashList" onSelect={() => actionsRef.current.openStash()}>
       <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>

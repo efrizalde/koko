@@ -34,7 +34,8 @@ import {
   DENSITY_MODES,
 } from "../../state/transcriptDensityModel";
 import { useDiffDisplay } from "../../state/diffDisplay";
-import { useSpokenStatus } from "../../state/turnAnnounce";
+import { useSpokenStatus, type SpokenStatusLevel } from "../../state/turnAnnounce";
+import { SPOKEN_STATUS_LEVELS } from "../../state/turnAnnounceModel";
 import type { DiffPalette } from "../../state/diffDisplayModel";
 import { MATERIAL_MODES } from "../../ui/materialModel";
 import { useMaterial } from "../../ui/useMaterial";
@@ -49,6 +50,21 @@ export const APPEARANCE_LABELS: Record<Appearance, string> = {
 const DIFF_PALETTE_LABELS: Record<DiffPalette, string> = {
   default: "Default",
   colorblind: "Colorblind-friendly",
+};
+
+const SPOKEN_STATUS_LABELS: Record<SpokenStatusLevel, string> = {
+  off: "Off",
+  status: "Status",
+  messages: "Messages",
+  everything: "Everything",
+};
+
+const SPOKEN_STATUS_DESCRIPTIONS: Record<SpokenStatusLevel, string> = {
+  off: "Nothing is spoken to a screen reader.",
+  status:
+    "A screen reader hears started, needs approval or input, finished, and failed, including background threads.",
+  messages: "Status, plus agent messages as they complete. The final reply is not read.",
+  everything: "Status and messages, plus the current step.",
 };
 
 /** House-glyph preview for one pack; Native and unfetched packs draw the platform house. */
@@ -420,17 +436,19 @@ export function AppearanceSettings() {
       <SectionFooter inset>
         Applies to diffs on this phone as soon as you change it, without reloading them.
       </SectionFooter>
-      <SectionHeader title="Accessibility" inset />
+      <SectionHeader title="Spoken status" inset />
       <InsetGroup>
-        <ToggleRow
-          title="Spoken status"
-          subtitle="A screen reader hears started, needs approval or input, finished, and failed, including background threads."
-          value={spokenStatus}
-          onChange={setSpokenStatus}
-        />
+        {SPOKEN_STATUS_LEVELS.map((value) => (
+          <ListRow
+            key={value}
+            title={SPOKEN_STATUS_LABELS[value]}
+            checked={value === spokenStatus}
+            onPress={() => setSpokenStatus(value)}
+          />
+        ))}
       </InsetGroup>
       <SectionFooter inset>
-        Applies on this phone only. Silent without a screen reader.
+        {`${SPOKEN_STATUS_DESCRIPTIONS[spokenStatus]} Applies on this phone only. Silent without a screen reader.`}
       </SectionFooter>
     </>
   );

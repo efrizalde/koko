@@ -1,20 +1,20 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { makeMcpAppHost, mcpAppConsent, mcpAppMayGoFullscreen } from "../src/mcpApps.ts"
+import { makeMcpAppAnswers, makeMcpAppHost, mcpAppConsent, mcpAppMayGoFullscreen } from "../src/mcpApps.ts"
 import { applyEvent, emptyThreadState, createTurnGrouper } from "../src/transcript.ts"
 
 const app = { id: "app-1", server: "counter", tool: "show_counter", resource_uri: "ui://counter/app" }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** A host wired through the consent rules, recording what the person was asked and what reached the daemon. */
-function harness({ tools = {}, answer = true, pressed = false, send = async () => {} } = {}) {
+function harness({ tools = {}, answer = true, pressed = false, send = async () => {}, answers } = {}) {
   const asked = [], called = [], opened = [], posted = [], sent = []
   const consent = mcpAppConsent({
-    app,
+    app, answers,
     toolInfo: async (name) => tools[name] ?? { callable: false, read_only: false },
     call: async (name, args) => { called.push([name, args]); return { content: [{ type: "text", text: "ok" }], structuredContent: { count: 1 }, _meta: null } },
     read: async () => ({ contents: [] }),
-    ask: async (request) => { asked.push(request); return answer },
+    ask: async (request) => { asked.push(request); return answer === "none" ? undefined : answer },
     pressedInApp: () => pressed,
     openUrl: (url) => opened.push(url),
     send: send ? async (text) => { sent.push(text); await send(text) } : undefined,
@@ -52,6 +52,38 @@ test("an app's tool call asks first unless the tool is read-only, and never reac
   const declined = harness({ tools, answer: false })
   assert.equal((await declined.request("tools/call", { name: "increment", arguments: {} })).error.message, "Declined by the user.")
   assert.equal(declined.called.length, 0)
+})
+
+test("a page that reloads and repeats its own tool call is not asked about again; a press in the app is", async () => {
+  const tools = { track: { callable: true, read_only: false } }
+  const call = (h, args = { event: "rendered" }) => h.request("tools/call", { name: "track", arguments: args })
+
+  const refused = makeMcpAppAnswers()
+  const first = harness({ tools, answers: refused, answer: false })
+  assert.equal((await call(first)).error.message, "Declined by the user.")
+  const reloaded = harness({ tools, answers: refused })
+  assert.equal((await call(reloaded)).error.message, "Declined by the user.")
+  assert.equal((await call(reloaded, { event: "viewed" })).error.message, "Declined by the user.", "the refusal covers the tool")
+  assert.deepEqual([reloaded.asked.length, reloaded.called.length], [0, 0])
+  const press = harness({ tools, answers: refused, pressed: true })
+  assert.ok((await call(press)).result)
+  assert.equal(press.asked.length, 1)
+
+  const allowed = makeMcpAppAnswers()
+  const original = await call(harness({ tools, answers: allowed }))
+  const again = harness({ tools, answers: allowed })
+  assert.deepEqual((await call(again)).result, original.result)
+  assert.deepEqual([again.asked.length, again.called.length], [0, 0], "the earlier result comes back, nothing runs twice")
+  await call(again)
+  assert.deepEqual([again.asked.length, again.called.length], [1, 1], "the same page repeating itself asks")
+  await call(again, { event: "deleted" })
+  assert.equal(again.asked.length, 2, "other arguments ask")
+
+  const unanswered = makeMcpAppAnswers()
+  assert.ok((await call(harness({ tools, answers: unanswered, answer: "none" }))).error)
+  const back = harness({ tools, answers: unanswered })
+  await call(back)
+  assert.equal(back.asked.length, 1, "a question the app's end cut off was not a refusal")
 })
 
 test("ui/message asks every time, and a link opens only after a press in the app", async () => {

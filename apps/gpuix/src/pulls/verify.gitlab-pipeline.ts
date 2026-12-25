@@ -20,8 +20,8 @@ try {
   await click('pulls-tab-actions')
   await app.getByTestId('page-actions').waitFor({ timeoutMs: 10000 })
   await click('actions-bead-35580')
-  await waitForPainted(app, '3 of 5 jobs complete')
-  for (const stage of ['package', 'checks', 'production']) await waitForPainted(app, stage)
+  await waitForPainted(app, '4 of 6 jobs complete')
+  for (const stage of ['package', 'checks', 'production', 'external']) await waitForPainted(app, stage)
   const [pack, lint, test, deploy] = await Promise.all([10, 20, 21, 30].map(id => app.getByTestId(`actions-node-${id}`).bounds()))
   assert.ok(pack.x < lint.x && lint.x < deploy.x)
   assert.equal(lint.x, test.x)
@@ -34,7 +34,9 @@ try {
   await waitForPainted(app, 'Start this job manually on GitLab.')
   await click('actions-node-31')
   await waitForPainted(app, 'Open downstream pipeline')
-  assert.ok(!fixture.params.some(p => p.method === 'github.actions.log' && [30, 31].includes(Number(p.params.job_id))))
+  await click('actions-node-40')
+  await waitForPainted(app, 'Open external job')
+  assert.ok(!fixture.params.some(p => p.method === 'github.actions.log' && [30, 31, 40].includes(Number(p.params.job_id))))
 
   const screenshot = process.env.KOKO_VERIFY_SCREENSHOT
   if (screenshot) await app.screenshot({ path: screenshot })

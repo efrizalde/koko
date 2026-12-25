@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parsePromptLink, promptLinkFromParams, promptLinkHref } from "../src/promptLinks.ts";
-import { chatLink } from "../src/chatLinks.ts";
+import { chatLink, kokoLinkRefusal } from "../src/chatLinks.ts";
 import { parseThreadLink, threadLinkHref } from "../src/forkMachine.ts";
 
 test("prompt links round trip and only prefill", () => {
@@ -38,7 +38,13 @@ test("a fragment never injects query parameters", () => {
 test("unknown hosts and empty prompts are refused", () => {
   for (const href of ["koko://evil?text=hi", "koko://prompt", "koko://prompt?text=%20", "https://example.com/?text=hi", "koko://prompt/extra?text=hi"])
     assert.equal(parsePromptLink(href), null, href);
-  assert.deepEqual(chatLink("koko://evil?text=hi"), { kind: "unsupported" });
+  // The refusal names the unknown host, so a crafted link cannot hide behind a generic failure.
+  assert.deepEqual(chatLink("koko://evil?text=hi&repo=koko"), { kind: "unsupported", host: "evil" });
+  assert.deepEqual(chatLink("koko://PROMPTS?text=hi"), { kind: "unsupported", host: "prompts" });
+  assert.equal(kokoLinkRefusal("evil"), 'This link names the host "evil", which Koko does not know. Nothing was opened.');
+  // A known host with a bad shape is a plain refusal, never called unknown.
+  assert.deepEqual(chatLink("koko://prompt/extra?text=hi"), { kind: "unsupported" });
+  assert.deepEqual(chatLink("koko://note/not-a-uuid"), { kind: "unsupported" });
 });
 
 test("a thread link can carry a prompt for that thread's draft", () => {

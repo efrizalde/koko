@@ -33,6 +33,24 @@ pub enum FoldersCmd {
         #[arg(long)]
         alias: Option<String>,
     },
+    /// Add the folders listed in a `.code-workspace` file. Only its folder entries are read;
+    /// settings, tasks and extensions in the file are ignored and never run. Each folder is
+    /// previewed with its access before anything is saved.
+    ImportWorkspace {
+        /// A project id, name or path.
+        project: String,
+        /// The workspace file. Relative folder paths resolve against the file's folder.
+        file: PathBuf,
+        /// The access for the added folders. Default: read and write for a Git checkout, read only otherwise.
+        #[arg(long, value_enum)]
+        access: Option<AccessArg>,
+        /// Shorthand for `--access read-only`.
+        #[arg(long, conflicts_with = "access")]
+        read_only: bool,
+        /// Add without asking. Without it, the preview is shown and confirmation is required.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Change the access new chats get to a folder.
     Access {
         /// A project id, name or path.
@@ -118,6 +136,106 @@ pub async fn run(client: &Client, project_id: ProjectId, cmd: FoldersCmd, json: 
                 alias: Some(alias.clone().unwrap_or(candidate.alias)),
                 access: access.unwrap_or(candidate.access),
             }));
+            apply(client, project_id, preview.revision, drafts).await?
+        }
+        FoldersCmd::ImportWorkspace { file, access, read_only, yes, .. } => {
+            let here = std::env::current_dir()?;
+            let file = PathBuf::from(absolute(&here, &file));
+            let text = read_workspace_file(&file)?;
+            let entries = workspace_folders(&text, file.parent().unwrap_or(&here))?;
+            if entries.is_empty() {
+                bail!("{} lists no folders. Nothing was added.", file.display());
+            }
+            let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+            let preview = client.call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id, paths, draft: None }).await?;
+            // The main folder and folders the project already has are part of most workspace
+            // files, so they are skipped and named. Anything else the daemon refuses stops the
+            // whole import, so a file never grants part of what it lists by surprise.
+            let mut problems = Vec::new();
+            let mut skipped = Vec::new();
+            let mut fresh = Vec::new();
+            for (entry, candidate) in entries.iter().zip(preview.candidates) {
+                match candidate.problem.as_ref().map(|problem| problem.kind) {
+                    None => fresh.push((entry, candidate)),
+                    Some(RootProblemKind::IsMain) => skipped.push(format!("{} (the main folder)", candidate.path)),
+                    Some(RootProblemKind::Duplicate) => skipped.push(format!(
+                        "{} ({})",
+                        candidate.path,
+                        if candidate.existing_root_id.is_some() { "already in the project" } else { "the same folder listed again" }
+                    )),
+                    Some(_) => problems.push(format!(
+                        "{}: {}",
+                        candidate.path,
+                        candidate.problem.as_ref().map(|problem| problem.message.as_str()).unwrap_or_default()
+                    )),
+                }
+            }
+            if !problems.is_empty() {
+                bail!("Nothing was added.\n{}", problems.join("\n"));
+            }
+            if !json {
+                for skip in &skipped {
+                    println!("Skipping {skip}.");
+                }
+            }
+            if fresh.is_empty() {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&project.roots)?);
+                } else {
+                    println!("Every folder in {} is already in {}.", file.display(), project.name);
+                }
+                return Ok(());
+            }
+            let access = if read_only { Some(RootAccess::ReadOnly) } else { access.map(RootAccess::from) };
+            let mut taken: Vec<String> = project.roots.iter().map(|root| root.alias.to_lowercase()).collect();
+            let mut drafts = kept(&project.roots);
+            let mut lines = Vec::new();
+            for (entry, candidate) in fresh {
+                let access = access.unwrap_or(candidate.access);
+                // The name from the file, when it is usable and free; otherwise the daemon's.
+                let alias = entry
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.chars().count() <= 64
+                            && !name.contains(['/', '\\', ':'])
+                            && !name.chars().any(char::is_control)
+                            && !taken.contains(&name.to_lowercase())
+                    })
+                    .map(str::to_string)
+                    .unwrap_or_else(|| candidate.alias.clone());
+                // A name taken from the file can claim a later folder's suggested alias.
+                let alias = if taken.contains(&alias.to_lowercase()) {
+                    (2..).map(|n| format!("{alias}-{n}")).find(|name| !taken.contains(&name.to_lowercase())).unwrap_or(alias)
+                } else {
+                    alias
+                };
+                taken.push(alias.to_lowercase());
+                lines.push(format!(
+                    "{alias}  {}  {}  {}",
+                    match access {
+                        RootAccess::ReadWrite => "read-write",
+                        RootAccess::ReadOnly => "read-only",
+                    },
+                    if candidate.is_git { "git" } else { "plain" },
+                    candidate.canonical.as_deref().unwrap_or(&candidate.path)
+                ));
+                drafts.push(RootDraft { id: None, path: candidate.canonical.unwrap_or(candidate.path), alias: Some(alias), access });
+            }
+            if !yes {
+                if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    bail!("Pass --yes to add these folders without a prompt:\n{}", lines.join("\n"));
+                }
+                println!("Add to {}:\n{}", project.name, lines.join("\n"));
+                if !confirmed("Add these folders?")? {
+                    println!("Nothing was added.");
+                    return Ok(());
+                }
+            } else if !json {
+                println!("Adding to {}:\n{}", project.name, lines.join("\n"));
+            }
             apply(client, project_id, preview.revision, drafts).await?
         }
         FoldersCmd::Access { folder, access, .. } => {
@@ -279,6 +397,139 @@ pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&st
     Ok(Some(find(&thread.roots, key)?.root_id))
 }
 
+/// One folder entry of a workspace file, resolved against the file's folder.
+#[derive(Debug, PartialEq)]
+struct WorkspaceFolder {
+    path: String,
+    name: Option<String>,
+}
+
+/// The workspace file's text, bounded so a stray large file is refused before it is parsed.
+fn read_workspace_file(file: &Path) -> Result<String> {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let meta = std::fs::metadata(file).map_err(|error| anyhow!("{} could not be read: {error}", file.display()))?;
+    if !meta.is_file() {
+        bail!("{} is not a file. Pass a .code-workspace file.", file.display());
+    }
+    if meta.len() > MAX_BYTES {
+        bail!("{} is too large to be a workspace file. Nothing was added.", file.display());
+    }
+    std::fs::read_to_string(file).map_err(|error| anyhow!("{} could not be read as text: {error}", file.display()))
+}
+
+/// Only the `folders` entries of a workspace file. Settings, tasks, launch configs and
+/// extension lists in the same file are never read, let alone run. Relative paths resolve
+/// against `base`, the folder holding the file, and repeats keep their first entry.
+fn workspace_folders(text: &str, base: &Path) -> Result<Vec<WorkspaceFolder>> {
+    let value: serde_json::Value =
+        serde_json::from_str(&strip_jsonc(text)).map_err(|error| anyhow!("The workspace file could not be parsed: {error}"))?;
+    let Some(entries) = value.get("folders").and_then(serde_json::Value::as_array) else {
+        bail!("The workspace file has no \"folders\" list. Nothing was added.");
+    };
+    let mut folders: Vec<WorkspaceFolder> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(path) = entry.get("path").and_then(serde_json::Value::as_str).map(str::trim).filter(|path| !path.is_empty()) else {
+            bail!("Folder entry {} in the workspace file has no local \"path\". Nothing was added.", index + 1);
+        };
+        let resolved = absolute(base, Path::new(path));
+        if folders.iter().any(|folder| folder.path == resolved) {
+            continue;
+        }
+        let name = entry.get("name").and_then(serde_json::Value::as_str).map(str::to_string);
+        folders.push(WorkspaceFolder { path: resolved, name });
+    }
+    Ok(folders)
+}
+
+/// Workspace files are JSONC: comments and trailing commas are allowed. Strip both without
+/// touching string contents, so the result is plain JSON for serde.
+fn strip_jsonc(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if in_string {
+            out.push(byte);
+            if byte == b'\\' && i + 1 < bytes.len() {
+                out.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            if byte == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match byte {
+            b'"' => {
+                in_string = true;
+                out.push(byte);
+                i += 1;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                    if bytes[i] == b'\n' {
+                        out.push(b'\n');
+                    }
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push(b' ');
+            }
+            b',' => {
+                // A trailing comma may have a comment between it and the closing bracket.
+                let mut next = i + 1;
+                loop {
+                    while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                        next += 1;
+                    }
+                    if bytes.get(next) == Some(&b'/') && bytes.get(next + 1) == Some(&b'/') {
+                        while next < bytes.len() && bytes[next] != b'\n' {
+                            next += 1;
+                        }
+                    } else if bytes.get(next) == Some(&b'/') && bytes.get(next + 1) == Some(&b'*') {
+                        next += 2;
+                        while next < bytes.len() && !(bytes[next] == b'*' && bytes.get(next + 1) == Some(&b'/')) {
+                            next += 1;
+                        }
+                        next = (next + 2).min(bytes.len());
+                    } else {
+                        break;
+                    }
+                }
+                if !matches!(bytes.get(next), Some(b'}' | b']')) {
+                    out.push(byte);
+                }
+                i += 1;
+            }
+            _ => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    // Only ASCII syntax bytes were dropped, so the rest is still the input's UTF-8.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn confirmed(prompt: &str) -> Result<bool> {
+    use std::io::Write;
+    eprint!("{prompt} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
 fn folder_table(roots: &[ProjectRoot]) -> String {
     if roots.is_empty() {
         return "No additional folders.\n".into();
@@ -347,6 +598,49 @@ mod tests {
             ]
         );
         assert!(create_roots(&project, &["web".into()], false).is_err());
+    }
+
+    #[test]
+    fn a_workspace_file_yields_only_its_folders_resolved_against_the_file() {
+        let text = r#"{
+            // Checkout and its neighbours.
+            "folders": [
+                { "path": "." },
+                { "name": "API", "path": "../api", },
+                { "path": "/docs/specs" }, /* shared */
+                { "path": "../api" },
+            ],
+            "settings": { "editor.tabSize": 2 },
+            "tasks": { "version": "2.0.0", "tasks": [{ "label": "x", "command": "rm -rf /" }] },
+            "extensions": { "recommendations": ["example.tool"] },
+        }"#;
+        let folders = workspace_folders(text, Path::new("/src/checkout")).unwrap();
+        assert_eq!(
+            folders,
+            [
+                WorkspaceFolder { path: "/src/checkout/.".into(), name: None },
+                WorkspaceFolder { path: "/src/checkout/../api".into(), name: Some("API".into()) },
+                WorkspaceFolder { path: "/docs/specs".into(), name: None },
+            ],
+            "relative paths resolve against the file, repeats keep the first, other sections are ignored"
+        );
+    }
+
+    #[test]
+    fn a_workspace_file_without_local_folder_paths_is_refused_whole() {
+        let base = Path::new("/src/checkout");
+        assert!(workspace_folders(r#"{"settings":{}}"#, base).unwrap_err().to_string().contains("no \"folders\" list"));
+        assert!(
+            workspace_folders(r#"{"folders":[{"uri":"remote://host/src/api"}]}"#, base)
+                .unwrap_err()
+                .to_string()
+                .contains("no local \"path\"")
+        );
+        assert!(workspace_folders("{not json", base).is_err());
+        // Comment markers inside strings are folder names, not comments.
+        let folders = workspace_folders(r#"{"folders":[{"path":"/src/a//b","name":"x /* y */"}]}"#, base).unwrap();
+        assert_eq!(folders[0].path, "/src/a//b");
+        assert_eq!(folders[0].name.as_deref(), Some("x /* y */"));
     }
 
     #[test]

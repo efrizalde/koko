@@ -263,3 +263,52 @@ describe('rebindable tab cycling', () => {
     }
   })
 })
+
+describe('bindable sidebar undo', () => {
+  test('the shipped chord undoes, a recorded chord moves it, unassign stops it', async () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    const { undoToast, pendingUndos } = await import('./undo.ts')
+    const undone: string[] = []
+    undoToast('Pinned', () => undone.push('pin'))
+    press('z', { cmd: true })
+    expect(undone).toEqual(['pin'])
+    setCommandBinding('undo-sidebar-action', 'mod+shift+y')
+    undoToast('Archived', () => undone.push('archive'))
+    press('z', { cmd: true })
+    expect(undone).toEqual(['pin'])
+    press('y', { cmd: true, shift: true })
+    expect(undone).toEqual(['pin', 'archive'])
+    // The palette keeps its keys: the recorded chord does not act under it.
+    undoToast('Snoozed', () => undone.push('snooze'))
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(undone).toEqual(['pin', 'archive'])
+    setNav({ paletteOpen: false })
+    setCommandBinding('undo-sidebar-action', null)
+    press('y', { cmd: true, shift: true })
+    expect(undone).toEqual(['pin', 'archive'])
+    expect(pendingUndos()).toBe(1)
+    resetAllBindings()
+    press('z', { cmd: true })
+    expect(undone).toEqual(['pin', 'archive', 'snooze'])
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', async () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    const { undoToast } = await import('./undo.ts')
+    const undone: string[] = []
+    undoToast('Pinned', () => undone.push('pin'))
+    noteTerminalFocus(true)
+    try {
+      press('z', { ctrl: true })
+      expect(undone).toEqual([])
+      setCommandBinding('undo-sidebar-action', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(undone).toEqual(['pin'])
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})

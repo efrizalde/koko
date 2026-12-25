@@ -693,6 +693,7 @@ fn insert_configured_model(status: &mut ProviderStatus, config: &ClaudeConfig, c
 fn ultra_model(model: &str, version: &str) -> bool {
     let minimum = match model.strip_suffix("[1m]").unwrap_or(model) {
         "claude-fable-5-2" => (2, 1, 321),
+        "claude-opus-5-6" | "claude-sonnet-5-6" => (2, 1, 354),
         "claude-haiku-5-5" => (2, 1, 293),
         "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5" | "claude-fable-5" | "claude-fable-5-1" | "claude-sonnet-5-5" => {
             ULTRACODE_MIN_VERSION
@@ -3723,6 +3724,21 @@ mod tests {
         assert!(ultra_model("claude-fable-5-2", "2.1.321"));
         assert!(!ultra_model("claude-haiku-5-5", "2.1.292"));
         assert!(ultra_model("claude-haiku-5-5", "2.1.293"));
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            let catalog = parse_catalog(json!([
+                { "value": "opus", "displayName": "Opus", "resolvedModel": id, "supportsEffort": true }
+            ]));
+            for (version, offered) in [("2.1.353", false), ("2.1.354", true)] {
+                let mut models = catalog_models(&catalog, &ClaudeConfig::for_model("opus"), &[]);
+                offer_ultracode(&mut models[0], version);
+                assert_eq!(models[0].parameters.iter().any(|p| p.id == "ultracode"), offered, "{id} at {version}");
+                assert_eq!(models[0].variants.len(), if offered { 2 } else { 0 }, "{id} at {version}");
+            }
+            let selector = format!("{id}[ultracode]");
+            assert!(claude_selector(&selector, Some("2.1.353")).is_err(), "{id} below the gate");
+            assert_eq!(claude_selector(&selector, Some("2.1.354")).unwrap(), id);
+        }
+        assert!(ultra_model("claude-opus-5-6[1m]", "2.1.354"));
     }
 
     #[test]

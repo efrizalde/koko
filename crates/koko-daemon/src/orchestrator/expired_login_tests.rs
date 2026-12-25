@@ -380,3 +380,68 @@ async fn a_provider_exit_during_the_wait_queues_held_input_instead_of_losing_it(
     assert!(setup.messages.lock().await.is_empty(), "no continuation after the exit");
     assert_eq!(setup.queued_texts(), vec!["also check the tests"], "queued exactly once");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_during_the_wait_queues_held_input_and_settles_retained_accounting() {
+    let setup = expired_login_fixture(true, "1").await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("also check the tests").await;
+    // The daemon shuts down while the turn waits: the exit path claims the
+    // retained wait, then ends the turn interrupted for the shutdown.
+    let mut turn = setup.live.turn.lock().await.take().expect("the held turn");
+    let (usage, cost_usd) = setup.fixture.orchestrator.settle_retained_login_wait(setup.thread.id, &mut turn);
+    setup.fixture.orchestrator.interrupt_turn_for_shutdown(setup.thread.id, turn.id, usage, cost_usd).await;
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "acknowledged input survives the shutdown");
+    let completed = setup.events().into_iter().find_map(|payload| match payload {
+        EventPayload::TurnCompleted { stop_reason, usage, cost_usd, .. } => Some((stop_reason, usage, cost_usd)),
+        _ => None,
+    });
+    let (stop_reason, usage, cost) = completed.expect("the shutdown ended the turn");
+    assert_eq!(stop_reason, StopReason::Interrupted);
+    assert_eq!(usage.input_tokens, 10, "the retained failed result settles on the ending");
+    assert_eq!(cost, Some(0.5));
+    let rows = setup.fixture.store.usage_detail(None).unwrap();
+    assert_eq!(rows.len(), 1, "one usage row for the turn");
+    assert_eq!(rows[0].usage.input_tokens, 10);
+    // The interrupted settlement holds the queue, so the held input waits
+    // for resume instead of firing into the shutdown.
+    let holds = setup.fixture.orchestrator.queue_holds(&setup.fixture.store.queue_list(Some(setup.thread.id)).unwrap()).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].reason, methods::QueueHoldReason::Stopped);
+    // The refresh finishing later continues nothing and queues nothing twice.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(setup.messages.lock().await.is_empty(), "no continuation after the shutdown");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "queued exactly once");
+    assert_eq!(setup.count("turn_completed"), 1, "settled exactly once");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_external_signal_during_the_wait_queues_held_input_and_settles_retained_accounting() {
+    let setup = expired_login_fixture(true, "1").await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("also check the tests").await;
+    // An external signal stops the provider while the turn waits: the exit
+    // path claims the retained wait, then ends the turn interrupted.
+    let mut turn = setup.live.turn.lock().await.take().expect("the held turn");
+    let (usage, cost_usd) = setup.fixture.orchestrator.settle_retained_login_wait(setup.thread.id, &mut turn);
+    setup.fixture.orchestrator.interrupt_exited_turn(setup.thread.id, &setup.live, turn.id, usage, cost_usd).await;
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "acknowledged input survives the signal exit");
+    assert_eq!(setup.count("turn_failed"), 0, "a signal exit is interrupted, never failed");
+    let completed = setup.events().into_iter().find_map(|payload| match payload {
+        EventPayload::TurnCompleted { stop_reason, usage, cost_usd, .. } => Some((stop_reason, usage, cost_usd)),
+        _ => None,
+    });
+    let (stop_reason, usage, cost) = completed.expect("the signal exit ended the turn");
+    assert_eq!(stop_reason, StopReason::Interrupted);
+    assert_eq!(usage.input_tokens, 10, "the retained failed result settles on the ending");
+    assert_eq!(cost, Some(0.5));
+    let holds = setup.fixture.orchestrator.queue_holds(&setup.fixture.store.queue_list(Some(setup.thread.id)).unwrap()).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].reason, methods::QueueHoldReason::Stopped);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(setup.messages.lock().await.is_empty(), "no continuation after the signal exit");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "queued exactly once");
+    assert_eq!(setup.count("turn_completed"), 1, "settled exactly once");
+}
