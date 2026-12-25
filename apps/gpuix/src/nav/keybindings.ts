@@ -52,6 +52,11 @@ export const SELECTION_COMMANDS: readonly BindableCommand[] = [
  */
 export const NAV_COMMANDS: readonly BindableCommand[] = [
   { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
+  // The thread panel toggle (#35): mod+b ships as the default, so a person
+  // whose terminal or window manager owns it can move or unassign it. A
+  // focused terminal off macOS keeps the shipped chord for its shell; an
+  // explicit binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'toggle-thread-panel', label: 'Toggle thread panel', defaultChord: 'mod+b', context: 'Sidebar' },
   // The dock toggle (#35): mod+j ships as the default, so a person whose
   // terminal or window manager owns it can move or unassign it. A focused
   // terminal off macOS keeps the shipped chord for its shell; an explicit
@@ -199,7 +204,6 @@ export function chordCaps(chord: Chord): string[] {
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+n', label: 'New chat' },
-  { chord: 'mod+b', label: 'Thread panel' },
   { chord: 'mod+k', label: 'Search' },
   { chord: 'mod+,', label: 'Settings' },
   { chord: 'mod+w', label: 'Close tab' },
