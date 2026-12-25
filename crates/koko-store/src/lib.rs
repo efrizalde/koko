@@ -345,7 +345,7 @@ pub struct OlderRow {
     pub quiet_settled: bool,
 }
 
-/// A thread that could settle by being idle (`Store::settle_candidates`).
+/// A thread that could owe settle cleanup (`Store::settle_candidates`).
 #[derive(Debug, Clone)]
 pub struct SettleRow {
     pub thread_id: ThreadId,
@@ -355,6 +355,12 @@ pub struct SettleRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message or an unanswered request.
     pub waiting: bool,
+    pub pinned: bool,
+    pub keep_out_of_older: bool,
+    /// When it settled into the Settled group, by hand or by the auto-settle setting.
+    pub older_at: Option<DateTime<Utc>>,
+    /// A quiet scheduled check settled it; that alone owes no cleanup.
+    pub quiet_settled: bool,
 }
 
 /// What removing a project moved to Recently deleted.
@@ -1369,7 +1375,7 @@ impl Store {
         })
     }
 
-    /// Threads of these projects that could settle by being idle: not archived, not a subagent or another machine's
+    /// Threads of these projects that could owe settle cleanup: not archived, not a subagent or another machine's
     /// stand-in. `active_at` is when its latest turn started or ended (else its creation), all of it read from the
     /// store, so the idle clock survives a restart.
     pub fn settle_candidates(&self, projects: &[ProjectId]) -> Result<Vec<SettleRow>> {
@@ -1383,7 +1389,10 @@ impl Store {
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind IN ('turn_started','turn_completed','turn_failed')
                           ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
-                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0)
+                          OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
+                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
+                        t.pinned, t.keep_out_of_older, t.older_at,
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.subagent IS NULL AND t.inbound IS NULL AND t.project_id IN ({list})"
             ))?;
@@ -1397,6 +1406,10 @@ impl Store {
                     status: serde_json::from_value(serde_json::Value::String(status)).map_err(other)?,
                     active_at: last_turn.map_or(created_at, |at| at.max(created_at)),
                     waiting: r.get(5)?,
+                    pinned: r.get(6)?,
+                    keep_out_of_older: r.get(7)?,
+                    older_at: r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?,
+                    quiet_settled: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
