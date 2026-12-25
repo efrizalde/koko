@@ -35,7 +35,7 @@ import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
 import { openPullPage } from "./openPull";
-import { CommentablePatch, DiffCommentBar } from "./DiffComments";
+import { CommentablePatch, DiffCommentBar, DiffCommentCards } from "./DiffComments";
 import { useDiffDisplay } from "../state/diffDisplay";
 import { diffPaletteColors } from "../state/diffDisplayModel";
 
@@ -354,6 +354,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
               This patch is truncated. Review the complete diff on your computer.
             </T>
           )}
+          <DiffCommentCards threadId={threadId} path={selected} />
         </View>
       </View>
     );

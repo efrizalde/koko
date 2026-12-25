@@ -72,29 +72,36 @@ function QuotedLines({ quoted }: { quoted: readonly QuotedLine[] }) {
   const { textScale } = useTextScale();
   const { ink, fill } = useDiffInk();
   return (
-    <View style={{ borderRadius: radius.sm, overflow: "hidden" }}>
-      {quoted.map((line, i) => (
-        <View
-          key={i}
-          style={{
-            paddingHorizontal: space.md,
-            backgroundColor: line.kind === "ctx" ? undefined : fill[line.kind],
-          }}
-        >
-          <Text
-            selectable
+    <ScrollView
+      horizontal
+      style={{ borderRadius: radius.sm }}
+      contentContainerStyle={{ flexGrow: 1 }}
+    >
+      <View style={{ flexGrow: 1 }}>
+        {quoted.map((line, i) => (
+          <View
+            key={i}
             style={{
-              fontFamily: MONO,
-              fontSize: scaleFont(13, textScale),
-              lineHeight: scaleLine(21, textScale),
-              color: ink[line.kind],
+              flexGrow: 1,
+              paddingHorizontal: space.md,
+              backgroundColor: line.kind === "ctx" ? undefined : fill[line.kind],
             }}
           >
-            {`${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}${line.text || " "}`}
-          </Text>
-        </View>
-      ))}
-    </View>
+            <Text
+              selectable
+              style={{
+                fontFamily: MONO,
+                fontSize: scaleFont(13, textScale),
+                lineHeight: scaleLine(21, textScale),
+                color: ink[line.kind],
+              }}
+            >
+              {`${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}${line.text || " "}`}
+            </Text>
+          </View>
+        ))}
+      </View>
+    </ScrollView>
   );
 }
 
@@ -220,8 +227,10 @@ export function CommentablePatch({
                   {line.raw || " "}
                 </Text>
               );
+              const edgeBar = colorblind && (line.kind === "add" || line.kind === "del");
               const rowStyle = {
-                paddingHorizontal: 16,
+                paddingStart: edgeBar ? 13 : 16,
+                paddingEnd: 16,
                 flexGrow: 1,
                 minHeight: 24,
                 justifyContent: "center" as const,
@@ -230,7 +239,7 @@ export function CommentablePatch({
                   : line.kind === "add" || line.kind === "del"
                     ? fill[line.kind]
                     : undefined,
-                ...(colorblind && (line.kind === "add" || line.kind === "del")
+                ...(edgeBar
                   ? {
                       borderStartWidth: 3,
                       borderStartColor: ink[line.kind],
@@ -279,7 +288,6 @@ export function CommentablePatch({
           Tap a line to comment on it.
         </T>
       ) : null}
-      <DiffCommentCards threadId={threadId} path={path} />
     </View>
   );
 }
@@ -332,7 +340,9 @@ function DiffCommentEditor({
   };
   return (
     <View style={cardStyle(colors.line, colors.surface)}>
-      <T variant="label">{`Comment on ${label}`}</T>
+      <T variant="label" numberOfLines={1} ellipsizeMode="middle">
+        {`Comment on ${label}`}
+      </T>
       <QuotedLines quoted={quoted} />
       {truncated ? (
         <T variant="footnote" tone="muted">
@@ -351,7 +361,7 @@ function DiffCommentEditor({
       <T variant="footnote" tone="muted">
         Tap another line to extend the range.
       </T>
-      <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: space.sm }}>
         <Button role="plain" size="medium" onPress={onClose}>
           Cancel
         </Button>
@@ -364,7 +374,7 @@ function DiffCommentEditor({
 }
 
 /** One file's queued comments, editable and removable before sending. */
-function DiffCommentCards({ threadId, path }: { threadId: string; path: string }) {
+export function DiffCommentCards({ threadId, path }: { threadId: string; path: string }) {
   const comments = useDiffComments(threadId).filter((comment) => comment.path === path);
   if (!comments.length) return null;
   return (
@@ -383,8 +393,8 @@ function DiffCommentCard({ threadId, comment }: { threadId: string; comment: Dif
   const label = diffCommentLabel(comment);
   return (
     <View style={cardStyle(colors.line, colors.surface)}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <T variant="label" style={{ flex: 1 }} numberOfLines={1} ellipsizeMode="middle">
+      <View style={{ gap: space.xs }}>
+        <T variant="label" numberOfLines={1} ellipsizeMode="middle">
           {label}
         </T>
         {comment.stale ? (
@@ -409,7 +419,7 @@ function DiffCommentCard({ threadId, comment }: { threadId: string; comment: Dif
             multiline
             autoFocus
           />
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: space.sm }}>
             <Button role="plain" size="medium" onPress={() => setEditing(false)}>
               Cancel
             </Button>
@@ -429,7 +439,7 @@ function DiffCommentCard({ threadId, comment }: { threadId: string; comment: Dif
       ) : (
         <>
           <T variant="body">{comment.text}</T>
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: space.sm }}>
             <Button
               role="plain"
               size="medium"
@@ -479,6 +489,7 @@ export function DiffCommentBar({ threadId, spaced = false }: { threadId: string;
     <View
       style={{
         flexDirection: "row",
+        flexWrap: "wrap",
         alignItems: "center",
         gap: space.sm,
         padding: space.md,
@@ -489,15 +500,26 @@ export function DiffCommentBar({ threadId, spaced = false }: { threadId: string;
         ...(spaced ? { marginBottom: space.sm } : null),
       }}
     >
-      <T variant="label" style={{ flex: 1 }}>
+      <T variant="label" style={{ flexGrow: 1, flexBasis: 160 }}>
         {`${comments.length} queued ${comments.length === 1 ? "comment" : "comments"}${stale ? ` · ${stale} stale` : ""}`}
       </T>
-      <Button role="plain" size="medium" onPress={() => clearDiffComments(threadId)}>
-        Clear
-      </Button>
-      <Button role="prominent" size="medium" onPress={send}>
-        Send to composer
-      </Button>
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: space.sm,
+          marginStart: "auto",
+        }}
+      >
+        <Button role="plain" size="medium" onPress={() => clearDiffComments(threadId)}>
+          Clear
+        </Button>
+        <Button role="prominent" size="medium" onPress={send}>
+          Send to composer
+        </Button>
+      </View>
     </View>
   );
 }
