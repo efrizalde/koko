@@ -55,6 +55,8 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(builtinCollision(parseChord('mod+z')!)).toBeNull()
   expect(chordOwners(parseChord('mod+z')!).commands.map((owner) => owner.command.id)).toEqual(['undo-sidebar-action'])
   expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
+  expect(builtinCollision(parseChord('mod+,')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+,')!).commands.map((owner) => owner.command.id)).toEqual(['open-settings'])
   expect(builtinCollision(parseChord('mod+b')!)).toBeNull()
   expect(chordOwners(parseChord('mod+b')!).commands.map((owner) => owner.command.id)).toEqual(['toggle-thread-panel'])
   // Sidebar undo, rename, area cycling, and tab cycling are bindable now, not fixed built-ins.
@@ -235,8 +237,9 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
+  expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(18)
+  expect(searchCommands('')).toHaveLength(19)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -258,7 +261,7 @@ test('search matches modifiers and keys in any order, names and symbols alike', 
     // On macOS ctrl is its own key: it finds the literal-Control pair, not Command chords.
     expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['next-tab', 'previous-tab', 'lower-reasoning-effort', 'raise-reasoning-effort'])
     expect(searchCommands('⌃⇧,').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
-    expect(searchCommands('comma').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
+    expect(searchCommands('comma').map((command) => command.id)).toEqual(['open-settings', 'lower-reasoning-effort'])
   } finally {
     restore()
     resetAllBindings()

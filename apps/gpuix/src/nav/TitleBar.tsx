@@ -240,6 +240,7 @@ function AppMenu() {
   const [check, setCheck] = useState<AgentCheck>({ state: 'idle' })
   const [open, setOpen] = useState(false)
   const addProject = useAddProject()
+  const settingsChord = useCommandChord('open-settings')
   const reloadAgents = async () => {
     if (check.state === 'checking') return
     setCheck({ state: 'checking' })
@@ -269,7 +270,7 @@ function AppMenu() {
       )}
     >
       <MenuItem id="add" icon={N.folderAdd} motion="folderAdd" label="Add project" onSelect={() => void addProject()} />
-      <MenuItem id="settings" icon={N.settings} motion="settings" label="Settings" shortcut="⌘," onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuItem id="settings" icon={N.settings} motion="settings" label="Settings" shortcut={settingsChord ? chordCaps(settingsChord).join('') : undefined} onSelect={() => setNav({ settingsOpen: true })} />
       <MenuItem id="commands" icon={N.command} motion="commands" label="Commands and shortcuts" shortcut="⌘K" onSelect={() => setNav({ paletteOpen: true })} />
       {/* macOS has these in the View menu of the menu bar (`ui_zoom.rs`). */}
       {!isMacKeys() && <ZoomMenuItems />}

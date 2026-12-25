@@ -231,6 +231,45 @@ describe('assignable settle or reopen thread', () => {
   })
 })
 
+describe('bindable Settings shortcut', () => {
+  test('the shipped chord opens, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    press(',', { cmd: true })
+    expect(getNav().settingsOpen).toBe(true)
+    setNav({ settingsOpen: false, paletteOpen: true })
+    setCommandBinding('open-settings', 'alt+,')
+    press(',', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
+    press(',', { alt: true })
+    expect(getNav().settingsOpen).toBe(true)
+    expect(getNav().paletteOpen).toBe(false)
+    expect(getNav().keyboardNav).toBe(true)
+    setNav({ settingsOpen: false })
+    setCommandBinding('open-settings', null)
+    press(',', { alt: true })
+    expect(getNav().settingsOpen).toBe(false)
+    resetAllBindings()
+    press(',', { cmd: true })
+    expect(getNav().settingsOpen).toBe(true)
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    noteTerminalFocus(true)
+    try {
+      press(',', { ctrl: true })
+      expect(getNav().settingsOpen).toBe(false)
+      setCommandBinding('open-settings', 'ctrl+shift+,')
+      press(',', { ctrl: true, shift: true })
+      expect(getNav().settingsOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('rebindable tab cycling', () => {
   test('the shipped pair cycles, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
