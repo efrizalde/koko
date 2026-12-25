@@ -80,10 +80,13 @@ const NoteRow = memo(function NoteRow({ note, author, historySince }: { note: No
   const snippet = noteSnippet(note, historySince)
   return <div testId={`dock-note-${note.id}`} role="button" tabIndex={0} onClick={open} onKeyDown={e => { if (e.key === 'enter') open() }} style={{ display: 'flex', flexDirection: 'column', gap: 2, height: 54, paddingTop: 6, paddingBottom: 6, paddingLeft: 8, paddingRight: 8, marginLeft: 6, marginRight: 6, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'none' }}><Label color={t.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{noteTitle(note)}</Label>{note.checklist.total > 0 && <Ring done={note.checklist.done} total={note.checklist.total} color={muted(t, 0.55)} />}<Label color={muted(t, 0.55)} size={13}>{relativeTime(note.updated_at, Date.now())}</Label></div>
-    {/* A stale note says why in a warning dot and one line; the preview comes back once its claims are checked. */}
-    {snippet.kind === 'stale'
-      ? <div testId={`dock-note-stale-${note.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, pointerEvents: 'none' }}><div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.warning }} /><Label color={muted(t, 0.6)} size={13} lineHeight={19.5} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{author} · {snippet.text}</Label></div>
-      : <Label color={muted(t, snippet.kind === 'undated' ? 0.5 : 0.6)} size={13} lineHeight={19.5} truncate style={{ pointerEvents: 'none' }}>{author}{snippet.text ? ` · ${snippet.text}` : ''}</Label>}
+    {/* A stale note says why in a warning dot and one line; the preview comes back once its claims are checked.
+        The author caps at part of the line so a long thread title never hides the preview or the stale line. */}
+    <div testId={snippet.kind === 'stale' ? `dock-note-stale-${note.id}` : undefined} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, pointerEvents: 'none' }}>
+      {snippet.kind === 'stale' && <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.warning }} />}
+      <Label color={muted(t, snippet.kind === 'undated' ? 0.5 : 0.6)} size={13} lineHeight={19.5} truncate style={{ flexShrink: 1, maxWidth: '45%' }}>{author}</Label>
+      {snippet.text && <Label color={muted(t, snippet.kind === 'undated' ? 0.5 : 0.6)} size={13} lineHeight={19.5} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{`· ${snippet.text}`}</Label>}
+    </div>
   </div>
 })
 function ThreadNote({ threadId, noteId }: { threadId: string; noteId?: string }) {
