@@ -869,11 +869,11 @@ async fn worktree_merge_previews_fast_forwards_and_refuses_dirty_diverged_and_st
     assert_eq!(clean.commits[0].subject, "task work");
 
     // Dirty worktree refuses and changes nothing.
-    std::fs::write(path.join("dirty.txt"), "dirty\n").unwrap();
+    std::fs::write(path.join("tracked.txt"), "dirty\n").unwrap();
     let dirty = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
     assert_eq!(dirty.verdict, WorktreeMergeVerdict::DirtyWorktree);
     assert!(fixture.orchestrator.worktree_merge(merge_params(&dirty)).await.is_err());
-    std::fs::remove_file(path.join("dirty.txt")).unwrap();
+    run_git(&path, &["checkout", "--", "tracked.txt"]);
 
     // Dirty target checkout refuses.
     std::fs::write(fixture.root.join("tracked.txt"), "dirty target\n").unwrap();
