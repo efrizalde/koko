@@ -14,8 +14,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { globalNotesHome, setGlobalNotesHome, watchGlobalNotesHome } from '../notes/home.ts'
 import { PERMISSION_HINT, PERMISSION_LABEL } from '../shared/lib/format.ts'
 import { AUTONOMY_OPTIONS, WORKSPACE_OPTIONS, COORDINATOR_ROLES, COORDINATOR_SETTINGS_COPY as COPY, autonomyHint, effectiveCoordinatorSettings, withGlobalRoleDefault } from '../../../../packages/koko-client/src/coordinatorSettings.ts'
-import type { AcpIdleLimit, OlderAfter, PermissionMode, ProviderKind, OrchestrationSettings, RoleDefault, WritingStyle } from '../../../../packages/koko-client/src/types.ts'
-import { OLDER_AFTER_CHOICES, olderAfter } from '../../../../packages/koko-client/src/older.ts'
+import type { AcpIdleLimit, ArchiveSettledAfter, OlderAfter, PermissionMode, ProviderKind, OrchestrationSettings, RoleDefault, WritingStyle } from '../../../../packages/koko-client/src/types.ts'
+import { ARCHIVE_SETTLED_AFTER_CHOICES, OLDER_AFTER_CHOICES, archiveSettledAfter, olderAfter } from '../../../../packages/koko-client/src/older.ts'
 import { ACP_IDLE_LIMIT_CHOICES, acpIdleLimit, acpIdleLimitHint } from '../../../../packages/koko-client/src/acpIdleLimit.ts'
 import { ROTATION_COPY, rotationBudgetChoices } from '../../../../packages/koko-client/src/rotation.ts'
 import { ASK_DEADLINE_DEFAULTS, askDeadlineOptions } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -41,6 +41,7 @@ import { defaultEditor, installedEditors, setDefaultEditor } from '../dock/edito
 import { setWrapLines, useWrapLines } from '../dock/filePrefs.ts'
 import { osLabels } from '../platform/os.ts'
 import { shortcutLabel } from '../platform/keys.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export function General() {
   const { settings: s, saving } = useSettings()
@@ -59,8 +60,9 @@ export function General() {
       <Row searchId="generate-titles" title="Generate thread titles" customized={customizedProp(s.generate_titles, true, (generate_titles) => void updateSettings({ generate_titles }), saving)} description="Names the thread from its first message using the agent." shared="generate_titles"><Switch aria-label="Generate thread titles" testId="settings-titles" checked={s.generate_titles} onCheckedChange={(generate_titles) => void updateSettings({ generate_titles })} /></Row>
       <Row searchId="title-agent" title="Title agent" customized={customizedProp(s.title_provider ?? null, null, (title_provider) => void updateSettings({ title_provider }), saving)} description="Generates thread titles and recaps first; the thread's own agent covers when it cannot." shared="title_provider"><Select label="Title agent" testId="settings-title-agent" value={s.title_provider ?? ''} onChange={(value) => void updateSettings({ title_provider: value ? (value as ProviderKind) : null })} options={[{ value: '', label: "Thread's agent" }, ...providers.filter((p) => p.kind !== 'acp').map((p) => ({ value: p.kind, label: p.display_name, mark: p.kind }))]} /></Row>
       <HelperHealthNotice />
-      <Row title="Stop silent ACP agents" description={acpIdleLimitHint(acpIdleLimit(s))} shared="acp_idle_limit"><Select label="Stop silent ACP agents" testId="settings-acp-idle-limit" value={acpIdleLimit(s)} onChange={(value) => void updateSettings({ acp_idle_limit: value as AcpIdleLimit })} options={[...ACP_IDLE_LIMIT_CHOICES]} /></Row>
-      {s.older_after !== undefined && <Row title="Auto-settle inactive threads" description="Threads without a new turn settle into the Settled group. Pinned, working, waiting and unread threads stay active. Nothing is archived." shared="older_after"><Select label="Auto-settle inactive threads" testId="settings-older-after" value={olderAfter(s)} onChange={(value) => void updateSettings({ older_after: value as OlderAfter })} options={[...OLDER_AFTER_CHOICES]} /></Row>}
+      <Row title="Stop silent agents" description={acpIdleLimitHint(acpIdleLimit(s))} shared="acp_idle_limit"><Select label="Stop silent agents" testId="settings-acp-idle-limit" value={acpIdleLimit(s)} onChange={(value) => void updateSettings({ acp_idle_limit: value as AcpIdleLimit })} options={[...ACP_IDLE_LIMIT_CHOICES]} /></Row>
+      {s.older_after !== undefined && <Row searchId="auto-settle" title="Auto-settle inactive threads" description="Threads without a new turn settle into the Settled group. Pinned, working, waiting and unread threads stay active." shared="older_after"><Select label="Auto-settle inactive threads" testId="settings-older-after" value={olderAfter(s)} onChange={(value) => void updateSettings({ older_after: value as OlderAfter })} options={[...OLDER_AFTER_CHOICES]} /></Row>}
+      {s.archive_settled_after !== undefined && <Row searchId="archive-settled" title="Archive settled threads" description="Settled threads archive after this long. Snoozed, failed and schedule threads stay settled. Archived threads can be brought back." shared="archive_settled_after"><Select label="Archive settled threads" testId="settings-archive-settled-after" value={archiveSettledAfter(s)} onChange={(value) => void updateSettings({ archive_settled_after: value as ArchiveSettledAfter })} options={[...ARCHIVE_SETTLED_AFTER_CHOICES]} /></Row>}
       <Row searchId="tell-agents" title="Tell agents about Koko" customized={customizedProp(s.tell_agents_about_koko ?? true, true, (tell_agents_about_koko) => void updateSettings({ tell_agents_about_koko }), saving)} description="Adds a short guide to new agent sessions: how to show images, link notes and tasks, and reach other threads." shared="tell_agents_about_koko"><Switch aria-label="Tell agents about Koko" checked={s.tell_agents_about_koko ?? true} onCheckedChange={(tell_agents_about_koko) => void updateSettings({ tell_agents_about_koko })} /></Row>
       <Row searchId="ask-before-closing" title="Ask before closing while threads work" customized={customizedProp(ask, true, (value) => { save('koko.askBeforeClose', value); setAsk(value) })} description="Agents keep going after the window closes. The prompt lists them and offers to stop them."><Switch testId="settings-close-confirmation" aria-label="Ask before closing while threads work" checked={ask} onCheckedChange={value => { save('koko.askBeforeClose', value); setAsk(value) }} /></Row>
     </Section>
@@ -203,7 +205,7 @@ function ProviderList() {
   const cursor = useCursorSetup()
   if (!s) return null
   return <>
-    <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
+    <InstalledAgents providers={selectableProviders(providers).filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
     <AcpAgents />
     <CursorAccountSection setup={cursor} />
     <AntigravitySetup />
@@ -235,7 +237,8 @@ function DaemonUpdateRow() {
 }
 
 function RoleRow({ label, value, onChange }: { label: string; value?: RoleDefault; onChange: (value: RoleDefault | null) => void }) {
-  const providers = useNav((s) => s.providers)
+  const listed = useNav((s) => s.providers)
+  const providers = selectableProviders(listed, value?.provider?.kind)
   const chosen = providers.find((p) => p.kind === value?.provider?.kind)
   return <Row title={label}><div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><Select label={`${label} agent`} value={value?.provider?.kind ?? ''} onChange={(kind) => onChange(kind ? { provider: { kind: kind as ProviderKind, instance: 'default' } } : null)} options={[{ value: '', label: COPY.sameAsCoordinator }, ...providers.filter((p) => p.available).map((p) => ({ value: p.kind, label: p.display_name, mark: p.kind }))]} />{chosen && <Select label={`${label} model`} value={value?.model ?? ''} onChange={(model) => onChange({ ...value, model: model || null })} options={[{ value: '', label: 'Default model' }, ...(chosen.models ?? []).map((m) => ({ value: m.id, label: m.display_name || m.id }))]} />}{chosen?.supported_efforts?.length ? <Select label={`${label} effort`} value={value?.effort ?? ''} onChange={(effort) => onChange({ ...value, effort: effort || null })} options={[{ value: '', label: 'Default effort' }, ...chosen.supported_efforts.map((value) => ({ value, label: value }))]} /> : null}</div></Row>
 }

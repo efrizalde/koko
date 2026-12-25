@@ -200,3 +200,66 @@ async fn unarchive_leaves_subagent_threads_archived_and_refuses_them() {
     assert_eq!(fixture.store.thread_get(child.id).unwrap().unwrap().status, ThreadStatus::Archived, "children stay archived");
     assert!(o.unarchive_thread(child.id).is_err(), "a subagent thread is read-only");
 }
+
+#[tokio::test]
+async fn a_long_settled_thread_archives_but_snoozed_and_schedule_threads_stay() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let now = chrono::Utc::now();
+    let settled_long_ago = |fixture: &Fixture| {
+        let thread = idle_for_days(fixture, 60);
+        fixture.store.thread_set_older(thread.id, Some(now - chrono::Duration::days(40))).unwrap();
+        thread
+    };
+    let plain = settled_long_ago(&fixture);
+    let snoozed = settled_long_ago(&fixture);
+    fixture.store.thread_set_snooze(snoozed.id, None, true).unwrap();
+    let kept = settled_long_ago(&fixture);
+    fixture
+        .store
+        .schedule_insert(&Schedule {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Check".into(),
+            pre_run_check: None,
+            script: None,
+            project_id: fixture.project.id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "10:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::Continue,
+            delivery: ScheduleDelivery::Queue,
+            missed: ScheduleMissed::RunOnce,
+            enabled: true,
+            next_run_at: Some(now + chrono::Duration::days(1)),
+            thread_id: Some(kept.id),
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: now,
+            updated_at: now,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        })
+        .unwrap();
+    let recent = idle_for_days(&fixture, 60);
+    fixture.store.thread_set_older(recent.id, Some(now - chrono::Duration::days(2))).unwrap();
+
+    let month = Some(chrono::Duration::days(30));
+    assert_eq!(o.apply_archive_settled(None, now).await.unwrap(), 0, "off by default");
+    assert_eq!(o.apply_archive_settled(month, now).await.unwrap(), 1);
+    let status = |id| fixture.store.thread_get(id).unwrap().unwrap().status;
+    assert_eq!(status(plain.id), ThreadStatus::Archived);
+    assert_eq!(status(snoozed.id), ThreadStatus::Idle, "a snooze is a reminder still owed");
+    assert_eq!(status(kept.id), ThreadStatus::Idle, "archiving would fail its scheduled runs");
+    assert_eq!(status(recent.id), ThreadStatus::Idle, "settled two days ago stays");
+    assert_eq!(o.apply_archive_settled(month, now).await.unwrap(), 0, "a second pass changes nothing");
+}

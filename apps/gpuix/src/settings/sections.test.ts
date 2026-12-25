@@ -15,6 +15,7 @@ const TABS: SettingsTabEntry[] = [
   { id: 'appearance', label: 'Appearance', description: 'Make Koko feel at home on your desktop.', keywords: 'look feel' },
   { id: 'notifications', label: 'Notifications', description: 'Choose when Koko gets your attention.', keywords: '' },
   { id: 'keyboard', label: 'Keyboard', description: 'Record, unassign, and reset keyboard shortcuts.', keywords: 'shortcuts keybindings hotkeys' },
+  { id: 'memory', label: 'Memory', description: 'What your Pals saved about you and your work.', keywords: 'pals remember forget saved memories about you' },
   { id: 'agents', label: 'Agent providers', description: 'Manage the coding agents on your connected machine.', keywords: 'providers' },
   { id: 'accounts', label: 'Accounts', description: '', keywords: 'login sign in out email plan' },
   { id: 'integrations', label: 'Integrations', description: 'Plugins and connectors for your agents.', keywords: 'tools mcp skills authentication' },
@@ -162,9 +163,9 @@ describe('searchSettings', () => {
     'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 3, 'Appearance.tsx': 10,
     'Compaction.tsx': 2, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
     'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
-    'InstalledAgents.tsx': 1, 'Keyboard.tsx': 7, 'Machines.tsx': 20,
+    'InstalledAgents.tsx': 1, 'Keyboard.tsx': 7, 'Machines.tsx': 20, 'Memory.tsx': 1,
     'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 10,
-    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 25,
+    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 24,
     'secondary.tsx': 4,
   }
 

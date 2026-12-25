@@ -382,7 +382,11 @@ impl Orchestrator {
             .store
             .project_get(draft.project_id)?
             .ok_or_else(|| ScheduleError::Invalid("Choose a project for this schedule.".into()))?;
-        if is_free_chat_project(project.id) {
+        // Free chat holds no repository; only a Pal's routine (#248), which keeps one conversation on this
+        // machine, runs there.
+        if is_free_chat_project(project.id)
+            && !(draft.thread_policy == ScheduleThreadPolicy::Continue && draft.machine == ScheduleMachine::Home)
+        {
             return Err(ScheduleError::Invalid("Choose a project for this schedule.".into()).into());
         }
         if let ScheduleMachine::Fixed { machine_id, .. } = &draft.machine
@@ -1777,6 +1781,9 @@ impl Orchestrator {
             .ok_or_else(|| anyhow!("The schedule's project was removed. Choose another project."))?;
         let keep = schedule.thread_policy.keeps_thread();
         let kept = schedule.thread_id.filter(|_| keep);
+        if let Some(thread_id) = kept {
+            self.ensure_pal_awake(thread_id)?;
+        }
         // A late run carries its timing to the model; the prompt itself is never rewritten.
         let (late_context, late_label) = match (run.late_note.as_ref(), run.due_at) {
             (Some(_), Some(due)) => {

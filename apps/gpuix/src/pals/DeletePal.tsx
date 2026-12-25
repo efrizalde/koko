@@ -1,0 +1,60 @@
+// Delete a Pal (#248 §8): a confirmation whose Cancel takes the focus, so Enter cannot delete by accident. "Keep conversations
+// as chats" keeps the Pal's threads as ordinary chats (`keep_threads`); without it they go with the Pal.
+import { useState } from 'react'
+import type { Pal } from '../../../../packages/koko-client/src/types.ts'
+import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
+import { Button } from '../kit/Button.tsx'
+import { Checkbox } from '../kit/Checkbox.tsx'
+import { Label, useTheme } from '../ui.tsx'
+import { closeDeletePal, deletePal, usePal, usePalsUi } from './store.ts'
+
+export function DeletePalDialog() {
+  const id = usePalsUi((s) => s.deleting)
+  const pal = usePal(id)
+  // The dialog keeps its words while it fades out.
+  const [shown, setShown] = useState<Pal | null>(null)
+  if (pal && pal !== shown) setShown(pal)
+  const current = pal ?? shown
+  if (!current) return null
+  return (
+    <AlertDialog open={!!id && !!pal} onOpenChange={(open) => { if (!open) closeDeletePal() }} width={448} testId="delete-pal">
+      <DeletePalBody key={current.id} pal={current} />
+    </AlertDialog>
+  )
+}
+
+function DeletePalBody({ pal }: { pal: Pal }) {
+  const t = useTheme()
+  const [keep, setKeep] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const name = pal.profile.name || 'this Pal'
+  const confirm = async () => {
+    setBusy(true)
+    const done = await deletePal(pal, keep)
+    setBusy(false)
+    if (done) closeDeletePal()
+  }
+  return (
+    <>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{`Delete “${name}”?`}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {pal.built_in
+            ? 'Its settings and memory are removed. A fresh built-in Pal returns the next time you use Pals.'
+            : 'Its settings and memory are removed. This can’t be undone.'}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 8 }}>
+        <Checkbox checked={keep} onCheckedChange={(checked) => setKeep(checked)} aria-label="Keep conversations as chats" testId="delete-pal-keep" />
+        <div onClick={() => setKeep(!keep)} style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, cursor: 'pointer' }}>
+          <Label color={t.text} size={14} lineHeight={20}>Keep conversations as chats</Label>
+          <Label color={t.textSecondary} size={13} lineHeight={18}>They move to your chats instead of being deleted.</Label>
+        </div>
+      </div>
+      <AlertDialogFooter>
+        <Button variant="secondary" size="lg" autoFocus testId="delete-pal-cancel" onClick={closeDeletePal}>Cancel</Button>
+        <Button variant="destructive" size="lg" busy={busy} testId="delete-pal-confirm" onClick={() => void confirm()}>Delete Pal</Button>
+      </AlertDialogFooter>
+    </>
+  )
+}

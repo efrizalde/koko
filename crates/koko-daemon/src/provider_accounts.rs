@@ -17,8 +17,6 @@ pub fn validate_color(color: &str) -> Result<()> {
     Ok(())
 }
 
-pub const GROK_BUILD_ONE_ACCOUNT: &str = "Grok Build has one account per machine. Sign in with `grok login` or set XAI_API_KEY.";
-
 /// The first color no other account of this agent uses, cycling once all are taken.
 pub fn next_color(provider: &ProviderSettings) -> String {
     let used: Vec<&str> = provider.accounts.values().filter_map(|account| account.color.as_deref()).collect();
@@ -62,7 +60,7 @@ pub fn credential_keys(kind: ProviderKind) -> &'static [&'static str] {
         ProviderKind::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY"],
         ProviderKind::Cursor => &["CURSOR_API_KEY"],
         ProviderKind::Antigravity => &["GEMINI_API_KEY"],
-        ProviderKind::GrokBuild => &["XAI_API_KEY"],
+        ProviderKind::GrokBuild => &["CURSOR_API_KEY", "XAI_API_KEY", "CURSOR_AUTH_TOKEN", "GROK_AUTH", "GROK_CODE_XAI_API_KEY"],
         ProviderKind::Acp => crate::acp_agents::INHERITED_CREDENTIALS,
         ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Opencode => &[
             "ANTHROPIC_API_KEY",
@@ -143,8 +141,10 @@ fn build_environment(settings: &ProviderSettings, kind: ProviderKind, instance: 
             env.insert(account::HOME_ENV.into(), account.directory.clone());
             account::file_storage_env(&mut env);
         }
-        // Grok Build uses XAI_API_KEY or grok login; one account per machine.
-        ProviderKind::GrokBuild => return Err(anyhow!(GROK_BUILD_ONE_ACCOUNT)),
+        // `grok` keeps its login, settings and conversations in its home.
+        ProviderKind::GrokBuild => {
+            env.insert("GROK_HOME".into(), account.directory.clone());
+        }
         ProviderKind::Acp => unreachable!("handled above"),
     }
     Ok(env)
@@ -152,7 +152,6 @@ fn build_environment(settings: &ProviderSettings, kind: ProviderKind, instance: 
 
 pub fn validate(settings: &Settings) -> Result<()> {
     for (kind, provider) in &settings.providers {
-        ensure!(*kind != ProviderKind::GrokBuild || provider.accounts.is_empty(), "{GROK_BUILD_ONE_ACCOUNT}");
         for (id, account) in &provider.accounts {
             validate_account(*kind, id, account)?;
         }
@@ -182,7 +181,6 @@ pub fn validate_account(kind: ProviderKind, id: &str, account: &ProviderAccount)
 }
 
 pub fn create(state: &AppState, params: AccountsCreateParams) -> Result<ProviderInstance> {
-    ensure!(params.kind != ProviderKind::GrokBuild, "{GROK_BUILD_ONE_ACCOUNT}");
     ensure!(params.kind != ProviderKind::Acp, "Add ACP agents in Settings → Agents.");
     ensure!(!params.name.trim().is_empty() && params.name.len() <= 120, "Enter an account name up to 120 characters.");
     let id = uuid::Uuid::now_v7().to_string();
@@ -282,7 +280,7 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
             ProviderKind::Cursor => unreachable!(),
             // `agy acp --login` prints Google's page and reads the code back.
             ProviderKind::Antigravity => &["acp", "--login"],
-            ProviderKind::GrokBuild => return Err(anyhow!(GROK_BUILD_ONE_ACCOUNT)),
+            ProviderKind::GrokBuild => &["login"],
             ProviderKind::Acp => unreachable!(),
         };
         let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -483,7 +481,7 @@ fn summarize(
         managed: account.is_some_and(|account| is_managed(state.settings.dir(), &account.directory)),
         can_sign_out: named
             && matches!(status, AccountStatus::SignedIn | AccountStatus::NeedsSignIn)
-            && matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::Antigravity),
+            && crate::accounts_shared::has_identity(kind),
         broker: None,
         key,
         terminal: instance == "default",
@@ -653,7 +651,7 @@ fn forget_account_caches(state: &AppState, instance: &ProviderInstance) {
 async fn sign_out_terminal(state: &AppState, kind: ProviderKind) -> Result<AccountSummary> {
     let instance = ProviderInstance::default_for(kind);
     ensure!(
-        matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::Antigravity),
+        crate::accounts_shared::has_identity(kind),
         "{} can't sign out from Koko. Sign out in your terminal instead.",
         kind.display_name()
     );
@@ -818,6 +816,10 @@ pub async fn usage(state: &AppState, instance: ProviderInstance) -> Result<Provi
         }
         ProviderKind::Codex => koko_drivers::codex::read_account_limits(cwd, context.binary.as_ref(), &context.env).await,
         ProviderKind::Cursor => koko_drivers::cursor::usage::read_account_usage(&context.env).await.map(|usage| usage.limits),
+        ProviderKind::GrokBuild => {
+            let read = koko_drivers::grok::read_account_usage(cwd, context.binary.as_ref(), &context.env);
+            tokio::time::timeout(crate::usage::GROK_READ, read).await.ok().flatten().map(|(limits, _)| limits)
+        }
         // Read as the usage monitor does, so both share one set of pauses and never start `agy`
         // twice for the same account. A named account's environment names its own home.
         ProviderKind::Antigravity => {
@@ -1227,18 +1229,22 @@ mod grok_build_tests {
     use super::*;
 
     #[test]
-    fn grok_build_has_one_account_per_machine() {
+    fn a_named_grok_build_account_has_its_own_home_and_no_borrowed_key() {
         let mut provider = ProviderSettings::default();
         let directory = std::env::temp_dir().join("grok-second").to_string_lossy().into_owned();
-        provider.accounts.insert("second".into(), ProviderAccount { name: "Second".into(), directory, ..Default::default() });
-        let error = environment(&provider, ProviderKind::GrokBuild, "second").unwrap_err();
-        assert!(error.to_string().contains("one account per machine"), "{error}");
+        let account = ProviderAccount { name: "Second".into(), directory: directory.clone(), ..Default::default() };
+        provider.accounts.insert("second".into(), account);
+        provider.env.insert("CURSOR_API_KEY".into(), "key".into());
+        let second = environment(&provider, ProviderKind::GrokBuild, "second").unwrap();
+        assert_eq!(second["GROK_HOME"], directory);
+        for key in credential_keys(ProviderKind::GrokBuild) {
+            assert_eq!(second[*key], "", "{key} must not sign the named account in as someone else");
+        }
         // The default account is the machine's own login, with the key it may carry.
-        provider.env.insert("XAI_API_KEY".into(), "key".into());
-        assert_eq!(environment(&provider, ProviderKind::GrokBuild, "default").unwrap()["XAI_API_KEY"], "key");
-        assert_eq!(credential_keys(ProviderKind::GrokBuild), ["XAI_API_KEY"]);
+        let default = environment(&provider, ProviderKind::GrokBuild, "default").unwrap();
+        assert_eq!((default["CURSOR_API_KEY"].as_str(), default.get("GROK_HOME")), ("key", None));
         let mut settings = Settings::default();
         settings.providers.insert(ProviderKind::GrokBuild, provider);
-        assert!(validate(&settings).is_err(), "a named Grok Build account can't be saved");
+        validate(&settings).unwrap();
     }
 }

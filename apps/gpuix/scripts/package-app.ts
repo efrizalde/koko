@@ -77,6 +77,7 @@ cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(re
 copyMathJax(root, resources)
 cpSync(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'), {recursive:true})
 cpSync(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'), {recursive:true})
+cpSync(path.join(root, 'src/assets/pals'), path.join(resources, 'src/assets/pals'), {recursive:true})
 // The ported window-translucency code carries its MIT notice (`THIRD_PARTY_NOTICES.md`).
 cpSync(path.join(root, '../../THIRD_PARTY_NOTICES.md'), path.join(resources, 'THIRD_PARTY_NOTICES.md'))
 const previousCwd = process.cwd()

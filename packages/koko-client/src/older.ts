@@ -4,7 +4,7 @@
 // (unread, failed, waiting) stays in the main list until that is dealt with. GPUIX and mobile both group
 // with these rules.
 import { attentionKind, type AttentionSignals } from "./threadAttention.ts";
-import type { OlderAfter, Thread } from "./types.ts";
+import type { ArchiveSettledAfter, OlderAfter, Thread } from "./types.ts";
 
 /** Whether a listed thread belongs in its project's Settled group. */
 export function inOlder(thread: Thread, signals: AttentionSignals = {}): boolean {
@@ -38,3 +38,16 @@ export const OLDER_AFTER_CHOICES: readonly { value: OlderAfter; label: string }[
 /** The setting's value, with the daemon's default when a settings document leaves it out. */
 export const olderAfter = (settings: { older_after?: OlderAfter | null } | null | undefined): OlderAfter =>
   settings?.older_after ?? "seven_days";
+
+/** The choices of "Archive settled threads", in menu order. */
+export const ARCHIVE_SETTLED_AFTER_CHOICES: readonly { value: ArchiveSettledAfter; label: string }[] = [
+  { value: "never", label: "Never" },
+  { value: "seven_days", label: "After 7 days settled" },
+  { value: "thirty_days", label: "After 30 days settled" },
+  { value: "ninety_days", label: "After 90 days settled" },
+];
+
+/** The setting's value, with the daemon's default when a settings document leaves it out. */
+export const archiveSettledAfter = (
+  settings: { archive_settled_after?: ArchiveSettledAfter | null } | null | undefined,
+): ArchiveSettledAfter => settings?.archive_settled_after ?? "never";

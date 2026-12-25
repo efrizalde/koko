@@ -202,9 +202,6 @@ impl Orchestrator {
 
     /// The thread's harness accounts on this machine: the terminal login and every named one.
     fn switch_instances(&self, kind: ProviderKind) -> Vec<String> {
-        if kind == ProviderKind::GrokBuild {
-            return vec!["default".into()];
-        }
         let settings = self.inner.settings.get();
         std::iter::once("default".to_string())
             .chain(settings.providers.get(&kind).into_iter().flat_map(|provider| provider.accounts.keys().cloned()))
@@ -908,8 +905,8 @@ impl Orchestrator {
 }
 
 /// Harnesses whose accounts a delegated agent can be pinned to.
-const DELEGATION_KINDS: [ProviderKind; 4] =
-    [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::Antigravity];
+const DELEGATION_KINDS: [ProviderKind; 5] =
+    [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild];
 /// Longest a delegation waits for sign-in probes or another machine's account list.
 const DELEGATION_LOOKUP: Duration = Duration::from_secs(5);
 

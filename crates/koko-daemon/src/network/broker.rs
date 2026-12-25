@@ -57,9 +57,11 @@ use uuid::Uuid;
 use super::{Network, TARGET};
 use crate::orchestrator::remote_delegation::{CallFailure, MemberView, RemoteHub};
 use crate::state::AppState;
+mod account_keys;
 mod lease;
 mod policy;
 mod secrets;
+use account_keys::{BINDING_PREFIX, UNMATCHED_PREFIX, binding_key, parse_account_key, same_email, unmatched_key};
 pub use lease::Lease;
 use lease::{LeaseKey, LeaseSource, LeaseState, expiring, renew_on_retry};
 #[cfg(test)]
@@ -90,28 +92,6 @@ const REBIND_WAIT: Duration = Duration::from_secs(45);
 const STATUS_WAIT: Duration = Duration::from_secs(5);
 /// The port `omp auth-broker serve` listens on, on the broker's tailnet address.
 const OMP_BROKER_PORT: u16 = 7878;
-
-const BINDING_PREFIX: &str = "login_broker:bind:";
-const UNMATCHED_PREFIX: &str = "login_broker:unmatched:";
-
-fn binding_key(kind: ProviderKind, instance: &str) -> String {
-    format!("{BINDING_PREFIX}{}:{instance}", kind.as_str())
-}
-
-/// A bound account the lender moved away from, whose account the new lender doesn't have: `{machine_id, email}`.
-fn unmatched_key(kind: ProviderKind, instance: &str) -> String {
-    format!("{UNMATCHED_PREFIX}{}:{instance}", kind.as_str())
-}
-
-/// `(kind, instance)` of a binding or unmatched key.
-fn parse_account_key<'a>(prefix: &str, key: &'a str) -> Option<(ProviderKind, &'a str)> {
-    let (kind, instance) = key.strip_prefix(prefix)?.split_once(':')?;
-    Some((kind.parse().ok()?, instance))
-}
-
-fn same_email(a: &str, b: &str) -> bool {
-    a.trim().eq_ignore_ascii_case(b.trim())
-}
 
 /// Maximum lifetime of any borrowed credential loan (caps long-lived JWTs and tokenless brokers).
 pub const MAX_LOAN_TTL_SECS: i64 = 8 * 3600;

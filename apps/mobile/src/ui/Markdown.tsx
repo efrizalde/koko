@@ -3,7 +3,7 @@ import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { router } from "expo-router";
-import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
+import { chatLink, kokoLinkRefusal, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
 import { FindText } from "./FindHighlight";
 import { Alert, confirm } from "./Alert";
@@ -224,7 +224,7 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                     if (seq) requestPinJump(target.threadId, { seq });
                     router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   }
-                  else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");
+                  else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : target.kind === "unsupported" && target.host ? kokoLinkRefusal(target.host) : "This link cannot be opened.");
                 }}
                 style={{
                   textDecorationLine: "underline",

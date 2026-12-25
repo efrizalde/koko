@@ -39,9 +39,9 @@ afterEach(() => {
 })
 
 describe('accountPickerOptions', () => {
-  test('lists Antigravity alongside Claude Code, Codex and Cursor, and still hides Grok Build and non-account agents', () => {
+  test('lists every agent with a sign-in, Cursor as Grok Build, and hides non-account agents', () => {
     const options = accountPickerOptions(ALL_PROVIDERS)
-    expect(options.map((o) => o.kind)).toEqual(['claude-code', 'codex', 'cursor', 'antigravity'])
+    expect(options.map((o) => o.kind)).toEqual(['claude-code', 'codex', 'antigravity', 'grok-build'])
     expect(options.every((o) => !o.disabled && o.disabledReason === undefined)).toBe(true)
   })
 
@@ -97,7 +97,8 @@ describe('PickStep Antigravity tile', () => {
       )
       const tile = h.find('account-provider-antigravity')!
       expect(tile).toBeDefined()
-      expect(h.find('account-provider-grok-build')).toBeUndefined()
+      expect(h.find('account-provider-grok-build')).toBeDefined()
+      expect(h.find('account-provider-cursor')).toBeUndefined()
       expect(h.style(tile).cursor).toBe('pointer')
       expect(h.style(tile).opacity).toBe(1)
       expect(h.listeners(tile).has('click')).toBe(true)

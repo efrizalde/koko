@@ -7,8 +7,10 @@ import { getActiveRegion } from '../nav/focusRegions.ts'
 import { fileTabActivity, getBuffer } from './fileBuffers.ts'
 import { fileLeaveBlocked } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
+import { requestSideChatClose } from './sideDiscard.ts'
 import type { Tab } from '../tabs/model.ts'
 import { clampPanelWidth, flushSharedPanelWidth, getSharedPanelWidth, PANEL_WIDTH_DEFAULT, setSharedPanelWidthEnabled, setSharedPanelWidthValue, subscribeSharedPanelWidth } from './sharedWidth.ts'
+import { getGroupsUi } from '../pals/groups.ts'
 
 export type DockTab = 'agents' | 'side' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'review' | 'artifacts' | 'terminal' | 'preview' | 'links' | 'devices'
   | `side:${string}` | `browser:${string}` | `terminal:${string}` | `file:${'thread' | 'project'}:${string}` | `diff:${string}`
@@ -161,7 +163,8 @@ export function setDock(id: string | null, patch: Partial<DockState>, machine = 
   emit()
 }
 export function toggleDock(instant = false) {
-  const id = getState().selectedId
+  const openGroupId = getGroupsUi().open?.groupId
+  const id = openGroupId ? `pal-group:${openGroupId}` : getState().selectedId
   setDock(id, { open: !getDock(id).open, instant })
 }
 /** Leaving the dock's active file tab for another (#296): a failed/conflicted draft, or a pending autosave
@@ -227,6 +230,10 @@ export function closeFocusedTab() {
 export function closeTab(id: string | null, tab: DockTab, machine = ownerMachine(id)) {
   const current = getDock(id, machine)
   if (!current.tabs.includes(tab)) return
+  // An unused side chat discards on close instead of staying listed empty
+  // (#51). The open pane decides; it archives first, then closes this tab.
+  const sideId = sideThreadId(tab)
+  if (id && sideId && requestSideChatClose(id, sideId, machine)) return
   // A save or reload in flight keeps its tab: the close slot spins, and ⌘W waits with it.
   const activity = fileTabActivity(dockBufferKey(id, tab))
   if (activity === 'saving' || activity === 'reloading') return

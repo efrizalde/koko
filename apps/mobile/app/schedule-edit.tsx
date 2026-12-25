@@ -80,6 +80,8 @@ import { showToast } from "../src/ui/Toast";
 import { Toggle } from "../src/ui/Toggle";
 import { radius, space, useTheme } from "../src/ui/theme";
 import { Working } from "../src/ui/Working";
+import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
+import { findModel } from "../../../packages/koko-client/src/models";
 
 const PHONE_ZONE = (() => {
   try {
@@ -244,7 +246,7 @@ function EditorForm({
   const fromHook = useProviders(runningId ? { machineId: runningId, reachable: !runningMachine?.offline } : undefined);
   const providers = runningId === primaryId && app.providers.length ? app.providers : fromHook;
   const available = useMemo(
-    () => providers.filter((p) => p.available && p.kind !== "acp"),
+    () => selectableProviders(providers).filter((p) => p.available && p.kind !== "acp"),
     [providers],
   );
   const providerStatus = available.find((p) => p.kind === draft.provider.kind);
@@ -619,7 +621,7 @@ function EditorForm({
     projectChoices.find((entry) => entry.copy!.projectId === draft.project_id)?.project.name ?? "Choose project";
   const agentValue = providerStatus?.display_name ?? draft.provider.kind;
   const modelValue = draft.model
-    ? (models.find((m) => m.id === draft.model)?.display_name ?? draft.model)
+    ? (findModel(models, draft.model)?.display_name ?? draft.model)
     : "Default model";
   const invalid = dirty ? validateDraft(draft) : null;
   const previewNow = previewState(preview, draft.timing);
@@ -942,14 +944,14 @@ function EditorForm({
                 ...models.map((m) => ({
                   title: m.display_name,
                   subtitle: m.description ?? undefined,
-                  checked: draft.model === m.id,
+                  checked: !!draft.model && findModel(models, draft.model) === m,
                   onPress: () =>
                     patch({
                       model: m.id,
                       effort: draft.effort && m.efforts?.includes(draft.effort) ? draft.effort : null,
                     }),
                 })),
-                ...(draft.model && !models.some((m) => m.id === draft.model)
+                ...(draft.model && !findModel(models, draft.model)
                   ? [{ title: draft.model, subtitle: "Saved model", checked: true, disabled: true }]
                   : []),
               ]}

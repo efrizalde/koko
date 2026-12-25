@@ -101,6 +101,7 @@ cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(re
 copyMathJax(root, resources)
 copyTree(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'))
 copyTree(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'))
+copyTree(path.join(root, 'src/assets/pals'), path.join(resources, 'src/assets/pals'))
 cpSync(path.join(root, '../../THIRD_PARTY_NOTICES.md'), path.join(resources, 'THIRD_PARTY_NOTICES.md'))
 cpSync(path.join(root, '../../LICENSE'), path.join(resources, 'LICENSE'))
 

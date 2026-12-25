@@ -1,7 +1,7 @@
 //! A prompt's life: how it settles (its answer, the agent's own completion notice, or a Stop the agent
 //! ignores), steering by a follow-up prompt, and the wait for a resumed session's replay.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -27,6 +27,9 @@ pub(crate) const LOAD_STALL: Duration = DEFAULT_INACTIVITY;
 
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a completion notice waits for the prompt's own answer before it ends the turn without it.
+pub(crate) const NOTICE_GRACE: Duration = Duration::from_millis(1500);
 
 /// How long one startup step (`initialize`, `session/new`, the first mode/model) may go
 /// unanswered before the start fails: a process that starts but never reaches its ready
@@ -159,6 +162,12 @@ pub(crate) struct Activity {
     pub(crate) background: bool,
     /// Running tool calls, and whether each goes on after its prompt answers (a backgrounded command).
     pub(crate) tools: HashMap<String, bool>,
+    /// Tool calls announced in the open turn, running or done.
+    seen_tools: HashSet<String>,
+    /// Tool calls from turns that already ended. A late update naming one is
+    /// stale: it must not refresh or pause the current turn's watchdog, or a
+    /// tool whose completion never came would hold every later turn open.
+    stale_tools: HashSet<String>,
     /// Output arrived after the agent last closed a reply (with `usage_update`, or a prompt's answer).
     pub(crate) reply_open: bool,
     /// Cards waiting for the user.
@@ -176,6 +185,8 @@ impl Activity {
             turn_open: false,
             background: false,
             tools: HashMap::new(),
+            seen_tools: HashSet::new(),
+            stale_tools: HashSet::new(),
             reply_open: false,
             cards: 0,
             last_progress: tokio::time::Instant::now(),
@@ -187,6 +198,54 @@ impl Activity {
     pub(crate) fn progressed(&mut self) {
         self.last_progress = tokio::time::Instant::now();
         self.last_heard = self.last_progress;
+    }
+
+    /// A tool call the agent announced in this turn. A fresh announcement
+    /// makes even a reused id current again; only updates can be stale.
+    pub(crate) fn tool_announced(&mut self, id: &str, outlives: Option<bool>) {
+        self.stale_tools.remove(id);
+        self.seen_tools.insert(id.to_owned());
+        match outlives {
+            Some(outlives) => {
+                self.tools.insert(id.to_owned(), outlives);
+            }
+            None => {
+                self.tools.remove(id);
+            }
+        }
+    }
+
+    /// Whether an update names a tool from an earlier turn that this turn
+    /// never announced: stale, so it neither counts as progress nor pauses
+    /// the watchdog as a running tool.
+    pub(crate) fn is_stale_tool(&self, id: &str) -> bool {
+        self.stale_tools.contains(id) && !self.seen_tools.contains(id)
+    }
+
+    /// An update for a current tool: `Some(outlives)` while it runs, `None`
+    /// once it completed or failed.
+    pub(crate) fn tool_updated(&mut self, id: &str, outlives: Option<bool>) {
+        self.seen_tools.insert(id.to_owned());
+        match outlives {
+            Some(outlives) => {
+                self.tools.entry(id.to_owned()).or_insert(outlives);
+            }
+            None => {
+                self.tools.remove(id);
+            }
+        }
+    }
+
+    /// The turn ended: its tools stop pausing the watchdog, and their ids
+    /// stay known so a late update for one reads as stale, not as work.
+    pub(crate) fn end_turn_tools(&mut self) {
+        self.tools.clear();
+        // Bounded: only recent turns matter, a very late update for a
+        // forgotten id is indistinguishable from a new tool anyway.
+        if self.stale_tools.len() > 1024 {
+            self.stale_tools.clear();
+        }
+        self.stale_tools.extend(self.seen_tools.drain());
     }
 
     fn outliving(&self) -> bool {
@@ -291,6 +350,12 @@ pub(crate) enum SessionCommand {
         blocks: Vec<ContentBlock>,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Put a message in the running turn through the agent's own method (`AcpFlavor::INTERJECTS`).
+    Interject {
+        id: String,
+        text: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
     Cancel,
     /// `session/set_mode` to `id`; Koko's own policy follows `mode` when the flavor says so.
     SetMode {
@@ -336,6 +401,10 @@ pub(crate) trait PromptControl<'a> {
     /// this agent doesn't steer that way.
     fn steer(&mut self, _blocks: Vec<ContentBlock>) -> Option<(String, PromptAnswer<'a>)> {
         None
+    }
+    /// Put `text` in the running turn, and `reply` once the agent has taken it (or not).
+    fn interject(&mut self, _id: String, _text: String, reply: oneshot::Sender<Result<()>>) {
+        let _ = reply.send(Err(DriverError::SteerFallback));
     }
 }
 
@@ -450,7 +519,14 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     if let (Some(silent_for), Some(watch)) = (silent_for, watch.as_ref()) {
                         return Settled { event: (watch.silent)(silent_for), close, next: None };
                     }
-                    let event = complete.event(started.elapsed().as_millis() as u64);
+                    let notice = complete.event(started.elapsed().as_millis() as u64);
+                    // The answer usually follows at once, and only it carries the usage and the context size.
+                    let event = match (&notice, cancelled) {
+                        (DriverEvent::TurnCompleted { .. }, false) => {
+                            tokio::time::timeout(NOTICE_GRACE, &mut answer).await.unwrap_or(notice)
+                        }
+                        _ => notice,
+                    };
                     return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
                 }
             }
@@ -537,6 +613,14 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                             None => Err(DriverError::SteerFallback),
                         };
                         let _ = reply.send(sent);
+                        continue;
+                    }
+                    Some(SessionCommand::Interject { id, text, reply }) => {
+                        if cancelled {
+                            let _ = reply.send(Err(DriverError::SteerFallback));
+                        } else {
+                            control.interject(id, text, reply);
+                        }
                         continue;
                     }
                     Some(SessionCommand::SetMode { reply, .. } | SessionCommand::SetConfig { reply, .. }) => {
@@ -992,6 +1076,25 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. }), "{:?}", settled.event);
         assert!(settled.close, "the agent never settled, so the session ends");
+    }
+
+    #[test]
+    fn a_tool_from_an_ended_turn_is_stale_until_announced_again() {
+        let mut activity = Activity::new();
+        activity.tool_updated("t1", Some(false));
+        activity.tool_announced("t2", Some(true));
+        assert!(!activity.is_stale_tool("t1"), "announced this turn");
+        activity.end_turn_tools();
+        assert!(activity.tools.is_empty(), "ended tools stop pausing the watchdog");
+        assert!(activity.is_stale_tool("t1"), "a late update for t1 is stale");
+        assert!(activity.is_stale_tool("t2"), "even a tool that outlived its prompt");
+        assert!(!activity.is_stale_tool("t3"), "an unknown id is a new tool");
+        // The agent announces the same id afresh: it is this turn's work again.
+        activity.tool_announced("t1", Some(false));
+        assert!(!activity.is_stale_tool("t1"));
+        assert!(activity.tools.contains_key("t1"));
+        activity.end_turn_tools();
+        assert!(activity.is_stale_tool("t1"), "and stale again once that turn ends");
     }
 
     #[tokio::test(start_paused = true)]

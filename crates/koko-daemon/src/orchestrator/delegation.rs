@@ -114,6 +114,7 @@ pub(crate) fn harness_supports_steer(kind: ProviderKind) -> bool {
             | ProviderKind::Pi
             | ProviderKind::Omp
             | ProviderKind::Antigravity
+            | ProviderKind::GrokBuild
     )
 }
 
@@ -664,8 +665,11 @@ impl Orchestrator {
             }
         };
         let settings = self.inner.settings.get();
+        // Cursor is Grok Build now: one harness, listed once.
+        let unified = statuses.iter().any(|status| status.kind == ProviderKind::GrokBuild && status.available);
         let mut harnesses: Vec<Value> = statuses
             .into_iter()
+            .filter(|status| status.kind != ProviderKind::Cursor || !unified)
             .map(|status| {
                 let configured = settings.providers.get(&status.kind).and_then(|provider| provider.model.clone());
                 let default_model = status.models.iter().find(|model| model.is_default).map(|model| model.id.clone()).or(configured);
@@ -1606,6 +1610,7 @@ impl Orchestrator {
         // Answer questions this turn consumed before the delegation settles, so a
         // child's reply to its parent can tell it apart from the batched result.
         self.messaging_turn_finished(thread_id, turn_id, &outcome).await;
+        self.pal_group_turn_finished(thread_id, turn_id, &outcome);
         let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(()) };
         // A thread already running its next turn (a queued follow-up started
         // before this bookkeeping ran) reports when that turn ends instead.

@@ -1980,6 +1980,10 @@ expression: schema_for!(EventsSubscribeResult)
               "type": "string",
               "format": "date-time"
             },
+            "interaction_mode": {
+              "description": "The interaction mode this turn ran in (#111); absent means\n`default`, including turns recorded before modes existed.",
+              "$ref": "#/$defs/InteractionMode"
+            },
             "role": {
               "type": "string",
               "const": "user"

@@ -50,6 +50,7 @@ import { IDLE_COMPACTION_HARNESSES } from '../../../../packages/koko-client/src/
 import { retryMachineUpdate, useUpdateRun } from '../machines/network.ts'
 import { leftOf, outdatedMachineLabel, outdatedMachines, standings, type HarnessGroup, type MachineAccounts, type UnifiedAccount } from '../accounts/unified.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 /** Skeleton rows fade in after 150 ms (the fade's own `delay`, no timer), so a fast answer never flashes them. */
 const SKELETON_DELAY = PATCHED_NATIVE ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { delay: 0.15, duration: DURATION.quick, ease: [0.23, 1, 0.32, 1] as [number, number, number, number] } } : undefined
@@ -95,13 +96,15 @@ export function Accounts() {
   useSettingsModal(!!pending)
   // Read every machine's accounts and usage while this tab opens.
   useEffect(() => { void refreshAllAccounts(); askAccountLimits() }, [])
-  const groups = useMemo(() => orderGroups(view, providers.map((p) => p.kind)), [view.groups, view.machines, providers])
+  const groups = useMemo(() => orderGroups(view, providers.map((p) => p.kind))
+    // Cursor's rows stay while one of them is signed in, for the chats that run on it; new accounts are Grok Build's.
+    .filter((group) => group.kind !== 'cursor' || group.accounts.some((account) => standings(account).some((s) => s.state === 'signed_in')) || selectableProviders(providers).some((p) => p.kind === 'cursor')), [view.groups, view.machines, providers])
   const items = useMemo(() => groups.flatMap((group): Item[] => group.accounts.length
     ? group.accounts.map((account) => ({ id: account.id, kind: group.kind, account, group }))
     : [{ id: `${group.kind}:@agent`, kind: group.kind, group }]), [groups])
   const listed = listedOffers(offers)
   const outdated = useMemo(() => outdatedMachines(view.machines), [view.machines])
-  const missing = providers.filter((p) => !withoutSignIn(p.kind) && view.machines.every((m) => m.providers?.find((x) => x.kind === p.kind)?.available === false))
+  const missing = selectableProviders(providers).filter((p) => !withoutSignIn(p.kind) && view.machines.every((m) => m.providers?.find((x) => x.kind === p.kind)?.available === false))
   const [selected, setSelected] = useState<string | null>(lastSelected)
   const current = items.find((item) => item.id === selected) ?? items[0]
   const select = (id: string) => { lastSelected = id; setSelected(id) }

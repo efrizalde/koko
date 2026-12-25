@@ -178,5 +178,5 @@ async fn uniform_driver_denial_and_cancellation_matrix() {
             );
         }
     }
-    crate::acp::Handle::verify_deny_and_cancel_detached(crate::grok::Grok).await;
+    crate::acp::Handle::verify_deny_and_cancel_detached(crate::grok::Grok::default()).await;
 }

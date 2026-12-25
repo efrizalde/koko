@@ -9,7 +9,9 @@ type Dialog =
   /** The members of a group project (sidebar menu, palette, badge card). */
   | { kind: 'repositories'; projectId: string }
   /** #997: the main folder plus additional folders anywhere on the same machine. */
-  | { kind: 'folders'; projectId: string }
+  | { kind: 'folders'; projectId: string; initialPaths?: string[] }
+  /** #997: several folders picked for a new project; choose which one is Main. */
+  | { kind: 'new-project'; paths: string[] }
   | { kind: 'worktree'; threadId: string; machineId?: string }
   /** Export a thread as a ZIP (`dialogs/ExportThread.tsx`); built on the thread's machine. */
   | { kind: 'export'; threadId: string; machineId?: string }

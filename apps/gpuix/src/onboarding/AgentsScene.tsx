@@ -36,7 +36,7 @@ import {
   type Agent,
 } from './agentsStore.ts'
 import { goFrom, useFlow } from './flow.ts'
-import { AGENT_NAMES, continueLabel, STATE_WORD, type AgentState } from './model.ts'
+import { continueLabel, STATE_WORD, type AgentState } from './model.ts'
 import { createPress } from './once.ts'
 import {
   computeAgentCardPosition,
@@ -205,9 +205,8 @@ export function AgentsScene() {
   const tellKoko = settings?.tell_agents_about_koko ?? true
   const hudBg = dark ? 'rgba(20, 20, 23, 0.95)' : 'rgba(255, 255, 255, 0.96)'
 
+  // The heading subline already carries the orbit count and default; the footer only adds the MCP count.
   const summaryParts = [
-    `${ready} in orbit`,
-    view.default ? `Default: ${AGENT_NAMES[view.default]}` : null,
     importedMcpCount > 0 ? `${importedMcpCount} MCP` : null,
   ].filter(Boolean)
 
