@@ -829,7 +829,7 @@ impl Store {
             let mut st = c.prepare(
                 "SELECT id, label, scopes, created_at, last_used_at, revoked, role, expires_at, allowed_machines, allowed_projects FROM tokens ORDER BY created_at",
             )?;
-            let rows = st.query_map([Utc::now().to_rfc3339()], |r| {
+            let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1363,7 +1363,7 @@ impl Store {
                  WHERE t.status != 'archived' AND t.parent_thread_id IS NULL AND t.subagent IS NULL AND t.delegation IS NULL
                    AND t.inbound IS NULL AND t.coordinator_project_id IS NULL",
             )?;
-            let rows = st.query_map([], |r| {
+            let rows = st.query_map([Utc::now().to_rfc3339()], |r| {
                 let status: String = r.get(3)?;
                 let created_at = parse_time(r.get(7)?)?;
                 let last_turn = r.get::<_, Option<String>>(9)?.map(parse_time).transpose()?;
