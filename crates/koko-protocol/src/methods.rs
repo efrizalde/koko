@@ -3595,6 +3595,11 @@ pub struct ThreadsDiffParams {
     /// the path's leading member folder selects the member (`api/src/x.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, for the commit
+    /// source only: that folder's commit against its parent. Other sources refuse it.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 method!(ThreadsDiff, "threads.diff", Some(Scope::OrchestrationRead), ThreadsDiffParams, Diff);
 
@@ -5472,6 +5477,11 @@ pub struct GitLogParams {
     /// their unfiltered context; only matching commits are returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, instead of its main
+    /// checkout. Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`]
+    /// answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {

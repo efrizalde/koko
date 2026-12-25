@@ -2847,6 +2847,7 @@ pub async fn run() -> Result<()> {
                     source: None,
                     include_patch: !stat,
                     path: None,
+                    root_id: None,
                 })
                 .await?;
             if json {

@@ -125,6 +125,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
@@ -1639,12 +1640,15 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         ThreadsDiff::NAME => {
             let p: ThreadsDiffParams = parse(params)?;
-            require_thread_project(state, &ctx.principal, p.thread_id)?;
             let source = p.source.clone().unwrap_or(match p.turn_id {
                 Some(turn_id) => DiffSource::Turn { turn_id },
                 None => DiffSource::Thread,
             });
-            ok(state.orchestrator.diff(p.thread_id, source, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
+            if p.root_id.is_some() && !matches!(source, DiffSource::Commit { .. }) {
+                return Err(RpcError::invalid_params("A folder diff works for the commit source only."));
+            }
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
+            ok(state.orchestrator.diff_in(&t, source, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
         }
         ThreadsRevert::NAME => {
             let p: ThreadsRevertParams = parse(params)?;
@@ -2571,8 +2575,8 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitLog::NAME => {
             let p: GitLogParams = parse(params)?;
-            require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.git_log(p).await.map_err(bad)?)
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
+            ok(state.orchestrator.git_log_in(&p, &t).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);

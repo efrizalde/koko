@@ -3867,6 +3867,8 @@ export interface ThreadsDiffParams {
   source?: DiffSource;
   include_patch?: boolean;
   path?: string;
+  /** One of the thread's additional Git folders (#997), for the commit source only. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogParams {
@@ -3875,6 +3877,8 @@ export interface GitLogParams {
   offset?: number;
   all_branches?: boolean;
   query?: string;
+  /** One of the thread's additional Git folders (#997) instead of its main checkout. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogEntry {
@@ -4973,6 +4977,8 @@ export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
 export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
 /** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
 export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
+/** `git.log` and the commit source of `threads.diff` take `root_id`. Hide the folder history picker without it: an older daemon would show the main checkout. */
+export const PROJECT_ROOTS_GIT_HISTORY_FEATURE = "projects.roots.git_history.v1";
 
 // ---- ACP agents ----
 

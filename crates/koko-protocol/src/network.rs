@@ -166,6 +166,11 @@ pub mod features {
     /// those actions for a folder without it, because an older daemon ignores `root_id` there and
     /// would act on the main checkout instead.
     pub const PROJECT_ROOTS_GIT_ACTIONS_V1: &str = "projects.roots.git_actions.v1";
+    /// `git.log` and the commit source of `threads.diff` take `root_id`, so commit history
+    /// reads one of a thread's additional Git folders (#997). Clients hide the folder picker
+    /// without it, because an older daemon ignores `root_id` there and would show the main
+    /// checkout's history instead.
+    pub const PROJECT_ROOTS_GIT_HISTORY_V1: &str = "projects.roots.git_history.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
