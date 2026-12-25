@@ -801,6 +801,22 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   const capsule = agentsCapsuleLabel(agents) ?? (held.length ? "Waiting" : null);
   const subagent = isSubagentThread(thread);
   const subagentWorking = !!thread && subagent && subagentThreadPhase(thread) === "working";
+  // The spoken blocked reason stays separate from the visual placeholder:
+  // a working subagent placeholder invites a message, so it must not ride
+  // the input name as if it explained a block.
+  const composerBlockedReason =
+    thread?.read_only && !thread?.subagent
+      ? "This thread is read-only. It can no longer be continued."
+      : thread?.inbound
+        ? "This thread only records tool calls from another machine"
+        : thread?.moved
+          ? "This thread is moving or has moved to another machine"
+          : subagent && !subagentWorking
+            ? "This subagent has finished"
+            : undefined;
+  const composerPlaceholder =
+    composerBlockedReason ??
+    (subagentWorking ? "Message this subagent…" : undefined);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
@@ -1436,19 +1452,8 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   !!thread?.read_only ||
                   (subagent && !subagentWorking)
                 }
-                placeholder={
-                  thread?.read_only && !thread?.subagent
-                    ? "This thread is read-only. It can no longer be continued."
-                    : thread?.inbound
-                    ? "This thread only records tool calls from another machine"
-                    : thread?.moved
-                    ? "This thread is moving or has moved to another machine"
-                    : subagent
-                    ? subagentWorking
-                      ? "Message this subagent…"
-                      : "This subagent has finished"
-                    : undefined
-                }
+                placeholder={composerPlaceholder}
+                blockedReason={composerBlockedReason}
                 onStop={subagent ? undefined : stop}
                 stopping={stopping}
                 onSend={send}

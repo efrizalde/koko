@@ -221,6 +221,7 @@ import { problemText } from "../state/problems";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
+  composerInputLabel,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -657,6 +658,7 @@ export const Composer = memo(function Composer({
   focusOnOpen,
   onReveal,
   placeholder: placeholderOverride,
+  blockedReason,
 }: {
   thread?: Thread | null;
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
@@ -679,6 +681,12 @@ export const Composer = memo(function Composer({
   onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
+  /**
+   * Why this thread cannot take a message, spoken with the input name.
+   * Separate from the placeholder, which may instead invite a message
+   * (a working subagent), so the invitation is never spoken as a reason.
+   */
+  blockedReason?: string;
   focusOnOpen?: boolean;
   onReveal?: () => void;
 }) {
@@ -2857,7 +2865,7 @@ export const Composer = memo(function Composer({
             underlineColorAndroid="transparent"
             ref={input}
             autoFocus={autoFocus}
-            accessibilityLabel={running ? "Follow-up message" : "Message"}
+            accessibilityLabel={composerInputLabel(running, blockedReason)}
             placeholder={
               departed && sendTransition.flight
                 ? ""
