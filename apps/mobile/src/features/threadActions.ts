@@ -18,7 +18,11 @@ import { Alert } from "../ui/Alert";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
-import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+
+/** The snooze a thread had, kept so an Undo can put it back. */
+type PriorSnooze = Pick<Thread, "snoozed_until" | "snoozed_indefinitely">;
+const priorSnoozeOf = (thread: PriorSnooze): PriorSnooze => ({ snoozed_until: thread.snoozed_until, snoozed_indefinitely: thread.snoozed_indefinitely });
 
 /**
  * Archive a thread, then "Thread archived · Undo" for five seconds. The
@@ -34,6 +38,8 @@ import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePreset
 export async function archiveThread(threadId: string, updatedAt?: string, seenLastSeq?: number): Promise<boolean> {
   const listed = listedThread(threadId);
   const seen = seenLastSeq ?? listed?.last_seq;
+  // Archiving ends a snooze; the Undo toast puts it back (exact prior state).
+  const priorSnooze = listed ? priorSnoozeOf(listed) : undefined;
   let result;
   try {
     // The row leaves the live lists at once; a refused archive puts it back (#711).
@@ -50,18 +56,22 @@ export async function archiveThread(threadId: string, updatedAt?: string, seenLa
     showToast("Not archived: this thread has new activity");
     return false;
   }
-  showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
+  showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0, priorSnooze);
   return true;
 }
 
-/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place. */
-export function showArchivedToast(threadId: string, updatedAt?: string, archivedChildren = 0) {
+/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place and snooze. */
+export function showArchivedToast(threadId: string, updatedAt?: string, archivedChildren = 0, priorSnooze?: PriorSnooze) {
   const label = archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? "" : "s"}` : "Thread archived";
-  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
+  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt, priorSnooze) }, 5000);
 }
 
-/** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */
-export async function unarchiveThread(threadId: string, updatedAt?: string): Promise<boolean> {
+/**
+ * Bring an archived thread back as idle. With `updatedAt` (the archive Undo)
+ * it keeps its prior place, and with `priorSnooze` its prior snooze goes
+ * back on. An explicit unarchive passes neither and comes back awake on top.
+ */
+export async function unarchiveThread(threadId: string, updatedAt?: string, priorSnooze?: PriorSnooze): Promise<boolean> {
   // Undo keeps the thread's prior place on this phone too (#710), for a
   // computer that restamps it anyway; an explicit unarchive goes to the top.
   if (updatedAt) rememberRestoredPlace(threadId, updatedAt);
@@ -77,12 +87,22 @@ export async function unarchiveThread(threadId: string, updatedAt?: string): Pro
         (thread) => machineHub().confirmRestore(thread),
       ),
     );
-    return true;
   } catch (e) {
     forgetRestoredPlace(threadId);
-    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt) });
+    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt, priorSnooze) });
     return false;
   }
+  const restore = priorSnooze ? snoozeRestorePatch(priorSnooze) : null;
+  if (restore) {
+    try {
+      await mutate("threads.update", { thread_id: threadId, ...restore });
+    } catch (e) {
+      // The thread is back; only its snooze is missing, and the retry restores it.
+      failedToast(e, "restore the snooze", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt, priorSnooze) });
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -127,29 +147,27 @@ export async function togglePinThread(thread: Thread) {
   }, 5000);
 }
 
-const priorSnoozePatch = (thread: Thread) =>
-  thread.snoozed_indefinitely ? { snooze_indefinitely: true }
-  : thread.snoozed_until && isSnoozed(thread) ? { snoozed_until: thread.snoozed_until }
-  : { ...WAKE_PATCH };
-
 /** Snooze with a five-second Undo toast restoring the prior snooze state. */
 export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
-  const prior = priorSnoozePatch(thread);
+  const prior = priorSnoozeOf(thread);
   await mutate("threads.update", { thread_id: thread.id, ...snoozePatch(choice) });
   const label = "indefinitely" in choice ? "Snoozed indefinitely" : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`;
   showToast(label, {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...prior }).catch(() => {}),
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...(snoozeRestorePatch(prior) ?? WAKE_PATCH) }).catch(() => {}),
   }, 5000);
 }
 
 /** Wake a snoozed thread now, with Undo back to its prior snooze. */
 export async function wakeThread(thread: Thread) {
-  const prior = priorSnoozePatch(thread);
+  const prior = priorSnoozeOf(thread);
   await mutate("threads.update", { thread_id: thread.id, ...WAKE_PATCH });
   showToast("Thread woken", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...prior }).catch(() => {}),
+    onPress: () => {
+      const restore = snoozeRestorePatch(prior);
+      if (restore) void mutate("threads.update", { thread_id: thread.id, ...restore }).catch(() => {});
+    },
   }, 5000);
 }
 
