@@ -79,7 +79,7 @@ const agentName = (providers: readonly ProviderStatus[], kind: ProviderKind) => 
 export function Account({ close, provider, instance, named = false, items }: { close: () => void; provider?: ProviderKind; instance?: string; named?: boolean; items?: SignInItem[] }) {
   const view = useAccountsEverywhere()
   const here = view.machines[0]!
-  // A single-account sign-in opened directly: Grok Build, a named Antigravity account, or an account being signed in
+  // A single-account sign-in opened directly: a named Antigravity account, or an account being signed in
   // again. None of them needs the pick step. Antigravity's own login on this computer is signed in only through items
   // that name it (`ownLogin`, from "this computer's terminal login"); anything else adds a new account.
   const direct = (): SignInItem[] | null => {
@@ -88,7 +88,6 @@ export function Account({ close, provider, instance, named = false, items }: { c
     const base = { machineId: here.machineId, machine: here.name, kind: provider, method: 'sign_in' as const }
     if (instance && !(provider === 'antigravity' && instance === 'default')) return [{ ...base, id: `${here.machineId}:${provider}:${instance}`, instance }]
     if (named) return [{ ...base, id: `${here.machineId}:${provider}:new`, named: true }]
-    if (provider === 'grok-build') return [{ ...base, id: `${here.machineId}:${provider}:own` }]
     return null
   }
   const [queue, setQueue] = useState<SignInItem[] | null>(direct)
@@ -312,8 +311,8 @@ function SignInStep({ item, view, multiple, onResult, dismiss, close, reconnect 
   const agent = agentName(providers, kind)
   const reauth = !!item.instance && item.instance !== 'default'
   const antigravityNamed = kind === 'antigravity' && (!!item.named || reauth)
-  /** The agent's own login (the terminal login, this computer's `agy`, Grok Build): there is nothing to name or finish. */
-  const own = !!item.ownLogin || item.instance === 'default' || kind === 'grok-build'
+  /** The agent's own login (the terminal login, this computer's `agy`): there is nothing to name or finish. */
+  const own = !!item.ownLogin || item.instance === 'default'
   const target = reauth ? accountFor(accounts, kind, item.instance) : undefined
   const [method, setMethod] = useState(item.method)
   const targetName = item.name ?? (reauth ? accountDisplayName(item.instance, target?.name) : agent)

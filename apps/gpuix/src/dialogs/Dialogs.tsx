@@ -6,6 +6,7 @@ import { ProjectPicker } from './ProjectPicker.tsx'
 import { GroupProject } from './GroupProject.tsx'
 import { Repositories } from './Repositories.tsx'
 import { Folders } from './Folders.tsx'
+import { NewProject } from './NewProject.tsx'
 import { WorktreeCleanup } from './WorktreeCleanup.tsx'
 import { MergeBranch } from './MergeBranch.tsx'
 import { ExportThread } from './ExportThread.tsx'
@@ -26,7 +27,8 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'project') return <ProjectPicker key={key(dialog.group ? 'group' : 'single')} close={close} group={dialog.group} />
   if (dialog?.kind === 'group') return <GroupProject key={key(dialog.path)} path={dialog.path} close={close} />
   if (dialog?.kind === 'repositories') return <Repositories key={key(dialog.projectId)} projectId={dialog.projectId} close={close} />
-  if (dialog?.kind === 'folders') return <Folders key={key(`folders:${dialog.projectId}`)} projectId={dialog.projectId} close={close} />
+  if (dialog?.kind === 'folders') return <Folders key={key(`folders:${dialog.projectId}`)} projectId={dialog.projectId} initialPaths={dialog.initialPaths} close={close} />
+  if (dialog?.kind === 'new-project') return <NewProject key={key('new-project')} paths={dialog.paths} close={close} />
   if (dialog?.kind === 'worktree') return <WorktreeCleanup key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'worktree-merge') return <MergeBranch key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'export') return <ExportThread key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />

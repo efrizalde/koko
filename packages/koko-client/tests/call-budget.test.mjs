@@ -356,6 +356,22 @@ test("a coalesced list whose callers all expire in the queue is never sent (#434
   client.close();
 });
 
+test("a coalesced list nobody waits for is not sent when its timers fire before the clock reaches the deadline (#434)", async (t) => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 1, slow: 1 } });
+  const now = Date.now;
+  let lag = 0;
+  t.mock.method(Date, "now", () => now() - lag);
+  const blocker = client.callRaw("threads.get", { thread_id: "a" }, 2_000);
+  const only = client.callRaw("threads.list", {}, 40).catch((e) => e);
+  lag = 1_000;
+  assert.match((await only).message, /did not answer/);
+  answer("threads.get", { result: { n: 1 } });
+  await blocker;
+  await wait();
+  assert.equal(sent.filter((m) => m.method === "threads.list").length, 0, "nobody was left waiting, so nothing was sent");
+  client.close();
+});
+
 test("list call identity ignores key order and undefined, and only plain JSON coalesces (#434)", () => {
   assert.equal(listCallKey("threads.list", { a: 1, b: { c: [1, 2] } }), listCallKey("threads.list", { b: { c: [1, 2] }, a: 1, d: undefined }));
   assert.notEqual(listCallKey("threads.list", { a: [1, 2] }), listCallKey("threads.list", { a: [2, 1] }), "array order is part of the request");

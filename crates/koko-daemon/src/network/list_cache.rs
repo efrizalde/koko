@@ -63,7 +63,10 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             // The quoted source stays on its own machine: peers get no linkage
             // to a thread they cannot open.
             quoted_from: None,
-            comparison_group_id: None,
+            // Reviewed: an opaque id linking runs already in this snapshot, so
+            // peer lists can label and switch between comparison runs. It
+            // carries no prompt, path, or transcript content.
+            comparison_group_id: t.comparison_group_id,
         })
         .collect();
     value.threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
@@ -201,6 +204,7 @@ mod tests {
             "id":id,"project_id":id,"title":"List title","provider":{"kind":"codex","instance":"default"},
             "permission_mode":"supervised","status":"idle","cwd":"private","pinned":false,
             "created_at":now,"updated_at":now,"last_seq":0,"last_message_preview":"TRANSCRIPT_SENTINEL",
+            "comparison_group_id":"compare-group-1",
             "delegation":{"task_id":id,"operation_id":id,"parent_thread_id":id,"depth":1,
                 "status":"completed","started_at":now,"result":"TRANSCRIPT_SENTINEL",
                 "error":"TRANSCRIPT_SENTINEL","files_touched":["TRANSCRIPT_SENTINEL"]}
@@ -212,7 +216,10 @@ mod tests {
         assert!(!wire.contains("TRANSCRIPT_SENTINEL"));
         assert!(!wire.contains("private"));
         assert!(wire.contains("List title"));
+        assert!(wire.contains("compare-group-1"));
         let cached = bounded(serde_json::from_str(&wire).unwrap());
-        assert!(!serde_json::to_string(&cached).unwrap().contains("TRANSCRIPT_SENTINEL"));
+        let cached_wire = serde_json::to_string(&cached).unwrap();
+        assert!(!cached_wire.contains("TRANSCRIPT_SENTINEL"));
+        assert!(cached_wire.contains("compare-group-1"));
     }
 }

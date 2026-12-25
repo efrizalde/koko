@@ -1,6 +1,6 @@
 // General: what a new thread starts with, and how agents behave on this computer.
 import { ASK_DEADLINE_DEFAULTS, askDeadlineOptions } from "../../../../../packages/koko-client/src/requestCards";
-import { OLDER_AFTER_CHOICES, olderAfter } from "../../../../../packages/koko-client/src/older";
+import { ARCHIVE_SETTLED_AFTER_CHOICES, OLDER_AFTER_CHOICES, archiveSettledAfter, olderAfter } from "../../../../../packages/koko-client/src/older";
 import { ACP_IDLE_LIMIT_CHOICES, acpIdleLimit, acpIdleLimitHint } from "../../../../../packages/koko-client/src/acpIdleLimit";
 import { providerDisplayName, type Settings } from "../../state/protocol";
 import { useSettingsProviders } from "../../state/machineProviders";
@@ -10,6 +10,7 @@ import { ListRow } from "../../ui/List";
 import { ProviderMark } from "../../ui/ProviderMark";
 import { Section, ToggleRow, WithSettings } from "./common";
 import { PERMISSION_LABELS, permissionLabel } from "./labels";
+import { savedProvider, selectableProviders } from "../../../../../packages/koko-client/src/unifiedProviders";
 
 export function GeneralSettings() {
   return (
@@ -25,7 +26,8 @@ function GeneralBody() {
   const settings = current!;
   const set = (patch: Partial<Settings>) => void saveSettings({ ...settings, ...patch });
   const openAtLast = useOpenAtLastMessage();
-  const provider = providers.find((p) => p.kind === settings.default_provider);
+  const agents = selectableProviders(providers);
+  const provider = savedProvider(agents, settings.default_provider);
   const modes = provider?.supported_permission_modes?.length
     ? provider.supported_permission_modes
     : (Object.keys(PERMISSION_LABELS) as Settings["default_permission_mode"][]);
@@ -35,13 +37,13 @@ function GeneralBody() {
       <Section title="New threads" first footer="Threads you already started keep their own choices.">
         <ListRow
           title="Agent"
-          leading={<ProviderMark kind={settings.default_provider} size={20} />}
+          leading={<ProviderMark kind={provider?.kind ?? settings.default_provider} size={20} />}
           value={provider?.display_name ?? providerDisplayName(settings.default_provider) ?? settings.default_provider}
-          valueMenu={providers
-            .filter((p) => p.available || p.kind === settings.default_provider)
+          valueMenu={agents
+            .filter((p) => p.available || p.kind === provider?.kind)
             .map((p) => ({
               title: p.display_name,
-              checked: p.kind === settings.default_provider,
+              checked: p.kind === provider?.kind,
               onPress: () => set({ default_provider: p.kind }),
             }))}
         />
@@ -96,6 +98,18 @@ function GeneralBody() {
               onPress: () => set({ older_after: choice.value }),
             }))}
           />
+          {settings.archive_settled_after !== undefined ? (
+            <ListRow
+              title="Archive settled threads"
+              subtitle="Snoozed, failed and schedule threads stay settled."
+              value={ARCHIVE_SETTLED_AFTER_CHOICES.find((choice) => choice.value === archiveSettledAfter(settings))?.label}
+              valueMenu={ARCHIVE_SETTLED_AFTER_CHOICES.map((choice) => ({
+                title: choice.label,
+                checked: choice.value === archiveSettledAfter(settings),
+                onPress: () => set({ archive_settled_after: choice.value }),
+              }))}
+            />
+          ) : null}
         </Section>
       ) : null}
       <Section
@@ -108,7 +122,7 @@ function GeneralBody() {
           onChange={(value) => set({ tell_agents_about_koko: value })}
         />
         <ListRow
-          title="Stop silent ACP agents"
+          title="Stop silent agents"
           subtitle={acpIdleLimitHint(acpIdleLimit(settings))}
           value={ACP_IDLE_LIMIT_CHOICES.find((choice) => choice.value === acpIdleLimit(settings))?.label}
           valueMenu={ACP_IDLE_LIMIT_CHOICES.map((choice) => ({

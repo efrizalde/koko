@@ -60,19 +60,51 @@ export function summarize(samples) {
 // A workload named in thresholds but absent from the report is a violation:
 // silently passing because a measurement stopped running is how a baseline
 // suite rots.
+const THRESHOLD_CHECKS = [
+  ['median_max', 'median'],
+  ['p95_max', 'p95'],
+  ['max_max', 'max'],
+]
+
+// A typo'd key, a string limit, an empty file, or a non-object file must fail
+// loudly. Any of those otherwise reads as "no violations" and the gate passes
+// on nothing.
+export function validateThresholds(thresholds) {
+  if (thresholds == null || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
+    throw new Error('thresholds must be an object mapping workload names to limits')
+  }
+  if (Object.keys(thresholds).length === 0) throw new Error('thresholds set no limits')
+  for (const [name, limits] of Object.entries(thresholds)) {
+    if (limits == null || typeof limits !== 'object' || Array.isArray(limits)) {
+      throw new Error(`thresholds for ${name} must be an object of limits`)
+    }
+    const keys = Object.keys(limits)
+    if (keys.length === 0) throw new Error(`thresholds for ${name} set no limits`)
+    for (const key of keys) {
+      if (!THRESHOLD_CHECKS.some(([check]) => check === key)) {
+        throw new Error(`unknown threshold ${key} for ${name}; use median_max, p95_max, or max_max`)
+      }
+      if (!Number.isFinite(limits[key]) || limits[key] < 0) {
+        throw new Error(`threshold ${key} for ${name} must be a non-negative number`)
+      }
+    }
+  }
+  return thresholds
+}
+
 export function evaluateThresholds(workloads, thresholds) {
+  // No thresholds at all is a plain report run. An explicitly empty set is a
+  // gate that checks nothing, so validateThresholds rejects it.
+  if (thresholds == null) return []
+  validateThresholds(thresholds)
   const violations = []
-  for (const [name, limits] of Object.entries(thresholds ?? {})) {
+  for (const [name, limits] of Object.entries(thresholds)) {
     const summary = workloads?.[name]?.summary
     if (!summary) {
       violations.push({ workload: name, check: 'present', limit: null, actual: null })
       continue
     }
-    for (const [key, field] of [
-      ['median_max', 'median'],
-      ['p95_max', 'p95'],
-      ['max_max', 'max'],
-    ]) {
+    for (const [key, field] of THRESHOLD_CHECKS) {
       if (limits[key] != null && summary[field] > limits[key]) {
         violations.push({ workload: name, check: key, limit: limits[key], actual: summary[field] })
       }
@@ -89,14 +121,14 @@ export function parseFrameTimes(text) {
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
       values.push(Number(trimmed))
       continue
     }
     try {
       const parsed = JSON.parse(trimmed)
       const value = parsed.ms ?? parsed.frame_ms ?? parsed.duration_ms
-      if (Number.isFinite(value)) values.push(value)
+      if (Number.isFinite(value) && value >= 0) values.push(value)
     } catch {
       // Non-frame log lines around the samples are expected; skip them.
     }
@@ -113,7 +145,7 @@ export function parseHistoryBench(text) {
     if (start < 0) continue
     try {
       const parsed = JSON.parse(line.slice(start))
-      if (typeof parsed.workload === 'string' && Number.isFinite(parsed.rpc_ms)) {
+      if (typeof parsed.workload === 'string' && Number.isFinite(parsed.rpc_ms) && parsed.rpc_ms >= 0) {
         ;(grouped[parsed.workload] ??= []).push(parsed)
       }
     } catch {
@@ -142,7 +174,12 @@ export function captureEnvironment() {
     total_memory_bytes: os.totalmem(),
     node_version: process.version,
     git_commit: gitField(['rev-parse', 'HEAD']),
-    git_dirty: gitField(['status', '--porcelain']) ? true : false,
+    // Unknown (not a checkout, git missing) stays null. Reporting a clean
+    // tree we never checked would make the provenance lie.
+    git_dirty: (() => {
+      const status = gitField(['status', '--porcelain'])
+      return status == null ? null : status.length > 0
+    })(),
   }
 }
 
@@ -275,18 +312,22 @@ async function terminateAndVerify(child, graceMs = 5000) {
 
 // Cold startup (spawn to ready pattern, or to exit for short-lived
 // commands), then an idle/soak window sampled for CPU and RSS, then cleanup.
-export async function measureExec({ command, args = [], readyPattern = null, idleSeconds = 2, soakSeconds = 0, env = {} }) {
+export async function measureExec({ command, args = [], readyPattern = null, readyTimeoutMs = 30_000, idleSeconds = 2, soakSeconds = 0, env = {} }) {
   const windowSeconds = Math.max(idleSeconds, soakSeconds)
   const started = performance.now()
   const child = spawn(command, args, {
     env: { ...process.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let output = ''
+  // Keep only a tail for the ready pattern. A 24 to 72 hour soak against a
+  // chatty daemon must not accumulate its whole log in this process.
+  let outputTail = ''
+  let outputBytes = 0
   let readyAt = null
   const onData = chunk => {
-    output += chunk
-    if (readyPattern && readyAt == null && readyPattern.test(output)) {
+    outputBytes += chunk.length
+    outputTail = (outputTail + chunk).slice(-65_536)
+    if (readyPattern && readyAt == null && readyPattern.test(outputTail)) {
       readyAt = performance.now()
     }
   }
@@ -294,11 +335,24 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
   child.stderr.on('data', onData)
   const spawnError = new Promise(resolvePromise => child.once('error', resolvePromise))
   const exited = new Promise(resolvePromise => child.once('exit', resolvePromise))
-  const deadline = started + Math.max(30_000, windowSeconds * 1000 + 30_000)
+  // Readiness gets its own deadline, independent of the idle or soak
+  // window: a daemon that never prints its ready marker fails in seconds,
+  // not after a day-long soak window, and never publishes a startup number
+  // for a marker that was not seen.
+  const deadline = started + readyTimeoutMs
   while (readyAt == null && child.exitCode == null && performance.now() < deadline) {
     const error = await Promise.race([spawnError, sleep(10).then(() => null)])
-    if (error) throw error
+    if (error) {
+      await terminateAndVerify(child).catch(() => null)
+      throw error
+    }
     if (!readyPattern) break
+  }
+  if (readyPattern && readyAt == null) {
+    const reason = child.exitCode == null ? `within ${readyTimeoutMs}ms` : `before exit (code ${child.exitCode})`
+    await terminateAndVerify(child)
+    await exited
+    throw new Error(`ready pattern ${readyPattern} not seen ${reason}; no startup sample recorded`)
   }
   const startupMs = round((readyAt ?? performance.now()) - started)
   const samples = []
@@ -334,7 +388,14 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
   }
   const cleanup = await terminateAndVerify(child)
   await exited
-  return { startup_ms: startupMs, idle, ...cleanup, exit_code: child.exitCode }
+  return {
+    startup_ms: startupMs,
+    ready_matched: readyPattern ? readyAt != null : null,
+    output_bytes: outputBytes,
+    idle,
+    ...cleanup,
+    exit_code: child.exitCode,
+  }
 }
 
 // Simulated agents: deterministic periodic work in separate processes, so
@@ -407,12 +468,18 @@ export async function measureSimulatedAgents(count, seconds) {
 // TCP connect latency to a daemon endpoint. Over a tailnet or from a phone
 // this is the transport floor under every RPC; it is not an RPC measurement
 // and is labelled as connect latency in the report.
-export async function measureConnect(host, port, repetitions) {
+export async function measureConnect(host, port, repetitions, timeoutMs = 10_000) {
   const samples = []
   for (let index = 0; index < repetitions; index++) {
     const started = performance.now()
     await new Promise((resolvePromise, reject) => {
       const socket = net.connect({ host, port })
+      // A dead tailnet endpoint drops SYNs instead of refusing them. Without
+      // a timeout the baseline hangs instead of reporting the failure.
+      socket.setTimeout(timeoutMs, () => {
+        socket.destroy()
+        reject(new Error(`connect to ${host}:${port} timed out after ${timeoutMs}ms`))
+      })
       socket.once('connect', () => {
         samples.push(round(performance.now() - started))
         socket.end()
@@ -422,6 +489,20 @@ export async function measureConnect(host, port, repetitions) {
     })
   }
   return samples
+}
+
+// host:port, with bracketed IPv6 ([fd7a::1]:1234) for tailnet endpoints,
+// where a naive split on ':' would shred the address.
+export function parseConnectEndpoint(text) {
+  const bracketed = /^\[(.+)\]:(\d+)$/.exec(text ?? '')
+  const plain = bracketed ? null : /^([^:]+):(\d+)$/.exec(text ?? '')
+  const match = bracketed ?? plain
+  if (!match) throw new Error(`--connect needs host:port or [ipv6]:port, got: ${text}`)
+  const port = Number(match[2])
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`--connect port out of range: ${match[2]}`)
+  }
+  return { host: match[1], port }
 }
 
 // Deterministic synthetic transcript, sized like the daemon history
@@ -453,6 +534,20 @@ function workload(unit, raw, extra = {}) {
 }
 
 export async function buildReport(options) {
+  // Ingest files are parsed before anything spawns: an empty capture fails
+  // in seconds instead of after a soak, and never publishes as a baseline.
+  const frameSamples = options.frameTimesFile
+    ? parseFrameTimes(readFileSync(options.frameTimesFile, 'utf8'))
+    : null
+  if (frameSamples && frameSamples.length === 0) {
+    throw new Error(`no frame samples found in ${options.frameTimesFile}`)
+  }
+  const historyRows = options.historyBenchFile
+    ? parseHistoryBench(readFileSync(options.historyBenchFile, 'utf8'))
+    : null
+  if (historyRows && Object.keys(historyRows).length === 0) {
+    throw new Error(`no history bench rows found in ${options.historyBenchFile}`)
+  }
   const workloads = {}
   const limitations = [
     'Simulated agents stand in for provider processes for capacity shape only.',
@@ -498,8 +593,8 @@ export async function buildReport(options) {
     })
   }
   if (options.connect) {
-    const [host, portText] = options.connect.split(':')
-    const samples = await measureConnect(host, Number(portText), options.runs)
+    const { host, port } = parseConnectEndpoint(options.connect)
+    const samples = await measureConnect(host, port, options.runs)
     workloads['daemon-connect-ms'] = workload('ms', samples, { endpoint: options.connect })
   }
   for (const count of options.agents) {
@@ -540,7 +635,7 @@ export async function buildReport(options) {
     }
   }
   if (options.frameTimesFile) {
-    const frames = parseFrameTimes(readFileSync(options.frameTimesFile, 'utf8'))
+    const frames = frameSamples
     workloads['frame-ms'] = workload('ms', frames, {
       gaps_over_16_7ms: frames.filter(value => value > 16.7).length,
       gaps_over_33ms: frames.filter(value => value > 33).length,
@@ -548,7 +643,7 @@ export async function buildReport(options) {
     })
   }
   if (options.historyBenchFile) {
-    const grouped = parseHistoryBench(readFileSync(options.historyBenchFile, 'utf8'))
+    const grouped = historyRows
     for (const [name, rows] of Object.entries(grouped)) {
       workloads[`history-${name}-rpc-ms`] = workload(
         'ms',
@@ -648,14 +743,31 @@ export function parseArgs(argv) {
   if (options.agents.some(count => !Number.isInteger(count) || count < 1)) {
     throw new Error('--agents must be positive integers')
   }
+  // A NaN or negative window would otherwise produce empty workloads that
+  // look like measurements. Fail before anything is spawned.
+  for (const [flag, value, allowZero] of [
+    ['--agent-seconds', options.agentSeconds, false],
+    ['--idle-seconds', options.idleSeconds, true],
+    ['--soak-seconds', options.soakSeconds, true],
+  ]) {
+    if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) {
+      throw new Error(`${flag} must be a ${allowZero ? 'non-negative' : 'positive'} number`)
+    }
+  }
+  if (!Number.isInteger(options.transcriptEntries) || options.transcriptEntries < 0) {
+    throw new Error('--transcript-entries must be a non-negative integer')
+  }
+  if (options.connect) parseConnectEndpoint(options.connect)
   return options
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const options = parseArgs(process.argv.slice(2))
+  const thresholds = options.thresholdsFile
+    ? validateThresholds(JSON.parse(readFileSync(options.thresholdsFile, 'utf8')))
+    : null
   const report = await buildReport(options)
-  if (options.thresholdsFile) {
-    const thresholds = JSON.parse(readFileSync(options.thresholdsFile, 'utf8'))
+  if (thresholds) {
     report.thresholds = { file: options.thresholdsFile, violations: evaluateThresholds(report.workloads, thresholds) }
   }
   const text = `${JSON.stringify(report, null, 2)}\n`

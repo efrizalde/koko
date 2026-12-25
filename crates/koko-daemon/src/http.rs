@@ -193,6 +193,19 @@ async fn post_thread_snapshot(State(state): State<AppState>, headers: HeaderMap,
     response
 }
 
+/// Parse a snapshot body into `threads.get` params. The error is one fixed
+/// line: parser messages quote supplied values (a string where a number
+/// belongs comes back verbatim), and a malformed body must not echo its
+/// content into the answer.
+fn parse_snapshot_params(body: &[u8], id: Uuid) -> Result<koko_protocol::methods::ThreadsGetParams, &'static str> {
+    const MESSAGE: &str = "send threads.get params as a JSON object";
+    let mut params: serde_json::Value =
+        if body.is_empty() { serde_json::json!({}) } else { serde_json::from_slice(body).map_err(|_| MESSAGE)? };
+    let object = params.as_object_mut().ok_or(MESSAGE)?;
+    object.insert("thread_id".into(), serde_json::Value::String(id.to_string()));
+    serde_json::from_value(params).map_err(|_| MESSAGE)
+}
+
 async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Uuid, body: Bytes) -> Response {
     let Some(raw) = bearer(headers) else { return (StatusCode::UNAUTHORIZED, "missing token").into_response() };
     let scope = koko_protocol::Scope::OrchestrationRead;
@@ -209,15 +222,9 @@ async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Uuid, 
             return (StatusCode::FORBIDDEN, "project access restricted").into_response();
         }
     }
-    let mut params: serde_json::Value =
-        if body.is_empty() { serde_json::json!({}) } else { serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null) };
-    let Some(object) = params.as_object_mut() else {
-        return (StatusCode::BAD_REQUEST, "send threads.get params as a JSON object").into_response();
-    };
-    object.insert("thread_id".into(), serde_json::Value::String(id.to_string()));
-    let params: koko_protocol::methods::ThreadsGetParams = match serde_json::from_value(params) {
+    let params = match parse_snapshot_params(&body, id) {
         Ok(params) => params,
-        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
     let snapshot = match crate::rpc::thread_snapshot(state, params).await {
         Ok(snapshot) => snapshot,
@@ -768,7 +775,8 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 #[cfg(test)]
 mod tests {
     use super::{
-        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range, png_name,
+        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range,
+        parse_snapshot_params, png_name,
     };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
@@ -790,6 +798,60 @@ mod tests {
         assert!(parse_byte_range("bytes=0-1,5-6", 1000).is_none(), "multiple ranges fall back to the whole file");
         assert!(parse_byte_range("items=0-1", 1000).is_none());
         assert!(parse_byte_range("bytes=soon-", 1000).is_none());
+    }
+
+    #[test]
+    fn mutated_snapshot_bodies_never_panic_or_echo_content_in_parse_errors() {
+        const SENTINEL: &str = "sentinel-secret-value-21";
+        let id = uuid::Uuid::now_v7();
+        // The sentinel sits where a number belongs and inside a nested
+        // budget: the slots whose parser messages quote the supplied value.
+        let seeds: Vec<String> = vec![
+            format!(r#"{{"transcript_limit":"{SENTINEL}"}}"#),
+            format!(r#"{{"page_budget":{{"turns":"{SENTINEL}","max_rows":1,"max_bytes":1}}}}"#),
+            format!(r#"{{"before_seq":"{SENTINEL}","note":"{SENTINEL}"}}"#),
+            format!(r#"{{"transcript_limit":50,"include_tool_output":true,"note":"{SENTINEL}"}}"#),
+        ];
+        assert_eq!(parse_snapshot_params(seeds[0].as_bytes(), id).unwrap_err(), "send threads.get params as a JSON object");
+        assert!(parse_snapshot_params(b"", id).is_ok(), "an empty body still means default params");
+        assert!(parse_snapshot_params(b"{}", id).is_ok());
+        assert!(parse_snapshot_params(b"[1,2]", id).is_err(), "a non object body is refused");
+        // xorshift64*: deterministic across runs and platforms, same shape
+        // as the client frame stress in ws.rs.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        let alphabet: &[u8] = b"{}\",:[]0123456789truefalsenull.\\ \x00\x1f";
+        for round in 0..20_000u32 {
+            let mut body = seeds[(next() % seeds.len() as u64) as usize].clone().into_bytes();
+            for _ in 0..1 + next() % 8 {
+                match next() % 4 {
+                    0 if !body.is_empty() => {
+                        let at = (next() % body.len() as u64) as usize;
+                        body[at] = alphabet[(next() % alphabet.len() as u64) as usize];
+                    }
+                    1 if !body.is_empty() => {
+                        let at = (next() % body.len() as u64) as usize;
+                        body.remove(at);
+                    }
+                    2 => {
+                        let at = (next() % (body.len() as u64 + 1)) as usize;
+                        body.insert(at, alphabet[(next() % alphabet.len() as u64) as usize]);
+                    }
+                    _ => body.truncate((next() % (body.len() as u64 + 1)) as usize),
+                }
+            }
+            if let Err(message) = parse_snapshot_params(&body, id) {
+                assert!(!message.contains(SENTINEL), "round {round}: parse error echoed body content");
+            }
+        }
+        // Nesting bombs are parse errors, not stack overflows.
+        let nested = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(parse_snapshot_params(nested.as_bytes(), id).is_err());
     }
 
     #[test]

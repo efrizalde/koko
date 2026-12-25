@@ -1039,6 +1039,12 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut unread = ctx.principal.has(Scope::OrchestrationRead).then(|| state.manual_unread.subscribe());
     let mut tasks = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_tasks());
     let mut schedules = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_schedules());
+    // Pals live in free chat: a client restricted to projects hears them only with free chat allowed.
+    let pals_allowed = ctx.principal.has(Scope::OrchestrationRead) && ctx.principal.allows_project(koko_protocol::FREE_CHAT_PROJECT_ID);
+    let mut pals_changed = pals_allowed.then(|| state.orchestrator.pals().subscribe());
+    let mut memory_changed = pals_allowed.then(|| state.orchestrator.pals().memory().subscribe());
+    let mut pal_groups_changed = pals_allowed.then(|| state.orchestrator.pals().groups().subscribe());
+    let mut pal_channels_changed = pals_allowed.then(|| state.orchestrator.pals().channels().subscribe());
     let mut usage = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.usage().subscribe());
     let mut harness_updates = ctx.principal.has(Scope::OrchestrationRead).then(|| state.harness_updates.subscribe());
     let mut helper_health = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.helper_health().subscribe());
@@ -1249,6 +1255,74 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                         tracing::warn!(conn = %ctx.id, lagged = n, "client missed task changes");
                     }
                     Err(_) => tasks = None,
+                }
+            }
+            changed = async {
+                match pals_changed.as_mut() {
+                    Some(pals) => pals.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PALS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // Clients re-read the whole list; one late notice is enough.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = ctx.out.notify(koko_protocol::PALS_CHANGED_NOTIFICATION, koko_protocol::PalsChangedNotification::default()).await;
+                    }
+                    Err(_) => pals_changed = None,
+                }
+            }
+            changed = async {
+                match pal_groups_changed.as_mut() {
+                    Some(groups) => groups.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PAL_GROUPS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // A missed notice is only a missed refresh; the next one brings the client up to date.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => pal_groups_changed = None,
+                }
+            }
+            changed = async {
+                match pal_channels_changed.as_mut() {
+                    Some(channels) => channels.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PAL_CHANNELS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // Clients re-read the whole list; one late notice is enough.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = ctx
+                            .out
+                            .notify(koko_protocol::PAL_CHANNELS_CHANGED_NOTIFICATION, koko_protocol::PalChannelsChangedNotification::default())
+                            .await;
+                    }
+                    Err(_) => pal_channels_changed = None,
+                }
+            }
+            changed = async {
+                match memory_changed.as_mut() {
+                    Some(memory) => memory.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::MEMORY_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(conn = %ctx.id, lagged = n, "client missed memory changes");
+                    }
+                    Err(_) => memory_changed = None,
                 }
             }
             schedule = async {
@@ -1754,6 +1828,17 @@ fn is_terminal_input(text: &str) -> bool {
         && serde_json::from_str::<Value>(text).is_ok_and(|v| v.get("method").and_then(Value::as_str) == Some("terminals.input"))
 }
 
+/// The answer to a frame that does not parse. Line and column only: the
+/// parser's own message can quote frame content (a wrong `jsonrpc` value, a
+/// mistyped field), and a malformed frame must not become a way to read
+/// content back out of an error. See RESOURCE-BUDGETS.md.
+fn parse_error_response(error: &serde_json::Error) -> RpcResponse {
+    RpcResponse::err(
+        RpcId::Number(0),
+        RpcError::new(codes::PARSE_ERROR, format!("Parse error at line {} column {}", error.line(), error.column())).ensure_problem(),
+    )
+}
+
 async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, order: RequestOrder) {
     // Invalid Unicode (a lone surrogate from a JS client string) is refused
     // before dispatch, answered to the request that sent it: as a parse
@@ -1766,8 +1851,7 @@ async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, ord
     let frame: ClientFrame = match serde_json::from_str(text) {
         Ok(f) => f,
         Err(e) => {
-            let resp = RpcResponse::err(RpcId::Number(0), RpcError::new(codes::PARSE_ERROR, e.to_string()).ensure_problem());
-            let _ = ctx.out.send(ServerFrame::Response(resp)).await;
+            let _ = ctx.out.send(ServerFrame::Response(parse_error_response(&e))).await;
             return;
         }
     };
@@ -2271,6 +2355,17 @@ mod resource_budget_tests {
         assert!(ctx.subscribe(None, 0, true, false).await.is_some(), "a freed slot can be taken again");
     }
 
+    #[test]
+    fn a_wrong_version_frame_is_answered_without_echoing_its_content() {
+        const SENTINEL: &str = "sentinel-secret-value-21";
+        let frame = format!(r#"{{"jsonrpc":"{SENTINEL}","id":1,"method":"daemon.info","params":{{}}}}"#);
+        let error = serde_json::from_str::<ClientFrame>(&frame).expect_err("a wrong version does not parse");
+        assert!(!error.to_string().contains(SENTINEL), "the parser error quoted the supplied version");
+        let wire = serde_json::to_string(&parse_error_response(&error)).unwrap_or_default();
+        assert!(!wire.contains(SENTINEL), "the wire answer quoted frame content");
+        assert!(wire.contains("Parse error at line"), "the answer still locates the failure: {wire}");
+    }
+
     /// Deterministic mutation stress over the exact parsers a client frame meets before
     /// authorization (`ws_lanes::place`, the subscribe peek, `ClientFrame`): fixed seed,
     /// no corpus files, so every run covers the same 20k mutated frames. The invariant is
@@ -2284,6 +2379,10 @@ mod resource_budget_tests {
             format!(r#"{{"jsonrpc":"2.0","id":"x","method":"events.subscribe","params":{{"after_seq":9,"note":"{SENTINEL}"}}}}"#),
             format!(r#"{{"jsonrpc":"2.0","method":"terminals.input","params":{{"data":"{SENTINEL}"}}}}"#),
             format!(r#"[{{"id":1,"method":"daemon.info","params":{{"deep":{{"a":[1,2,{{"b":"{SENTINEL}"}}]}}}}}}]"#),
+            // The sentinel in the version slot: a wrong-version error used to
+            // quote the supplied value back to the sender.
+            format!(r#"{{"jsonrpc":"{SENTINEL}","id":1,"method":"daemon.info","params":{{}}}}"#),
+            format!(r#"{{"jsonrpc":2.0,"id":1,"method":123,"params":{{"note":"{SENTINEL}"}}}}"#),
         ];
         // xorshift64*: deterministic across runs and platforms.
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -2320,6 +2419,10 @@ mod resource_budget_tests {
             let _ = is_terminal_input(&text);
             if let Err(error) = serde_json::from_str::<ClientFrame>(&text) {
                 assert!(!error.to_string().contains(SENTINEL), "round {round}: parse error echoed frame content");
+                // The wire answer is built from line and column alone, so it
+                // stays clean even if a future parser error quotes content.
+                let wire = serde_json::to_string(&parse_error_response(&error)).unwrap_or_default();
+                assert!(!wire.contains(SENTINEL), "round {round}: parse error answer echoed frame content");
             }
         }
     }

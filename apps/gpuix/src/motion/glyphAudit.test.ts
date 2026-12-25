@@ -165,6 +165,8 @@ const ALLOWED: Record<string, string[]> = {
   'cancel-square': ['closePane', 'Close pane'],
   'mail-01': ['markUnread', 'Mark thread unread'],
   'time-schedule': ['schedules'],
+  // Stop discussion uses the same stop glyph as stopping a running turn.
+  'stop-filled': ['stop', 'Stop discussion'],
   // Commit keeps the git-commit mark: the Commit menu item, the Git actions
   // trigger that opens that menu, and the pull request timeline commit dot
   // are one action and its status mark. Any other action reusing the shape

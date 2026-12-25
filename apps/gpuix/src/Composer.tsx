@@ -29,7 +29,8 @@ import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource
 import { N } from './nav/glyphs.ts'
 import { A } from './motion/actionGlyphs.ts'
 import { activeEnvironment } from './shell/environment.ts'
-import { Tip } from './nav/overlay.tsx'
+import { ContextMenu, MenuItem, Tip } from './nav/overlay.tsx'
+import { claimEditClick, editRows, type EditAction } from './kit/editMenuModel.ts'
 import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } from './shell/persist.ts'
 // The composer (`views/Composer.tsx`, `composerPickerStyles.ts`): a 19.2px-radius
 // card with the editor on top and a footer of 28px chips (+ menu, permission
@@ -125,7 +126,8 @@ import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
+import { clearNativeSelection, readClipboardPaste, writeClipboardText, writeClipboardTextSync } from './platform/os.ts'
+import { promptLinkHref, PROMPT_LINK_MAX } from '../../../packages/koko-client/src/promptLinks.ts'
 import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
@@ -164,6 +166,8 @@ import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute,
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
+import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
+import { usePalForThread } from './pals/store.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
 import { threadCatalogKey, uncataloguedName } from './composer/modelName.ts'
@@ -242,6 +246,7 @@ import { pendingPermissionMode } from './requests/Activity.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
 import { rootsChoiceFor, rootsCreateParams, supportsProjectRoots } from '../../../packages/koko-client/src/projectRoots.ts'
+import { selectableProviders } from '../../../packages/koko-client/src/unifiedProviders.ts'
 
 export { COMPOSER_RADIUS }
 const DEFAULT_PLACEHOLDER = 'Type / for commands'
@@ -272,6 +277,8 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
   const pane = usePaneAccess()
   const threadId = thread.id
+  const pal = usePalForThread(threadId)
+  const palNeedsModel = !!pal && !hasExplicitPalModel(pal.profile.capabilities.model)
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
   // An accepted send counts too: its turn is still connecting and the thread
@@ -302,7 +309,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalogKey, thread.project_id, pane.frozen, catalogEpoch])
   const composerProviders = useMemo(
-    () => providers.map((status) => (status.kind === provider.kind && catalog?.key === catalogKey ? catalog.status : status)),
+    () => selectableProviders(providers, provider.kind).map((status) => (status.kind === provider.kind && catalog?.key === catalogKey ? catalog.status : status)),
     [providers, provider.kind, catalog, catalogKey],
   )
   const targetChanged = !!target && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
@@ -345,20 +352,26 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   return (
     <ComposerView
       draftKey={`thread:${threadId}`}
+      chatOnly={!!pal}
+      readOnly={palNeedsModel}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
       currentThreadId={threadId}
       thread={thread}
       placeholder={
-        approval
-          ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
-          : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
-          : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
-          : running
-            ? 'Ask for follow-up changes'
-            : coordinator
-              ? `What should we work on in ${projectName ?? 'this project'}?`
-              : undefined
+        palNeedsModel
+          ? `Select a model above to wake ${pal?.profile.name || 'your Pal'} up…`
+          : approval
+            ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
+            : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
+            : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
+            : running
+              ? 'Ask for follow-up changes'
+              : pal
+                ? `Message ${pal.profile.name || 'your Pal'}…`
+                : coordinator
+                  ? `What should we work on in ${projectName ?? 'this project'}?`
+                  : undefined
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
@@ -400,7 +413,14 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const client = threadClientOrNull(threadId, thread.machineId)
         return client ? loadPickerRefusals(client, target, ownProjectId(thread), thread.provider_session_id ?? undefined) : {}
       }}
-      onReloadModels={(force) => loadCatalog(threadId, provider, ownProjectId(thread), force, thread.machineId).then(() => {})}
+      onReloadModels={async (force) => {
+        // The account catalog only updates the selected row. Refresh the other agents on this machine too.
+        const projectId = ownProjectId(thread)
+        await Promise.all([
+          loadCatalog(threadId, provider, projectId, force, thread.machineId),
+          thread.machineId ? loadMachineLists(thread.machineId, force, projectId) : loadProviders(force, projectId),
+        ])
+      }}
       onBrowseCatalog={async (next, force) => requireThreadClient(threadId, thread.machineId).call('providers.accounts.catalog', {
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
@@ -436,7 +456,7 @@ export function useDraftTarget(stayLocal = false) {
   const { providers, settings, accounts, loading: listsLoading, loaded: listsLoaded } = useMachineLists(machine.machineId)
   // The checkout the lists follow: the chosen machine's own (its path keys that machine's project accounts).
   const project = machine.remote && machine.chosen?.project ? machine.chosen.project : listed
-  const available = useMemo(() => providers.filter((p) => p.available), [providers])
+  const available = useMemo(() => selectableProviders(providers).filter((p) => p.available), [providers])
   // Never an account this machine doesn't list: after a machine switch the picker shows what the send uses.
   const provider = useMemo(
     () => draftProvider({ stored: draft.provider, available, accounts, settings, ...(project ? { projectPath: project.path } : {}) }),
@@ -476,6 +496,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   }, [status])
   const coordinator = useApp(s => s.draft.purpose === 'coordinator')
   const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
+  // Plan or Debug for the new chat (#111). A task run and the Coordinator have no create field
+  // for it, so their composer shows no picker and their thread starts in Default.
+  const interactionMode: InteractionMode = !coordinator && !extras.task && (draft.interactionMode === 'plan' || draft.interactionMode === 'debug') ? draft.interactionMode : 'default'
   // An unedited group spans every target member without needing to translate any source paths, even offline.
   const groupNeedsMapping = machine.groupPathsReady === false && draft.group?.projectId === projectId &&
     (draft.group.members !== null || Object.keys(draft.group.baseBranches).length > 0)
@@ -575,6 +598,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       focusRef={extras.focusRef}
       mode={mode}
       onModeChange={(m) => patchDraft({ mode: m }, pane.id)}
+      interactionMode={coordinator || extras.task ? undefined : interactionMode}
+      onInteractionModeChange={(m) => patchDraft({ interactionMode: m }, pane.id)}
       provider={provider}
       providers={providers}
       accounts={accounts}
@@ -733,7 +758,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           } })
         }
         const account = draftSendAccount(draft.provider, provider).provider
-        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
+        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, interactionMode, message, quotedFrom: draft.quotedFrom ?? undefined }
         const task = extras.task
         if (task && !coordinator) {
           // `RunComposer`'s single-task send: the thread is recorded as the task's next run and the task becomes running.
@@ -831,7 +856,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
                 : mode
             const optimistic = optimisticThread({
               id: runThreadId, provider: run.provider, model: run.model, effort: run.effort,
-              permissionMode: runMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
+              permissionMode: runMode, interactionMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
               comparisonGroupId: groupId,
             })
             const thread: StateThread = target
@@ -841,6 +866,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               provider: run.provider,
               pin_account: run.pinAccount,
               permission_mode: runMode,
+              interaction_mode: interactionMode,
               model: run.model,
               effort: run.effort,
               ...draftBranchParams(true, baseBranch),
@@ -884,6 +910,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree && !freeChat, baseBranch),
@@ -901,6 +928,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree, baseBranch),
@@ -1049,6 +1077,8 @@ export interface ComposerViewProps {
   onEmptyDown?: () => boolean
   /** Receives a function that focuses the editor (focus comes back from the pick-up). */
   focusRef?: (focus: () => void) => void | (() => void)
+  /** Chat-only composer mode for Koko Pals: keeps only attach (+), text field, and send. */
+  chatOnly?: boolean
   /** The placeholder's entrance (the thread composer holds it while a prompt flies off the card). */
   placeholderEnter?: PaintTransformProps
   /** The machine chip of a new chat (`composer/MachinePicker.tsx`), before the agent and model chips. */
@@ -1255,6 +1285,8 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }, [renderer, props.draftKey, props.readOnly])
   const [selection, setSelection] = useState<InputSelection>({ start: text.length, end: text.length, reversed: false, composing: false })
+  // The right-click edit menu (#177), captured at click time in source offsets, chips included.
+  const [editMenu, setEditMenu] = useState<{ x: number; y: number; value: string; start: number; end: number; composing: boolean } | null>(null)
   const readSelection = () => {
     if (!tokenEditor.current) return
     const next = tokenEditor.current.selection()
@@ -1272,8 +1304,8 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  const previewSteer = running && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  const steering = !!running && !props.chatOnly && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
+  const previewSteer = running && !props.chatOnly && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
   useEffect(() => {
     if (!previewSteer) { setSteerHeld(false); return }
     return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
@@ -1500,6 +1532,19 @@ export function ComposerView(input: ComposerViewProps) {
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
     seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
+
+  /** Copies a shareable prompt link for the draft text (#45). The link only prefills a draft; it never sends. Attachments and quotes stay out of the link, and the feedback says so. */
+  const copyPromptLink = () => {
+    if (secretCatchRef.current.length) { setFeedback(secretCatchRef.current.length > 1 ? 'Choose what to do with the keys first' : 'Choose what to do with the key first'); return }
+    if (!text.trim()) { setFeedback('Write a prompt first'); return }
+    void writeClipboardText(promptLinkHref({ text })).then(() => {
+      const notes = [
+        ...(text.length > PROMPT_LINK_MAX ? ['the prompt was cut to fit the link'] : []),
+        ...(attachments.length || quotes.length ? ['attachments and quotes are not in the link'] : []),
+      ]
+      setFeedback(notes.length ? `Prompt link copied, ${notes.join(', ')}` : 'Prompt link copied')
+    }).catch(() => setFeedback('Could not copy the prompt link'))
+  }
 
   /** Stashes the current draft and clears the composer. False when there is nothing to stash or the stash is full. */
   const stashCurrent = (): boolean => {
@@ -1750,6 +1795,39 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const pasteTextRef = useRef(pasteText)
   pasteTextRef.current = pasteText
+  // Edit menu rows act through the same paths as their chords: copy and cut take the chip-aware
+  // source text, paste takes the attachment, rich-link, secret, and large-paste intake above.
+  // Paste stays enabled without a clipboard probe, since files and images paste too.
+  const openEditMenu = (e: { isRightClick?: boolean; button?: number; x?: number; y?: number; stopPropagation?: () => void }) => {
+    if (!claimEditClick(e)) return
+    const sel = tokenEditor.current?.selection()
+    const value = textNow.current
+    const start = Math.min(sel?.start ?? value.length, sel?.end ?? value.length)
+    const end = Math.max(sel?.start ?? value.length, sel?.end ?? value.length)
+    setEditMenu({ x: e.x ?? 0, y: e.y ?? 0, value, start, end, composing: !!sel?.composing })
+  }
+  const actEditMenu = (action: EditAction) => {
+    const menu = editMenu
+    setEditMenu(null)
+    if (!menu) return
+    focusEditor()
+    if (action === 'select-all') { tokenEditor.current?.select(0, textNow.current.length); readSelection(); return }
+    if (action === 'paste') {
+      if (pasteAttachments()) return
+      const at = textNow.current === menu.value ? menu : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
+      pasteText({ start: at.start, end: at.end })
+      return
+    }
+    if (textNow.current !== menu.value || menu.end <= menu.start) return
+    const selected = menu.value.slice(menu.start, menu.end)
+    const finish = () => { if (action === 'cut' && textNow.current === menu.value) edit(menu.start, menu.end, '') }
+    if (process.platform === 'darwin') {
+      try { writeClipboardTextSync(selected) } catch { setError('Unable to copy. Try the keyboard shortcut again.'); return }
+      finish()
+    } else {
+      void writeClipboardText(selected).then(finish, () => setError('Unable to copy. Try the keyboard shortcut again.'))
+    }
+  }
 
   // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
   // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
@@ -1909,7 +1987,7 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
     try {
-      const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
+      const sendId = await props.onSend({ parts }, running ? (!props.chatOnly && delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
       // Only the sent draft is cleared. A draft typed while the send ran (this
@@ -2447,6 +2525,7 @@ export function ComposerView(input: ComposerViewProps) {
     addFiles: () => void addFiles(),
     addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
+    copyPromptLink: () => copyPromptLink(),
     openStash: () => setStashOpen(true),
     toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
     sendClipboard: (target) => void sendClipboardTo(target),
@@ -2458,7 +2537,7 @@ export function ComposerView(input: ComposerViewProps) {
     registerModelPicker,
     openChange: (open) => {
       // Self-heal a stale catalog without re-probing on every open.
-      if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
+      if (!open || (!canReload && !canPickProvider) || Date.now() - lastModelRefresh.current < 60_000) return
       lastModelRefresh.current = Date.now()
       void props.onReloadModels(false).catch(() => {})
     },
@@ -2678,7 +2757,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
-  const submitControl = <ComposerSubmit stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
+  const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
     steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
     advanceHint={props.advanceHint} compare={props.compare} hasStop={!!props.onStop} actionsRef={footerActionsRef} />
 
@@ -2746,14 +2825,15 @@ export function ComposerView(input: ComposerViewProps) {
           }),
         }}
       >
-        <div testId="composer-editor" backdrop={legacy ? undefined : surface.editor} style={{
+        <div testId="composer-editor" backdrop={legacy && !props.chatOnly ? undefined : surface.editor} style={{
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
-          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
-          ...(!legacy && !surface.attached && { borderWidth: 1, borderColor: t.border }),
-          backgroundColor: legacy ? undefined : surface.fill,
+          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly ? 0 : COMPOSER_RADIUS,
+          ...((props.chatOnly || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
+          backgroundColor: legacy && !props.chatOnly ? undefined : surface.fill,
+          ...(props.chatOnly && props.readOnly ? { opacity: 0.5, pointerEvents: 'none' as const } : {}),
         }}>
-          {surface.attached && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
+          {surface.attached && !props.chatOnly && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}
           {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
@@ -2771,8 +2851,8 @@ export function ComposerView(input: ComposerViewProps) {
               {attachmentTray}
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, minWidth: 0 }}>
-              {!legacy && addControl}
-              <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
+              {(!legacy || props.chatOnly) && addControl}
+              <div onAuxClick={openEditMenu} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
                 {!text && (
                   <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
                     <Label color={legacy ? muted(t, 0.4) : t.textSecondary} lineHeight={LINE_HEIGHT} truncate>
@@ -2891,7 +2971,7 @@ export function ComposerView(input: ComposerViewProps) {
                     // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
                     if (isAdvanceKey(e.key, e.modifiers)) {
                       e.preventDefault()
-                      void submit(running ? 'steer' : 'queue', !running)
+                      void submit(running && !props.chatOnly ? 'steer' : 'queue', !running)
                       return
                     }
                     if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
@@ -2919,8 +2999,16 @@ export function ComposerView(input: ComposerViewProps) {
                   theme={editorTheme}
                   style={editorStyle}
                 />
+                {editMenu && (
+                  <ContextMenu at={editMenu} priority={9} width={192} testId="composer-edit-menu" onClose={() => setEditMenu(null)}>
+                    {editRows({ value: editMenu.value, start: editMenu.start, end: editMenu.end, disabled: !!props.readOnly || (!!props.launch && sending) || editMenu.composing }).map(row => (
+                      <MenuItem key={row.action} id={row.action} label={row.label} shortcut={row.shortcut} disabled={row.disabled}
+                        testId={`composer-edit-${row.action}`} onSelect={() => actEditMenu(row.action)} />
+                    ))}
+                  </ContextMenu>
+                )}
               </div>
-              {!legacy && submitControl}
+              {(!legacy || props.chatOnly) && submitControl}
             </div>
             {editingQueued && (
               <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
@@ -2941,6 +3029,7 @@ export function ComposerView(input: ComposerViewProps) {
             )}
           </div>
         </div>
+        {!props.chatOnly && (
         <ComposerFooter
           legacyControls={legacy ? { add: addControl, submit: submitControl } : undefined}
           attached={surface.attached}
@@ -2988,6 +3077,7 @@ export function ComposerView(input: ComposerViewProps) {
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
+        )}
       </div>
     </div>
   )
@@ -2999,6 +3089,7 @@ interface ComposerFooterActions {
   addFiles: () => void
   addFolder: () => void
   stashCurrent: () => void
+  copyPromptLink: () => void
   openStash: () => void
   toggleStash: () => void
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
@@ -3049,6 +3140,9 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
       <Label color={t.text}>Stash prompt</Label>
       <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
     </PickerItem>
+    <PickerItem id="copy-prompt-link" testId="copy-prompt-link" icon={A.copyReference} motion="copyReference" disabled={empty || readOnly} onSelect={() => actionsRef.current.copyPromptLink()}>
+      <Label color={t.text}>Copy prompt link</Label>
+    </PickerItem>
     {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" icon={G.stash} motion="stashList" onSelect={() => actionsRef.current.openStash()}>
       <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>
     </PickerItem>}
@@ -3070,7 +3164,8 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   )
 })
 
-const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+  chatOnly?: boolean
   running: boolean
   starting: boolean
   sending: boolean
@@ -3087,8 +3182,9 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const showPalDualSend = !!chatOnly && running && !starting && canSend
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-    {running && canSteer !== undefined && (
+    {!chatOnly && running && canSteer !== undefined && (
       <RunningControls
         showLabel={showLabel}
         sending={sending}
@@ -3107,7 +3203,33 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
         </div>
       </Tip>
     )}
-    <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    {showPalDualSend ? (
+      <>
+        <SendButton
+          running={false}
+          stopping={false}
+          sending={sending}
+          canSend={canSend}
+          steering={false}
+          disabledReason={disabledReason}
+          onSubmit={() => actionsRef.current.submit('queue')}
+        />
+        {hasStop && (
+          <SendButton
+            running
+            stopping={stopping}
+            sending={false}
+            canSend={false}
+            steering={false}
+            disabledReason={null}
+            onSubmit={() => {}}
+            onStop={() => actionsRef.current.stop()}
+          />
+        )}
+      </>
+    ) : (
+      <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    )}
   </div>
 })
 

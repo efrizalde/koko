@@ -1,7 +1,5 @@
-// Step 3 of 4 (Look & Feel): compact live controls on the left paired with an authentic
-// Live Miniature Koko Workbench on the right. Every pick (Mode, Color Theme, Backdrop/Window,
-// Icon Set, Composer style, Tool calls density, Diff layout) writes directly to Koko's real stores
-// and updates both the miniature workbench and the live window immediately.
+// Step 3 of 4 (Look & Feel): centered bounded controls paired with an aspect-locked Live Miniature
+// Koko Workbench. Every pick writes directly to Koko's real stores and updates live.
 import { useGpuix, useWindowSize } from '@gpuix/react'
 import { useMemo, useState } from 'react'
 import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
@@ -27,7 +25,7 @@ import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } fr
 import { Label, LOGO_SVG, useTheme } from '../ui.tsx'
 import { goFrom } from './flow.ts'
 import { materialPatch, windowMaterialAvailable } from './model.ts'
-import { SceneHeading, useScenePrimary } from './sceneKit.tsx'
+import { canvasColor, SceneHeading, useScenePrimary } from './sceneKit.tsx'
 import { STEP_FOOTER_H, StepFooter } from './StepFooter.tsx'
 import { STEP_BAR_H } from './Welcome.tsx'
 
@@ -54,12 +52,11 @@ type BackdropChoice = 'solid' | 'glass' | 'gradient' | 'live' | 'image'
 
 export function StyleScene() {
   const t = useTheme()
-  const c = useControls()
   const { renderer } = useGpuix()
   const dark = t.variant === 'dark'
   const size = useWindowSize({ intervalMs: 300 })
-  const width = size?.width ?? 1280
-  const height = size?.height ?? 800
+  const width = size?.width ?? 1440
+  const height = size?.height ?? 900
 
   const prefs = useAppearance()
   const studio = useThemeStudio()
@@ -151,14 +148,16 @@ export function StyleScene() {
   const next = () => goFrom('style', 'connect')
   useScenePrimary('style', next)
 
-  const stacked = width < 1040
-  const padX = 36
-  const gap = 26
-  const leftW = stacked ? width - padX * 2 : Math.min(500, Math.max(430, Math.round((width - padX * 2) * 0.43)))
-  const rightW = stacked ? width - padX * 2 : width - padX * 2 - leftW - gap
-  const previewH = stacked ? 420 : Math.min(520, Math.max(400, height - STEP_BAR_H - STEP_FOOTER_H - 134))
-  const cardBg = dark ? '#161619' : '#FFFFFF'
-  const chipBgOn = dark ? '#232B19' : '#E7F1FC'
+  const stacked = width < 1020
+  const padX = 32
+  const stageW = Math.min(1120, Math.max(320, width - padX * 2))
+  const availH = Math.max(460, height - STEP_BAR_H - STEP_FOOTER_H)
+  const centerVertically = !stacked && availH > 640
+  const gap = 24
+  const leftW = stacked ? stageW : 444
+  const rightW = stacked ? stageW : stageW - leftW - gap
+  const panelBg = dark ? '#131316' : '#FFFFFF'
+  const chipBgOn = dark ? '#1E2616' : '#E7F1FC'
   const chipEdgeOn = dark ? '#46582D' : '#A8CEF5'
   const chipInkOn = dark ? KOKO_COLORS.lime : '#0169CC'
 
@@ -185,262 +184,283 @@ export function StyleScene() {
         bottom: 0,
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: dark ? '#151515' : '#F1F0EA',
+        backgroundColor: canvasColor(t),
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: padX, paddingRight: padX, paddingTop: 22, paddingBottom: 14, flexShrink: 0 }}>
-        <SceneHeading id="style" label="Shape your workbench">
-          <div style={{ width: '100%', display: 'flex', alignItems: 'flex-start' }}>
-            <Label color={t.text} size={26} lineHeight={32} weight={700}>Shape your workbench</Label>
-          </div>
-        </SceneHeading>
-        <Label color={t.textSecondary} size={13.5} lineHeight={19}>
-          Pick a theme, backdrop, icon style, and layout. Every choice updates live.
-        </Label>
-      </div>
-
+      {/* Centered bounded stage */}
       <div
         style={{
           flexGrow: 1,
           minHeight: 0,
           display: 'flex',
-          flexDirection: stacked ? 'column' : 'row',
-          gap,
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: centerVertically ? 'center' : 'flex-start',
           paddingLeft: padX,
           paddingRight: padX,
-          paddingBottom: 14,
-          overflowY: stacked ? 'scroll' : 'hidden',
+          paddingTop: centerVertically ? 0 : 18,
+          paddingBottom: centerVertically ? 0 : 18,
+          overflowY: 'scroll',
         }}
       >
-        {/* Left column: Controls */}
-        <div style={{ width: leftW, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'scroll', paddingRight: 4 }}>
-          {/* 1. Mode */}
-          <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-            <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Mode</Label>
-            <Segmented
-              testId="onboarding-theme-mode"
-              aria-label="Appearance mode"
-              options={[
-                { value: 'light', label: 'Light' },
-                { value: 'dark', label: 'Dark' },
-                { value: 'system', label: 'System' },
-              ]}
-              value={prefs.theme}
-              onChange={(value) => {
-                try { setAppearance({ theme: value as Appearance }) } catch { toast.error('Couldn’t save the theme.') }
-              }}
-            />
+        <div
+          style={{
+            width: stageW,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 18,
+          }}
+        >
+          {/* Header */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+            <SceneHeading id="style" label="Shape your workbench">
+              <div style={{ width: '100%', display: 'flex', alignItems: 'flex-start' }}>
+                <Label color={t.text} size={24} lineHeight={30} weight={700}>Shape your workbench</Label>
+              </div>
+            </SceneHeading>
+            <Label color={t.textSecondary} size={13.5} lineHeight={19}>
+              Pick a theme, backdrop, icon set, and layout. Every choice updates live.
+            </Label>
           </div>
 
-          {/* 2. Color Theme Studio swatches */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Color theme</Label>
-              <Label color={t.textTertiary} size={11.5} lineHeight={16}>More presets in Settings</Label>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {curatedThemes.map((def) => {
-                const selected = def.id === activeTheme.id
-                const sb = mixHexColors(def.seed.surface, def.variant === 'dark' ? '#ffffff' : '#000000', 0.08)
-                const cardW = Math.floor((leftW - 22) / 3)
-                return (
-                  <div
-                    key={`${def.variant}:${def.id}`}
-                    testId={`onboarding-theme-${def.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={selected}
-                    onClick={() => selectTheme(variant, def.id)}
-                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') selectTheme(variant, def.id) }}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                      width: cardW,
-                      height: 46,
-                      paddingLeft: 8,
-                      paddingRight: 8,
-                      borderRadius: 10,
-                      cursor: 'pointer',
-                      backgroundColor: t.surface,
-                      borderWidth: selected ? 1.5 : 1,
-                      borderColor: selected ? (dark ? KOKO_COLORS.lime : '#0169CC') : t.borderLight,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        width: 34,
-                        height: 30,
-                        borderRadius: 6,
-                        overflow: 'hidden',
-                        borderWidth: 1,
-                        borderColor: mixHexColors(def.seed.surface, def.seed.ink, 0.2),
-                        backgroundColor: def.seed.surface,
-                        flexShrink: 0,
-                        pointerEvents: 'none',
-                      }}
-                    >
-                      <div style={{ width: 11, height: '100%', backgroundColor: sb }} />
-                      <div style={{ flexGrow: 1, display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-end', padding: 4 }}>
-                        <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: def.seed.accent }} />
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: stacked ? 'column' : 'row',
+              alignItems: 'stretch',
+              gap,
+            }}
+          >
+            {/* Left column: Controls */}
+            <div style={{ width: leftW, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 15 }}>
+              {/* 1. Mode */}
+              <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Mode</Label>
+                <Segmented
+                  testId="onboarding-theme-mode"
+                  aria-label="Appearance mode"
+                  options={[
+                    { value: 'light', label: 'Light' },
+                    { value: 'dark', label: 'Dark' },
+                    { value: 'system', label: 'System' },
+                  ]}
+                  value={prefs.theme}
+                  onChange={(value) => {
+                    try { setAppearance({ theme: value as Appearance }) } catch { toast.error('Couldn’t save the theme.') }
+                  }}
+                />
+              </div>
+
+              {/* 2. Color Theme Studio swatches */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Color theme</Label>
+                  <Label color={t.textTertiary} size={11.5} lineHeight={16}>More in Settings</Label>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {curatedThemes.map((def) => {
+                    const selected = def.id === activeTheme.id
+                    const sb = mixHexColors(def.seed.surface, def.variant === 'dark' ? '#ffffff' : '#000000', 0.08)
+                    const cardW = Math.floor((leftW - 16) / 3)
+                    return (
+                      <div
+                        key={`${def.variant}:${def.id}`}
+                        testId={`onboarding-theme-${def.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={selected}
+                        onClick={() => selectTheme(variant, def.id)}
+                        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') selectTheme(variant, def.id) }}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          width: cardW,
+                          height: 44,
+                          paddingLeft: 8,
+                          paddingRight: 8,
+                          borderRadius: 10,
+                          cursor: 'pointer',
+                          backgroundColor: panelBg,
+                          borderWidth: selected ? 1.5 : 1,
+                          borderColor: selected ? (dark ? KOKO_COLORS.lime : '#0169CC') : t.cardEdge,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            width: 32,
+                            height: 28,
+                            borderRadius: 6,
+                            overflow: 'hidden',
+                            borderWidth: 1,
+                            borderColor: mixHexColors(def.seed.surface, def.seed.ink, 0.2),
+                            backgroundColor: def.seed.surface,
+                            flexShrink: 0,
+                            pointerEvents: 'none',
+                          }}
+                        >
+                          <div style={{ width: 10, height: '100%', backgroundColor: sb }} />
+                          <div style={{ flexGrow: 1, display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-end', padding: 4 }}>
+                            <div style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: def.seed.accent }} />
+                          </div>
+                        </div>
+                        <Label color={selected ? t.text : t.textSecondary} size={11.5} lineHeight={16} weight={selected ? 600 : 500} truncate style={{ pointerEvents: 'none' }}>
+                          {def.name.replace('Catppuccin Mocha', 'Catppuccin')}
+                        </Label>
                       </div>
-                    </div>
-                    <Label color={selected ? t.text : t.textSecondary} size={11.5} lineHeight={16} weight={selected ? 600 : 500} truncate style={{ pointerEvents: 'none' }}>
-                      {def.name.replace('Catppuccin Mocha', 'Catppuccin')}
-                    </Label>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+                    )
+                  })}
+                </div>
+              </div>
 
-          {/* 3. Backdrop & Window */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Backdrop & window</Label>
-            <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {([
-                { id: 'solid', label: 'Solid' },
-                ...(glassAvailable ? [{ id: 'glass', label: 'Glass sidebar' }] : []),
-                { id: 'gradient', label: dark ? 'Gradient · Lime' : 'Gradient · Mist' },
-                { id: 'live', label: 'Live aurora' },
-                { id: 'image', label: pickingImage ? 'Choosing…' : 'Image…' },
-              ] as const).map((opt) => {
-                const selected = backdropChoice === opt.id
-                return (
-                  <div
-                    key={opt.id}
-                    testId={`onboarding-backdrop-${opt.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={selected}
-                    onClick={() => void applyBackdrop(opt.id as BackdropChoice)}
-                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void applyBackdrop(opt.id as BackdropChoice) }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      height: 28,
-                      paddingLeft: 10,
-                      paddingRight: 10,
-                      borderRadius: 8,
-                      cursor: 'pointer',
-                      backgroundColor: selected ? chipBgOn : t.surface,
-                      borderWidth: 1,
-                      borderColor: selected ? chipEdgeOn : t.borderLight,
-                    }}
-                  >
-                    <Label color={selected ? chipInkOn : t.textSecondary} size={11.5} lineHeight={16} weight={selected ? 600 : 500} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>
-                      {opt.label}
-                    </Label>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+              {/* 3. Backdrop & Window */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Backdrop & window</Label>
+                <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {([
+                    { id: 'solid', label: 'Solid' },
+                    ...(glassAvailable ? [{ id: 'glass', label: 'Glass sidebar' }] : []),
+                    { id: 'gradient', label: dark ? 'Gradient · Lime' : 'Gradient · Mist' },
+                    { id: 'live', label: 'Live aurora' },
+                    { id: 'image', label: pickingImage ? 'Choosing…' : 'Image…' },
+                  ] as const).map((opt) => {
+                    const selected = backdropChoice === opt.id
+                    return (
+                      <div
+                        key={opt.id}
+                        testId={`onboarding-backdrop-${opt.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={selected}
+                        onClick={() => void applyBackdrop(opt.id as BackdropChoice)}
+                        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void applyBackdrop(opt.id as BackdropChoice) }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          height: 28,
+                          paddingLeft: 10,
+                          paddingRight: 10,
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          backgroundColor: selected ? chipBgOn : panelBg,
+                          borderWidth: 1,
+                          borderColor: selected ? chipEdgeOn : t.cardEdge,
+                        }}
+                      >
+                        <Label color={selected ? chipInkOn : t.textSecondary} size={11.5} lineHeight={16} weight={selected ? 600 : 500} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>
+                          {opt.label}
+                        </Label>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
 
-          {/* 4. Icon Set */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Icon set</Label>
-              <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Label color={t.textSecondary} size={11.5} lineHeight={16}>Animate</Label>
-                <Switch testId="onboarding-icon-anim" aria-label="Animate icons" checked={iconAnim} onCheckedChange={setIconAnimation} />
+              {/* 4. Icon Set */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Label color={t.textSecondary} size={12} lineHeight={16} weight={600}>Icon set</Label>
+                  <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Label color={t.textSecondary} size={11.5} lineHeight={16}>Animate</Label>
+                    <Switch testId="onboarding-icon-anim" aria-label="Animate icons" checked={iconAnim} onCheckedChange={setIconAnimation} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {ICON_SETS.map((set) => {
+                    const selected = set.id === iconSetId
+                    const iconCardW = Math.floor((leftW - 12) / 3)
+                    return (
+                      <div
+                        key={set.id}
+                        testId={`onboarding-icon-set-${set.id}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={selected}
+                        onClick={() => setIconSet(set.id)}
+                        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setIconSet(set.id) }}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          width: iconCardW,
+                          height: 30,
+                          paddingLeft: 9,
+                          paddingRight: 9,
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          backgroundColor: selected ? chipBgOn : panelBg,
+                          borderWidth: 1,
+                          borderColor: selected ? chipEdgeOn : t.cardEdge,
+                        }}
+                      >
+                        <Icon source={glyph('home-01')} set={set.id} size={13} color={selected ? chipInkOn : t.textSecondary} style={{ flexShrink: 0 }} />
+                        <Label color={selected ? chipInkOn : t.textSecondary} size={11.5} lineHeight={16} weight={selected ? 600 : 500} truncate style={{ pointerEvents: 'none' }}>
+                          {set.label}
+                        </Label>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* 5. Workbench comfort */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 12, backgroundColor: panelBg, borderWidth: 1, borderColor: t.cardEdge }}>
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Composer</Label>
+                  <Segmented
+                    testId="onboarding-composer-style"
+                    aria-label="Composer style"
+                    size="sm"
+                    options={COMPOSER_OPTIONS}
+                    value={composerShape}
+                    onChange={(value) => setComposerShape(value as ComposerShape)}
+                  />
+                </div>
+
+                <div style={{ height: 1, backgroundColor: t.borderLight }} />
+
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Tool calls</Label>
+                  <Segmented
+                    testId="onboarding-tool-density"
+                    aria-label="Tool calls density"
+                    size="sm"
+                    options={DENSITY_OPTIONS}
+                    value={density === 'hide-all' ? 'minimal' : density}
+                    onChange={(value) => setTranscriptDensity(value as TranscriptDensity)}
+                  />
+                </div>
+
+                <div style={{ height: 1, backgroundColor: t.borderLight }} />
+
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Diff layout</Label>
+                  <Segmented
+                    testId="onboarding-diff-layout"
+                    aria-label="Default diff layout"
+                    size="sm"
+                    options={DIFF_OPTIONS}
+                    value={diff.layout}
+                    onChange={(value) => setDiffSettings({ layout: value as DiffLayout })}
+                  />
+                </div>
               </div>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {ICON_SETS.map((set) => {
-                const selected = set.id === iconSetId
-                return (
-                  <div
-                    key={set.id}
-                    testId={`onboarding-icon-set-${set.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={selected}
-                    onClick={() => setIconSet(set.id)}
-                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setIconSet(set.id) }}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                      height: 28,
-                      paddingLeft: 9,
-                      paddingRight: 10,
-                      borderRadius: 8,
-                      cursor: 'pointer',
-                      backgroundColor: selected ? chipBgOn : t.surface,
-                      borderWidth: 1,
-                      borderColor: selected ? chipEdgeOn : t.borderLight,
-                    }}
-                  >
-                    <Icon source={glyph('home-01')} set={set.id} size={13} color={selected ? chipInkOn : t.textSecondary} />
-                    <Label color={selected ? chipInkOn : t.textSecondary} size={11.5} lineHeight={16} weight={selected ? 600 : 500} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>
-                      {set.label}
-                    </Label>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
 
-          {/* 5. Workbench comfort */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 12, backgroundColor: cardBg, borderWidth: 1, borderColor: t.cardEdge }}>
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Composer style</Label>
-              <Segmented
-                testId="onboarding-composer-style"
-                aria-label="Composer style"
-                size="sm"
-                options={COMPOSER_OPTIONS}
-                value={composerShape}
-                onChange={(value) => setComposerShape(value as ComposerShape)}
-              />
-            </div>
-
-            <div style={{ height: 1, backgroundColor: t.borderLight }} />
-
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Tool calls</Label>
-              <Segmented
-                testId="onboarding-tool-density"
-                aria-label="Tool calls density"
-                size="sm"
-                options={DENSITY_OPTIONS}
-                value={density === 'hide-all' ? 'minimal' : density}
-                onChange={(value) => setTranscriptDensity(value as TranscriptDensity)}
-              />
-            </div>
-
-            <div style={{ height: 1, backgroundColor: t.borderLight }} />
-
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Default diff layout</Label>
-              <Segmented
-                testId="onboarding-diff-layout"
-                aria-label="Default diff layout"
-                size="sm"
-                options={DIFF_OPTIONS}
-                value={diff.layout}
-                onChange={(value) => setDiffSettings({ layout: value as DiffLayout })}
+            {/* Right column: Live Miniature Koko Workbench matched flush to controls height */}
+            <div style={{ width: rightW, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+              <LiveWorkbenchPreview
+                width={rightW}
+                height={stacked ? 400 : undefined}
+                composerShape={composerShape}
+                density={density}
+                diffLayout={diff.layout}
               />
             </div>
           </div>
-        </div>
-
-        {/* Right column: Live Interactive Miniature Koko Workbench */}
-        <div style={{ width: rightW, flexGrow: stacked ? 0 : 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-          <LiveWorkbenchPreview
-            width={rightW}
-            height={previewH}
-            composerShape={composerShape}
-            density={density}
-            diffLayout={diff.layout}
-          />
-          <Label color={t.textTertiary} size={11.5} lineHeight={16} truncate>
-            {`Live preview · ${activeTheme.name} · ${backdropLabel} · ${iconLabel} icons · ${composerShape} composer`}
-          </Label>
         </div>
       </div>
 
@@ -452,7 +472,6 @@ export function StyleScene() {
         primaryTestId="onboarding-style-continue"
         onPrimary={next}
       />
-      <div style={{ width: c.accent ? 0 : 0, height: 0 }} />
     </div>
   )
 }
@@ -465,7 +484,7 @@ function LiveWorkbenchPreview({
   diffLayout,
 }: {
   width: number
-  height: number
+  height?: number
   composerShape: ComposerShape
   density: TranscriptDensity
   diffLayout: DiffLayout
@@ -490,11 +509,11 @@ function LiveWorkbenchPreview({
       style={{
         position: 'relative',
         width,
-        height,
+        ...(height ? { height } : { flexGrow: 1, minHeight: 420 }),
         borderRadius: 14,
         overflow: 'hidden',
         borderWidth: 1,
-        borderColor: t.border,
+        borderColor: t.cardEdge,
         backgroundColor: themeDef.seed.surface,
         display: 'flex',
         flexDirection: 'column',
@@ -555,7 +574,7 @@ function LiveWorkbenchPreview({
         {/* Sidebar */}
         <div
           style={{
-            width: 156,
+            width: 152,
             display: 'flex',
             flexDirection: 'column',
             paddingLeft: 10,

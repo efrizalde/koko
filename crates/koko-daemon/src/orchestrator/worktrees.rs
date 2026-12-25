@@ -10,6 +10,16 @@ pub(super) fn recovery_ref(id: ThreadId) -> String {
     format!("refs/koko/worktree-recovery/{id}")
 }
 
+/// Store key for a removal that has started deleting but not yet recorded
+/// that it finished. The value is the recovery commit the finished record
+/// will carry. Written only after every recovery ref is saved and just
+/// before the first folder is deleted, and cleared only after the finished
+/// record is emitted, so a healthy checkout never carries one and a daemon
+/// stop mid-removal leaves one behind.
+fn removal_started_key(id: ThreadId) -> String {
+    format!("worktree_removal_started:{id}")
+}
+
 /// Cleanup-dialog wording for a landing that ancestry alone would miss.
 /// A plain ancestor merge needs no explanation.
 pub(super) fn landing_explanation(landing: koko_git::Landing) -> Option<String> {
@@ -36,6 +46,82 @@ fn fast_forward_verdict(target: &str, commit_count: u32, is_ancestor: bool) -> (
 }
 
 impl Orchestrator {
+    fn removal_started(&self, id: ThreadId) -> Result<Option<String>> {
+        self.inner.store.meta_get(&removal_started_key(id))
+    }
+
+    fn mark_removal_started(&self, id: ThreadId, recovery_commit: &str) -> Result<()> {
+        self.inner.store.meta_set(&removal_started_key(id), recovery_commit)
+    }
+
+    fn clear_removal_started(&self, id: ThreadId) -> Result<()> {
+        self.inner.store.meta_delete_prefix(&removal_started_key(id))
+    }
+
+    /// Delete what a cut-short removal left, record that it finished, and
+    /// clear its marker. Every recovery ref was saved before the marker was
+    /// written, so deleting the remains loses nothing the refs do not keep.
+    /// Safe to run again after a stop inside this step: the folders are
+    /// already gone and the finished record is not emitted twice.
+    async fn finish_interrupted_removal(&self, thread: &Thread, project: &Project, recovery_commit: &str) -> Result<()> {
+        let wt = thread.worktree.as_ref().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree to remove."))?;
+        ensure!(
+            self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
+            "The saved worktree location changed. Restore its original folder before continuing."
+        );
+        let managed = std::fs::canonicalize(&self.inner.paths.worktrees)?;
+        let delete_remains = |path: &Path| -> Result<()> {
+            if std::fs::symlink_metadata(path).is_err() {
+                return Ok(());
+            }
+            ensure!(
+                !std::fs::symlink_metadata(path)?.file_type().is_symlink() && std::fs::canonicalize(path)?.starts_with(&managed),
+                "This worktree points outside the managed folders. Inspect it with Git before cleanup."
+            );
+            std::fs::remove_dir_all(path)?;
+            Ok(())
+        };
+        // Folder worktrees live beside the main one, never inside it.
+        for root in &thread.roots {
+            let Some(tree) = &root.worktree else { continue };
+            let dir = Path::new(&tree.path);
+            if dir == super::root_worktrees::root_worktree_dir(Path::new(&wt.path), root) {
+                delete_remains(dir)?;
+                Repo::new(&root.source_path).worktree_forget_missing(dir).await?;
+            }
+        }
+        delete_remains(Path::new(&wt.path))?;
+        if group_git::is_group(thread) {
+            for member in thread.members.iter().filter(|m| m.included && m.worktree.is_some()) {
+                let tree = Path::new(&member.worktree.as_ref().unwrap().path);
+                Repo::new(&member.source_path).worktree_forget_missing(tree).await?;
+            }
+        } else {
+            Repo::new(&project.path).worktree_forget_missing(Path::new(&wt.path)).await?;
+        }
+        let recorded = self.inner.store.events_for_thread(thread.id)?.iter().rev().find_map(|event| match &event.payload {
+            EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
+            _ => None,
+        });
+        if recorded.as_deref() != Some(recovery_commit) {
+            self.emit(
+                thread.id,
+                None,
+                EventPayload::WorktreeCleaned { branch: wt.branch.clone(), recovery_commit: recovery_commit.to_string() },
+            )?;
+        }
+        self.clear_removal_started(thread.id)
+    }
+
+    fn removal_interrupted_notice(&self, thread_id: ThreadId, text: &str) -> Result<()> {
+        self.emit(
+            thread_id,
+            None,
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text: text.into(), data: None, problem: None },
+        )?;
+        Ok(())
+    }
+
     pub async fn worktree_inspect(&self, id: ThreadId) -> Result<WorktreeInspectResult> {
         let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
         ensure!(thread.delegation.is_none() && thread.subagent.is_none(), "Use this agent’s worktree controls instead.");
@@ -169,6 +255,38 @@ impl Orchestrator {
     }
 
     async fn worktree_remove_locked(&self, p: WorktreeRemoveParams) -> Result<WorktreeInspectResult> {
+        // A removal cut short left its marker behind. Asking to remove again
+        // finishes that removal instead of inspecting a half-deleted folder.
+        if let Some(commit) = self.removal_started(p.thread_id)? {
+            let thread = self.inner.store.thread_get(p.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+            ensure!(
+                !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+                "Stop the running turn before removing its worktree."
+            );
+            ensure!(self.inner.store.queue_list(Some(p.thread_id))?.is_empty(), "Remove queued messages before removing the worktree.");
+            let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+            let wt =
+                thread.worktree.clone().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree to remove."))?;
+            self.finish_interrupted_removal(&thread, &project, &commit).await?;
+            self.removal_interrupted_notice(
+                thread.id,
+                "Worktree removal was cut short. Koko finished removing the checkout. Its source is kept in the recovery refs.",
+            )?;
+            if p.delete_branch && !group_git::is_group(&thread) {
+                Repo::new(&project.path).delete_branch_landed(&wt.branch, "HEAD").await?;
+            }
+            return Ok(WorktreeInspectResult {
+                path: wt.path,
+                branch: wt.branch,
+                exists: false,
+                clean: true,
+                merged: false,
+                merged_explanation: None,
+                ignored_files: 0,
+                blockers: Vec::new(),
+                eligible: false,
+            });
+        }
         let state = self.worktree_inspect(p.thread_id).await?;
         ensure!(state.blockers.is_empty(), "{}", state.blockers.join(" "));
         ensure!(!p.delete_branch || state.merged, "Only a merged branch can be deleted. Keep the branch or merge it first.");
@@ -192,10 +310,17 @@ impl Orchestrator {
             let saved = self.save_container_recovery(&thread, &project).await?;
             let current = self.worktree_inspect(thread.id).await?;
             ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+            // Keep stray files and folder-worktree recovery refs before the
+            // marker, so finishing a cut-short removal loses neither.
+            self.preserve_leftovers(thread.id, Path::new(&thread.cwd), &group_git::container_leftovers(&thread, &project).await?)?;
+            self.save_root_worktrees_recovery(&thread).await?;
+            let commit = saved.first().map(|member| member.commit.clone()).unwrap_or_default();
+            self.mark_removal_started(thread.id, &commit)?;
             self.remove_root_worktrees(&thread, p.force, p.delete_branch).await?;
             let commit = self.remove_container(&mut thread, &project, &saved, p.force).await?;
             self.update_thread(thread.clone())?;
             self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
+            self.clear_removal_started(thread.id)?;
             if p.delete_branch {
                 for member in thread.members.iter().filter(|m| m.included && m.worktree.is_some()) {
                     Repo::new(&member.source_path).delete_branch_landed(&state.branch, "HEAD").await?;
@@ -213,9 +338,14 @@ impl Orchestrator {
         // become permission to discard content, even when force is explicitly set.
         let current = self.worktree_inspect(thread.id).await?;
         ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+        self.save_root_worktrees_recovery(&thread).await?;
+        // From here a stop leaves the marker behind, and the next message
+        // or removal finishes the job instead of using a half-deleted folder.
+        self.mark_removal_started(thread.id, &commit)?;
         self.remove_root_worktrees(&thread, p.force, p.delete_branch).await?;
         source.worktree_remove(Path::new(&state.path), p.force).await?;
         self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
+        self.clear_removal_started(thread.id)?;
         if p.delete_branch {
             source.delete_branch_landed(&state.branch, "HEAD").await?;
         }
@@ -378,6 +508,9 @@ impl Orchestrator {
 
     /// Called under workspace_ops before admitting a send. A missing directory
     /// without our removal receipt is an error, never a switch to the main checkout.
+    /// A folder still carrying a removal marker was being deleted when the
+    /// daemon stopped: finish that removal, then restore the checkout whole
+    /// from its recovery refs, so no turn runs in a half-deleted folder.
     pub(super) async fn restore_worktree_if_cleaned(&self, thread: &Thread) -> Result<()> {
         if thread.delegation.is_some() || thread.subagent.is_some() {
             return Ok(());
@@ -385,29 +518,44 @@ impl Orchestrator {
         let Some(wt) = thread.worktree.as_ref() else {
             return Ok(());
         };
-        if Path::new(&wt.path).exists() {
+        let interrupted = self.removal_started(thread.id)?;
+        if interrupted.is_none() && Path::new(&wt.path).exists() {
             return Ok(());
         }
-        let events = self.inner.store.events_for_thread(thread.id)?;
-        let receipt = events
-            .iter()
-            .rev()
-            .find_map(|event| match &event.payload {
-                EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| anyhow!("This worktree folder is missing. Restore it with Git before continuing this conversation."))?;
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
         ensure!(
             self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
             "The saved worktree location changed. Restore its original folder before continuing."
         );
+        let receipt = match &interrupted {
+            Some(commit) => {
+                self.finish_interrupted_removal(thread, &project, commit).await?;
+                commit.clone()
+            }
+            None => self
+                .inner
+                .store
+                .events_for_thread(thread.id)?
+                .iter()
+                .rev()
+                .find_map(|event| match &event.payload {
+                    EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| anyhow!("This worktree folder is missing. Restore it with Git before continuing this conversation."))?,
+        };
         if group_git::is_group(thread) {
             let mut thread = thread.clone();
             self.restore_container(&mut thread, &project, &receipt).await?;
             let branch = wt.branch.clone();
             self.update_thread(thread.clone())?;
             self.emit(thread.id, None, EventPayload::WorktreeRestored { branch })?;
+            if interrupted.is_some() {
+                self.removal_interrupted_notice(
+                    thread.id,
+                    "Worktree removal was cut short. Koko restored the checkout whole from its recovery refs before this message.",
+                )?;
+            }
             return Ok(());
         }
         let expected = Path::new(&wt.path).to_path_buf();
@@ -430,6 +578,12 @@ impl Orchestrator {
             }
         }
         self.emit(thread.id, None, EventPayload::WorktreeRestored { branch: wt.branch.clone() })?;
+        if interrupted.is_some() {
+            self.removal_interrupted_notice(
+                thread.id,
+                "Worktree removal was cut short. Koko restored the checkout whole from its recovery refs before this message.",
+            )?;
+        }
         Ok(())
     }
 

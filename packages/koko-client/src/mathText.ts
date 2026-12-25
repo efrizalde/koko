@@ -26,7 +26,8 @@ const MATH_FENCE_HINT = /(?:`{3,}|~{3,})[ \t]*(?:math|latex|tex|katex)\b/im
  * `\end{aligned}`, `\begin{cases}` …, `\begin{equation}` …. Only these names typeset;
  * text environments (`itemize`, `tabular`, `document`) stay prose. An environment opens a
  * formula only at the start of a line, the display-block reading `$$` already uses, so an
- * environment mentioned mid-sentence stays prose. Quoted forms stay prose for now.
+ * environment mentioned mid-sentence stays prose. Quoted and listed forms lift out of
+ * their container like quoted display math does.
  */
 const MATH_ENVS = new Set([
   'aligned', 'alignedat', 'gathered', 'cases', 'dcases', 'rcases', 'array', 'subarray',
@@ -88,8 +89,9 @@ type NestedBlock =
 const ALERT_HEADER = /^ {0,3}(?:>[ \t]?)+\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i
 
 /**
- * A display formula or fence nested in a blockquote and/or a list item, spanning lines:
- * `> $$` … `> x` … `> $$`, `- $$` with indented body lines, `> ```math` … `> ``` `. The formula
+ * A display formula, bare TeX environment, or fence nested in a blockquote and/or a list
+ * item, spanning lines: `> $$` … `> x` … `> $$`, `> \begin{aligned}` … `> \end{aligned}`,
+ * `- $$` with indented body lines, `> ```math` … `> ``` `. The formula
  * lifts out of its container exactly as a same-line nested formula already does (`> $$x$$`), so it
  * draws with the one rendered-fence anatomy (Preview/Source, Copy) instead of raw delimiters; prose
  * after the closing delimiter re-enters the container. A non-math nested fence is consumed as prose
@@ -111,9 +113,6 @@ function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBl
     rest = item[3]!
   }
   if (!depth && !listIndent) return null
-  // Up to three spaces of indent still open a block; four is indented code.
-  const opener = /^ {0,3}(\$\$|\\\[|`{3,}|~{3,})(.*)$/.exec(rest)
-  if (!opener) return null
   if (depth && inAlert) return null
   const strip = (raw: string): string | null => {
     let text = raw
@@ -135,6 +134,41 @@ function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBl
   const tailLine = (tail: string): string | undefined =>
     tail.trim() ? `${'> '.repeat(depth)}${' '.repeat(listIndent)}${tail.trimStart()}` : undefined
 
+  // A bare TeX environment in the container, same-line or spanning quoted lines. It lifts
+  // out whole, as at the top level, so Copy reads the environment as written. Unclosed,
+  // empty, or oversized stays prose, like an unclosed display delimiter.
+  const envOpen = MATH_ENV_OPEN.exec(rest)
+  if (envOpen && MATH_ENVS.has(envOpen[1]!)) {
+    const endMark = `\\end{${envOpen[1]!}}`
+    const beginAt = rest.indexOf('\\begin')
+    const sameLine = rest.indexOf(endMark, envOpen[0].length)
+    if (sameLine >= 0) {
+      const tex = rest.slice(beginAt, sameLine + endMark.length)
+      const inner = rest.slice(envOpen[0].length, sameLine)
+      if (!inner.trim() || tex.length > DISPLAY_TEX_LIMIT) return null
+      return { kind: 'math', tex, source: tex, fence: false, end: start, tail: tailLine(rest.slice(sameLine + endMark.length)) }
+    }
+    const body = [rest.slice(beginAt)]
+    for (let end = start + 1; end < lines.length; end++) {
+      const stripped = strip(lines[end]!)
+      if (stripped === null) return null
+      const at = stripped.indexOf(endMark)
+      if (at >= 0) {
+        body.push(stripped.slice(0, at + endMark.length))
+        const tex = body.join('\n')
+        const inner = tex.slice(envOpen[0].length - beginAt, tex.length - endMark.length)
+        if (!inner.trim() || tex.length > DISPLAY_TEX_LIMIT) return null
+        return { kind: 'math', tex, source: tex, fence: false, end, tail: tailLine(stripped.slice(at + endMark.length)) }
+      }
+      body.push(stripped)
+      if (body.join('\n').length > DISPLAY_TEX_LIMIT) return null
+    }
+    return null
+  }
+
+  // Up to three spaces of indent still open a block; four is indented code.
+  const opener = /^ {0,3}(\$\$|\\\[|`{3,}|~{3,})(.*)$/.exec(rest)
+  if (!opener) return null
   const delim = opener[1]!
   if (delim[0] === '`' || delim[0] === '~') {
     if (delim[0] === '`' && opener[2]!.includes('`')) return null

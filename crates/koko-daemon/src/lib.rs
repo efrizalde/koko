@@ -56,6 +56,8 @@ mod native_tools_mcp;
 #[allow(dead_code)]
 mod network;
 mod orchestrator;
+mod pal_memory;
+mod pals;
 mod pi_sessions;
 mod pick;
 mod policy;
@@ -283,10 +285,19 @@ fn login_service_log(login_service: bool, root: &std::path::Path) -> Option<std:
 
 pub fn run() -> Result<()> {
     // A provider account's terminal command re-enters this binary to resolve
-    // its secrets at run time (#295); that is not a daemon start.
+    // its secrets at run time (#295); that is not a daemon start. Neither is
+    // the guard that stops a provider server when this process is gone.
     let mut args = std::env::args_os();
     let _program = args.next();
-    if args.next().is_some_and(|arg| arg == "account-exec") {
+    let first = args.next();
+    if first.as_deref().is_some_and(|arg| arg == "provider-guard") {
+        let pid = args.next().and_then(|arg| arg.to_str().and_then(|text| text.parse::<u32>().ok()));
+        match pid {
+            Some(pid) => std::process::exit(koko_drivers::process_tree::run_provider_guard(pid)),
+            None => std::process::exit(2),
+        }
+    }
+    if first.is_some_and(|arg| arg == "account-exec") {
         let rest: Vec<std::ffi::OsString> = args.collect();
         widen_path();
         if let Err(error) = account_commands::exec_from_args(&rest) {
@@ -545,6 +556,10 @@ async fn serve() -> Result<()> {
     state.orchestrator.remote_start();
     // Schedules (#297): runs the restart cut off, then every due time.
     let schedules_worker = tokio::spawn(state.orchestrator.clone().schedules_run(state.shutdown.clone()));
+    // Pals' nightly learning review and weekly memory tidy (#248).
+    let pal_learning_worker = tokio::spawn(state.orchestrator.clone().pal_learning_run(state.shutdown.clone()));
+    // Pal chat apps (#248): outbound connections to Slack, Telegram and Discord.
+    let pal_channels_worker = tokio::spawn(state.orchestrator.clone().pal_channels_run(state.shutdown.clone()));
     // Which repository each project is, for matching checkouts across machines (design §4.4).
     let repo_identity_worker = tokio::spawn(network::repo_identity::run(state.clone()));
     // "Keep all machines on the same version": follows the newest version another member runs.
@@ -615,6 +630,8 @@ async fn serve() -> Result<()> {
     let _ = network_worker.await;
     outbox_worker.abort();
     schedules_worker.abort();
+    pal_learning_worker.abort();
+    let _ = pal_channels_worker.await;
     accounts_worker.abort();
     repo_identity_worker.abort();
     follow_updates_worker.abort();

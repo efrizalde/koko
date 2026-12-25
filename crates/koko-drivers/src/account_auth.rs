@@ -56,7 +56,7 @@ pub async fn identity(kind: ProviderKind, context: &ProbeContext) -> (AccountSta
         ProviderKind::Opencode => opencode_identity(context),
         ProviderKind::Pi => pi_identity(context),
         ProviderKind::Antigravity => antigravity_identity(context).await,
-        ProviderKind::GrokBuild => grok_identity(context),
+        ProviderKind::GrokBuild => grok_identity(context).await,
         // An ACP agent says nothing about who is signed in; a failed start says it needs a sign-in.
         ProviderKind::Acp => (AccountStatus::Unknown, None),
     }
@@ -64,11 +64,37 @@ pub async fn identity(kind: ProviderKind, context: &ProbeContext) -> (AccountSta
 
 // ---- Grok Build ----
 
-fn grok_identity(context: &ProbeContext) -> (AccountStatus, Option<AccountIdentity>) {
-    if env_value(context, "XAI_API_KEY").is_some() {
-        return (AccountStatus::SignedIn, Some(AccountIdentity { email: None, plan: Some("API key".into()), organization: None }));
+/// Who `grok` is signed in as, from its own `grok about`. It starts no session and spends no usage.
+async fn grok_identity(context: &ProbeContext) -> (AccountStatus, Option<AccountIdentity>) {
+    let api_key = ["CURSOR_API_KEY", "XAI_API_KEY"].iter().any(|key| env_value(context, key).is_some());
+    let Ok(binary) = crate::binary::resolve(ProviderKind::GrokBuild, context.binary.as_ref()) else {
+        return (AccountStatus::Unknown, None);
+    };
+    let mut command = crate::grok::agent_command(&binary, &["about"], &context.env);
+    command.stdin(std::process::Stdio::null());
+    if let Some(cwd) = context.cwd.as_deref() {
+        command.current_dir(cwd);
     }
-    (AccountStatus::Unknown, None)
+    match tokio::time::timeout(PROBE_TIMEOUT, crate::process_tree::output(&mut command)).await {
+        Ok(Ok(output)) if output.status.success() => grok_identity_from_about(&String::from_utf8_lossy(&output.stdout), api_key),
+        _ => (AccountStatus::Unknown, None),
+    }
+}
+
+/// `grok about` prints `User Email   me@example.com` (or `Not logged in`) and `Subscription Tier   Premium`.
+/// An API key signs Grok in without a login; it has no email to show.
+pub fn grok_identity_from_about(text: &str, api_key: bool) -> (AccountStatus, Option<AccountIdentity>) {
+    let text = strip_ansi(text);
+    let field = |name: &str| text.lines().find_map(|line| line.trim().strip_prefix(name)).map(str::trim).filter(|value| !value.is_empty());
+    let plan = field("Subscription Tier").filter(|plan| *plan != "Unknown").map(str::to_string);
+    match field("User Email") {
+        Some(email) if email.contains('@') => {
+            (AccountStatus::SignedIn, Some(AccountIdentity { email: Some(email.to_string()), plan, organization: None }))
+        }
+        _ if api_key => (AccountStatus::SignedIn, Some(AccountIdentity { email: None, plan: Some("API key".into()), organization: None })),
+        Some("Not logged in") => (AccountStatus::SignedOut, None),
+        _ => (AccountStatus::Unknown, None),
+    }
 }
 
 // ---- Antigravity ----
@@ -393,6 +419,9 @@ pub fn login_args(kind: ProviderKind, mode: AccountLoginMode, upstream: Option<&
         }
         (ProviderKind::Omp, AccountLoginMode::Terminal) => Ok(strings(&["auth-broker", "login"])),
         (ProviderKind::Opencode, AccountLoginMode::Terminal) => Ok(strings(&["auth", "login"])),
+        // Prints the sign-in page and waits; the page can be opened on any machine.
+        (ProviderKind::GrokBuild, AccountLoginMode::Browser) => Ok(strings(&["login", "--device-auth"])),
+        (ProviderKind::GrokBuild, AccountLoginMode::Terminal) => Ok(strings(&["login"])),
         // Interactive native /login selects the upstream provider; the caller types it.
         (ProviderKind::Pi, AccountLoginMode::Terminal) => Ok(Vec::new()),
         // Bare `agy` opens its interface and starts Google's browser sign-in when signed out.
@@ -405,7 +434,7 @@ pub fn login_args(kind: ProviderKind, mode: AccountLoginMode, upstream: Option<&
 pub fn sign_out_args(kind: ProviderKind, upstream: Option<&str>) -> Option<Vec<String>> {
     match kind {
         ProviderKind::ClaudeCode => Some(vec!["auth".into(), "logout".into()]),
-        ProviderKind::Codex => Some(vec!["logout".into()]),
+        ProviderKind::Codex | ProviderKind::GrokBuild => Some(vec!["logout".into()]),
         ProviderKind::Omp => upstream.map(|upstream| vec!["logout".into(), upstream.into()]),
         _ => None,
     }
@@ -574,6 +603,26 @@ mod tests {
     fn jwt(claims: &Value) -> String {
         let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         format!("{}.{}.sig", engine.encode("{}"), engine.encode(claims.to_string()))
+    }
+
+    #[test]
+    fn grok_about_names_the_account_and_its_plan() {
+        let about = |email: &str, tier: &str| {
+            format!(
+                "About Grok Build\n\nCLI Version         2.0.25\nSubscription Tier   {tier}\nOS                  win32 (x64)\nUser Email          {email}\n"
+            )
+        };
+        let (status, identity) = grok_identity_from_about(&about("me@example.com", "Premium"), false);
+        let identity = identity.unwrap();
+        assert_eq!(
+            (status, identity.email.as_deref(), identity.plan.as_deref()),
+            (AccountStatus::SignedIn, Some("me@example.com"), Some("Premium"))
+        );
+        assert_eq!(grok_identity_from_about(&about("Not logged in", "Unknown"), false), (AccountStatus::SignedOut, None));
+        // A key signs Grok in without a login.
+        let (status, identity) = grok_identity_from_about(&about("Not logged in", "Unknown"), true);
+        assert_eq!((status, identity.unwrap().plan.as_deref()), (AccountStatus::SignedIn, Some("API key")));
+        assert_eq!(grok_identity_from_about("something else", false), (AccountStatus::Unknown, None));
     }
 
     #[test]

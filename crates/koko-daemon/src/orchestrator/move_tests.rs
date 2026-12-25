@@ -112,6 +112,7 @@ impl Pair {
             from_title: self.parent.title.clone(),
             tags: Vec::new(),
             goal: None,
+            pinned: false,
             items: vec![HistoryItem { role: HistoryRole::User, text: "an earlier question".into(), at: None, tool: None }],
             omitted: 0,
         }
@@ -142,6 +143,7 @@ async fn a_move_carries_the_work_and_the_conversation_and_leaves_a_read_only_sou
     let Some(p) = Pair::new().await else { return };
     p.make_dirty();
     p.a.state.store.thread_set_tags(p.parent.id, &["urgent".into()]).unwrap();
+    p.a.state.store.thread_upsert(&Thread { pinned: true, ..p.parent_now() }).unwrap();
     p.idle_parent().await;
     let status_before = run_git(&p.repo_a, &["status", "--porcelain"]);
 
@@ -155,6 +157,7 @@ async fn a_move_carries_the_work_and_the_conversation_and_leaves_a_read_only_sou
     assert_eq!((origin.machine_id.as_str(), origin.thread_id, origin.operation_id), (p.a.id().as_str(), Some(p.parent.id), queued.operation_id));
     assert!(!super::fork_machine::second_hop(&thread), "a moved thread is the user's own");
     assert_eq!(thread.tags, ["urgent"], "the moved thread keeps the person's tags");
+    assert!(thread.pinned, "the moved thread keeps the pin");
     let worktree = thread.worktree.clone().expect("the moved thread gets a worktree");
     assert!(worktree.branch.starts_with("koko/move-"), "{}", worktree.branch);
     let dir = std::path::Path::new(&thread.cwd);
@@ -387,6 +390,7 @@ async fn importing_the_same_move_twice_gives_the_same_thread() {
     let again: PeerMoveCommitResult = p.b_peer(PeerMoveCommit::NAME, p.commit_params(op)).await.unwrap();
     assert_eq!(first.thread_id, again.thread_id);
     assert_eq!(p.moves_on_b().len(), 1, "one thread");
+    assert!(!p.moves_on_b()[0].pinned, "a move with no pin in the payload arrives unpinned");
     assert_eq!(p.history_on_b(first.thread_id).len(), 1, "one history block");
     let notes = koko_store::project_transcript(&p.b.state.store.events_for_thread(first.thread_id).unwrap())
         .into_iter()

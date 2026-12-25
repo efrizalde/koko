@@ -44,6 +44,7 @@ import {
 import { findModel } from "../../../packages/koko-client/src/models";
 import { supportsWorktree } from "../src/state/groups";
 import { useLists } from "../src/state/useLists";
+import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
 
 /** One task (`id`) or several (`ids`, comma separated) from the Tasks selection. */
 export default function SendTask() {
@@ -170,7 +171,7 @@ export default function SendTask() {
     );
 
   const computer = activeEnvironment()?.name ?? "your computer";
-  const providers = app.providers.filter((p) => p.available);
+  const providers = selectableProviders(app.providers).filter((p) => p.available);
   const provider = app.providers.find((p) => p.kind === config.provider);
   const model = findModel(provider?.models ?? [], config.model);
   const agentName = provider?.display_name ?? config.provider;

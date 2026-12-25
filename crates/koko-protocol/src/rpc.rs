@@ -93,7 +93,9 @@ impl Serialize for JsonRpcVersion {
 impl<'de> Deserialize<'de> for JsonRpcVersion {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = String::deserialize(d)?;
-        if v == "2.0" { Ok(JsonRpcVersion) } else { Err(serde::de::Error::custom(format!("unsupported jsonrpc version {v}"))) }
+        // Never echo the supplied value: a parse error must not carry frame
+        // content back to the sender (see RESOURCE-BUDGETS.md).
+        if v == "2.0" { Ok(JsonRpcVersion) } else { Err(serde::de::Error::custom("unsupported jsonrpc version")) }
     }
 }
 

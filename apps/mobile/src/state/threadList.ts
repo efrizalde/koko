@@ -68,6 +68,7 @@ export function filterThreads({
   filter,
   isWorking,
   progressOf,
+  hidden,
 }: {
   threads: readonly Thread[];
   projects: readonly Project[];
@@ -76,6 +77,8 @@ export function filterThreads({
   isWorking: (thread: Thread) => boolean;
   /** Run anchor times (#658, #745); absent, ordering is the persisted times. */
   progressOf?: LiveProgressOf;
+  /** Threads listed elsewhere: a Pal's conversations show under the Pal (#248). */
+  hidden?: ReadonlySet<string>;
 }): Thread[] {
   reconcileRestoredPlaces(threads);
   const query = prepareSearchQuery(filter.query);
@@ -86,6 +89,7 @@ export function filterThreads({
       // Side chats live beside their parent, not in the main list (#51);
       // a closed one stays findable under Archived.
       if (!filter.archived && isSideChat(t)) return false;
+      if (hidden?.has(t.id)) return false;
       if (filter.archived ? t.status !== "archived" : t.status === "archived") return false;
       if (!inSpace(t.project_id, projects, spaceId)) return false;
       if (filter.agent && t.provider.kind !== filter.agent) return false;
@@ -422,6 +426,29 @@ export function activityLine(activity: readonly ThreadActivitySummary[]): string
     monitors ? `${monitors} ${monitors === 1 ? "monitor" : "monitors"}` : "",
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : null;
+}
+
+/**
+ * "Compare 1 of 3" for each live run of a model comparison (#42), oldest
+ * first. Runs of one prompt share a title, so the list row needs this to tell
+ * them apart before one is opened. Archiving a run drops it from the set and
+ * renumbers the rest; a lone remaining run and ordinary threads get no label.
+ */
+export function comparisonLabels(threads: readonly Thread[]): Map<string, string> {
+  const groups = new Map<string, Thread[]>();
+  for (const thread of threads) {
+    if (!thread.comparison_group_id || thread.status === "archived" || thread.inbound) continue;
+    const group = groups.get(thread.comparison_group_id) ?? [];
+    group.push(thread);
+    groups.set(thread.comparison_group_id, group);
+  }
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    group.forEach((thread, index) => labels.set(thread.id, `Compare ${index + 1} of ${group.length}`));
+  }
+  return labels;
 }
 
 /** "Now", "5m", "3h", "2d", "4w". */

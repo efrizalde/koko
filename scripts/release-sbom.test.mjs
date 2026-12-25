@@ -113,6 +113,14 @@ test('a complete signed set verifies; altered, unsigned, unlisted and mismatched
   writeFileSync(join(dir, 'extra.bin'), 'surprise')
   assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /unlisted file extra\.bin/)
   rmSync(join(dir, 'extra.bin'))
+  writeFileSync(join(dir, 'extra.bin.koko.sig'), 'signature')
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /unlisted file extra\.bin\.koko\.sig/)
+  rmSync(join(dir, 'extra.bin.koko.sig'))
+  writeFileSync(join(dir, 'koko-mobile_9.9.9.apk'), 'apk bytes')
+  writeFileSync(join(dir, 'koko-mobile_9.9.9.apk.koko.sig'), 'signature')
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /unlisted file koko-mobile_9\.9\.9\.apk/)
+  rmSync(join(dir, 'koko-mobile_9.9.9.apk'))
+  rmSync(join(dir, 'koko-mobile_9.9.9.apk.koko.sig'))
   rmSync(join(dir, `${sbomName('android')}.koko.sig`))
   assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /missing signature koko-android\.cdx\.json\.koko\.sig/)
   writeFileSync(join(dir, `${sbomName('android')}.koko.sig`), 'signature')
@@ -126,8 +134,9 @@ test('signature verification uses the independently provisioned public key', t =
   const pub = join(dir, 'key.pub.pem')
   execFileSync('openssl', ['genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', key], { stdio: 'pipe' })
   execFileSync('openssl', ['pkey', '-in', key, '-pubout', '-out', pub], { stdio: 'pipe' })
+  writeFileSync(join(dir, 'koko-mobile_0.2.5.apk'), 'apk bytes')
   const manifest = JSON.parse(readFileSync(join(dir, 'integrity.json'), 'utf8'))
-  for (const name of [...manifest.assets.map(asset => asset.name), 'integrity.json']) {
+  for (const name of [...manifest.assets.map(asset => asset.name), 'integrity.json', 'koko-mobile_0.2.5.apk']) {
     execFileSync('openssl', ['dgst', '-sha256', '-sign', key, '-out', join(dir, `${name}.koko.sig`), join(dir, name)], { stdio: 'pipe' })
   }
   rmSync(key)
@@ -139,10 +148,58 @@ test('signature verification uses the independently provisioned public key', t =
   writeFileSync(pubOutside, readFileSync(pub))
   rmSync(pub)
   assert.ok(verifyRelease({ dir, tag: identity.tag, commit, publicKey: pubOutside }) > 0)
+  writeFileSync(join(dir, 'koko-mobile_0.2.5.apk'), 'tampered apk bytes')
+  assert.throws(
+    () => verifyRelease({ dir, tag: identity.tag, commit, publicKey: pubOutside }),
+    /signature verification failed for koko-mobile_0\.2\.5\.apk/,
+  )
+  writeFileSync(join(dir, 'koko-mobile_0.2.5.apk'), 'apk bytes')
   writeFileSync(join(dir, 'integrity.json'), `${readFileSync(join(dir, 'integrity.json'), 'utf8')} `)
   assert.throws(
     () => verifyRelease({ dir, tag: identity.tag, commit, publicKey: pubOutside }),
     /signature verification failed for integrity\.json/,
+  )
+})
+
+test('verification cross-checks manifest and SBOM identity, workflow and build inputs', t => {
+  const dir = fixtureRelease(t)
+  const manifestPath = join(dir, 'integrity.json')
+  const manifestText = readFileSync(manifestPath, 'utf8')
+  const tamperManifest = change => {
+    const manifest = JSON.parse(manifestText)
+    change(manifest)
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  }
+  tamperManifest(manifest => { manifest.version = '9.9.9' })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /integrity manifest is for version 9\.9\.9/)
+  tamperManifest(manifest => { manifest.sboms = manifest.sboms.filter(sbom => sbom.platform !== 'android') })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /does not map SBOM koko-android\.cdx\.json to platform android/)
+  tamperManifest(manifest => { manifest.assets.push(manifest.assets[0]) })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /lists asset .* more than once/)
+  writeFileSync(manifestPath, manifestText)
+
+  // Rewriting the manifest after each SBOM edit keeps hashes and signature
+  // presence valid, so only the identity cross-check can refuse the set.
+  const sbomPath = join(dir, sbomName('android'))
+  const sbomText = readFileSync(sbomPath, 'utf8')
+  const tamperSbom = change => {
+    const sbom = JSON.parse(sbomText)
+    change(sbom)
+    writeFileSync(sbomPath, `${JSON.stringify(sbom, null, 2)}\n`)
+    writeIntegrity({ root, dir, ...identity })
+  }
+  tamperSbom(sbom => { sbom.metadata.component.version = '9.9.9' })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /SBOM koko-android\.cdx\.json is for version 9\.9\.9/)
+  tamperSbom(sbom => {
+    sbom.metadata.component.properties.find(prop => prop.name === 'koko:workflow').value = '.github/workflows/other.yml'
+  })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /SBOM koko-android\.cdx\.json names workflow/)
+  tamperSbom(sbom => {
+    sbom.metadata.component.properties.find(prop => prop.name === 'koko:build-input:Cargo.lock').value = '0'.repeat(64)
+  })
+  assert.throws(
+    () => verifyRelease({ dir, tag: identity.tag, commit }),
+    /SBOM koko-android\.cdx\.json build input Cargo\.lock does not match the integrity manifest/,
   )
 })
 

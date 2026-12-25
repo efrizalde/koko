@@ -37,6 +37,7 @@ import { popoverStyle, PopupLayer } from '../composer/Menu.tsx'
 import { muted, Tip } from './overlay.tsx'
 import { useHover } from '../kit/hover.tsx'
 import { getNav, setNav, useNav, type Page } from './store.ts'
+import { chordCaps, useCommandChord } from './keybindings.ts'
 import { openSettingsTab } from '../settings/SettingsScreen.tsx'
 import { resolveAction } from '../problems/actions.ts'
 import { showDialog } from '../dialogs/store.ts'
@@ -82,6 +83,7 @@ export function NavRail() {
   const keyboard = useNav((s) => s.keyboardNav)
   const jump = REDUCED_MOTION || keyboard
   const spacesShown = useRailSpacesVisible()
+  const settingsChord = useCommandChord('open-settings')
   return (
     // A cached island sized by its row (`cache="fill"`, native/README.md).
     // Empty rail space drags the window; the button groups do not (desktop `NavRail`).
@@ -108,7 +110,7 @@ export function NavRail() {
           icon={N.settings}
           motion="settings"
           label="Settings"
-          shortcut={['⌘', ',']}
+          shortcut={settingsChord ? chordCaps(settingsChord) : undefined}
           active={settingsOpen}
           activeFill
           onClick={() => setNav({ settingsOpen: !getNav().settingsOpen })}

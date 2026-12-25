@@ -16,7 +16,9 @@ import { useLists } from "../src/state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
 import { useMachineMenuItems } from "../src/features/MachineFilter";
 import { currentSpaceId, useSpaces } from "../src/state/spaces";
+import { usePals } from "../src/state/pals";
 import {
+  comparisonLabels,
   DEFAULT_FILTER,
   emptyText,
   filterThreads,
@@ -83,6 +85,9 @@ export default function Library() {
   const progressOf = progressOfLists(lists);
   const machineMenu = useMachineMenuItems();
   const list = useListState();
+  const pals = usePals();
+  const palThreads = pals.threadIds;
+  const palsSupported = !!pals.supported;
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
   const { search } = useLocalSearchParams<{ search?: string }>();
@@ -120,8 +125,8 @@ export default function Library() {
 
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf }),
-    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf, hidden: palThreads }),
+    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion, palThreads],
   );
   const children = useMemo(() => Object.values(list.children), [list.children]);
   // Unfiltered, the list is inbox shelves (#436): Pinned, Running and Needs you
@@ -207,25 +212,27 @@ export default function Library() {
   }, [visibleItems]);
 
   const spaceThreads = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf }),
-    [lists.threads, lists.projects, spaceId, isWorking, progressVersion],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf, hidden: palThreads }),
+    [lists.threads, lists.projects, spaceId, isWorking, progressVersion, palThreads],
   );
   const attention = useMemo(() => attentionItems(spaceThreads, attentionSignals(list)), [spaceThreads, list]);
   const agents = useMemo(() => threadAgents(spaceThreads, filter.agent), [spaceThreads, filter.agent]);
   const tags = useMemo(() => allThreadTags(spaceThreads), [spaceThreads]);
   const agentName = filter.agent ? (providerDisplayName(filter.agent) ?? filter.agent) : undefined;
 
+  const compareLabels = useMemo(() => comparisonLabels(lists.threads), [lists.threads]);
   const ctx = useMemo<ThreadRowContext>(
     () => ({
       variant: "list",
       query: filter.query,
       projectName: (thread) => lists.projectLabelOf(thread),
+      compareLabel: (thread) => compareLabels.get(thread.id),
       machine: lists.machineOfThread,
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
       onError: setError,
     }),
-    [lists, filter.query],
+    [lists, filter.query, compareLabels],
   );
 
   const offset = useSharedValue(0);
@@ -297,6 +304,7 @@ export default function Library() {
       inline: true,
       children: [
         { title: "Projects", icon: "folder", onPress: () => router.push("/projects") },
+        ...(palsSupported ? [{ title: "Pals", icon: "sparkle" as const, onPress: () => router.push("/pals") }] : []),
         { title: "Pull requests", icon: "arrow.triangle.pull", onPress: () => router.push("/pulls") },
         { title: "Schedules", icon: "calendar", onPress: () => router.push("/schedules") },
         {

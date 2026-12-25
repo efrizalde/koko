@@ -67,6 +67,7 @@ writePackagedReleaseTag(payload, version)
 cpSync(icon, path.join(payload, 'icon.ico'))
 cpSync(path.join(root, 'src/assets/fonts'), path.join(payload, 'src/assets/fonts'), { recursive: true })
 cpSync(path.join(root, 'src/assets/providers'), path.join(payload, 'src/assets/providers'), { recursive: true })
+cpSync(path.join(root, 'src/assets/pals'), path.join(payload, 'src/assets/pals'), { recursive: true })
 cpSync(path.join(root, '../../THIRD_PARTY_NOTICES.md'), path.join(payload, 'THIRD_PARTY_NOTICES.md'))
 // The installer's helpers: the Path edit, the AppUserModelID shortcut and the process stop.
 cpSync(path.join(root, 'packaging/windows/path.ps1'), path.join(payload, 'tools/path.ps1'))

@@ -20,6 +20,11 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_channels::*;
+use crate::pal_group_conversations::*;
+use crate::pal_learning::*;
+use crate::pal_packages::*;
+use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
 use crate::schedule::*;
@@ -1358,6 +1363,9 @@ pub enum HelperTextFeature {
     CommitMessages,
     PullRequestText,
     ThreadAsides,
+    /// Drafting a Pal from a description (#248).
+    PalDrafts,
+    PalGroupPlans,
 }
 
 impl HelperTextFeature {
@@ -1368,6 +1376,8 @@ impl HelperTextFeature {
             Self::ThreadAsides => "side questions",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalDrafts => "Pal drafts",
+            Self::PalGroupPlans => "Pal group plans",
         }
     }
 }
@@ -5672,6 +5682,11 @@ method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitPar
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftParams {
     pub thread_id: ThreadId,
+    /// The commit this draft prefills: omit or `true` for all changes, `false`
+    /// when only the staged set will be committed, so the message describes
+    /// exactly that set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unstaged: Option<bool>,
     /// One of the thread's additional folders (#997) to act on instead of its main checkout.
     /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6660,6 +6675,10 @@ pub struct WorkflowJob {
     pub trigger: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downstream_url: Option<String>,
+    /// A GitLab external job's details page on the system that ran it. The job has no
+    /// trace or retry here; its logs live at this URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunParams {
@@ -9166,6 +9185,69 @@ method!(SkillsCopy, "skills.copy", Some(Scope::OrchestrationOperate), SkillsCopy
 method!(PeerSkillsInventory, "peer.skills.inventory", Some(Scope::MachineFiles), Empty, SkillInventory);
 method!(PeerSkillsCopy, "peer.skills.copy", Some(Scope::MachineFiles), SkillsCopyParams, SkillsCopyResult);
 
+// ---- pals (#248) ----
+
+method!(PalsList, "pals.list", Some(Scope::OrchestrationRead), Empty, PalsListResult);
+method!(PalsGet, "pals.get", Some(Scope::OrchestrationRead), PalIdParams, Pal);
+method!(PalsCreate, "pals.create", Some(Scope::OrchestrationOperate), PalsCreateParams, Pal);
+method!(PalsUpdate, "pals.update", Some(Scope::OrchestrationOperate), PalsUpdateParams, Pal);
+method!(PalsSetFlags, "pals.set_flags", Some(Scope::OrchestrationOperate), PalsSetFlagsParams, Pal);
+method!(PalsLifecycle, "pals.lifecycle", Some(Scope::OrchestrationOperate), PalsLifecycleParams, Pal);
+method!(PalsDuplicate, "pals.duplicate", Some(Scope::OrchestrationOperate), PalIdParams, Pal);
+method!(PalsDelete, "pals.delete", Some(Scope::OrchestrationOperate), PalsDeleteParams, Empty);
+method!(PalsOpen, "pals.open", Some(Scope::OrchestrationOperate), PalIdParams, PalsOpenResult);
+method!(PalsVersions, "pals.versions", Some(Scope::OrchestrationRead), PalIdParams, PalVersionsResult);
+method!(PalsAvatarGet, "pals.avatar.get", Some(Scope::OrchestrationRead), PalIdParams, PalAvatarImage);
+method!(PalsAvatarSet, "pals.avatar.set", Some(Scope::OrchestrationOperate), PalsAvatarSetParams, Pal);
+method!(MemoryScopes, "memory.scopes", Some(Scope::OrchestrationRead), Empty, MemoryScopesResult);
+method!(MemoryList, "memory.list", Some(Scope::OrchestrationRead), MemoryListParams, MemoryListResult);
+method!(MemoryRead, "memory.read", Some(Scope::OrchestrationRead), MemoryReadParams, MemoryEntry);
+method!(MemorySearch, "memory.search", Some(Scope::OrchestrationRead), MemorySearchParams, MemorySearchResult);
+method!(MemoryUpdate, "memory.update", Some(Scope::OrchestrationOperate), MemoryUpdateParams, MemoryEntry);
+method!(MemoryDelete, "memory.delete", Some(Scope::OrchestrationOperate), MemoryDeleteParams, Empty);
+method!(MemoryClear, "memory.clear", Some(Scope::OrchestrationOperate), MemoryClearParams, Empty);
+method!(PalGroupsList, "pals.groups.list", Some(Scope::OrchestrationRead), Empty, PalGroupsListResult);
+method!(PalGroupsCreate, "pals.groups.create", Some(Scope::OrchestrationOperate), PalGroupsCreateParams, PalGroup);
+method!(PalGroupsUpdate, "pals.groups.update", Some(Scope::OrchestrationOperate), PalGroupsUpdateParams, PalGroup);
+method!(PalGroupsDelete, "pals.groups.delete", Some(Scope::OrchestrationOperate), PalGroupIdParams, Empty);
+method!(PalGroupsMessages, "pals.groups.messages", Some(Scope::OrchestrationRead), PalGroupsMessagesParams, PalGroupsMessagesResult);
+method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), PalGroupsSendParams, PalGroupMessage);
+method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
+method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
+
+// ---- pals: learning ----
+
+method!(PalsDraftsCreate, "pals.drafts.create", Some(Scope::OrchestrationOperate), PalsDraftsCreateParams, PalDraft);
+method!(PalsLearningGet, "pals.learning.get", Some(Scope::OrchestrationRead), PalIdParams, PalLearningState);
+method!(PalsLearningSet, "pals.learning.set", Some(Scope::OrchestrationOperate), PalsLearningSetParams, PalLearningState);
+method!(PalsLearningRun, "pals.learning.run", Some(Scope::OrchestrationOperate), PalIdParams, PalLearningState);
+// ---- pals: packages and moves ----
+
+method!(PalsPackagesExport, "pals.packages.export", Some(Scope::OrchestrationOperate), PalsPackagesExportParams, PalsPackagesExportResult);
+method!(PalsPackagesInspect, "pals.packages.inspect", Some(Scope::OrchestrationRead), PalsPackagesInspectParams, PalPackageSummary);
+method!(
+    PalsPackagesInstall,
+    "pals.packages.install",
+    Some(Scope::OrchestrationOperate),
+    PalsPackagesInstallParams,
+    PalsPackagesInstallResult
+);
+method!(PalsPackagesUpdate, "pals.packages.update", Some(Scope::OrchestrationOperate), PalsPackagesUpdateParams, PalsPackagesUpdateResult);
+method!(PalsMove, "pals.move", Some(Scope::OrchestrationOperate), PalsMoveParams, PalsMoveResult);
+method!(PeerPalsAdopt, "peer.pals.adopt", Some(Scope::MachineDelegate), PeerPalsAdoptParams, PeerPalsAdoptResult);
+// ---- pals: chat channels ----
+
+method!(PalChannelsList, "pals.channels.list", Some(Scope::OrchestrationRead), PalChannelsListParams, PalChannelsListResult);
+method!(PalChannelsCreate, "pals.channels.create", Some(Scope::OrchestrationOperate), PalChannelsCreateParams, PalChannel);
+method!(PalChannelsUpdate, "pals.channels.update", Some(Scope::OrchestrationOperate), PalChannelsUpdateParams, PalChannel);
+method!(PalChannelsDelete, "pals.channels.delete", Some(Scope::OrchestrationOperate), PalChannelIdParams, Empty);
+method!(PalChannelsTest, "pals.channels.test", Some(Scope::OrchestrationOperate), PalChannelIdParams, PalChannelTestResult);
+method!(PalChannelsSetSecrets, "pals.channels.set_secrets", Some(Scope::OrchestrationOperate), PalChannelsSetSecretsParams, PalChannel);
+// ---- pals: group conversations ----
+
+method!(PalGroupsPlanAct, "pals.groups.plan.act", Some(Scope::OrchestrationOperate), PalGroupsPlanActParams, PalGroup);
+method!(PalGroupsPlanEdit, "pals.groups.plan.edit", Some(Scope::OrchestrationOperate), PalGroupsPlanEditParams, PalGroup);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9636,6 +9718,51 @@ registry!(
     SkillsCopy,
     PeerSkillsInventory,
     PeerSkillsCopy,
+    PalsList,
+    PalsGet,
+    PalsCreate,
+    PalsUpdate,
+    PalsSetFlags,
+    PalsLifecycle,
+    PalsDuplicate,
+    PalsDelete,
+    PalsOpen,
+    PalsVersions,
+    PalsAvatarGet,
+    PalsAvatarSet,
+    MemoryScopes,
+    MemoryList,
+    MemoryRead,
+    MemorySearch,
+    MemoryUpdate,
+    MemoryDelete,
+    MemoryClear,
+    PalGroupsList,
+    PalGroupsCreate,
+    PalGroupsUpdate,
+    PalGroupsDelete,
+    PalGroupsMessages,
+    PalGroupsSend,
+    PalGroupsContinue,
+    PalGroupsStop,
+    PalsDraftsCreate,
+    PalsLearningGet,
+    PalsLearningSet,
+    PalsLearningRun,
+    PalsPackagesExport,
+    PalsPackagesInspect,
+    PalsPackagesInstall,
+    PalsPackagesUpdate,
+    PalsMove,
+    PeerPalsAdopt,
+    PalChannelsList,
+    PalChannelsCreate,
+    PalChannelsUpdate,
+    PalChannelsDelete,
+    PalChannelsTest,
+    PalChannelsSetSecrets,
+    PalGroupsPlanAct,
+    PalGroupsPlanEdit,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {

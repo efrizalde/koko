@@ -13,6 +13,7 @@ Every thread has its own diff. Stage a file or a single hunk, comment on a line 
 ![The Changes panel beside a conversation, showing an uncommitted diff with stage and discard controls](assets/readme/desktop-changes.webp)
 
 - **Work in parallel.** Give a thread its own git worktree, so two agents never edit the same checkout.
+- **Keep teammates around.** [Koko Pals](GUIDE.md#koko-pals) are named agents with their own voice, memory, routines, group chats, and chat channel bridges across desktop and mobile.
 - **Compare answers.** Send one prompt to several models at once and keep the best result.
 - **Ask on the side.** `/btw` asks a question while the main turn keeps running.
 - **Set a goal.** A thread keeps its goal across turns.
@@ -30,10 +31,9 @@ Koko talks to each harness through its own interface. Authentication, models, an
 | Claude Code | Native CLI | [Resume a CLI session](GUIDE.md#resume-a-conversation-started-elsewhere) |
 | Codex | App Server | [Choose permissions](GUIDE.md#full-access) |
 | OpenCode | Server API | [Select a compatible version](GUIDE.md#opencode-versions) |
-| Cursor | Local SDK | [Install and authenticate](GUIDE.md#cursor-sdk) |
 | Pi and Oh My Pi | RPC over standard I/O | [CLI and profile setup](GUIDE.md#pi-and-oh-my-pi) |
 | Antigravity | The `agy` CLI, with ACP on compatible versions | [Transport and approval behavior](GUIDE.md#antigravity) |
-| Grok Build | ACP over standard I/O | Install and sign in to `grok` on the daemon host |
+| Grok Build (formerly Cursor) | ACP over standard I/O | [Install, sign in and move from Cursor](GUIDE.md#grok-build) |
 | Other ACP agents | Agent Client Protocol | Add one under **More agents** in Settings |
 
 ## Answer from your phone
@@ -107,6 +107,7 @@ flowchart LR
 | Check a branch on your forge | Pull requests for GitHub or supported GitLab merge requests and pipelines |
 | Open output from a running app | The thread’s preview, editor, or terminal |
 | Get back to a decision next week | Project Notes and Tasks |
+| Keep a long-lived teammate | [Koko Pals](GUIDE.md#koko-pals) on desktop and mobile |
 
 > [!TIP]
 > The host keeps session state locally. Providers, connectors, previews, and updates can still contact their own services. See [where traffic goes](NETWORK.md), and enter a requested credential in [the secret card](GUIDE.md#asking-for-secrets).

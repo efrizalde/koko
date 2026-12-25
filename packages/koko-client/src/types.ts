@@ -1551,6 +1551,8 @@ export type TranscriptEntry =
       seq: EventSeq;
       message: UserMessage;
       at: DateTime;
+      /** The interaction mode this turn ran in (#111); absent is `default`. */
+      interaction_mode?: InteractionMode;
     }
   | {
       role: "assistant";
@@ -3944,7 +3946,7 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
-  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  /** Absent inherits the source's mode, except a side chat defaults to `supervised`. */
   permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
@@ -4242,9 +4244,13 @@ export const DEFAULT_BUILD_OUTPUT_FOLDERS = ["target", "node_modules", ".next", 
 
 /** A project's cleanup when its threads settle (`Settings.thread_cleanup`). Everything is off by default. */
 export interface ThreadCleanupSettings {
+  /** This project's auto-settle time, overriding `Settings.older_after`. Absent: inherit it. */
+  older_after?: OlderAfter;
   settle_after?: SettleAfter;
   /** Stop the processes and ports a thread started once it settles. */
   stop_on_settle?: boolean;
+  /** Remove a thread's worktree build output once it settles. Only git-ignored folders are removed. */
+  clean_on_settle?: boolean;
   /** Remove a thread's worktree build output when it is archived. */
   clean_on_archive?: boolean;
   /** Folder names to clean; empty or absent: `DEFAULT_BUILD_OUTPUT_FOLDERS`. Only git-ignored folders are removed. */
@@ -4362,6 +4368,8 @@ export interface Settings {
   compaction?: CompactionSettings;
   /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
+  /** "Archive settled threads". Absent: never, settled threads stay settled. */
+  archive_settled_after?: ArchiveSettledAfter;
   /** How long an ACP agent may go without turn progress before its turn fails as stopped
    * responding. Absent: each agent's own default bound. Applies to new turns only. */
   acp_idle_limit?: AcpIdleLimit;
@@ -4410,6 +4418,9 @@ export interface UsageSettings {
 
 /** How long a top-level thread goes without a turn before it auto-settles. */
 export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
+
+/** How long a settled thread stays settled before it archives on its own. */
+export type ArchiveSettledAfter = "never" | "seven_days" | "thirty_days" | "ninety_days";
 
 /** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
  * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
@@ -5318,6 +5329,8 @@ export interface GitCommitParams {
 
 export interface GitCommitDraftParams {
   thread_id: ThreadId;
+  /** Omit or true: all changes. False: staged only, matching the commit. */
+  include_unstaged?: boolean;
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
 }
@@ -5779,6 +5792,7 @@ export interface WorkflowJob {
   allow_failure?: boolean
   trigger?: boolean
   downstream_url?: string
+  external_url?: string
 }
 /** `attempt`: an earlier attempt instead of the latest. */
 export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number; head_sha?: string }
@@ -6348,6 +6362,8 @@ export const NETWORK_FEATURES = {
   schedulesHome: "schedules.home.v1",
   /** The home machine can ask this machine to stop, archive or delete a schedule's session threads (#301). */
   schedulesSessions: "schedules.sessions.v1",
+  /** The machine takes Pals moved from another member (`pals.move`, `peer.pals.adopt`, #248). */
+  palsTransfer: "pals.transfer.v1",
 } as const;
 
 /** Scopes only a daemon-to-daemon grant carries, never a device token. */
@@ -7465,6 +7481,444 @@ export type MoveAbandonOutcome = "released" | "completed" | "nothing";
 export interface ThreadsMoveAbandonParams { thread_id: ThreadId; force?: boolean }
 export interface ThreadsMoveAbandonResult { outcome: MoveAbandonOutcome }
 
+// ---- Koko Pals (#248) ----
+
+export type PalId = string;
+export const PALS_CHANGED_NOTIFICATION = "pals.changed";
+export const MEMORY_CHANGED_NOTIFICATION = "memory.changed";
+/** The tool Pal sessions use for memory; a reply's "Remembered" and "Read N memories" lines come from its calls. */
+export const PAL_MEMORY_TOOL = "koko_memory";
+export const PAL_NAME_MAX_CHARS = 200;
+export const PAL_DESCRIPTION_MAX_CHARS = 2000;
+export const PAL_SOUL_MAX_CHARS = 12000;
+export const PAL_USER_CONTEXT_MAX_CHARS = 12000;
+export const PAL_SYSTEM_PROMPT_MAX_CHARS = 12000;
+export const PAL_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+export const MEMORY_BODY_SOFT_BYTES = 2048;
+export const MEMORY_BODY_HARD_BYTES = 8192;
+export const MEMORY_INDEX_SOFT_BYTES = 4096;
+export const MEMORY_INDEX_HARD_BYTES = 12288;
+export const MEMORY_TITLE_MAX_CHARS = 100;
+
+export type PalStatus = "active" | "paused" | "error" | "archived" | "deleting";
+export type PalAvatar =
+  | { kind: "preset"; id: string }
+  | { kind: "emoji"; emoji: string }
+  | { kind: "image"; revision: number };
+export interface PalModel { provider?: ProviderInstance | null; model?: string | null; effort?: string | null }
+export interface PalCapabilities {
+  memory: boolean;
+  tasks: boolean;
+  automations: boolean;
+  own_skills: boolean;
+  model: PalModel;
+}
+export interface PalProfile {
+  name: string;
+  description: string;
+  avatar: PalAvatar;
+  hue?: number | null;
+  soul: string;
+  user_context: string;
+  system_prompt: string;
+  capabilities: PalCapabilities;
+}
+export type PalAttentionReason = "blocked" | "missing_config" | "auth" | "quota";
+export interface PalAttention { reason: PalAttentionReason; message: string; at: string }
+export interface Pal {
+  id: PalId;
+  profile: PalProfile;
+  version: number;
+  status: PalStatus;
+  built_in?: boolean;
+  hidden?: boolean;
+  pinned?: boolean;
+  canonical_thread_id?: ThreadId | null;
+  thread_ids?: ThreadId[];
+  /** The hidden conversation its nightly learning review runs in; left out of the Pal's marks. */
+  review_thread_id?: ThreadId | null;
+  home_dir: string;
+  attention?: PalAttention | null;
+  created_at: string;
+  updated_at: string;
+  last_activity_at?: string | null;
+}
+export interface PalPreset { id: string; name: string; description: string; avatar: PalAvatar; hue?: number | null; soul: string }
+export interface PalsChangedNotification { pal_id?: PalId | null; deleted?: boolean }
+export interface PalsListResult { pals: Pal[]; presets: PalPreset[] }
+export interface PalIdParams { pal_id: PalId }
+export interface PalsCreateParams {
+  name: string;
+  description?: string;
+  avatar?: PalAvatar | null;
+  hue?: number | null;
+  soul?: string;
+  user_context?: string;
+  capabilities?: PalCapabilities | null;
+  /** Apply a draft from `pals.drafts.create`. */
+  draft_id?: string | null;
+}
+export interface PalsUpdateParams {
+  pal_id: PalId;
+  expected_version: number;
+  name?: string;
+  description?: string;
+  avatar?: PalAvatar;
+  hue?: number;
+  soul?: string;
+  user_context?: string;
+  system_prompt?: string;
+  capabilities?: PalCapabilities;
+}
+export interface PalsSetFlagsParams { pal_id: PalId; hidden?: boolean; pinned?: boolean }
+export type PalLifecycleAction = "pause" | "resume" | "restart";
+export interface PalsLifecycleParams { pal_id: PalId; action: PalLifecycleAction }
+export interface PalsDeleteParams { pal_id: PalId; confirm: boolean; keep_threads?: boolean }
+export interface PalsOpenResult { pal: Pal; thread_id: ThreadId }
+export interface PalsAvatarSetParams { pal_id: PalId; expected_version: number; mime: string; data_base64: string }
+export interface PalAvatarImage { mime: string; data_base64: string; revision: number }
+export type PalVersionSource = "create" | "edit" | "folder" | "duplicate";
+export interface PalVersionSummary { version: number; source: PalVersionSource; created_at: string }
+export interface PalVersionsResult { versions: PalVersionSummary[] }
+
+export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId };
+export type MemoryType = "user" | "feedback" | "project" | "reference";
+export interface MemoryEntrySummary { name: string; type: MemoryType; title: string; description: string; updated_at: string }
+export interface MemoryEntry extends MemoryEntrySummary { body: string }
+export interface MemoryScopeInfo { scope: MemoryScope; label: string; entries: number; index_bytes: number; enabled: boolean }
+export interface MemoryScopesResult { scopes: MemoryScopeInfo[] }
+export interface MemoryListParams { scope: MemoryScope }
+export interface MemoryListResult { entries: MemoryEntrySummary[] }
+export interface MemoryReadParams { scope: MemoryScope; name: string }
+export interface MemoryUpdateParams {
+  scope: MemoryScope;
+  name: string;
+  title: string;
+  body: string;
+  expected_updated_at?: string | null;
+  force?: boolean;
+}
+export interface MemoryDeleteParams { scope: MemoryScope; name: string; expected_updated_at?: string | null; force?: boolean }
+export interface MemoryClearParams { scope: MemoryScope; confirm: boolean }
+export interface MemorySearchParams { scope?: MemoryScope | null; query: string; limit?: number | null }
+export interface MemorySearchHit extends MemoryEntrySummary { scope: MemoryScope; snippet: string; score: number }
+export interface MemorySearchResult { hits: MemorySearchHit[] }
+export interface MemoryChangedNotification { scope: MemoryScope; name?: string | null }
+
+export type PalGroupId = string;
+export const PAL_GROUPS_CHANGED_NOTIFICATION = "pals.groups.changed";
+export const PAL_GROUP_MIN_MEMBERS = 1;
+export const PAL_GROUP_MAX_MEMBERS = 6;
+export const PAL_GROUP_NAME_MAX_CHARS = 40;
+export const PAL_GROUP_MESSAGE_MAX_CHARS = 8000;
+export const PAL_GROUP_PROMPT_MAX_CHARS = 8000;
+export const PAL_GROUP_PAGE_SIZE = 100;
+/** A Pal reply that is exactly this (or empty) means it stayed quiet; hide streamed text while it is a prefix of it. */
+export const PAL_GROUP_NO_REPLY = "NO_REPLY";
+export type PalGroupReplyMode = "all" | "mentioned";
+export type PalGroupSpeakingMode = "auto" | "sequential";
+export type PalGroupMemberStatus = "active" | "inactive";
+export interface PalGroupBotSettings { model?: PalModel | null }
+export interface PalGroupMember { pal_id: PalId; status?: PalGroupMemberStatus; settings?: PalGroupBotSettings }
+export interface PalGroupRound {
+  id: string;
+  responders: PalId[];
+  speaking: PalId[];
+  posted: number;
+  started_at: string;
+  /** 0 for a round the user started; n for the nth round "Keep talking" added. */
+  auto_round?: number;
+}
+export type PalGroupAuthor = { kind: "user" } | { kind: "pal"; pal_id: PalId } | { kind: "system" };
+export type PalGroupMessageKind = "message" | "notice" | "round_end" | "plan" | "plan_end";
+export type PalGroupNotice = "member_unavailable" | "member_failed" | "member_timeout" | "plan_failed" | "plan_stopped";
+export interface PalGroupMessage {
+  id: string;
+  group_id: PalGroupId;
+  seq: number;
+  author: PalGroupAuthor;
+  text?: string;
+  /** Pals the message addresses; for a round end, the Pals of that round. */
+  mentions?: PalId[];
+  mention_all?: boolean;
+  kind?: PalGroupMessageKind;
+  notice?: PalGroupNotice | null;
+  created_at: string;
+  /** Files the user attached. */
+  attachments?: PalGroupAttachment[];
+  /** The plan a plan message, a step hand-off or a plan end belongs to. */
+  plan_id?: string | null;
+  /** Files a plan step made or changed, relative to the plan's folder. */
+  files?: string[];
+}
+export interface PalGroup {
+  id: PalGroupId;
+  name: string;
+  reply_mode?: PalGroupReplyMode;
+  speaking_mode?: PalGroupSpeakingMode;
+  members: PalGroupMember[];
+  group_prompt?: string;
+  created_at: string;
+  updated_at: string;
+  round?: PalGroupRound | null;
+  last_message?: PalGroupMessage | null;
+  /** The Pal who splits work into a plan; set, it is asked about each request to the whole group. */
+  organizer_pal_id?: PalId | null;
+  /** After a round, the same Pals go on by themselves for up to PAL_GROUP_KEEP_TALKING_MAX_ROUNDS more rounds. */
+  keep_talking?: boolean;
+  /** A plan's next step starts by itself once the current one finished. */
+  auto_continue_plan?: boolean;
+  /** The plan that is proposed, running or waiting. */
+  plan?: PalGroupPlan | null;
+  /** The organizer deciding whether to split the newest request. */
+  planning?: PalId | null;
+}
+export interface PalGroupsChangedNotification { group_id: PalGroupId; seq?: number | null; deleted?: boolean }
+export interface PalGroupsListResult { groups: PalGroup[] }
+export interface PalGroupIdParams { group_id: PalGroupId }
+export interface PalGroupsCreateParams {
+  name: string;
+  pal_ids: PalId[];
+  reply_mode?: PalGroupReplyMode | null;
+  speaking_mode?: PalGroupSpeakingMode | null;
+  group_prompt?: string | null;
+}
+export interface PalGroupsUpdateParams {
+  group_id: PalGroupId;
+  name?: string;
+  reply_mode?: PalGroupReplyMode;
+  speaking_mode?: PalGroupSpeakingMode;
+  group_prompt?: string;
+  members?: PalGroupMember[];
+  /** A member, or null for none. */
+  organizer_pal_id?: PalId | null;
+  keep_talking?: boolean;
+  auto_continue_plan?: boolean;
+}
+export interface PalGroupsMessagesParams {
+  group_id: PalGroupId;
+  before_seq?: number | null;
+  after_seq?: number | null;
+  limit?: number | null;
+}
+export interface PalGroupsMessagesResult { messages: PalGroupMessage[]; has_more: boolean }
+export interface PalGroupsSendParams {
+  group_id: PalGroupId;
+  text: string;
+  mentions?: PalId[];
+  mention_all?: boolean;
+  client_id?: string | null;
+  /** At most PAL_GROUP_ATTACHMENTS_MAX uploaded files; `text` may then be empty. */
+  attachments?: PalGroupAttachment[];
+  /** Ask the organizer to split this request into a plan. */
+  split_work?: boolean;
+}
+
+// ---- Koko Pals: learning ----
+// A Pal drafted from a description, the nightly learning review and the weekly memory tidy (#248).
+export const PAL_DRAFT_DESCRIPTION_MAX_CHARS = 4000;
+export const PAL_DRAFT_SKILLS_MAX = 8;
+export interface PalsDraftsCreateParams {
+  description: string;
+  name?: string | null;
+}
+export interface PalDraftSkill {
+  slug: string;
+  name: string;
+  description: string;
+  steps: string;
+}
+export interface PalDraft {
+  draft_id: string;
+  expires_at: string;
+  name: string;
+  description: string;
+  background: string;
+  conversation_style: string;
+  soul: string;
+  avatar: PalAvatar;
+  skills: PalDraftSkill[];
+}
+export type PalLearningJob = "review" | "tidy";
+export type PalLearningOutcome = "running" | "updated" | "no_changes" | "failed";
+export interface PalLearningRun {
+  job: PalLearningJob;
+  started_at: string;
+  finished_at?: string | null;
+  outcome: PalLearningOutcome;
+  manual?: boolean;
+  summary?: string | null;
+}
+export interface PalLearningState {
+  pal_id: PalId;
+  nightly_review: boolean;
+  memory_enabled: boolean;
+  weekly_tidy: boolean;
+  running: boolean;
+  last_review?: PalLearningRun | null;
+  last_tidy?: PalLearningRun | null;
+}
+export interface PalsLearningSetParams {
+  pal_id: PalId;
+  nightly_review?: boolean | null;
+  weekly_tidy?: boolean | null;
+}
+// ---- Koko Pals: packages and moves ----
+
+/** The `format` every Pal package names. */
+export const PAL_PACKAGE_FORMAT = "koko.pal";
+export const PAL_PACKAGE_FORMAT_VERSION = 1;
+/** A Pal package's file extension, without the dot. */
+export const PAL_PACKAGE_EXTENSION = "kokopal";
+/** Largest package file, in bytes of JSON text. */
+export const PAL_PACKAGE_MAX_BYTES = 12 * 1024 * 1024;
+export const PAL_TRANSFER_CARRY_OVER_MESSAGES = 80;
+export const PAL_TRANSFER_CARRY_OVER_BYTES = 24 * 1024;
+
+export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean }
+export interface PalPackageRoutine { name: string; prompt: string; timing: ScheduleTiming; time_zone?: string; enabled?: boolean }
+export type PalGapKind = "memory" | "knowledge" | "skill" | "routine" | "avatar" | "conversation" | "user_context" | "profile";
+/** Something an export, install, update or move could not carry, and why. */
+export interface PalTransferGap { kind: PalGapKind; item: string; reason: string }
+export interface PalPackageSkillInfo { slug: string; name: string; description?: string; files: number }
+export interface PalPackageInstalled { pal_id: PalId; name: string; package_version: string }
+/** What a package holds and asks for, read without installing it. */
+export interface PalPackageSummary {
+  package_id: string;
+  package_version: string;
+  format_version: number;
+  name: string;
+  description?: string;
+  avatar?: PalAvatar | null;
+  hue?: number | null;
+  has_image?: boolean;
+  soul_chars?: number;
+  has_system_prompt?: boolean;
+  includes_user_context?: boolean;
+  capabilities: PalPackageCapabilities;
+  skills?: PalPackageSkillInfo[];
+  knowledge?: string[];
+  memories?: number;
+  routines?: PalPackageRoutine[];
+  welcome?: string | null;
+  file_count: number;
+  content_bytes: number;
+  installed?: PalPackageInstalled | null;
+}
+export interface PalsPackagesExportParams { pal_id: PalId; include_memory?: boolean; include_user_context?: boolean }
+export interface PalsPackagesExportResult { file_name: string; package: string; summary: PalPackageSummary; gaps?: PalTransferGap[] }
+export interface PalsPackagesInspectParams { package: string }
+export interface PalsPackagesInstallParams { package: string }
+export interface PalsPackagesInstallResult { pal: Pal; routines_added?: number; welcome?: string | null; gaps?: PalTransferGap[] }
+export interface PalsPackagesUpdateParams { pal_id: PalId; package: string }
+export interface PalsPackagesUpdateResult {
+  pal: Pal;
+  package_version: string;
+  updated?: string[];
+  kept?: string[];
+  routines_added?: number;
+  gaps?: PalTransferGap[];
+}
+export interface PalsMoveParams { pal_id: PalId; machine_id: string; expected_version: number }
+export interface PalsMoveResult {
+  machine_id: string;
+  machine_name: string;
+  pal_id: PalId;
+  thread_id?: ThreadId | null;
+  carried_messages?: number;
+  kept_thread_id?: ThreadId | null;
+  gaps?: PalTransferGap[];
+}
+// ---- Koko Pals: chat channels ----
+// A Pal reached from Slack, Telegram or Discord. Tokens go in once through
+// `pals.channels.set_secrets` and never come back: reads say only "set" or "missing".
+
+export type PalChannelId = string;
+export const PAL_CHANNELS_CHANGED_NOTIFICATION = "pals.channels.changed";
+export const PAL_CHANNEL_LABEL_MAX_CHARS = 60;
+export const PAL_CHANNEL_GUEST_LIMIT_MIN = 1;
+export const PAL_CHANNEL_GUEST_LIMIT_DEFAULT = 5;
+export const PAL_CHANNEL_GUEST_LIMIT_MAX = 50;
+export type PalChannelProvider = "slack" | "telegram" | "discord";
+export type PalChannelStatus = "connecting" | "connected" | "error" | "stopped";
+export type PalChannelAudience = "owner" | "listed" | "anyone";
+export type PalChannelGroupReplies = "mentioned" | "ambient";
+export type PalChannelGuestAccess = "ask_owner" | "auto" | "same_as_owner";
+export type PalChannelSecretState = "set" | "missing";
+export interface PalChannelSecrets { bot_token: PalChannelSecretState; app_token?: PalChannelSecretState | null }
+export interface PalChannel {
+  id: PalChannelId;
+  pal_id: PalId;
+  provider: PalChannelProvider;
+  label: string;
+  enabled: boolean;
+  status?: PalChannelStatus;
+  status_reason?: string | null;
+  bot_name?: string | null;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit: number;
+  secrets: PalChannelSecrets;
+  created_at: string;
+  updated_at: string;
+}
+export interface PalChannelsChangedNotification { channel_id?: PalChannelId | null; pal_id?: PalId | null; deleted?: boolean }
+export interface PalChannelsListParams { pal_id?: PalId | null }
+export interface PalChannelsListResult { channels: PalChannel[] }
+export interface PalChannelIdParams { channel_id: PalChannelId }
+export interface PalChannelsCreateParams {
+  pal_id: PalId;
+  provider: PalChannelProvider;
+  label?: string | null;
+  owner_user_ids?: string[];
+}
+export interface PalChannelsUpdateParams {
+  channel_id: PalChannelId;
+  label?: string;
+  enabled?: boolean;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit?: number;
+}
+export interface PalChannelsSetSecretsParams { channel_id: PalChannelId; bot_token?: string; app_token?: string }
+export interface PalChannelTestResult { ok: boolean; bot_name?: string | null; problem?: string | null }
+// ---- Koko Pals: group conversations ----
+export const PAL_GROUP_ATTACHMENTS_MAX = 20;
+export const PAL_GROUP_TURN_ATTACHMENTS_MAX = 40;
+export const PAL_GROUP_PLAN_MAX_STEPS = 6;
+export const PAL_GROUP_PLAN_TASK_MAX_CHARS = 80;
+export const PAL_GROUP_KEEP_TALKING_MAX_ROUNDS = 3;
+export interface PalGroupAttachment { asset_id: string; name: string; media_type: string; size?: number }
+export type PalGroupPlanStatus = "proposed" | "running" | "waiting" | "done" | "cancelled";
+export type PalGroupPlanStepStatus = "pending" | "running" | "done" | "failed";
+export interface PalGroupPlanStep { pal_id: PalId; task: string; status?: PalGroupPlanStepStatus; pending_notes?: number }
+export interface PalGroupPlan {
+  id: string;
+  group_id: PalGroupId;
+  organizer_pal_id: PalId;
+  request_seq: number;
+  status?: PalGroupPlanStatus;
+  current_step?: number | null;
+  steps: PalGroupPlanStep[];
+  work_dir?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export type PalGroupPlanAction = "start" | "dismiss" | "continue" | "retry" | "stop";
+export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string; action: PalGroupPlanAction }
+export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
+export interface PalGroupsPlanEditParams { group_id: PalGroupId; plan_id: string; position: number; edit: PalGroupPlanStepEdit }
+
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
   "queue.update": [QueuedMessage, Record<string, never>];
@@ -7940,6 +8394,50 @@ export interface Methods {
   "skills.copy": [SkillsCopyParams, SkillsCopyResult];
   "peer.skills.inventory": [Empty, SkillInventory];
   "peer.skills.copy": [SkillsCopyParams, SkillsCopyResult];
+  "pals.list": [Record<string, never>, PalsListResult];
+  "pals.get": [PalIdParams, Pal];
+  "pals.create": [PalsCreateParams, Pal];
+  "pals.update": [PalsUpdateParams, Pal];
+  "pals.set_flags": [PalsSetFlagsParams, Pal];
+  "pals.lifecycle": [PalsLifecycleParams, Pal];
+  "pals.duplicate": [PalIdParams, Pal];
+  "pals.delete": [PalsDeleteParams, Record<string, never>];
+  "pals.open": [PalIdParams, PalsOpenResult];
+  "pals.versions": [PalIdParams, PalVersionsResult];
+  "pals.avatar.get": [PalIdParams, PalAvatarImage];
+  "pals.avatar.set": [PalsAvatarSetParams, Pal];
+  "memory.scopes": [Record<string, never>, MemoryScopesResult];
+  "memory.list": [MemoryListParams, MemoryListResult];
+  "memory.read": [MemoryReadParams, MemoryEntry];
+  "memory.search": [MemorySearchParams, MemorySearchResult];
+  "memory.update": [MemoryUpdateParams, MemoryEntry];
+  "memory.delete": [MemoryDeleteParams, Record<string, never>];
+  "memory.clear": [MemoryClearParams, Record<string, never>];
+  "pals.groups.list": [Record<string, never>, PalGroupsListResult];
+  "pals.groups.create": [PalGroupsCreateParams, PalGroup];
+  "pals.groups.update": [PalGroupsUpdateParams, PalGroup];
+  "pals.groups.delete": [PalGroupIdParams, Record<string, never>];
+  "pals.groups.messages": [PalGroupsMessagesParams, PalGroupsMessagesResult];
+  "pals.groups.send": [PalGroupsSendParams, PalGroupMessage];
+  "pals.groups.continue": [PalGroupIdParams, PalGroup];
+  "pals.groups.stop": [PalGroupIdParams, PalGroup];
+  "pals.drafts.create": [PalsDraftsCreateParams, PalDraft];
+  "pals.learning.get": [PalIdParams, PalLearningState];
+  "pals.learning.set": [PalsLearningSetParams, PalLearningState];
+  "pals.learning.run": [PalIdParams, PalLearningState];
+  "pals.packages.export": [PalsPackagesExportParams, PalsPackagesExportResult];
+  "pals.packages.inspect": [PalsPackagesInspectParams, PalPackageSummary];
+  "pals.packages.install": [PalsPackagesInstallParams, PalsPackagesInstallResult];
+  "pals.packages.update": [PalsPackagesUpdateParams, PalsPackagesUpdateResult];
+  "pals.move": [PalsMoveParams, PalsMoveResult];
+  "pals.channels.list": [PalChannelsListParams, PalChannelsListResult];
+  "pals.channels.create": [PalChannelsCreateParams, PalChannel];
+  "pals.channels.update": [PalChannelsUpdateParams, PalChannel];
+  "pals.channels.delete": [PalChannelIdParams, Record<string, never>];
+  "pals.channels.test": [PalChannelIdParams, PalChannelTestResult];
+  "pals.channels.set_secrets": [PalChannelsSetSecretsParams, PalChannel];
+  "pals.groups.plan.act": [PalGroupsPlanActParams, PalGroup];
+  "pals.groups.plan.edit": [PalGroupsPlanEditParams, PalGroup];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];
@@ -8202,7 +8700,7 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
 
 /** A feature a one-shot helper model generates text for. */
-export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "thread_asides";
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "thread_asides" | "pal_drafts" | "pal_group_plans";
 
 /** Why a helper candidate failed, which decides how fast the failure surfaces. */
 export type HelperFailureKind = "configuration" | "deterministic" | "runtime";

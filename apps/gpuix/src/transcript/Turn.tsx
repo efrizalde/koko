@@ -68,6 +68,9 @@ import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
 import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { PalMemoryReceipts } from '../pals/Receipts.tsx'
+import { PalThinkingRow, PalTurnActionCards } from '../pals/PalTurnCards.tsx'
+import { usePalForThread, usePalsUi } from '../pals/store.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -159,6 +162,9 @@ function itemCards(group: TurnGroup) {
 
 export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning, userRef }: { group: TurnGroup; threadId: ThreadId; isLast: boolean; threadRunning: boolean; userRef?: (node: PublicInstance | null) => void }) {
   const t = useTheme()
+  const pal = usePalForThread(threadId)
+  const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
+  const palCalm = !!pal && !showTechnical
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
   const subagent = !!subagentThread
   const firstUserId = useApp(s => (subagent ? s.open.blocks.find(b => b.kind === 'user')?.id : undefined))
@@ -271,6 +277,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const editable = !subagent && !send && !preparing
   const disabled = threadRunning || running
   const edit = useMemo(() => editable ? { threadId, turnId: group.turnId, disabled } : undefined, [editable, threadId, group.turnId, disabled])
+  const settledApprovals = useMemo(
+    () => (palCalm ? settled.agentBlocks.filter((b) => b.kind === 'approval') : []),
+    [palCalm, settled.agentBlocks],
+  )
   const doing = useMemo(() => running ? liveMark(group.work) : null, [running, group.work])
   const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
 
@@ -285,7 +295,14 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         </div>
       )}
 
-      {running && (
+      {running && palCalm && pal && (
+        <div testId="pal-live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
+          <PalThinkingRow pal={pal} group={group} />
+          <PalTurnActionCards pal={pal} group={group} threadId={threadId} />
+        </div>
+      )}
+
+      {running && !palCalm && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
           <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} doing={doing} />
           {roots.length > 0 && (
@@ -312,7 +329,18 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         </div>
       )}
 
-      {!running && (settled.agentBlocks.length > 0 || foldVisible) && (
+      {!running && palCalm && pal && (
+        <>
+          {settledApprovals.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }}>
+              <WorkRows compact blocks={settledApprovals} ctx={ctx} />
+            </div>
+          )}
+          <PalTurnActionCards pal={pal} group={group} threadId={threadId} />
+        </>
+      )}
+
+      {!running && !palCalm && (settled.agentBlocks.length > 0 || foldVisible) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 12 }}>
           {settled.agentBlocks.length > 0 && <WorkRows compact blocks={settled.agentBlocks} ctx={ctx} />}
           {foldVisible && (
@@ -477,6 +505,9 @@ export const TurnFooter = memo(function TurnFooter({
   onToggleFilesShowAll?: () => void
 }) {
   const t = useTheme()
+  const pal = usePalForThread(threadId)
+  const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
+  const palCalm = !!pal && !showTechnical
   const projectId = useApp(s => s.open.thread?.project_id)
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
   const answerText = group.answer?.text ?? ''
@@ -487,19 +518,21 @@ export const TurnFooter = memo(function TurnFooter({
   }, [threadId, group.work, group.end])
   // The edited-files card and fork act on the whole turn, so they show once,
   // under its last segment, never repeated under a late report's segment.
-  const diff = useTurnDiff(threadId, group.turnId, !!group.end && lastOfTurn)
+  const diff = useTurnDiff(threadId, group.turnId, !palCalm && !!group.end && lastOfTurn)
   // Regenerate (#252): the last settled turn can be re-asked as-is. A failed
   // turn keeps its own retry (`FailedTurn`); a rewound turn is history.
   const canRegenerate = isLast && lastOfTurn && (!!group.user || group.continuation) && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
   // Fork from here (#277): any settled assistant turn still in the conversation.
-  const canFork = lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
+  const canFork = !palCalm && lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
+          {/* A Pal's reply: what it remembered and read (`pals/Receipts.tsx`); nothing for other threads. */}
+          <PalMemoryReceipts group={group} threadId={threadId} />
           {!hideEditedFiles && group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {!hideEditedFiles && group.end?.error && (
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
           )}
           {!hideEditedFiles && group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
-          {!hideEditedFiles && diff && diff.files.length > 0 && (
+          {!palCalm && !hideEditedFiles && diff && diff.files.length > 0 && (
             <EditedFilesCard
               diff={diff}
               threadId={threadId}
@@ -512,8 +545,8 @@ export const TurnFooter = memo(function TurnFooter({
               onToggleShowAll={onToggleFilesShowAll}
             />
           )}
-          {group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
-          {group.outsideEdits?.map((block) => <OutsideEditsNotice key={block.id} edits={block.edits} />)}
+          {!palCalm && group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
+          {!palCalm && group.outsideEdits?.map((block) => <OutsideEditsNotice key={block.id} edits={block.edits} />)}
           {group.pulls?.map((block) => <PrCard key={block.id} link={block.link} />)}
           {/* The rewind itself is a wavy line before this turn (`RewindRow`); each turn it took out says so here. */}
           {group.discarded ? (
@@ -533,7 +566,7 @@ export const TurnFooter = memo(function TurnFooter({
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
               {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}
-              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
+              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" threadId={threadId} seq={group.answer?.seq} />}
               {answerText.trim() && group.answer && <PinAction threadId={threadId} messageId={group.answer.messageId} testId="answer-pin" />}
               {group.end?.at && (
                 <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>

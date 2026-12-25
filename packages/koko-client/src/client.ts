@@ -265,6 +265,8 @@ class QueuedListCall {
         reject,
         timer: setTimeout(() => {
           this.waiters.delete(waiter);
+          // A timer can fire just before the clock reaches the deadline: with nobody left, don't send.
+          if (this.waiters.size === 0) this.deadline = 0;
           reject(onTimeout());
         }, Math.max(0, deadline - Date.now())),
       };

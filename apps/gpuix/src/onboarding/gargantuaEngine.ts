@@ -9,6 +9,46 @@ export const GARGANTUA_TICK_MS = 80 // 12.5 fps cinema cadence
 export const GARGANTUA_MORPH_TICK_MS = 32 // ~31 fps during Hero <-> Agents gravitational snap
 export const GARGANTUA_PHASE_STEP = 0.24
 
+/** Monospace advance width ratio for `FONT_MONO` on GPUIX (tuned live against Orbital Capture). */
+export const MONO_ADVANCE_RATIO = 0.602
+
+export interface BackdropGridMetrics {
+  fontSize: number
+  lineHeight: number
+  cellW: number
+  cols: number
+  rows: number
+  gridW: number
+  gridH: number
+  gridAspect: number
+  offsetLeft: number
+  offsetTop: number
+}
+
+/**
+ * Compute full-bleed monospace grid metrics for any window size.
+ * Scales fontSize smoothly on large monitors so the grid always covers 100% of
+ * (width, height) while staying near ~196 cols × ~68 rows (~11–13k cells max).
+ */
+export function computeBackdropGridMetrics(width: number, height: number): BackdropGridMetrics {
+  const safeW = Math.max(320, width)
+  const safeH = Math.max(240, height)
+  const baseFont = safeW < 1040 ? 11 : 13
+  const minFontForW = safeW / (196 * MONO_ADVANCE_RATIO)
+  const minFontForH = safeH / (68 * 1.17)
+  const fontSize = Math.max(baseFont, Math.ceil(Math.max(minFontForW, minFontForH) * 2) / 2)
+  const lineHeight = Math.round(fontSize * 1.17 * 10) / 10
+  const cellW = fontSize * MONO_ADVANCE_RATIO
+  const cols = Math.ceil(safeW / cellW) + 2
+  const rows = Math.ceil(safeH / lineHeight) + 1
+  const gridW = cols * cellW
+  const gridH = rows * lineHeight
+  const gridAspect = gridW / gridH
+  const offsetLeft = Math.round((safeW - gridW) / 2)
+  const offsetTop = Math.round((safeH - gridH) / 2)
+  return { fontSize, lineHeight, cellW, cols, rows, gridW, gridH, gridAspect, offsetLeft, offsetTop }
+}
+
 /** 4 luminance tiers from faint outer dust (0) to hot photon-ring core (3). */
 export const GARGANTUA_PALETTE = {
   dark: ['#3C403A', '#869472', '#D8F795', '#FFFDF5'] as const,

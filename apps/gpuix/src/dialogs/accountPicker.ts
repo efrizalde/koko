@@ -2,6 +2,7 @@
 // machine can add an Antigravity account (always a named one, never the computer's own `agy` login).
 import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { withoutSignIn } from '../shared/lib/accounts.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export interface PickerProvider {
   kind: ProviderKind
@@ -23,12 +24,12 @@ export function antigravityAccountsBlocked(namedSupported: boolean, host: string
 }
 
 /**
- * Providers offered by the Add an account picker: every sign-in agent except Grok Build. An installed
- * Antigravity is disabled with `antigravityBlocked` as its reason when one is given.
+ * Providers offered by the Add an account picker: every agent with a sign-in, Cursor's accounts as Grok Build's. An
+ * installed Antigravity is disabled with `antigravityBlocked` as its reason when one is given.
  */
 export function accountPickerOptions(providers: readonly PickerProvider[], antigravityBlocked?: string): AccountPickerOption[] {
-  return providers
-    .filter((p) => p.kind !== 'grok-build' && !withoutSignIn(p.kind))
+  return selectableProviders(providers)
+    .filter((p) => !withoutSignIn(p.kind))
     .map((p) =>
       p.kind === 'antigravity' && p.available && antigravityBlocked
         ? { ...p, disabled: true, disabledReason: antigravityBlocked }
