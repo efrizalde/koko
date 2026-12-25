@@ -35,15 +35,15 @@ fn budgeted<S: Clone + Send + Sync + 'static>(route: MethodRouter<S>, bytes: usi
 /// extractor's own rejection quotes the segment it could not parse and
 /// runs before the handler can authenticate, so handlers take the result
 /// and settle it after their cheap refusals, with one fixed line.
-fn parsed_path<T>(result: Result<Path<T>, PathRejection>) -> Result<T, Response> {
-    result.map(|Path(value)| value).map_err(|_| (StatusCode::BAD_REQUEST, "invalid path").into_response())
+fn parsed_path<T>(result: Result<Path<T>, PathRejection>) -> Result<T, Box<Response>> {
+    result.map(|Path(value)| value).map_err(|_| Box::new((StatusCode::BAD_REQUEST, "invalid path").into_response()))
 }
 
 /// A typed query string, same rule as [`parsed_path`]: the extractor's
 /// rejection names the field and can quote its value, so the answer is
 /// one fixed line after authentication.
-fn parsed_query<T>(result: Result<Query<T>, QueryRejection>) -> Result<T, Response> {
-    result.map(|Query(value)| value).map_err(|_| (StatusCode::BAD_REQUEST, "invalid query").into_response())
+fn parsed_query<T>(result: Result<Query<T>, QueryRejection>) -> Result<T, Box<Response>> {
+    result.map(|Query(value)| value).map_err(|_| Box::new((StatusCode::BAD_REQUEST, "invalid query").into_response()))
 }
 
 pub fn routes() -> Router<AppState> {
@@ -92,7 +92,7 @@ struct HealthQuery {
 async fn health(State(state): State<AppState>, query: Result<Query<HealthQuery>, QueryRejection>) -> Response {
     let query = match parsed_query(query) {
         Ok(query) => query,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(challenge) = query.challenge else {
         return "ok".into_response();
@@ -241,7 +241,7 @@ async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Result
     };
     let id = match parsed_path(id) {
         Ok(id) => id,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if principal.allowed_projects.is_some() {
         let Ok(Some(thread)) = state.store.thread_get(id) else {
@@ -540,7 +540,7 @@ async fn get_project_icon(State(state): State<AppState>, headers: HeaderMap, id:
         };
         let id = match parsed_path(id) {
             Ok(id) => id,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         if !principal.allows_project(id) {
             return StatusCode::FORBIDDEN.into_response();
@@ -965,11 +965,11 @@ mod tests {
         ) -> axum::response::Response {
             let id = match parsed_path(id) {
                 Ok(id) => id,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             let query = match parsed_query(query) {
                 Ok(query) => query,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             format!("{id} {}", query.meta).into_response()
         }
@@ -1022,7 +1022,7 @@ async fn get_visual_snapshot(
     };
     let (id, visual, file) = match parsed_path(path) {
         Ok(path) => path,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if principal.allowed_projects.is_some() {
         let Ok(Some(thread)) = state.store.thread_get(id) else {
@@ -1072,11 +1072,11 @@ async fn get_thread_file(
     };
     let id = match parsed_path(id) {
         Ok(id) => id,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let query = match parsed_query(query) {
         Ok(query) => query,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Ok(Some(thread)) = state.store.thread_get(id) else { return StatusCode::NOT_FOUND.into_response() };
     if !principal.allows_project(thread.project_id) {
@@ -1174,11 +1174,11 @@ async fn get_thread_image(
         };
         let id = match parsed_path(id) {
             Ok(id) => id,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let query = match parsed_query(query) {
             Ok(query) => query,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let Ok(Some(thread)) = state.store.thread_get(id) else { return (StatusCode::NOT_FOUND, "thread not found").into_response() };
         if !principal.allows_project(thread.project_id) {
@@ -1436,11 +1436,11 @@ async fn get_thread_diff_blob(
         };
         let id = match parsed_path(id) {
             Ok(id) => id,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let query = match parsed_query(query) {
             Ok(query) => query,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         if !koko_git::is_valid_oid(&query.rev) {
             return (StatusCode::BAD_REQUEST, "invalid revision").into_response();
@@ -1562,7 +1562,7 @@ async fn get_github_image(
         };
         let query = match parsed_query(query) {
             Ok(query) => query,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         if !principal.allows_project(query.project_id) {
             return (StatusCode::FORBIDDEN, "project access restricted").into_response();
@@ -1619,7 +1619,7 @@ async fn get_link_icon(State(state): State<AppState>, headers: HeaderMap, query:
     }
     let query = match parsed_query(query) {
         Ok(query) => query,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     Json(crate::link_metadata::load(&state.paths.root.join("cache"), &query.url).await).into_response()
 }
