@@ -20,6 +20,45 @@ export function previewKind(path: string): PreviewKind | null {
   return null
 }
 
+const ARCHIVE_FILE = /\.(zip|tar|tgz|gz|bz2|xz|zst|7z|rar|jar|war|ear|epub|dmg|iso)$/i
+const OFFICE_FILE = /\.(doc|docx|docm|dotm|odt|xls|xlsx|xlsm|xlsb|xltm|ods|ppt|pptx|pptm|potm|ppsx|ppsm|odp)$/i
+
+/**
+ * Archives and office documents never open in an outside app on their own
+ * (#48): opening one can run macros or unpack untrusted entries, so that
+ * step stays a deliberate click until Koko previews them itself.
+ */
+export function opensOutsideOnOpen(path: string): boolean {
+  return !ARCHIVE_FILE.test(path) && !OFFICE_FILE.test(path)
+}
+
+function fileSizeLabel(size: number): string {
+  if (size < 1024) return `${size} B`
+  const units = ['KB', 'MB', 'GB']
+  let value = size / 1024
+  let unit = units[0]!
+  for (const next of units.slice(1)) {
+    if (value < 1024) break
+    value /= 1024
+    unit = next
+  }
+  return `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10} ${unit}`
+}
+
+/** What the pane says for a binary file Koko cannot preview yet (#48). */
+export function binaryFileNote(path: string, size: number): { title: string; body: string } {
+  const label = fileSizeLabel(size)
+  if (ARCHIVE_FILE.test(path)) {
+    return { title: 'Archive file', body: `${label}. Koko does not preview archives yet, and nothing in this file has been unpacked.` }
+  }
+  if (OFFICE_FILE.test(path)) {
+    return { title: 'Office document', body: `${label}. Koko does not preview office documents yet, and no macros or scripts in this file have run.` }
+  }
+  // Other binary files keep the copy they had before this hold: they still
+  // open outside on their own, so the pane only points at the editor.
+  return { title: 'Binary file', body: 'Open this file in your editor to view it.' }
+}
+
 /** Columns drawn at once; wider tables say so and keep the rest in Raw. */
 export const TABLE_COLUMN_CAP = 32
 /** Rows drawn per page; sorting still covers every parsed row. */
