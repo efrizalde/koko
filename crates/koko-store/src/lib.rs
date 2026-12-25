@@ -2097,7 +2097,10 @@ impl Store {
                 None => "SELECT seq, thread_id, turn_id, at, payload FROM events WHERE seq > ?1 ORDER BY seq",
             };
             let mut st = c.prepare(sql)?;
-            let mut rows = st.query(params![after, thread_id.map(|id| id.to_string()).unwrap_or_default()])?;
+            let mut rows = match thread_id {
+                Some(id) => st.query(params![after, id.to_string()])?,
+                None => st.query(params![after])?,
+            };
             let mut events = Vec::new();
             let mut bytes = 0usize;
             let mut skipped = SkippedUnknownKinds::default();
@@ -2138,7 +2141,7 @@ impl Store {
             let mut st = c.prepare(&sql)?;
             let mut rows = match thread_id {
                 Some(id) => st.query(params![after, id.to_string()])?,
-                None => st.query(params![after, rusqlite::types::Null])?,
+                None => st.query(params![after])?,
             };
             let mut events = Vec::new();
             let mut bytes = 0usize;
@@ -4140,6 +4143,11 @@ mod tests {
         assert!(store.events_after(Some(thread.id), after.seq, 1).unwrap().is_empty());
         let compact = store.events_after_bounded_compact(Some(thread.id), 0, 10, usize::MAX).unwrap();
         assert_eq!(compact.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
+        // The unfiltered replay every subscription starts from skips them too.
+        let global = store.events_after(None, 0, 10).unwrap();
+        assert_eq!(global.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
+        let global_compact = store.events_after_bounded_compact(None, 0, 10, usize::MAX).unwrap();
+        assert_eq!(global_compact.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
         let recent = store.events_for_thread_recent(thread.id, 1).unwrap();
         assert_eq!(recent.iter().map(|event| event.seq).collect::<Vec<_>>(), [after.seq]);
 
