@@ -28,7 +28,6 @@ import { prPlan, repoPullRows } from "../state/groups";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { count } from "../state/format";
 import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
-import { Code } from "../ui/Markdown";
 import { InsetGroup, ListRow, SectionHeader } from "../ui/List";
 import { FileIcon } from "../ui/FileIcon";
 import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../ui/primitives";
@@ -36,6 +35,7 @@ import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
 import { openPullPage } from "./openPull";
+import { CommentablePatch, DiffCommentBar } from "./DiffComments";
 import { useDiffDisplay } from "../state/diffDisplay";
 import { diffPaletteColors } from "../state/diffDisplayModel";
 
@@ -330,11 +330,24 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
           </T>
         )}
         <ErrorBanner error={failure?.problem} onRetry={failure?.retry} />
+        <DiffCommentBar threadId={threadId} />
         <View style={{ gap: space.sm }}>
           {busy && !patch ? (
             <Working label="Loading diff" />
+          ) : patch ? (
+            <CommentablePatch
+              key={`${turnId ?? "thread"}:${selected}`}
+              threadId={threadId}
+              path={selected}
+              source={turnId ? `turn:${turnId}` : "thread"}
+              patch={patch}
+              truncated={truncated}
+              discarded={discarded}
+            />
           ) : (
-            <Code text={patch || "No text changes. This may be a binary file."} diff />
+            <T variant="footnote" tone="muted">
+              No text changes. This may be a binary file.
+            </T>
           )}
           {truncated && (
             <T variant="footnote" tone="muted">
@@ -349,6 +362,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
   return (
     <View style={{ paddingHorizontal: edge }}>
       <ErrorBanner error={failure?.problem} onRetry={failure?.retry} />
+      <DiffCommentBar threadId={threadId} spaced />
       {status && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, marginEnd: -space.md }}>
           <Icon name="arrow.triangle.branch" size={16} color={colors.secondary} />
