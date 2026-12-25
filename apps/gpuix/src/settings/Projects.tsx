@@ -2,7 +2,8 @@
 // "Clean build output". Sizes load row by row after the list, so a large worktree never holds up the page.
 import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
-import { DEFAULT_BUILD_OUTPUT_FOLDERS, type CleanupWorktree, type CleanupWorktreeCleanResult, type CleanupWorktreeUsage, type SettleAfter, type ThreadCleanupSettings } from '../../../../packages/koko-client/src/types.ts'
+import { DEFAULT_BUILD_OUTPUT_FOLDERS, type CleanupWorktree, type CleanupWorktreeCleanResult, type CleanupWorktreeUsage, type OlderAfter, type SettleAfter, type ThreadCleanupSettings } from '../../../../packages/koko-client/src/types.ts'
+import { OLDER_AFTER_CHOICES } from '../../../../packages/koko-client/src/older.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Switch } from '../kit/Switch.tsx'
@@ -45,9 +46,19 @@ export function Projects() {
     const current = latestSettings()?.thread_cleanup ?? {}
     void updateSettings({ thread_cleanup: { ...current, [project.id]: { ...current[project.id], ...patch } } })
   }
+  const changeOlderAfter = (value: string) => {
+    const current = latestSettings()?.thread_cleanup ?? {}
+    const next = { ...current[project.id] }
+    if (value === 'inherit') delete next.older_after
+    else next.older_after = value as OlderAfter
+    void updateSettings({ thread_cleanup: { ...current, [project.id]: next } })
+  }
   return <>
     <Section id="project-settle" title="When a thread settles">
       {projects.length > 1 && <Row title="Project"><Select label="Project" testId="projects-select" value={project.id} onChange={setProjectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} /></Row>}
+      {settings.older_after !== undefined && <Row title="Auto-settle inactive threads" description="Threads in this project with no new turn settle into the Settled group. Pinned, working, waiting and unread threads stay active.">
+        <Select label="Auto-settle inactive threads" testId="projects-older-after" value={cleanup.older_after ?? 'inherit'} onChange={changeOlderAfter} options={[{ value: 'inherit', label: 'Use the general setting' }, ...OLDER_AFTER_CHOICES]} />
+      </Row>}
       <Row title="Settle threads" description="A thread settles when you archive it, or after it sits idle this long. Finishing a turn never settles it.">
         <Select label="Settle threads" testId="projects-settle-after" value={cleanup.settle_after ?? 'never'} onChange={(value) => change({ settle_after: value as SettleAfter })} options={SETTLE_CHOICES} />
       </Row>

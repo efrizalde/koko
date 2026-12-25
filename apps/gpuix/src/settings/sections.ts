@@ -82,7 +82,7 @@ export const SETTINGS_SECTIONS = [
   section('plugins-sources', 'plugins', 'Plugins and sources', 'plugins packages marketplaces extensions sources install'),
   section('plugins-copies', 'plugins', 'Recent copies', 'copied plugins jobs history'),
   // Projects
-  section('project-settle', 'projects', 'When a thread settles', 'settle idle archive stop dev server port process clean build output target node_modules folders'),
+  section('project-settle', 'projects', 'When a thread settles', 'settle auto-settle inactive idle archive stop dev server port process clean build output target node_modules folders'),
   section('project-worktrees', 'projects', 'Worktrees', 'worktree disk space size clean remove'),
   // Computer use
   section('computer-access', 'computer', 'Access', 'cursor keyboard agent cursor ask first apps allowed without asking permission'),

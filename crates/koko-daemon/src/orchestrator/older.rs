@@ -26,17 +26,20 @@ use super::{Orchestrator, inbound, subagents};
 /// How often the sweep re-reads every thread. Inactivity is counted in days, so this only bounds how late a move is.
 pub(super) const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// When the Older sweep last ran, and with which setting.
+/// The auto-settle choices one sweep ran with: the global setting, plus each project's own override.
+type OlderChoices = (OlderAfter, Vec<(String, OlderAfter)>);
+
+/// When the Older sweep last ran, and with which choices.
 #[derive(Default)]
-pub(super) struct OlderSweeps(Mutex<Option<(Instant, OlderAfter)>>);
+pub(super) struct OlderSweeps(Mutex<Option<(Instant, OlderChoices)>>);
 
 impl OlderSweeps {
-    /// Whether a sweep is due now: never ran, the setting changed, or [`SWEEP_EVERY`] passed. Records this run.
-    fn due(&self, setting: OlderAfter, now: Instant) -> bool {
+    /// Whether a sweep is due now: never ran, a choice changed, or [`SWEEP_EVERY`] passed. Records this run.
+    fn due(&self, choices: OlderChoices, now: Instant) -> bool {
         let mut last = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let due = last.is_none_or(|(at, previous)| previous != setting || now.duration_since(at) >= SWEEP_EVERY);
+        let due = last.is_none_or(|(at, previous)| previous != &choices || now.duration_since(at) >= SWEEP_EVERY);
         if due {
-            *last = Some((now, setting));
+            *last = Some((now, choices));
         }
         due
     }
@@ -72,20 +75,49 @@ pub(super) fn plan(rows: &[OlderRow], after: Option<chrono::Duration>, now: Date
         .collect()
 }
 
+/// The moves one sweep makes when each project can carry its own auto-settle time: rows group by
+/// their effective time, and [`plan`] decides each group.
+fn moves_by_project(
+    rows: &[OlderRow],
+    after_for: impl Fn(&OlderRow) -> Option<chrono::Duration>,
+    now: DateTime<Utc>,
+) -> Vec<(ThreadId, Option<DateTime<Utc>>)> {
+    let mut groups: Vec<(Option<chrono::Duration>, Vec<OlderRow>)> = Vec::new();
+    for row in rows {
+        let after = after_for(row);
+        match groups.iter_mut().find(|(group_after, _)| *group_after == after) {
+            Some((_, group)) => group.push(row.clone()),
+            None => groups.push((after, vec![row.clone()])),
+        }
+    }
+    groups.iter().flat_map(|(after, group)| plan(group, *after, now)).collect()
+}
+
 impl Orchestrator {
     /// One pass of the Older rule, when one is due. Returns how many threads moved.
     pub async fn sweep_older(&self) -> Result<usize> {
-        let setting = self.inner.settings.get().older_after;
-        if !self.inner.older_sweeps.due(setting, Instant::now()) {
+        let settings = self.inner.settings.get();
+        let overrides = settings
+            .thread_cleanup
+            .iter()
+            .filter_map(|(project_id, cleanup)| cleanup.older_after.map(|after| (project_id.clone(), after)))
+            .collect();
+        if !self.inner.older_sweeps.due((settings.older_after, overrides), Instant::now()) {
             return Ok(0);
         }
-        self.apply_older(setting.duration(), Utc::now())
+        let rows = self.inner.store.older_candidates()?;
+        let moves = moves_by_project(&rows, |row| settings.older_after_for(&row.project_id.to_string()).duration(), Utc::now());
+        self.apply_moves(&moves)
     }
 
-    /// Apply [`plan`] to every candidate thread as of `now`.
+    /// Apply [`plan`] to every candidate thread as of `now`, under one auto-settle time for all.
     pub(super) fn apply_older(&self, after: Option<chrono::Duration>, now: DateTime<Utc>) -> Result<usize> {
         let moves = plan(&self.inner.store.older_candidates()?, after, now);
-        for (thread_id, older_at) in &moves {
+        self.apply_moves(&moves)
+    }
+
+    fn apply_moves(&self, moves: &[(ThreadId, Option<DateTime<Utc>>)]) -> Result<usize> {
+        for (thread_id, older_at) in moves {
             if older_at.is_none() {
                 // Leaving Settled spends the quiet check: lifting the safeguard that took it
                 // out does not settle it again for that check.
@@ -226,6 +258,7 @@ mod tests {
     fn row(days_idle: i64, now: DateTime<Utc>) -> OlderRow {
         OlderRow {
             thread_id: Uuid::now_v7(),
+            project_id: Uuid::now_v7(),
             pinned: false,
             status: ThreadStatus::Idle,
             keep_out_of_older: false,
@@ -333,13 +366,39 @@ mod tests {
     }
 
     #[test]
+    fn a_project_override_settles_on_its_own_time() {
+        let now = Utc::now();
+        let fast_project = Uuid::now_v7();
+        let mut fast = row(2, now);
+        fast.project_id = fast_project;
+        let mut kept = row(40, now);
+        kept.project_id = fast_project;
+        kept.older_at = Some(now - chrono::Duration::days(1));
+        let slow = row(2, now);
+        let moves = moves_by_project(
+            &[fast.clone(), kept.clone(), slow],
+            |row| {
+                if row.project_id == fast_project { Some(chrono::Duration::days(1)) } else { WEEK }
+            },
+            now,
+        );
+        assert_eq!(moves, vec![(fast.thread_id, Some(now))], "the fast project settles at a day, the rest wait out the week");
+        let never = moves_by_project(std::slice::from_ref(&kept), |_| None, now);
+        assert_eq!(never, vec![(kept.thread_id, None)], "a Never override reopens an auto-settled thread");
+    }
+
+    #[test]
     fn the_sweep_runs_again_after_its_interval_or_a_setting_change() {
         let sweeps = OlderSweeps::default();
         let start = Instant::now();
-        assert!(sweeps.due(OlderAfter::SevenDays, start), "the first pass runs");
-        assert!(!sweeps.due(OlderAfter::SevenDays, start + Duration::from_secs(30)));
-        assert!(sweeps.due(OlderAfter::ThreeDays, start + Duration::from_secs(60)), "a new setting applies at once");
-        assert!(!sweeps.due(OlderAfter::ThreeDays, start + Duration::from_secs(90)));
-        assert!(sweeps.due(OlderAfter::ThreeDays, start + Duration::from_secs(60) + SWEEP_EVERY));
+        let week = (OlderAfter::SevenDays, Vec::new());
+        assert!(sweeps.due(week.clone(), start), "the first pass runs");
+        assert!(!sweeps.due(week, start + Duration::from_secs(30)));
+        let three = (OlderAfter::ThreeDays, Vec::new());
+        assert!(sweeps.due(three.clone(), start + Duration::from_secs(60)), "a new setting applies at once");
+        assert!(!sweeps.due(three.clone(), start + Duration::from_secs(90)));
+        let overridden = (OlderAfter::ThreeDays, vec![("p".to_string(), OlderAfter::Never)]);
+        assert!(sweeps.due(overridden, start + Duration::from_secs(120)), "a project override applies at once");
+        assert!(sweeps.due(three, start + Duration::from_secs(60) + SWEEP_EVERY));
     }
 }

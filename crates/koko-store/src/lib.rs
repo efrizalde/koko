@@ -330,6 +330,7 @@ fn append_event_in_transaction(
 #[derive(Debug, Clone, PartialEq)]
 pub struct OlderRow {
     pub thread_id: ThreadId,
+    pub project_id: ProjectId,
     pub pinned: bool,
     pub status: ThreadStatus,
     pub keep_out_of_older: bool,
@@ -1341,7 +1342,7 @@ impl Store {
             // The message-id index contains only turn starts. Take the largest rowid
             // there before fetching its timestamp, skipping long tails of deltas.
             let mut st = c.prepare(
-                "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
+                "SELECT t.id, t.project_id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
                         (SELECT at FROM events WHERE seq = (
                             SELECT MAX(seq) FROM events INDEXED BY events_turn_started_message_id
                             WHERE thread_id = t.id AND kind = 'turn_started'
@@ -1355,20 +1356,21 @@ impl Store {
                    AND t.inbound IS NULL AND t.coordinator_project_id IS NULL",
             )?;
             let rows = st.query_map([], |r| {
-                let status: String = r.get(2)?;
-                let created_at = parse_time(r.get(6)?)?;
-                let last_turn = r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?;
-                let reset = r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?;
+                let status: String = r.get(3)?;
+                let created_at = parse_time(r.get(7)?)?;
+                let last_turn = r.get::<_, Option<String>>(9)?.map(parse_time).transpose()?;
+                let reset = r.get::<_, Option<String>>(6)?.map(parse_time).transpose()?;
                 Ok(OlderRow {
                     thread_id: parse_uuid(r.get::<_, String>(0)?)?,
-                    pinned: r.get(1)?,
+                    project_id: parse_uuid(r.get::<_, String>(1)?)?,
+                    pinned: r.get(2)?,
                     status: serde_json::from_value(serde_json::Value::String(status)).map_err(other)?,
-                    keep_out_of_older: r.get(3)?,
-                    older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
+                    keep_out_of_older: r.get(4)?,
+                    older_at: r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
-                    waiting: r.get(9)?,
-                    settled_manually: r.get(7)?,
-                    quiet_settled: r.get(10)?,
+                    waiting: r.get(10)?,
+                    settled_manually: r.get(8)?,
+                    quiet_settled: r.get(11)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

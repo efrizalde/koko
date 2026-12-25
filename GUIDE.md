@@ -19,7 +19,7 @@ Start with [installation and a first session](README.md#start-a-session). Return
 
 Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread. It stops what the thread started only when the project asks for that under **Settings, Projects, When a thread settles**.
 
-**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A project can use its own time instead under **Settings, Projects, When a thread settles**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
 
 <a id="while-it-works"></a>
 

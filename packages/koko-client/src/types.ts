@@ -4242,6 +4242,8 @@ export const DEFAULT_BUILD_OUTPUT_FOLDERS = ["target", "node_modules", ".next", 
 
 /** A project's cleanup when its threads settle (`Settings.thread_cleanup`). Everything is off by default. */
 export interface ThreadCleanupSettings {
+  /** This project's auto-settle time, overriding `Settings.older_after`. Absent: inherit it. */
+  older_after?: OlderAfter;
   settle_after?: SettleAfter;
   /** Stop the processes and ports a thread started once it settles. */
   stop_on_settle?: boolean;
