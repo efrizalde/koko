@@ -5450,7 +5450,10 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
-                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(thread.provider.kind)),
+                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(
+                    thread.provider.kind,
+                    self.inner.settings.get().acp_idle_limit,
+                )),
             });
         }
         live.turn_ready.notify_one();
