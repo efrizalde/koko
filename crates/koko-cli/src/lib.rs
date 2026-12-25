@@ -1932,6 +1932,17 @@ fn parse_interaction(s: &str) -> Result<InteractionMode, String> {
 /// Run the CLI with the process arguments. `koko` is a thin wrapper around this.
 #[tokio::main]
 pub async fn run() -> Result<()> {
+    // The guard that stops a provider server when the process that started
+    // it is gone re-enters this binary; that is not a CLI command.
+    let mut args = std::env::args_os();
+    let _program = args.next();
+    if args.next().is_some_and(|arg| arg == "provider-guard") {
+        let pid = args.next().and_then(|arg| arg.to_str().and_then(|text| text.parse::<u32>().ok()));
+        match pid {
+            Some(pid) => std::process::exit(koko_drivers::process_tree::run_provider_guard(pid)),
+            None => std::process::exit(2),
+        }
+    }
     let cli = Cli::parse();
     // SDK setup is local and must work before a daemon has started.
     if let Cmd::Cursor { cmd } = &cli.cmd {
