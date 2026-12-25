@@ -764,7 +764,7 @@ async fn child_start_reannounced_after_session_replacement_reconciles_onto_the_o
         .handle_driver_event(
             thread.id,
             &incoming,
-            DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("reannounced-child".into(), RuntimeTaskStatus::Completed)),
+            DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("reannounced-child", RuntimeTaskStatus::Completed)),
         )
         .await
         .unwrap();
