@@ -70,6 +70,22 @@ export function removeStashEntry(
   return entries.filter((entry) => entry.id !== id);
 }
 
+/**
+ * Put a discarded entry back where it sat, for the Undo toast: exact prior
+ * place, not the top of the list. Null when the stash filled meanwhile, so
+ * nothing is dropped to make room; an id already held stays as it is.
+ */
+export function restoreStashEntry(
+  entries: readonly PromptStashEntry[],
+  entry: PromptStashEntry,
+  index: number,
+): PromptStashEntry[] | null {
+  if (entries.some((held) => held.id === entry.id)) return [...entries];
+  if (entries.length >= PROMPT_STASH_LIMIT) return null;
+  const at = Math.min(Math.max(index, 0), entries.length);
+  return [...entries.slice(0, at), entry, ...entries.slice(at)];
+}
+
 /** One line for the stash list: the prompt's first words, or what it carries. */
 export function stashPreview(entry: PromptStashEntry): string {
   const text = entry.text.replace(/\s+/g, " ").trim();
