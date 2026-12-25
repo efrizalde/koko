@@ -1221,6 +1221,10 @@ expression: schema_for!(Settings)
           "type": "boolean",
           "default": false
         },
+        "clean_on_settle": {
+          "description": "Remove the build output of a thread's worktree once it settles. Only folders git ignores are removed.",
+          "type": "boolean"
+        },
         "clean_on_archive": {
           "description": "Remove the build output of a thread's worktree when the thread is archived.",
           "type": "boolean",

@@ -4484,6 +4484,9 @@ pub struct ThreadCleanupSettings {
     pub settle_after: SettleAfter,
     /// Stop the processes and ports a thread started once it settles.
     pub stop_on_settle: bool,
+    /// Remove the build output of a thread's worktree once it settles. Only folders git ignores are removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_on_settle: bool,
     /// Remove the build output of a thread's worktree when the thread is archived.
     pub clean_on_archive: bool,
     /// Folder names "Clean build output" removes. Empty: [`DEFAULT_BUILD_OUTPUT_FOLDERS`]. Only folders git ignores
