@@ -63,6 +63,21 @@ export function isSnoozed(thread: Pick<Thread, "snoozed_until" | "snoozed_indefi
 }
 
 /**
+ * The patch that puts a thread back to the snooze it had, for Undo: archiving
+ * ends a snooze, so the archive Undo reapplies it, and a Wake Undo does the
+ * same. Null when there is nothing to restore, including a deadline that
+ * passed while the Undo toast was up: that snooze already ended on time.
+ */
+export function snoozeRestorePatch(
+  thread: Pick<Thread, "snoozed_until" | "snoozed_indefinitely">,
+  now = Date.now(),
+): { snooze_indefinitely: true } | { snoozed_until: string } | null {
+  if (thread.snoozed_indefinitely) return { snooze_indefinitely: true };
+  if (thread.snoozed_until && isSnoozed(thread, now)) return { snoozed_until: thread.snoozed_until };
+  return null;
+}
+
+/**
  * Where snoozing the open thread advances to, from the active thread ids in
  * sidebar order: the next one after it, wrapping to the first when it is
  * last, so triage never stays on the snoozed thread while another active
