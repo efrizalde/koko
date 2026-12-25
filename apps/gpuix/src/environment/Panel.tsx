@@ -308,12 +308,13 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   // Opening the form prefills the generated draft, editable before committing.
   // A group keeps blank: each member generates its own message.
   const openCommit = (group: boolean) => {
-    setIncludeUnstaged(defaultIncludeUnstaged(stagedFiles(git, group)))
+    const includeUnstaged = defaultIncludeUnstaged(stagedFiles(git, group))
+    setIncludeUnstaged(includeUnstaged)
     setCommitting(true)
     setConfirmingForce(false)
     if (group || messageRef.current.trim() || drafting) return
     setDrafting(true)
-    void requireThreadClient(threadId, machineId).call('git.commit_draft', { thread_id: threadId, ...scoped })
+    void requireThreadClient(threadId, machineId).call('git.commit_draft', { thread_id: threadId, include_unstaged: includeUnstaged, ...scoped })
       .then(result => { if (result.message && !messageRef.current.trim()) editMessage(result.message) })
       .catch(() => { /* blank still generates at commit time */ })
       .finally(() => setDrafting(false))

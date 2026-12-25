@@ -52,9 +52,10 @@ test('built-in collisions are named, free chords are not', () => {
 })
 
 test('the reference names the window chords the recorder used to miss', () => {
-  expect(builtinCollision(parseChord('mod+z')!)).toBe('Undo')
+  expect(builtinCollision(parseChord('mod+z')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+z')!).commands.map((owner) => owner.command.id)).toEqual(['undo-sidebar-action'])
   expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
-  // Rename, area cycling, and tab cycling are bindable now, not fixed built-ins.
+  // Sidebar undo, rename, area cycling, and tab cycling are bindable now, not fixed built-ins.
   expect(builtinCollision(parseChord('f2')!)).toBeNull()
   expect(builtinCollision(parseChord('f6')!)).toBeNull()
   expect(builtinCollision(parseChord('shift+f6')!)).toBeNull()
@@ -233,7 +234,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(16)
+  expect(searchCommands('')).toHaveLength(17)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -298,9 +299,10 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['rename-thread', 'toggle-thread-read', 'settle-thread'])
-  expect(THREAD_COMMANDS[1]!.defaultChord).toBeNull()
-  expect(THREAD_COMMANDS[1]!.context).toBe('Thread')
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'toggle-thread-read', 'settle-thread'])
+  const toggle = THREAD_COMMANDS.find(command => command.id === 'toggle-thread-read')!
+  expect(toggle.defaultChord).toBeNull()
+  expect(toggle.context).toBe('Thread')
   expect(commandChord('toggle-thread-read')).toBeNull()
   expect(searchCommands('toggle unread').map(command => command.id)).toContain('toggle-thread-read')
   setCommandBinding('toggle-thread-read', 'mod+shift+r')

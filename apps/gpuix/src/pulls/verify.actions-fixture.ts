@@ -52,13 +52,17 @@ export function gitlabPipeline(): ActionsRunResult {
       provider: 'gitlab', workflow_id: 0, workflow_name: 'GitLab CI', workflow_path: '.gitlab-ci.yml',
       title: 'Android release', status: 'in_progress', conclusion: '', url: `${base}/pipelines/${id}`,
     }),
-    stage_order: ['package', 'checks', 'production'],
+    stage_order: ['package', 'checks', 'production', 'external'],
     jobs: [
       job(10, 'android:package', 'package', { started_at: at(3 * MIN), completed_at: at(2 * MIN) }),
       job(20, 'lint', 'checks', {}),
       job(21, 'unit tests', 'checks', { status: 'in_progress', conclusion: '', started_at: at(MIN) }),
       job(30, 'android:production', 'production', { status: 'manual', conclusion: '' }),
       job(31, 'deploy docs', 'production', { trigger: true, downstream_url: `${base}/pipelines/42` }),
+      job(40, 'device farm', 'external', {
+        conclusion: 'failure', url: 'https://ci.example.com/jobs/40', external_url: 'https://ci.example.com/jobs/40',
+        started_at: at(2 * MIN), completed_at: at(MIN),
+      }),
     ],
   }
 }

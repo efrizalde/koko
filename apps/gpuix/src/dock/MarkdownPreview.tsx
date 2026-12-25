@@ -26,7 +26,7 @@ import { isPrimaryChord } from '../platform/keys.ts'
 import { editableHasFocus } from '../platform/editableFocus.ts'
 import { editorHasFocus } from './editorFocus.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
-import { subscribeWindowSelection } from '../transcript/quoteSelection.ts'
+import { hasWindowSelection, subscribeWindowSelection } from '../transcript/quoteSelection.ts'
 import { armPreviewSelectAll, claimPreviewFocus, claimPreviewSelection, disarmPreviewSelectAll, previewSelectionClaimed, releasePreviewSelection } from './previewCopy.ts'
 
 const OUTLINE_ICON = glyph('check-list')
@@ -140,8 +140,12 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   // claimed wins, so a Select All never arms a preview claimed earlier),
   // sections stay painted while text is selected, and Select All arms the
   // whole-file copy in `previewCopy.ts`. The arm and the retention end
-  // together when the selection collapses.
+  // together when the selection collapses. A press outside ends the claim
+  // too, so a word picked in the chat after Select All here copies only
+  // that word, and a drag that started outside claims the preview as it
+  // enters, so its covered sections stay painted.
   const copyOwner = useRef({})
+  const claimGeneration = useRef(0)
   const focused = useRef(false)
   const [selecting, setSelecting] = useState(false)
   useEffect(() => subscribeWindowSelection((active) => {
@@ -330,9 +334,33 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   const total = lead + rows.length
   const edge = (index: number) => ({ paddingLeft: PADDING, paddingRight: PADDING, paddingTop: index === 0 ? PADDING : GAP, paddingBottom: index === total - 1 ? PADDING : 0 })
 
-  return <div ref={root} role="region" tabIndex={0} aria-label={`Preview of ${file}`}
-    onMouseDown={() => { claimPreviewSelection(copyOwner.current, () => committedRef.current); setSelecting(true) }}
-    onFocus={() => { focused.current = true; claimPreviewFocus(copyOwner.current, () => committedRef.current) }}
+  return <div ref={root} testId="markdown-preview" role="region" tabIndex={0} aria-label={`Preview of ${file}`}
+    onMouseDown={() => { claimGeneration.current++; claimPreviewSelection(copyOwner.current, () => committedRef.current); setSelecting(true) }}
+    onMouseDownOutside={(event: { button?: number; isRightClick?: boolean }) => {
+      // A right press outside opens a menu whose Copy still takes the armed
+      // whole-file copy, so only a left press ends the claim. The release
+      // waits a tick: a left press on that menu's Copy item lands outside
+      // too, and it must copy before the claim ends. A press or focus back
+      // inside before the tick keeps the claim.
+      if (event.isRightClick || (event.button !== undefined && event.button !== 0)) return
+      const generation = claimGeneration.current
+      setTimeout(() => {
+        if (claimGeneration.current !== generation) return
+        releasePreviewSelection(copyOwner.current)
+        setSelecting(false)
+      }, 0)
+    }}
+    onMouseMove={(event: { pressedButton?: number }) => {
+      // Only a text selection drag claims the preview as it enters. A tab
+      // or task dragged over it carries no selection and claims nothing.
+      if (event.pressedButton !== 0 || hasWindowSelection() !== true) return
+      if (!previewSelectionClaimed(copyOwner.current)) {
+        claimGeneration.current++
+        claimPreviewSelection(copyOwner.current, () => committedRef.current)
+      }
+      if (!selecting) setSelecting(true)
+    }}
+    onFocus={() => { claimGeneration.current++; focused.current = true; claimPreviewFocus(copyOwner.current, () => committedRef.current) }}
     onBlur={() => { focused.current = false }}
     onMouseUp={() => setTimeout(() => { if (!renderer?.getSelectedText?.()) setSelecting(false) }, 0)}
     style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0,

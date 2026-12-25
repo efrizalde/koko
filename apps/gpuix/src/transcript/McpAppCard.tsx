@@ -9,7 +9,8 @@
 // short grace period (`appRetention.ts`, longer when the chat or window hides), counted against the shared document
 // cap in `visualDocs.ts`, so coming back inside the grace shows the same live app with its state intact and no
 // reload, while expiry, eviction, explicit close, and in-app navigation stop it as before. A consent question
-// raised while it is hidden waits until the card is back on screen. Full screen keeps its row mounted. A dialog
+// raised while it is hidden waits until the card is back on screen, and the answer outlives a reload (`answers`), so
+// a call the app repeats on every load asks once. Full screen keeps its row mounted. A dialog
 // that asks the person returns the app inline and hides the page so the question stays on top.
 // `ui/request-display-mode` takes it full screen (T3's rules: only from a press in the app with no input elsewhere in the
 // window for 5 s, never while the thread or Koko is asking something, one app at a time): the same live document moves into
@@ -20,8 +21,8 @@ import { useGpuixRequired } from '@gpuix/react'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import {
-  clampMcpAppHeight, makeMcpAppHost, mcpAppAllowAttribute, mcpAppConsent, mcpAppMayGoFullscreen, mcpAppStyleVariables, mcpAppToolResult,
-  MCP_APP_DEFAULT_HEIGHT, MCP_APP_MAX_HEIGHT, McpAppRefusal, type McpAppAsk, type McpAppDisplayMode, type McpAppHost, type McpAppHostContext,
+  clampMcpAppHeight, makeMcpAppAnswers, makeMcpAppHost, mcpAppAllowAttribute, mcpAppConsent, mcpAppMayGoFullscreen, mcpAppStyleVariables, mcpAppToolResult,
+  MCP_APP_DEFAULT_HEIGHT, MCP_APP_MAX_HEIGHT, McpAppRefusal, type McpAppAnswers, type McpAppAsk, type McpAppDisplayMode, type McpAppHost, type McpAppHostContext,
 } from '../../../../packages/koko-client/src/mcpApps.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { callThread, useApp } from '../state.ts'
@@ -54,6 +55,8 @@ const APP = glyph('dashboard-square-01')
 const LIVE = visualMode(webHost.available) === 'live'
 /** Each app's last reported height, so a remount keeps the figure's size. */
 const heights = new Map<string, number>()
+/** What the person answered each app's tool calls, kept while Koko runs. */
+const answers = new Map<string, McpAppAnswers>()
 
 /** The app that is full screen now, if any: one at a time. */
 let fullscreenApp: string | null = null
@@ -103,13 +106,13 @@ const subscribeEntries = (watch: () => void) => { entryWatchers.add(watch); retu
 const isCurrent = (entry: AppEntry) => entries.get(entry.id) === entry
 
 /**
- * End an app now: waiting consent questions are declined, the host is torn down, and the document is destroyed
+ * End an app now: waiting consent questions end unanswered, the host is torn down, and the document is destroyed
  * (revoking its ticket). A stale entry, already replaced by a newer round, ends nothing.
  */
 function destroyEntry(entry: AppEntry, stopped: Stopped, host: 'teardown' | 'dispose' = 'teardown') {
   if (!isCurrent(entry)) return
   entries.delete(entry.id)
-  entry.asks.declineAll()
+  entry.asks.dropAll()
   entry.stopListening()
   clearTimeout(entry.fallback)
   if (stopped) entry.presenter?.setStopped(stopped)
@@ -278,8 +281,10 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
       entry.live.displayMode = 'inline'
       entry.presenter?.setDisplayMode('inline')
     }
+    const answered = answers.get(id) ?? makeMcpAppAnswers()
+    answers.set(id, answered)
     const consent = mcpAppConsent({
-      app,
+      app, answers: answered,
       toolInfo: name => request(() => callThread(threadId, 'threads.mcp_apps.tool', { ...scope, name })),
       call: (name, args) => request(() => callThread(threadId, 'threads.mcp_apps.call', { ...scope, name, arguments: args as never })),
       read: uri => request(() => callThread(threadId, 'threads.mcp_apps.read', { ...scope, uri })),
@@ -375,7 +380,7 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
     entry?.host.updateHostContext()
   }, [id, theme, width, toolDefinition, displayMode, viewer, status])
 
-  const answer = (yes: boolean) => entries.get(id)?.asks.answer(yes)
+  const answer = (yes: boolean) => { if (shownAsk) entries.get(id)?.asks.answer(shownAsk.seq, yes) }
   const reopen = () => { setStopped(null); setHeight(heights.get(id) ?? MCP_APP_DEFAULT_HEIGHT) }
   const border = app.prefers_border === true
   const q = shownAsk ? question(shownAsk.request) : null

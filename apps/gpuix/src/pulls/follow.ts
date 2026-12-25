@@ -21,8 +21,8 @@ import { toast } from '../shell/toasts.tsx'
 import { isWindowFocused } from '../shell/window.ts'
 import { focusPull } from './actions/store.ts'
 import { prCall } from './client.ts'
-import { getState, machineOfProjectId } from '../state.ts'
-import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, githubRateLimitPauseMs, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
+import { getState, machineOfProjectId, subscribe } from '../state.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, followRefusalNotice, githubRateLimitPauseMs, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
 import { load, save } from './persist.ts'
 
 const KEY = 'pulls.following'
@@ -37,6 +37,18 @@ const listeners = new Set<() => void>()
 const failures = new Map<string, number>()
 const dueAt = new Map<string, number>()
 const unreachable = new Set<string>()
+/**
+ * Machines whose GitHub read channel was explicitly refused (tool missing,
+ * signed out, or no access), by connection epoch. Polling them again cannot
+ * change the answer, so their follows wait until the connection reopens or
+ * the user follows by hand. A refusal that lands after a reconnect belongs
+ * to the old connection and is dropped.
+ */
+const refused = new Map<string, number>()
+let connectionEpoch = 0
+let connectionOpen = false
+const machineKey = (record: FollowRecord) => record.machine ?? ''
+const isRefused = (record: FollowRecord) => refused.get(machineKey(record)) === connectionEpoch
 /** Head last given a short mergeability recheck, so an unknown state rechecks once, not every few seconds. */
 const unknownRechecked = new Map<string, string>()
 const targets = new Map<string, FollowTarget>()
@@ -74,6 +86,7 @@ export function followPull(target: FollowTarget, detail: PrDetailResult) {
     url: detail.pull_request.url,
     signature: signatureOf(detail),
   }
+  refused.delete(target.machine ?? '')
   write([...read().filter(known => followKey(known) !== followKey(target)), record].slice(-50))
   startFollowWatch()
   schedule()
@@ -160,6 +173,16 @@ export function unfollowPull(target: FollowTarget) {
 export function startFollowWatch() {
   if (started) return
   started = true
+  connectionOpen = getState().status === 'open'
+  subscribe(() => {
+    const open = getState().status === 'open'
+    if (open && !connectionOpen) {
+      connectionEpoch += 1
+      refused.clear()
+      schedule()
+    }
+    connectionOpen = open
+  })
   onWindowVisibility(visible => { if (visible) void poll(); else stop() })
   notifications.onClick(id => {
     const target = targets.get(id)
@@ -175,8 +198,9 @@ function openFollowed(target: FollowTarget) {
 function stop() { if (timer) clearTimeout(timer); timer = null }
 function schedule() {
   stop()
-  if (!started || !isWindowVisible() || !read().length) return
-  const next = Math.min(...read().map(record => dueAt.get(followKey(record)) ?? 0))
+  const active = read().filter(record => !isRefused(record))
+  if (!started || !isWindowVisible() || !active.length) return
+  const next = Math.min(...active.map(record => dueAt.get(followKey(record)) ?? 0))
   timer = setTimeout(() => { timer = null; void poll() }, Math.max(0, Math.max(next, rateLimitedUntil) - Date.now()))
 }
 
@@ -195,7 +219,7 @@ async function poll() {
     schedule()
     return
   }
-  const due = read().filter(record => (dueAt.get(followKey(record)) ?? 0) <= Date.now())
+  const due = read().filter(record => !isRefused(record) && (dueAt.get(followKey(record)) ?? 0) <= Date.now())
   if (!due.length) { schedule(); return }
   polling = true
   try {
@@ -208,6 +232,7 @@ async function poll() {
 
 async function check(record: FollowRecord) {
   const key = followKey(record)
+  const epoch = connectionEpoch
   let detail: PrDetailResult
   try {
     // Background: the daemon keeps this read out of the last slice of
@@ -222,6 +247,18 @@ async function check(record: FollowRecord) {
       // unreachable repository, so nothing announces.
       rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + pause)
       dueAt.set(key, rateLimitedUntil)
+      return
+    }
+    const refusal = followRefusalNotice(error, !!record.machine)
+    if (refusal) {
+      // Explicit refusal: stop polling this machine until the connection
+      // reopens, and say so once. A late refusal from the connection before
+      // a reconnect must not silence the new one.
+      if (epoch === connectionEpoch && !isRefused(record)) {
+        refused.set(machineKey(record), epoch)
+        failures.delete(key)
+        announce(record, 'error', refusal.title, refusal.body)
+      }
       return
     }
     const count = (failures.get(key) ?? 0) + 1

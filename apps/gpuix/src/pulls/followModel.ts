@@ -212,3 +212,38 @@ export function githubRateLimitPauseMs(error: unknown, now = Date.now()): number
   }
   return followDelayMs(9)
 }
+
+/**
+ * An explicit refusal of the GitHub read channel: the daemon says the tool
+ * is missing, signed out, or not allowed in this repository. Polling again
+ * cannot change that, so the caller caches it per machine and stops until
+ * the connection reopens. Rate limits keep their own pause, and transport,
+ * offline, policy, and not-found failures are never cached: they can clear
+ * on their own, and a private repository the account cannot see must not
+ * silence follows the account can see.
+ */
+export function isFollowRefusal(error: unknown): boolean {
+  return followRefusalNotice(error, false) !== null
+}
+
+/**
+ * The one notice for a refusal, or `null` when the failure is not one. The
+ * stop covers every follow on the machine, so the title says that instead
+ * of naming the pull request that happened to be checked first. The body
+ * names the cause and the one fix; following by hand clears the cache, so
+ * that is the resume step each fix ends with.
+ */
+export function followRefusalNotice(error: unknown, remote: boolean): { title: string; body: string } | null {
+  const problem = problemOf(error)
+  if (problem?.subject !== 'gh') return null
+  const resume = 'then follow a pull request by hand to resume checks.'
+  const body = problem.kind === 'tool_missing'
+    ? `The GitHub CLI is not installed. Install it, ${resume}`
+    : problem.kind === 'signed_out'
+      ? `The GitHub CLI is signed out. Run gh auth login, ${resume}`
+      : problem.kind === 'permission'
+        ? `The GitHub account has no access to this repository. Grant access, ${resume}`
+        : null
+  if (body === null) return null
+  return { title: `Follows stopped on ${remote ? 'that' : 'this'} machine`, body }
+}

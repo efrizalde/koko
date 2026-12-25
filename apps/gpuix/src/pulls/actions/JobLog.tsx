@@ -44,10 +44,11 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
   const bitbucket = isBitbucketRun(run)
   const pipeline = isPipelineRun(run)
   const provider = runProvider(run)
-  const live = pipeline && !job.trigger && (job.status === 'in_progress' || job.status === 'canceling')
-  const canRead = !job.trigger && (live || (done && (!pipeline || !!job.started_at || failed || job.conclusion === 'success')))
+  const external = !!job.external_url
+  const live = pipeline && !job.trigger && !external && (job.status === 'in_progress' || job.status === 'canceling')
+  const canRead = !job.trigger && !external && (live || (done && (!pipeline || !!job.started_at || failed || job.conclusion === 'success')))
   const canLoad = canRead && (!live || visible)
-  const canRetry = done && (!pipeline || (!job.trigger && job.conclusion !== 'skipped'))
+  const canRetry = done && !external && (!pipeline || (!job.trigger && job.conclusion !== 'skipped'))
   const [window, setWindow] = useState<LogWindow | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [paging, setPaging] = useState<'earlier' | 'later' | null>(null)
@@ -111,21 +112,24 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
       {pipeline && <Label color={failed ? toneColor(t, job.allow_failure ? 'warning' : 'danger') : t.textSecondary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{runWord(job)}</Label>}
       {how && <Label color={t.textSecondary} size={13} lineHeight={20} style={{ flexShrink: 0 }}>{how}</Label>}
       <div style={{ flexGrow: 1 }} />
-      {failed && !job.trigger && <div style={{ position: 'relative', display: 'flex' }}>
+      {failed && !job.trigger && !external && <div style={{ position: 'relative', display: 'flex' }}>
         <AgentAction testId="actions-fix" onClick={() => setFixOpen(!fixOpen)}>Fix with agent</AgentAction>
         {fixOpen && <FixPopover target={target} run={run} job={job} close={() => setFixOpen(false)} />}
       </div>}
       {canRetry && !bitbucket && <Button size="sm" variant="ghost" testId="actions-rerun-job" busy={rerunBusy} onClick={onRerun}>{gitlab ? 'Retry job' : 'Rerun job'}</Button>}
-      {job.url && <IconButton icon={A.openJob} motion="openJob" size="sm" label={`Open ${bitbucket ? 'step' : 'job'} on ${provider}`} onClick={() => openUrl(job.url)} />}
+      {job.url && !external && <IconButton icon={A.openJob} motion="openJob" size="sm" label={`Open ${bitbucket ? 'step' : 'job'} on ${provider}`} onClick={() => openUrl(job.url)} />}
     </div>
     {!canRead ? <div style={{ ...column, alignItems: 'flex-start', gap: 10, padding: 20 }}>
-      <Label color={t.textSecondary} size={13} lineHeight={20}>{job.trigger ? 'This job triggers a downstream pipeline.'
+      <Label color={t.textSecondary} size={13} lineHeight={20}>{external ? 'This job ran on an external system. Its logs live there.'
+        : job.trigger ? 'This job triggers a downstream pipeline.'
         : job.status === 'pending' ? 'Waiting for a runner.'
         : job.status === 'manual' ? `Start this job manually on ${provider}.`
         : done ? (bitbucket ? 'This step has no log.' : 'This job has no trace.') : bitbucket ? 'The log will appear when the step starts.' : 'The trace will appear when the job starts.'}</Label>
-      {job.downstream_url
-        ? <Button size="sm" icon={A.openDownstream} motion="openDownstream" onClick={() => openUrl(job.downstream_url!)}>Open downstream pipeline</Button>
-        : job.status === 'manual' && job.url && <Button size="sm" icon={A.openJob} motion="openJob" onClick={() => openUrl(job.url)}>Open job on {provider}</Button>}
+      {external
+        ? <Button size="sm" icon={A.openJob} motion="openJob" onClick={() => openUrl(job.external_url!)}>Open external job</Button>
+        : job.downstream_url
+          ? <Button size="sm" icon={A.openDownstream} motion="openDownstream" onClick={() => openUrl(job.downstream_url!)}>Open downstream pipeline</Button>
+          : job.status === 'manual' && job.url && <Button size="sm" icon={A.openJob} motion="openJob" onClick={() => openUrl(job.url)}>Open job on {provider}</Button>}
     </div>
       : error && !window ? <div style={{ padding: 20 }}><Problem error={error} projectId={target.projectId} noun="this log" refresh={() => retry(n => n + 1)} /></div>
       : !window ? <div style={{ padding: 20 }}><PrLoading label="Loading log…" rows={6} /></div>

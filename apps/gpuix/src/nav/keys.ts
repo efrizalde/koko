@@ -5,6 +5,8 @@ import { paneRects } from '../split/Workspace.tsx'
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings, ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing), ⌘⇧A the next thread
+// parent, ⌘, Settings, ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
@@ -178,6 +180,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
   const dock = commandChord('toggle-dock')
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
+  const undo = commandChord('undo-sidebar-action')
+  if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -199,15 +203,14 @@ function shortcut(event: EventPayload): boolean {
     return true
   }
   if (key === 'a' && m?.shift && home && !nav.paletteOpen) return goToNextAttention()
-  // ⌘⇧Z snoozes the open thread (the preset/custom dialog); ⌘Z outside text
-  // editing undoes the newest sidebar action (#47).
+  // ⌘⇧Z snoozes the open thread (the preset/custom dialog). Sidebar undo
+  // is bindable (`undoShortcut` below), so its shipped ⌘Z is not fixed here.
   if (key === 'z' && m?.shift && home && !nav.paletteOpen) {
     const id = getState().selectedId
     if (!id) return false
     showDialog({ kind: 'snooze', threadId: id })
     return true
   }
-  if (key === 'z' && !m?.shift && home && !nav.paletteOpen && !editableHasFocus()) return runLatestUndo()
   // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
   // with a quiet word when the active surface has no reference.
   if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
@@ -248,6 +251,16 @@ function dockShortcut(event: EventPayload): boolean {
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   toggleDock(true)
   return true
+/** Sidebar undo (#35, #47): mod+z by default, rebindable in Settings.
+ *  Text editing keeps its own undo, and the chord is consumed only when
+ *  an action actually undoes. */
+function undoShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('undo-sidebar-action')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (editableHasFocus()) return false
+  return runLatestUndo()
 }
 
 /** The assignable read/unread toggle (#50): unbound by default; a bound chord
@@ -282,6 +295,7 @@ export function onWindowKeyDown(event: EventPayload) {
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
   if (dockShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -291,6 +305,7 @@ export function onWindowKeyDown(event: EventPayload) {
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
   for (const id of ['next-area', 'previous-area', 'rename-thread', 'toggle-dock']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'undo-sidebar-action']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

@@ -114,9 +114,11 @@ impl Orchestrator {
         Ok((clean, merged))
     }
 
-    /// Remove `thread`'s folder worktrees, keeping each one's work in recovery refs of its
-    /// repository first. Called after the main worktree's own checks passed.
-    pub(super) async fn remove_root_worktrees(&self, thread: &Thread, force: bool, delete_branch: bool) -> Result<()> {
+    /// Keep each folder worktree's work in recovery refs of its repository,
+    /// without removing anything. Removal saves these before its marker, so
+    /// finishing a cut-short removal never deletes a folder whose recovery
+    /// refs were not yet written.
+    pub(super) async fn save_root_worktrees_recovery(&self, thread: &Thread) -> Result<()> {
         for root in &thread.roots {
             let Some(tree) = &root.worktree else { continue };
             let dir = Path::new(&tree.path);
@@ -130,6 +132,21 @@ impl Orchestrator {
             let base = format!("{}/folders/{}", recovery_ref(thread.id), root.root_id);
             source.update_ref(&format!("{base}/head"), &head).await?;
             source.update_ref(&format!("{base}/source"), &commit).await?;
+        }
+        Ok(())
+    }
+
+    /// Remove `thread`'s folder worktrees, keeping each one's work in recovery refs of its
+    /// repository first. Called after the main worktree's own checks passed.
+    pub(super) async fn remove_root_worktrees(&self, thread: &Thread, force: bool, delete_branch: bool) -> Result<()> {
+        self.save_root_worktrees_recovery(thread).await?;
+        for root in &thread.roots {
+            let Some(tree) = &root.worktree else { continue };
+            let dir = Path::new(&tree.path);
+            if !dir.exists() {
+                continue;
+            }
+            let source = Repo::new(&root.source_path);
             source.worktree_remove(dir, force).await.map_err(|error| anyhow!("Couldn’t remove the worktree of {}: {error}", root.alias))?;
             if delete_branch {
                 source.delete_branch_landed(&tree.branch, "HEAD").await?;

@@ -20,7 +20,8 @@
 // with everything else. `verify` re-hashes a downloaded set, requires a
 // .koko.sig beside every listed asset and the manifest itself, checks the
 // SBOMs name the expected commit and tag, and, given the independently
-// provisioned public key, verifies each signature with openssl. An altered
+// provisioned public key, verifies each signature with openssl, the APK
+// for this tag version included. An altered
 // asset, a missing signature or SBOM, an unlisted file, or a mismatched
 // commit fails verification.
 import { execFileSync } from 'node:child_process'
@@ -311,7 +312,8 @@ export function writeIntegrity({ root = '.', dir, ...identity }) {
  * every problem found; returns the verified asset count.
  */
 export function verifyRelease({ dir, tag, commit, publicKey }) {
-  checkReleaseIdentity({ tag, commit })
+  const version = checkReleaseIdentity({ tag, commit })
+  const apkName = `koko-mobile_${version}.apk`
   const problems = []
   const manifestPath = join(dir, INTEGRITY_NAME)
   if (!existsSync(manifestPath)) throw new Error(`${INTEGRITY_NAME} is missing from ${dir}`)
@@ -334,10 +336,17 @@ export function verifyRelease({ dir, tag, commit, publicKey }) {
   }
   if (!present.has(`${INTEGRITY_NAME}.koko.sig`)) problems.push(`missing signature ${INTEGRITY_NAME}.koko.sig`)
   for (const name of present) {
-    if (name === INTEGRITY_NAME || name.endsWith('.koko.sig') || listed.has(name)) continue
+    if (name === INTEGRITY_NAME || listed.has(name)) continue
+    if (name.endsWith('.koko.sig')) {
+      const base = name.slice(0, -'.koko.sig'.length)
+      if (base === INTEGRITY_NAME || base === apkName || listed.has(base)) continue
+      problems.push(`unlisted file ${name} is not covered by the integrity manifest`)
+      continue
+    }
     // The APK is uploaded by its own workflow after the host manifest is
-    // signed; it carries its own signature and provenance attestation.
-    if (/^koko-mobile_\d+\.\d+\.\d+\.apk$/.test(name)) {
+    // signed; it carries its own signature and provenance attestation. Only
+    // the APK for this tag version belongs in the set.
+    if (name === apkName) {
       if (!present.has(`${name}.koko.sig`)) problems.push(`missing signature ${name}.koko.sig`)
       continue
     }
@@ -367,7 +376,7 @@ export function verifyRelease({ dir, tag, commit, publicKey }) {
   }
 
   if (publicKey) {
-    for (const name of [...listed.keys(), INTEGRITY_NAME]) {
+    for (const name of [...listed.keys(), INTEGRITY_NAME, ...(present.has(apkName) ? [apkName] : [])]) {
       if (!present.has(name) || !present.has(`${name}.koko.sig`)) continue
       try {
         execFileSync('openssl', [
