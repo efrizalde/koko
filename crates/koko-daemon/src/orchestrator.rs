@@ -8605,6 +8605,38 @@ impl Orchestrator {
         if let Some(alias) = live.task_aliases.lock().await.get(&update.id).cloned() {
             update.id = alias;
         }
+        if !live.tasks.lock().await.contains_key(&update.id) {
+            // A replacement session can report on a child the session before
+            // it started: a live task finishing, or a stopped one resuming.
+            // Reconcile the stored task onto this session so the update lands
+            // on its original turn instead of vanishing. A task another live
+            // session still owns is that session's to report on, so a reused
+            // native id never adopts the retained owner's task.
+            let mut owners = Vec::new();
+            if let Some(current) = self.inner.sessions.lock().await.get(&thread_id).cloned()
+                && !Arc::ptr_eq(&current, live)
+            {
+                owners.push(current);
+            }
+            owners.extend(
+                self.inner
+                    .retained_sessions
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|((owner, _), (_, session))| *owner == thread_id && !Arc::ptr_eq(session, live))
+                    .map(|(_, (_, session))| session.clone()),
+            );
+            let mut owned_elsewhere = false;
+            for owner in owners {
+                owned_elsewhere |= owner.tasks.lock().await.contains_key(&update.id);
+            }
+            if !owned_elsewhere
+                && let Some(stored) = self.inner.store.runtime_tasks_for_thread(thread_id)?.into_iter().find(|task| task.id == update.id)
+            {
+                live.tasks.lock().await.entry(stored.id.clone()).or_insert(stored);
+            }
+        }
         let mut tasks = live.tasks.lock().await;
         let Some(task) = tasks.get_mut(&update.id) else {
             tracing::debug!(thread_id = %thread_id, task_id = %update.id, "provider updated an unknown runtime task");
