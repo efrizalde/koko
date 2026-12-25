@@ -443,3 +443,16 @@ test("a saved message quotes the text and anchors the From link to its seq", () 
     "a non-positive seq anchors nothing",
   );
 });
+
+test("a note names its author: you, the Coordinator, its thread, or an agent", () => {
+  const threads = [
+    { id: "lead", title: "Lead", coordinator_project_id: "p1" },
+    { id: "work", title: "  Fix login  ", coordinator_project_id: null },
+    { id: "blank", title: "   ", coordinator_project_id: null },
+  ];
+  assert.equal(model.noteAuthor(summary("mine"), threads), "You");
+  assert.equal(model.noteAuthor(summary("a", { created_by_thread: "lead" }), threads), "Coordinator");
+  assert.equal(model.noteAuthor(summary("b", { created_by_thread: "work" }), threads), "Fix login");
+  assert.equal(model.noteAuthor(summary("c", { created_by_thread: "blank" }), threads), "An agent");
+  assert.equal(model.noteAuthor(summary("d", { created_by_thread: "gone" }), threads), "An agent");
+});
