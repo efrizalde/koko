@@ -49,6 +49,18 @@ describe('splitMath display blocks', () => {
   })
   test('prices with double dollars stay prose', () => {
     expect(kinds('$$5 and $$10')).toEqual(['md:$$5 and $$10'])
+    expect(kinds('$$5 and $$ 10')).toEqual(['md:$$5 and $$ 10'])
+    expect(kinds('Result: $$5 and $$10 total.')).toEqual(['md:Result: $$5 and $$10 total.'])
+  })
+  test('spaces inside the display delimiters still typeset; Copy keeps the source as written', () => {
+    expect(kinds('$$ x^2 + y^2 $$')).toEqual(['math:x^2 + y^2'])
+    expect(kinds('$$x^2 $$')).toEqual(['math:x^2'])
+    expect(kinds('$$ x^2$$')).toEqual(['math:x^2'])
+    expect(kinds('Result: $$ x^2 $$ done.')).toEqual(['md:Result: ', 'math:x^2', 'md: done.'])
+    expect(kinds('$$ 2 + 2 $$')).toEqual(['math:2 + 2'])
+    expect(splitMath('$$ x^2 $$')[0]).toEqual({ kind: 'math', tex: 'x^2', source: '$$ x^2 $$', fence: false })
+    expect(kinds('> $$ x^2 $$')).toEqual(['math:x^2'])
+    expect(kinds('- see $$ x^2 $$ done')).toEqual(['md:- see ', 'math:x^2', 'md:  done'])
   })
   test('a formula over the size cap stays prose', () => {
     const big = `$$${'x'.repeat(DISPLAY_TEX_LIMIT + 1)}$$`
