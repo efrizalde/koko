@@ -236,8 +236,11 @@ impl super::Orchestrator {
 
     /// A turn made no progress for `silent`: name it in the transcript,
     /// interrupt the provider, and fail the turn through the usual
-    /// cleanup so the thread is usable again at once. The session stays
-    /// for the next message, as it does after a manual stop.
+    /// cleanup so the thread is usable again at once. A session that
+    /// answers the interrupt stays for the next message, as it does
+    /// after a manual stop. One that never answers cannot be trusted
+    /// with the next message, so it is closed and the next message
+    /// restarts the agent, the same split the ACP guard makes.
     async fn fail_silent_turn(
         &self,
         thread_id: koko_protocol::ThreadId,
@@ -265,13 +268,35 @@ impl super::Orchestrator {
         );
         // Unwind the provider first, bounded: a wedged agent may never
         // answer the interrupt, and the turn must still fail.
-        let _ = tokio::time::timeout(Duration::from_secs(5), live.session.interrupt()).await;
+        let answered = matches!(tokio::time::timeout(Duration::from_secs(5), live.session.interrupt()).await, Ok(Ok(())));
         // The interrupt may have settled the turn itself; the notice
         // above already names why. Fail it only while it is still the
         // same open response, never a later turn.
-        let still_open = live.turn.lock().await.as_ref().is_some_and(|turn| turn.response_id == response_id && !turn.completed);
-        if !still_open {
-            return;
+        let mut closing = None;
+        if answered {
+            let still_open = live.turn.lock().await.as_ref().is_some_and(|turn| turn.response_id == response_id && !turn.completed);
+            if !still_open {
+                return;
+            }
+        } else {
+            // Claim this exact session before failing the turn, while it
+            // is still the one running this response: a queued message
+            // must never be handed the wedged process, and a turn that
+            // settled meanwhile (a user stop, a crash) ends this path.
+            let mut sessions = self.inner.sessions.lock().await;
+            let turn = live.turn.lock().await;
+            if !sessions.get(&thread_id).is_some_and(|current| std::sync::Arc::ptr_eq(current, live))
+                || live.is_released()
+                || !turn.as_ref().is_some_and(|turn| turn.response_id == response_id && !turn.completed)
+            {
+                return;
+            }
+            let barrier = self.begin_release(thread_id);
+            live.mark_released();
+            live.stop_cleanup.store(true, std::sync::atomic::Ordering::Relaxed);
+            sessions.remove(&thread_id);
+            self.revoke_native_session(live);
+            closing = Some(barrier);
         }
         let problem = koko_protocol::rpc::Problem::new(
             koko_protocol::rpc::ProblemKind::Internal,
@@ -280,11 +305,25 @@ impl super::Orchestrator {
         .with_subject(provider.as_str())
         .with_copy(format!("{name} stopped responding"), format!("No progress for {words}. Send your message again to continue."))
         .with_action(koko_protocol::rpc::ProblemAction::retry("Try again"));
+        // A claimed session is retiring: its own late events are dropped,
+        // and this failure is the one event that still lands.
+        let retiring = closing.is_some();
         if let Err(error) = self
-            .process_driver_event(thread_id, live, DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None }, false)
+            .process_driver_event(thread_id, live, DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None }, retiring)
             .await
         {
             tracing::warn!(%thread_id, %error, "could not fail the silent turn");
+        }
+        if let Some(barrier) = closing {
+            if let Err(error) = self.drain_pending_steers(thread_id, live, None, false, None) {
+                tracing::warn!(%thread_id, %error, "failed to drain pending steers while closing a silent session");
+            }
+            live.continuation.lock().await.take();
+            if let Err(error) = self.restore_active_runtime_tasks(thread_id, live).await {
+                tracing::warn!(%thread_id, %error, "could not restore tasks while closing a silent session");
+            }
+            self.interrupt_runtime_tasks(thread_id, live, "Stopped because the agent stopped responding").await;
+            self.spawn_released_close(thread_id, vec![live.clone()], barrier, "silent session did not close cleanly", None);
         }
     }
 }
