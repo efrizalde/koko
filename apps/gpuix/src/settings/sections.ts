@@ -158,6 +158,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('tell-agents', 'general', 'general-threads', 'Tell agents about Koko', 'guide sessions images notes tasks'),
   control('ask-before-closing', 'general', 'general-threads', 'Ask before closing while threads work', 'quit confirmation close window stop agents'),
   control('wrap-lines', 'general', 'files', 'Wrap lines', 'file tabs editor sideways scroll soft wrap'),
+  control('project-auto-settle', 'projects', 'project-settle', 'Auto-settle inactive threads', 'project settle inactive idle older general setting override'),
   control('interface-size', 'appearance', 'size', 'Interface size', 'zoom scale text bigger smaller actual size'),
   control('panel-animation', 'appearance', 'motion', 'Panel animation', 'duration sidebar dock sheets instant reduce motion'),
   control('translucent-composer', 'appearance', 'composer-style', 'Translucent composer', 'blur messages scroll behind input controls glass'),

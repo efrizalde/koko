@@ -37,7 +37,7 @@ impl OlderSweeps {
     /// Whether a sweep is due now: never ran, a choice changed, or [`SWEEP_EVERY`] passed. Records this run.
     fn due(&self, choices: OlderChoices, now: Instant) -> bool {
         let mut last = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let due = last.is_none_or(|(at, previous)| previous != &choices || now.duration_since(at) >= SWEEP_EVERY);
+        let due = last.as_ref().is_none_or(|(at, previous)| previous != &choices || now.duration_since(*at) >= SWEEP_EVERY);
         if due {
             *last = Some((now, choices));
         }

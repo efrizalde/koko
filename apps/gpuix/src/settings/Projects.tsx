@@ -56,7 +56,7 @@ export function Projects() {
   return <>
     <Section id="project-settle" title="When a thread settles">
       {projects.length > 1 && <Row title="Project"><Select label="Project" testId="projects-select" value={project.id} onChange={setProjectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} /></Row>}
-      {settings.older_after !== undefined && <Row title="Auto-settle inactive threads" description="Threads in this project with no new turn settle into the Settled group. Pinned, working, waiting and unread threads stay active.">
+      {settings.older_after !== undefined && <Row searchId="project-auto-settle" title="Auto-settle inactive threads" description="Threads in this project with no new turn settle into the Settled group. Pinned, working, waiting and unread threads stay active.">
         <Select label="Auto-settle inactive threads" testId="projects-older-after" value={cleanup.older_after ?? 'inherit'} onChange={changeOlderAfter} options={[{ value: 'inherit', label: 'Use the general setting' }, ...OLDER_AFTER_CHOICES]} />
       </Row>}
       <Row title="Settle threads" description="A thread settles when you archive it, or after it sits idle this long. Finishing a turn never settles it.">
