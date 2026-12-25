@@ -219,6 +219,7 @@ import { problemText } from "../state/problems";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
+  composerInputLabel,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -2836,7 +2837,7 @@ export const Composer = memo(function Composer({
             underlineColorAndroid="transparent"
             ref={input}
             autoFocus={autoFocus}
-            accessibilityLabel={running ? "Follow-up message" : "Message"}
+            accessibilityLabel={composerInputLabel(running, placeholderOverride)}
             placeholder={
               departed && sendTransition.flight
                 ? ""

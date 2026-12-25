@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
+  composerInputLabel,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -115,4 +116,26 @@ test("the composer wires responsive caps, theme keyboard, budget and /new-thread
   assert.match(composer, /showAttachmentBudget\(attachments\.length, uploads\.length\)/);
   assert.match(composer, /router\.dismissTo\("\/new-thread"\)/);
   assert.doesNotMatch(composer, /router\.dismissTo\("\/"\)/);
+});
+
+test("the composer input speaks why a thread cannot take a message", () => {
+  assert.equal(composerInputLabel(false), "Message");
+  assert.equal(composerInputLabel(true), "Follow-up message");
+  assert.equal(composerInputLabel(false, "  "), "Message");
+  assert.equal(
+    composerInputLabel(false, "This subagent has finished"),
+    "Message. This subagent has finished.",
+  );
+  assert.equal(
+    composerInputLabel(
+      false,
+      "This thread is read-only. It can no longer be continued.",
+    ),
+    "Message. This thread is read-only. It can no longer be continued.",
+  );
+  const composer = read("../src/features/Composer.tsx");
+  assert.match(
+    composer,
+    /accessibilityLabel=\{composerInputLabel\(running, placeholderOverride\)\}/,
+  );
 });
