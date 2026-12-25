@@ -13,9 +13,12 @@
 //! alone: nothing is cloned into a group nobody synced.
 //!
 //! **Members.** Each repository is its own register (`member`), last writer wins per repository, so two machines
-//! adding different repositories at once both keep theirs. Every machine remembers the identities it last saw
-//! (`base`); a difference to what its group holds now is its own edit, written out; the registers' difference to
-//! what the group holds is the other machines' edits, applied here.
+//! adding different repositories at once both keep theirs. A repository known by both its root commit and its
+//! remote is recorded under both names (the root register carries both, the remote register the remote alone),
+//! in the same register shape older daemons read, so a checkout known by one name alone still counts as the
+//! same repository on a machine that never saw the two names together. Every machine remembers the identities
+//! it last saw (`base`); a difference to what its group holds now is its own edit, written out; the registers'
+//! difference to what the group holds is the other machines' edits, applied here.
 //!
 //! **Adding** clones from the member's `origin` with this machine's own git credentials, never a copy from another
 //! machine, in the background. A failure is kept with a `Problem`. One that may pass by itself (the link dropped,
@@ -227,8 +230,126 @@ fn member_entity(lineage: &str, repo: &RepoIdentity) -> Option<String> {
     identity_key(repo).map(|key| format!("{lineage}|{key}"))
 }
 
-fn contains(list: &[RepoIdentity], repo: &RepoIdentity) -> bool {
-    list.iter().any(|other| git_transfer::same_repo(other, repo))
+/// The identities that tie a root commit to a remote: both names known together.
+fn full_ties(repos: impl IntoIterator<Item = RepoIdentity>) -> Vec<RepoIdentity> {
+    let mut ties: Vec<RepoIdentity> = repos.into_iter().filter(|repo| repo.roots().next().is_some() && repo.remote.is_some()).collect();
+    ties.sort();
+    ties.dedup();
+    ties
+}
+
+/// Every root and remote `repo` is known by, following the ties. A tie reached by its remote only
+/// counts when the roots known so far do not already name a different repository, so a rewritten
+/// history that reuses a remote is never merged into the repository that remote first named.
+fn expanded(repo: &RepoIdentity, ties: &[RepoIdentity]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut roots: BTreeSet<String> = repo.roots().cloned().collect();
+    let mut remotes: BTreeSet<String> = repo.remote.iter().cloned().collect();
+    loop {
+        let mut grew = false;
+        for tie in ties {
+            let by_root = tie.roots().any(|root| roots.contains(root));
+            let by_remote = tie.remote.as_ref().is_some_and(|remote| remotes.contains(remote)) && (roots.is_empty() || by_root);
+            if by_root || by_remote {
+                for root in tie.roots() {
+                    grew |= roots.insert(root.clone());
+                }
+                if let Some(remote) = &tie.remote {
+                    grew |= remotes.insert(remote.clone());
+                }
+            }
+        }
+        if !grew {
+            return (roots, remotes);
+        }
+    }
+}
+
+/// Whether two identities name the same repository, following the ties between root and remote
+/// names. The root commit stays decisive when both sides know roots, and the remote only decides
+/// when a side has no roots of its own, exactly as [`git_transfer::same_repo`] has it.
+fn same_tied(a: &RepoIdentity, b: &RepoIdentity, ties: &[RepoIdentity]) -> bool {
+    if git_transfer::same_repo(a, b) {
+        return true;
+    }
+    let (a_roots, a_remotes) = expanded(a, ties);
+    let (b_roots, b_remotes) = expanded(b, ties);
+    if !a_roots.is_empty() && !b_roots.is_empty() {
+        return !a_roots.is_disjoint(&b_roots);
+    }
+    !a_remotes.is_disjoint(&b_remotes)
+}
+
+fn contains_tied(list: &[RepoIdentity], repo: &RepoIdentity, ties: &[RepoIdentity]) -> bool {
+    list.iter().any(|other| same_tied(other, repo, ties))
+}
+
+/// The register identities of one repository: itself, plus its remote alone when it also has roots,
+/// so the group records both names in registers older daemons already read.
+fn variants(repo: &RepoIdentity) -> Vec<RepoIdentity> {
+    let mut out = vec![repo.clone()];
+    if repo.roots().next().is_some() && repo.remote.is_some() {
+        out.push(RepoIdentity { remote: repo.remote.clone(), ..Default::default() });
+    }
+    out
+}
+
+/// How much an identity names: roots and a remote beats either alone.
+fn richness(repo: &RepoIdentity) -> (bool, bool) {
+    (repo.roots().next().is_some(), repo.remote.is_some())
+}
+
+/// One identity per repository, the fullest name kept.
+fn dedup_identities(list: Vec<RepoIdentity>, ties: &[RepoIdentity]) -> Vec<RepoIdentity> {
+    let mut out: Vec<RepoIdentity> = Vec::new();
+    for repo in list {
+        match out.iter_mut().find(|kept| same_tied(kept, &repo, ties)) {
+            Some(kept) if richness(&repo) > richness(kept) => *kept = repo,
+            Some(_) => {}
+            None => out.push(repo),
+        }
+    }
+    out
+}
+
+/// One member register per repository, the fullest name kept and a missing clone address filled
+/// from the other name's register.
+fn dedup_members(list: Vec<MemberValue>, ties: &[RepoIdentity]) -> Vec<MemberValue> {
+    let mut out: Vec<MemberValue> = Vec::new();
+    for member in list {
+        match out.iter_mut().find(|kept| same_tied(&kept.repo, &member.repo, ties)) {
+            Some(kept) => {
+                if kept.remote_url.is_none() {
+                    kept.remote_url = member.remote_url.clone();
+                }
+                if richness(&member.repo) > richness(&kept.repo) {
+                    let remote_url = kept.remote_url.take();
+                    *kept = member;
+                    if kept.remote_url.is_none() {
+                        kept.remote_url = remote_url;
+                    }
+                }
+            }
+            None => out.push(member),
+        }
+    }
+    out
+}
+
+/// Whether `candidate` cannot be told apart from `member`: not the same repository that can be
+/// proved, and not a different one either, because the two share no name that can be compared
+/// (one known by its root alone, the other by its remote alone, or one known by neither).
+fn indistinguishable(member: &RepoIdentity, candidate: &RepoIdentity, ties: &[RepoIdentity]) -> bool {
+    if same_tied(member, candidate, ties) {
+        return false;
+    }
+    let (member_roots, member_remotes) = expanded(member, ties);
+    let (candidate_roots, candidate_remotes) = expanded(candidate, ties);
+    let different_roots = !member_roots.is_empty() && !candidate_roots.is_empty() && member_roots.is_disjoint(&candidate_roots);
+    let different_remotes = (member_roots.is_empty() || candidate_roots.is_empty())
+        && !member_remotes.is_empty()
+        && !candidate_remotes.is_empty()
+        && member_remotes.is_disjoint(&candidate_remotes);
+    !different_roots && !different_remotes
 }
 
 // ---- registers ----
@@ -442,8 +563,8 @@ fn reconcile_locked(
             continue;
         }
         let ids: Vec<RepoIdentity> = seen.iter().map(|s| s.repo.clone()).collect();
-        let value_of = |s: &Seen| MemberValue {
-            repo: s.repo.clone(),
+        let value_of = |s: &Seen, repo: RepoIdentity| MemberValue {
+            repo,
             path: s.path.clone(),
             name: s.name.clone(),
             remote_url: remote_urls.get(&(project.id, s.path.clone())).cloned(),
@@ -463,8 +584,10 @@ fn reconcile_locked(
             if !registers.contains_key(&lineage) {
                 write(state, &mut registers, lineage.clone(), GROUP_FIELD, GroupValue { history: vec![key] })?;
                 for s in &seen {
-                    if let Some(entity) = member_entity(&lineage, &s.repo) {
-                        write(state, &mut registers, entity, MEMBER_FIELD, value_of(s))?;
+                    for variant in variants(&s.repo) {
+                        if let Some(entity) = member_entity(&lineage, &variant) {
+                            write(state, &mut registers, entity, MEMBER_FIELD, value_of(s, variant))?;
+                        }
                     }
                 }
             }
@@ -475,21 +598,48 @@ fn reconcile_locked(
 
         // This machine's own edits since the last sync, and repositories a concurrent write left out.
         let registered = members(&registers, &lineage);
+        let ties = full_ties(registered.iter().map(|(_, m)| m.repo.clone()).chain(ids.iter().cloned()).chain(local.base.iter().cloned()));
         let mut edited = false;
         for s in &seen {
-            let present = registered.iter().any(|(_, m)| m.present && git_transfer::same_repo(&m.repo, &s.repo));
-            let removed = !present && registered.iter().any(|(_, m)| git_transfer::same_repo(&m.repo, &s.repo));
-            // Added here, or here before and never removed anywhere: make sure it is registered.
-            if !present
-                && (!contains(&local.base, &s.repo) || !removed)
-                && let Some(entity) = member_entity(&lineage, &s.repo)
-            {
-                write(state, &mut registers, entity, MEMBER_FIELD, value_of(s))?;
-                edited = true;
+            let tied: Vec<&MemberValue> = registered.iter().map(|(_, m)| m).filter(|m| same_tied(&m.repo, &s.repo, &ties)).collect();
+            let present = tied.iter().any(|m| m.present);
+            let removed = tied.iter().any(|m| !m.present);
+            // Added here, still wanted somewhere, or here before and never removed anywhere: make
+            // sure both of its names are registered. A repository removed under both names while
+            // this group still held it is left for the drop below, never written back.
+            if contains_tied(&local.base, &s.repo, &ties) && removed && !present {
+                continue;
+            }
+            // The fullest name known for it: a register that already ties root to remote wins, so a
+            // checkout whose origin is a fork does not start a second remote name for the group.
+            let canonical = tied
+                .iter()
+                .map(|m| &m.repo)
+                .find(|repo| richness(repo) == (true, true))
+                .or_else(|| std::iter::once(&s.repo).chain(tied.iter().map(|m| &m.repo)).max_by_key(|repo| richness(repo)))
+                .cloned()
+                .unwrap_or_else(|| s.repo.clone());
+            for variant in variants(&canonical) {
+                let Some(entity) = member_entity(&lineage, &variant) else { continue };
+                let existing = registered.iter().find(|(e, _)| *e == entity).map(|(_, m)| m);
+                // Missing, removed while the other name stayed, or a root register that does not
+                // yet record the remote beside the root.
+                let needs = existing.is_none_or(|m| {
+                    !m.present || (variant.roots().next().is_some() && m.repo.remote.is_none() && variant.remote.is_some())
+                });
+                if needs {
+                    let mut value = value_of(s, variant);
+                    if value.repo.remote != s.repo.remote {
+                        value.remote_url = tied.iter().find(|m| m.repo.remote == value.repo.remote).and_then(|m| m.remote_url.clone());
+                    }
+                    write(state, &mut registers, entity, MEMBER_FIELD, value)?;
+                    edited = true;
+                }
             }
         }
-        for gone in local.base.iter().filter(|b| !contains(&ids, b)) {
-            for (entity, mut m) in registered.iter().filter(|(_, m)| m.present && git_transfer::same_repo(&m.repo, gone)).cloned() {
+        for gone in local.base.iter().filter(|b| !contains_tied(&ids, b, &ties)) {
+            // Removing a repository removes both of its names.
+            for (entity, mut m) in registered.iter().filter(|(_, m)| m.present && same_tied(&m.repo, gone, &ties)).cloned() {
                 m.present = false;
                 write(state, &mut registers, entity, MEMBER_FIELD, m)?;
                 edited = true;
@@ -498,6 +648,7 @@ fn reconcile_locked(
         if edited {
             let present: Vec<RepoIdentity> =
                 members(&registers, &lineage).into_iter().filter(|(_, m)| m.present).map(|(_, m)| m.repo).collect();
+            let present = dedup_identities(present, &ties);
             let mut history = history(&registers, &lineage);
             let key = group_key(&present);
             history.retain(|k| *k != key);
@@ -509,9 +660,10 @@ fn reconcile_locked(
 
         // The other machines' edits: drop what they removed, add what they added.
         let registered = members(&registers, &lineage);
-        let wanted = |repo: &RepoIdentity| registered.iter().any(|(_, m)| m.present && git_transfer::same_repo(&m.repo, repo));
+        let ties = full_ties(registered.iter().map(|(_, m)| m.repo.clone()).chain(ids.iter().cloned()).chain(local.base.iter().cloned()));
+        let wanted = |repo: &RepoIdentity| registered.iter().any(|(_, m)| m.present && same_tied(&m.repo, repo, &ties));
         let dropped: Vec<&Seen> =
-            seen.iter().filter(|s| !wanted(&s.repo) && registered.iter().any(|(_, m)| git_transfer::same_repo(&m.repo, &s.repo))).collect();
+            seen.iter().filter(|s| !wanted(&s.repo) && registered.iter().any(|(_, m)| same_tied(&m.repo, &s.repo, &ties))).collect();
         if !dropped.is_empty() && project.members.len() - dropped.len() >= MIN_MEMBERS {
             let keep: Vec<String> =
                 project.members.iter().map(|m| m.path.clone()).filter(|p| !dropped.iter().any(|d| d.path == *p)).collect();
@@ -520,7 +672,7 @@ fn reconcile_locked(
                     project.updated_at = now;
                     state.store.project_update(&project)?;
                     state.store.project_set_members(project.id, &paths)?;
-                    local.base.retain(|b| !dropped.iter().any(|d| git_transfer::same_repo(&d.repo, b)));
+                    local.base.retain(|b| !dropped.iter().any(|d| same_tied(&d.repo, b, &ties)));
                     for d in &dropped {
                         local.known.remove(&d.path);
                     }
@@ -531,15 +683,20 @@ fn reconcile_locked(
                 Err(error) => tracing::warn!(project = %project.id, error = %error.message, "could not remove repositories from a group"),
             }
         }
-        let missing: Vec<MemberValue> = registered.into_iter().map(|(_, m)| m).filter(|m| m.present && !contains(&ids, &m.repo)).collect();
-        local.failed.retain(|f| missing.iter().any(|m| git_transfer::same_repo(&m.repo, &f.repo)));
+        // One add per repository, however many of its names are registered, and none for a
+        // repository this group already holds under either name.
+        let missing: Vec<MemberValue> = dedup_members(
+            registered.into_iter().map(|(_, m)| m).filter(|m| m.present && !contains_tied(&ids, &m.repo, &ties)).collect(),
+            &ties,
+        );
+        local.failed.retain(|f| missing.iter().any(|m| same_tied(&m.repo, &f.repo, &ties)));
         let due: Vec<MemberValue> = missing
             .into_iter()
             .filter(|m| {
                 local
                     .failed
                     .iter()
-                    .find(|f| git_transfer::same_repo(&f.repo, &m.repo))
+                    .find(|f| same_tied(&f.repo, &m.repo, &ties))
                     .is_none_or(|f| !f.cancelled && !f.dismissed && now >= f.due())
             })
             .collect();
@@ -659,6 +816,7 @@ async fn add_one(
     folder: &Path,
     lineage: &str,
     member: &MemberValue,
+    ties: &[RepoIdentity],
     copy_large: bool,
     shallow: bool,
 ) -> Result<String, AddFailure> {
@@ -671,7 +829,10 @@ async fn add_one(
     }
     let rel = safe_relative(&member.path).ok_or_else(|| refuse(ProblemKind::InvalidInput, "Its folder name can't be used here."))?;
     let wanted = inside(folder, &rel).map_err(|_| refuse(ProblemKind::InvalidInput, "Its folder name can't be used here."))?;
-    // Its own folder name, else the first free `-2`, `-3`… beside it. A folder that already is this repository is used as it is.
+    // Its own folder name, else the first free `-2`, `-3`… beside it. A folder that already is this
+    // repository is used as it is. A folder with the wanted name that cannot be told apart from it
+    // stops the add with a problem instead of cloning a second copy beside it; only a folder that
+    // is provably a different repository gets the numbered clone.
     let mut dir = None;
     for n in 1..10 {
         let candidate = if n == 1 {
@@ -685,9 +846,18 @@ async fn add_one(
                 break;
             }
             Ok(meta) if meta.is_dir() && candidate.join(".git").exists() => {
-                if git_transfer::same_repo(&member.repo, &git_transfer::identity_of(&candidate).await) {
+                let identity = git_transfer::identity_of(&candidate).await;
+                if same_tied(&member.repo, &identity, ties) {
                     dir = Some((candidate, true));
                     break;
+                }
+                if n == 1 && indistinguishable(&member.repo, &identity, ties) {
+                    let hint = if member.repo.remote.is_some() && identity.remote.is_none() {
+                        "A folder with its name is already in this group folder, and Koko can't tell if it is this repository. If it is, set that folder's origin remote to this repository's remote, then try again. If it is not, move that folder away, then try again."
+                    } else {
+                        "A folder with its name is already in this group folder, and Koko can't tell if it is this repository. If it is, add it in Repositories. If it is not, move that folder away, then try again."
+                    };
+                    return Err(refuse(ProblemKind::Conflict, hint));
                 }
             }
             Ok(_) => {}
@@ -711,7 +881,7 @@ async fn add_one(
         let url = member.remote_url.as_deref().filter(|url| plain_remote(url));
         let cloned = match url {
             Some(url) => match clone_member(state, project_id, member, &dir, url, shallow).await {
-                Ok(()) if git_transfer::same_repo(&member.repo, &git_transfer::identity_of(&dir).await) => Ok(()),
+                Ok(()) if same_tied(&member.repo, &git_transfer::identity_of(&dir).await, ties) => Ok(()),
                 Ok(()) => {
                     let _ = std::fs::remove_dir_all(&dir);
                     Err(refuse(
@@ -916,13 +1086,17 @@ pub async fn serve_bundle(state: &AppState, peer: &str, p: PeerGroupBundleParams
     let missing = || RpcError::not_found("This machine doesn't have that repository in a synced group.");
     let dir = {
         let locals = load_local(state).map_err(RpcError::internal)?;
+        let registers = load(state).map_err(RpcError::internal)?;
         let projects = state.store.projects_list().map_err(RpcError::internal)?;
+        let ties = full_ties(
+            members(&registers, &p.lineage).into_iter().map(|(_, m)| m.repo).chain(locals.values().flat_map(|l| l.known.values().cloned())),
+        );
         locals
             .iter()
             .filter(|(_, l)| l.lineage == p.lineage)
             .find_map(|(id, l)| {
                 let project = projects.iter().find(|project| project.id == *id)?;
-                let (path, _) = l.known.iter().find(|(_, repo)| git_transfer::same_repo(repo, &p.repo))?;
+                let (path, _) = l.known.iter().find(|(_, repo)| same_tied(repo, &p.repo, &ties))?;
                 (probe_member(Path::new(&project.path), path) == MemberStatus::Ok).then(|| member_dir(Path::new(&project.path), path))
             })
             .ok_or_else(missing)?
@@ -980,10 +1154,15 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
     let folder = std::path::PathBuf::from(&project.path);
     let (copy_large, shallow) =
         load_local(&state).ok().and_then(|l| l.get(&project_id).map(|l| (l.copy_large, l.shallow_next))).unwrap_or((false, false));
+    let ties = load(&state)
+        .map(|registers| {
+            full_ties(members(&registers, &lineage).into_iter().map(|(_, m)| m.repo).chain(due.iter().map(|m| m.repo.clone())))
+        })
+        .unwrap_or_default();
     let mut added = Vec::new();
     let mut failed = Vec::new();
     for member in due {
-        match add_one(&state, project_id, &folder, &lineage, &member, copy_large, shallow).await {
+        match add_one(&state, project_id, &folder, &lineage, &member, &ties, copy_large, shallow).await {
             Ok(path) => added.push((path, member)),
             Err(AddFailure { problem, passing, cancelled }) => {
                 tracing::info!(project = %project_id, member = %member.name, hint = ?problem.hint, passing, cancelled, "could not add a repository another machine added to a group");
@@ -1033,9 +1212,9 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
         }
         local.copy_large = false;
         local.shallow_next = false;
-        local.failed.retain(|f| !added.iter().any(|(_, m)| git_transfer::same_repo(&m.repo, &f.repo)));
+        local.failed.retain(|f| !added.iter().any(|(_, m)| same_tied(&m.repo, &f.repo, &ties)));
         for (mut failure, passing) in failed {
-            let before = local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &failure.repo)).map_or(0, |f| f.passing);
+            let before = local.failed.iter().find(|f| same_tied(&f.repo, &failure.repo, &ties)).map_or(0, |f| f.passing);
             if passing {
                 failure.passing = before.saturating_add(1);
                 let jitter = rand::rng().random_range(0.8..=1.0);
@@ -1044,7 +1223,7 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
             } else {
                 failure.retry_at = Some(failure.at + RETRY_AFTER);
             }
-            local.failed.retain(|f| !git_transfer::same_repo(&f.repo, &failure.repo));
+            local.failed.retain(|f| !same_tied(&f.repo, &failure.repo, &ties));
             local.failed.push(failure);
         }
         save_local(&state, &locals)
@@ -1088,12 +1267,14 @@ pub fn pending(state: &AppState, project_id: ProjectId) -> Vec<PendingMember> {
     }
     let (Ok(registers), Ok(locals)) = (load(state), load_local(state)) else { return Vec::new() };
     let Some(local) = locals.get(&project_id).filter(|l| !l.lineage.is_empty()) else { return Vec::new() };
+    let registered = members(&registers, &local.lineage);
+    let ties = full_ties(registered.iter().map(|(_, m)| m.repo.clone()).chain(local.base.iter().cloned()));
     let mut out: Vec<PendingMember> = Vec::new();
-    for (_, m) in members(&registers, &local.lineage) {
-        if !m.present || contains(&local.base, &m.repo) || out.iter().any(|p| p.path == m.path) {
+    for m in dedup_members(registered.into_iter().map(|(_, m)| m).filter(|m| m.present).collect(), &ties) {
+        if contains_tied(&local.base, &m.repo, &ties) || out.iter().any(|p| p.path == m.path) {
             continue;
         }
-        let failure = local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &m.repo));
+        let failure = local.failed.iter().find(|f| same_tied(&f.repo, &m.repo, &ties));
         let dismissed = failure.is_some_and(|f| f.dismissed);
         let problem = failure.filter(|f| !f.dismissed && (f.passing == 0 || f.passing >= SHOW_PASSING_AFTER)).map(|f| f.problem.clone());
         let progress = state
@@ -1123,10 +1304,12 @@ pub async fn dismiss(state: &AppState, project_id: ProjectId, path: &str) -> Res
     let _guard = state.network.group_sync.lock.lock().await;
     let (Ok(registers), Ok(mut locals)) = (load(state), load_local(state)) else { return Ok(()) };
     let Some(local) = locals.get_mut(&project_id).filter(|l| !l.lineage.is_empty()) else { return Ok(()) };
-    let Some(member) = members(&registers, &local.lineage).into_iter().map(|(_, m)| m).find(|m| m.present && m.path == path) else {
+    let registered = members(&registers, &local.lineage);
+    let ties = full_ties(registered.iter().map(|(_, m)| m.repo.clone()).chain(local.base.iter().cloned()));
+    let Some(member) = registered.into_iter().map(|(_, m)| m).find(|m| m.present && m.path == path) else {
         return Ok(());
     };
-    if let Some(failure) = local.failed.iter_mut().find(|f| git_transfer::same_repo(&f.repo, &member.repo)) {
+    if let Some(failure) = local.failed.iter_mut().find(|f| same_tied(&f.repo, &member.repo, &ties)) {
         failure.dismissed = true;
         save_local(state, &locals).map_err(RpcError::internal)?;
     }
