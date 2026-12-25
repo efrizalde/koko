@@ -1081,8 +1081,10 @@ export const ThreadRow = memo(function ThreadRow({
               </Label>
             )}
             {compareLabel && !renaming && !tagging && (
-              <div testId={`compare-label-${thread.id}`} style={{ display: 'flex', flexShrink: 4, minWidth: 0 }}>
-                <Label color={secondary} size={11} truncate style={{ minWidth: 0 }}>{compareLabel}</Label>
+              // Never truncated: the label is what tells same-title runs apart,
+              // so the title gives up room first.
+              <div testId={`compare-label-${thread.id}`} style={{ display: 'flex', flexShrink: 0 }}>
+                <Label color={secondary} size={11}>{compareLabel}</Label>
               </div>
             )}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
