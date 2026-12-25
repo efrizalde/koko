@@ -125,7 +125,8 @@ import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
+import { clearNativeSelection, readClipboardPaste, writeClipboardText } from './platform/os.ts'
+import { promptLinkHref, PROMPT_LINK_MAX } from '../../../packages/koko-client/src/promptLinks.ts'
 import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
@@ -1501,6 +1502,19 @@ export function ComposerView(input: ComposerViewProps) {
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
     seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
 
+  /** Copies a shareable prompt link for the draft text (#45). The link only prefills a draft; it never sends. Attachments and quotes stay out of the link, and the feedback says so. */
+  const copyPromptLink = () => {
+    if (secretCatchRef.current.length) { setFeedback(secretCatchRef.current.length > 1 ? 'Choose what to do with the keys first' : 'Choose what to do with the key first'); return }
+    if (!text.trim()) { setFeedback('Write a prompt first'); return }
+    void writeClipboardText(promptLinkHref({ text })).then(() => {
+      const notes = [
+        ...(text.length > PROMPT_LINK_MAX ? ['the prompt was cut to fit the link'] : []),
+        ...(attachments.length || quotes.length ? ['attachments and quotes are not in the link'] : []),
+      ]
+      setFeedback(notes.length ? `Prompt link copied, ${notes.join(', ')}` : 'Prompt link copied')
+    }).catch(() => setFeedback('Could not copy the prompt link'))
+  }
+
   /** Stashes the current draft and clears the composer. False when there is nothing to stash or the stash is full. */
   const stashCurrent = (): boolean => {
     // A held key is never written anywhere, the stash included, until the person chooses.
@@ -2447,6 +2461,7 @@ export function ComposerView(input: ComposerViewProps) {
     addFiles: () => void addFiles(),
     addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
+    copyPromptLink: () => copyPromptLink(),
     openStash: () => setStashOpen(true),
     toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
     sendClipboard: (target) => void sendClipboardTo(target),
@@ -2999,6 +3014,7 @@ interface ComposerFooterActions {
   addFiles: () => void
   addFolder: () => void
   stashCurrent: () => void
+  copyPromptLink: () => void
   openStash: () => void
   toggleStash: () => void
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
@@ -3048,6 +3064,9 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
     <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
       <Label color={t.text}>Stash prompt</Label>
       <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+    </PickerItem>
+    <PickerItem id="copy-prompt-link" testId="copy-prompt-link" icon={A.copyReference} motion="copyReference" disabled={empty || readOnly} onSelect={() => actionsRef.current.copyPromptLink()}>
+      <Label color={t.text}>Copy prompt link</Label>
     </PickerItem>
     {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" icon={G.stash} motion="stashList" onSelect={() => actionsRef.current.openStash()}>
       <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>

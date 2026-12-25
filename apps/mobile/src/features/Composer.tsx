@@ -93,6 +93,8 @@ import {
   type PromptStashEntry,
 } from "../state/promptStash";
 import { showToast } from "../ui/Toast";
+import * as Clipboard from "expo-clipboard";
+import { promptLinkHref, PROMPT_LINK_MAX } from "../../../../packages/koko-client/src/promptLinks";
 import {
   attachmentQueue,
   MAX_ATTACHMENT_BYTES,
@@ -1717,6 +1719,19 @@ export const Composer = memo(function Composer({
     !selectedParts.length &&
     !quoteChips.length &&
     !foldedPastes.length;
+  /** Copy a shareable prompt link for the draft text (#45). It only prefills a draft, never sends. */
+  function copyPromptLink() {
+    let prompt = text;
+    for (const paste of [...foldedPastes].sort((a, b) => b.at - a.at)) prompt = withPasteInline(prompt, paste).text;
+    if (!prompt.trim()) { showToast("Write a prompt first"); return; }
+    void Clipboard.setStringAsync(promptLinkHref({ text: prompt })).then(() => {
+      const notes = [
+        ...(prompt.length > PROMPT_LINK_MAX ? ["the prompt was cut to fit the link"] : []),
+        ...(attachments.length || quoteChips.length ? ["attachments and quotes are not in the link"] : []),
+      ];
+      showToast(notes.length ? `Prompt link copied, ${notes.join(", ")}` : "Prompt link copied");
+    }).catch(() => showToast("Could not copy the prompt link"));
+  }
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
    * as their uploaded parts with their labels, folded large pastes (#41)
@@ -2113,6 +2128,12 @@ export const Composer = memo(function Composer({
           icon: "tray.and.arrow.down",
           disabled: draftEmpty || busy || stashBusy,
           onPress: () => stashCurrent(),
+        },
+        {
+          title: "Copy prompt link",
+          icon: "doc.on.doc",
+          disabled: draftEmpty || busy || stashBusy,
+          onPress: () => copyPromptLink(),
         },
         {
           title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
