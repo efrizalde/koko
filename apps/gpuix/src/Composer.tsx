@@ -400,7 +400,14 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const client = threadClientOrNull(threadId, thread.machineId)
         return client ? loadPickerRefusals(client, target, ownProjectId(thread), thread.provider_session_id ?? undefined) : {}
       }}
-      onReloadModels={(force) => loadCatalog(threadId, provider, ownProjectId(thread), force, thread.machineId).then(() => {})}
+      onReloadModels={async (force) => {
+        // The account catalog only updates the selected row. Refresh the other agents on this machine too.
+        const projectId = ownProjectId(thread)
+        await Promise.all([
+          loadCatalog(threadId, provider, projectId, force, thread.machineId),
+          thread.machineId ? loadMachineLists(thread.machineId, force, projectId) : loadProviders(force, projectId),
+        ])
+      }}
       onBrowseCatalog={async (next, force) => requireThreadClient(threadId, thread.machineId).call('providers.accounts.catalog', {
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
@@ -2458,7 +2465,7 @@ export function ComposerView(input: ComposerViewProps) {
     registerModelPicker,
     openChange: (open) => {
       // Self-heal a stale catalog without re-probing on every open.
-      if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
+      if (!open || (!canReload && !canPickProvider) || Date.now() - lastModelRefresh.current < 60_000) return
       lastModelRefresh.current = Date.now()
       void props.onReloadModels(false).catch(() => {})
     },
