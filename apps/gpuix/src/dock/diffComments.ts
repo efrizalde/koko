@@ -152,6 +152,20 @@ export function firstChangedLine(patch: string, path: string): { side: DiffComme
   return ctx ? { side: 'new', line: ctx.newNo! } : null
 }
 
+/**
+ * The first line a comment can start on one side: its first changed line,
+ * else its first context line, else null when the side shows no lines.
+ * The editor side switch lands here, so a keyboard start can reach removed
+ * lines and not only the side the first changed line happened to be on.
+ */
+export function firstLineOnSide(patch: string, path: string, side: DiffCommentSide): number | null {
+  const lines = patchLines(patch, path)
+  const numbered = (line: DiffLine) => (lineNo(line, side) ?? 0) >= 1
+  const changed = lines.find((line) => line.kind === (side === 'new' ? 'add' : 'del') && numbered(line))
+  const first = changed ?? lines.find(numbered)
+  return first ? lineNo(first, side) : null
+}
+
 const sameQuote = (a: readonly QuotedLine[], b: readonly QuotedLine[]) =>
   a.length === b.length && a.every((line, i) => line.kind === b[i]!.kind && line.text === b[i]!.text)
 

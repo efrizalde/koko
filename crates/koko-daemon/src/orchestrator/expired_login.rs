@@ -7,7 +7,8 @@
 //! real input that arrived during the wait is sent instead of the synthetic
 //! continuation. The failed attempt's usage and cost ride in the turn's
 //! `pending_completion`, so they settle exactly once with whatever ends the
-//! turn: the continuation, a second failure, or Stop during the wait. Input
+//! turn: the continuation, a second failure, Stop during the wait, or the
+//! daemon shutting down or an external signal stopping the provider. Input
 //! held during the wait is never lost when the turn does not continue: it
 //! queues for the next turn, paused by the stopped or failed turn's hold.
 //! The wait itself is shared with the network-edge retry (`network_edge.rs`),
@@ -279,6 +280,23 @@ impl Orchestrator {
         }
         self.delegation_turn_finished(thread_id, turn.id, delegation::TurnOutcome::Failed(wait.error));
         true
+    }
+
+    /// The daemon is shutting down, or an external signal stopped the
+    /// provider, while its turn waited for a login refresh: claim the wait
+    /// so held input queues for the next turn instead of vanishing, and
+    /// settle the retained accounting. Returns the figures the interrupted
+    /// ending carries, or nothing when no wait was held (the ending then
+    /// settles exactly as it does for any other turn). The interrupted
+    /// settlement holds the queue, so the queued input waits for resume
+    /// instead of firing into the shutdown or the stopped provider.
+    pub(super) fn settle_retained_login_wait(&self, thread_id: ThreadId, turn: &mut ActiveTurn) -> (Usage, Option<f64>) {
+        let Some(wait) = turn.login_recovery.take() else {
+            return (Usage::default(), None);
+        };
+        self.queue_held_input(thread_id, &wait);
+        let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
+        (usage.unwrap_or_default(), cost_usd)
     }
 
     /// Record a failed attempt's usage and cost exactly once, merging what

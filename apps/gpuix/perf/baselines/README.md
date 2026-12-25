@@ -79,12 +79,17 @@ node scripts/perf-baseline.mjs --label phone-tailnet --condition tailnet \
 
 The condition label records where a report was taken. It does not upgrade a
 local run into a mobile or tailnet measurement, and a connect time is not an
-RPC round trip.
+RPC round trip. IPv6 endpoints use bracket form, `--connect [fd7a::1]:4711`.
+A connect that gets no answer fails after 10 seconds instead of hanging, so
+a dead endpoint reads as a failed run, not a stalled one.
 
 ## Long-duration stability
 
 `--soak-seconds` extends the application window and samples RSS/PSS and CPU
-through it. A 24 to 72 hour run is the same command with a long window on
+through it. The ready pattern still has to appear within 30 seconds of
+spawn, whatever the soak length: a marker that never appears fails the run
+instead of publishing a startup number for it, and only an output tail is
+kept in memory, so a chatty daemon cannot grow the runner over a long soak. A 24 to 72 hour run is the same command with a long window on
 hardware that can be left alone; short runs do not substitute for it:
 
 ```sh
@@ -99,7 +104,10 @@ Thresholds are calibrated per environment from repeated reports on that
 environment, never copied between machines. The file maps a workload to
 `median_max`, `p95_max`, or `max_max`; a named workload missing from the
 report fails the check, so a measurement that stops running cannot pass
-silently. Exit code 2 means a violation.
+silently. An empty file, unknown keys, empty limit sets, and non-numeric
+limits are rejected before the run starts, and an ingest file with no
+samples fails instead of publishing an empty workload. Exit code 2 means
+a violation.
 
 ```sh
 node scripts/perf-baseline.mjs --label ci --condition ci --runs 5 \

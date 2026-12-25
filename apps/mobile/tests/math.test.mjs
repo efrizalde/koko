@@ -57,6 +57,20 @@ test("display math nested in a blockquote or list item splits out; an alert keep
   assert.deepEqual(splitMath("$$x$$").map((s) => s.kind), ["math"]);
 });
 
+test("a bare TeX environment in a blockquote splits out whole; an alert keeps it", () => {
+  const env = "\\begin{aligned}\nx &= y\n\\end{aligned}";
+  const quoted = env.split("\n").map((line) => `> ${line}`).join("\n");
+  assert.deepEqual(splitMath(`> intro\n${quoted}\n> after`), [
+    { kind: "markdown", text: "> intro" },
+    { kind: "math", tex: env, source: env, fence: false },
+    { kind: "markdown", text: "> after" },
+  ]);
+  const alert = `> [!NOTE]\n${quoted}`;
+  assert.deepEqual(splitMath(alert), [{ kind: "markdown", text: alert }]);
+  const unclosed = "> \\begin{aligned}\n> x";
+  assert.deepEqual(splitMath(unclosed), [{ kind: "markdown", text: unclosed }]);
+});
+
 test("a same-line nested formula leaves no empty quote or bullet row", () => {
   assert.deepEqual(splitMath("> $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
   assert.deepEqual(splitMath("- $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);

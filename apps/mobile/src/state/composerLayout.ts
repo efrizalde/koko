@@ -112,3 +112,19 @@ export function draftPartOverlayIcon(
     return "doc.plaintext";
   return "xmark";
 }
+
+/**
+ * The composer's spoken name. A reason the thread cannot take a message
+ * (read-only, finished subagent, moved, inbound record) otherwise lives only
+ * in the placeholder, which a screen reader does not reliably speak, so the
+ * reason rides the input's accessible name next to the plain Message label.
+ */
+export function composerInputLabel(
+  running: boolean,
+  reason?: string,
+): string {
+  const base = running ? "Follow-up message" : "Message";
+  const text = reason?.trim();
+  if (!text) return base;
+  return `${base}. ${/[.!?]$/.test(text) ? text : `${text}.`}`;
+}
