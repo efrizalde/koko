@@ -32,6 +32,15 @@ const EXPIRED: &str = "This PDF closed. Open it again from the conversation.";
 const VIEWER_HTML: &str = include_str!("pdf_assets/viewer.html");
 const PDF_JS_GZ: &[u8] = include_bytes!("pdf_assets/pdf.min.mjs.gz");
 const PDF_WORKER_JS_GZ: &[u8] = include_bytes!("pdf_assets/pdf.worker.min.mjs.gz");
+// Reviewed provenance for the vendored PDF.js assets above. The test below
+// refuses drift, so an asset swap lands only with a reviewed version and
+// hash change in the same diff. Recorded in THIRD_PARTY_NOTICES.md too.
+#[cfg(test)]
+const PDFJS_VERSION: &str = "4.10.38";
+#[cfg(test)]
+const PDF_JS_GZ_SHA256: &str = "305391c36155f32ebf852d1a04ccdf9807bbd6d0eb049940c5612fd840ab349e";
+#[cfg(test)]
+const PDF_WORKER_JS_GZ_SHA256: &str = "afbe1604882671c499934bcc89c88c37127779f960828acd62cb69687b2a79b4";
 
 fn gunzip_static(gz: &'static [u8]) -> Result<Vec<u8>, std::io::Error> {
     let mut decoder = flate2::read::GzDecoder::new(gz);
@@ -470,6 +479,26 @@ mod tests {
     use super::*;
     use crate::previews::tickets::PreviewTickets;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn embedded_pdfjs_assets_match_pinned_provenance() {
+        use sha2::{Digest, Sha256};
+
+        for (name, gz, expected) in
+            [("pdf.min.mjs.gz", PDF_JS_GZ, PDF_JS_GZ_SHA256), ("pdf.worker.min.mjs.gz", PDF_WORKER_JS_GZ, PDF_WORKER_JS_GZ_SHA256)]
+        {
+            let actual: String = Sha256::digest(gz).iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(
+                actual, expected,
+                "{name} drifted from the reviewed pdfjs-dist@{PDFJS_VERSION} record: review the new asset, then update the version and hash together"
+            );
+            let plain = gunzip_static(gz).unwrap();
+            assert!(
+                plain.windows(PDFJS_VERSION.len()).any(|window| window == PDFJS_VERSION.as_bytes()),
+                "{name} does not carry the pinned PDF.js version {PDFJS_VERSION}"
+            );
+        }
+    }
 
     #[test]
     fn check_pdf_header_accepts_pdf_and_rejects_other_bytes() {

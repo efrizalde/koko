@@ -1312,41 +1312,50 @@ impl<F: AcpFlavor> Connection<F> {
                         | SessionUpdate::ToolCall(_)
                         | SessionUpdate::ToolCallUpdate(_)
                 );
-                {
+                let stale_tool = {
                     let mut activity = shared.lock_activity();
+                    // A late update for a tool from an earlier turn is stale: it
+                    // neither refreshes the idle clock nor pauses the watchdog
+                    // as a running tool in this turn.
+                    let stale_tool = match &n.update {
+                        SessionUpdate::ToolCallUpdate(update) => activity.is_stale_tool(&update.tool_call_id.to_string()),
+                        _ => false,
+                    };
                     // Only real turn progress resets the idle clock: mode, config, usage,
                     // command and session-info updates are heartbeat-style state, and a
                     // finished-but-unsettled prompt must not be kept alive by them.
-                    if is_progress(&n.update) {
+                    if is_progress(&n.update) && !stale_tool {
                         activity.progressed();
                     }
                     match &n.update {
                         SessionUpdate::ToolCall(call) if matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
-                            activity.tools.remove(&call.tool_call_id.to_string());
+                            activity.tool_announced(&call.tool_call_id.to_string(), None);
                         }
                         SessionUpdate::ToolCall(call) => {
-                            activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
+                            activity.tool_announced(&call.tool_call_id.to_string(), Some(flavor.tool_outlives_prompt(call)));
                         }
                         SessionUpdate::ToolCallUpdate(update)
-                            if matches!(update.fields.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) =>
+                            if !stale_tool && matches!(update.fields.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) =>
                         {
-                            activity.tools.remove(&update.tool_call_id.to_string());
+                            activity.tool_updated(&update.tool_call_id.to_string(), None);
                         }
                         // Some agents announce a running tool only through updates, with no
                         // tool_call first. It is still work, however quiet, so the watchdog
                         // pauses for it. An update with no status says nothing either way.
                         SessionUpdate::ToolCallUpdate(update)
-                            if matches!(update.fields.status, Some(ToolCallStatus::Pending | ToolCallStatus::InProgress)) =>
+                            if !stale_tool
+                                && matches!(update.fields.status, Some(ToolCallStatus::Pending | ToolCallStatus::InProgress)) =>
                         {
-                            activity.tools.entry(update.tool_call_id.to_string()).or_insert(false);
+                            activity.tool_updated(&update.tool_call_id.to_string(), Some(false));
                         }
                         SessionUpdate::UsageUpdate(_) => activity.reply_open = false,
                         _ => {}
                     }
-                    if output {
+                    if output && !stale_tool {
                         activity.reply_open = true;
                     }
-                }
+                    stale_tool
+                };
                 if F::PLAN_AS_TOOL
                     && let SessionUpdate::Plan(plan) = &n.update
                 {
@@ -1359,7 +1368,7 @@ impl<F: AcpFlavor> Connection<F> {
                     return Ok(());
                 }
                 // A reply the agent starts by itself, with no prompt open, is a turn of its own.
-                if F::BACKGROUND_REPLIES && output && shared.open_background_turn() {
+                if F::BACKGROUND_REPLIES && output && !stale_tool && shared.open_background_turn() {
                     events.emit(DriverEvent::ResponseStarted);
                 }
                 let merge_without_tool = F::MERGE_CONSECUTIVE_V1_MESSAGES && !v2;
@@ -1402,7 +1411,15 @@ impl<F: AcpFlavor> Connection<F> {
                     SessionUpdate::ToolCallUpdate(u) if flavor.hides_tool(u.meta.as_ref()) => None,
                     SessionUpdate::ToolCall(tc) => {
                         messages.lock().await.tool_started();
-                        let (name, input) = flavor.tool_call(&tc);
+                        let (name, mut input) = flavor.tool_call(&tc);
+                        // Some ACP edits identify their files only in locations. Keep MCP arguments intact.
+                        if tc.kind == ToolKind::Edit
+                            && !tc.locations.is_empty()
+                            && !name.starts_with("mcp__")
+                            && let Some(fields) = input.as_object_mut()
+                        {
+                            fields.insert("locations".into(), json!(tc.locations));
+                        }
                         Some(DriverEvent::ToolStarted(ToolCall { id: tc.tool_call_id.to_string(), name, input, parent_id: None }))
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
@@ -1721,8 +1738,9 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.turn_open = false;
                         activity.background = false;
                         // A tool whose completion never came (a stopped or failed turn, a missed update)
-                        // must not hold or keep busy the turns after this one.
-                        activity.tools.clear();
+                        // must not hold or keep busy the turns after this one, and a
+                        // late update for it must not refresh a later turn's clock.
+                        activity.end_turn_tools();
                     }
                     shared.withdraw_all().await;
                     shared.events.emit(event);

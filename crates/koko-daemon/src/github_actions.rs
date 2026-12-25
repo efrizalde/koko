@@ -120,6 +120,7 @@ pub(crate) fn parse_job(v: &Value) -> Option<WorkflowJob> {
         allow_failure: false,
         trigger: false,
         downstream_url: None,
+        external_url: None,
         id: v.get("id")?.as_u64()?,
         name: text(v, "name"),
         status: text(v, "status"),

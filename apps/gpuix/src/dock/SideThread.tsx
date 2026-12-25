@@ -7,7 +7,8 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { machineHub } from '../machines/index.ts'
 import { N } from '../nav/glyphs.ts'
 import { registerSideConversation } from './sideNavigation.ts'
-import { discardSideChat } from './sideDiscard.ts'
+import { discardSideChat, isUnusedSideChat, registerSideChatClose } from './sideDiscard.ts'
+import { getNav } from '../nav/store.ts'
 import { archiveThread } from '../nav/actions.ts'
 import { openThreadInMain } from '../nav/history.ts'
 import { toast } from '../shell/toasts.tsx'
@@ -192,6 +193,24 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   }
   const pending = useSideSelection()
   const request = pending?.host === host && pending.ownerId === ownerId && pending.targetId === targetId && pending.machineId === machine ? pending : null
+  // Closing this tab discards the chat while it is still unused, so an
+  // opened and abandoned side chat does not stay in the list empty (#51).
+  // A used chat, a draft, a pending quote, or work in flight keeps the
+  // plain tab close and stays listed. While a discard is landing the
+  // handler steps aside so its own close goes through; a refused archive
+  // re-registers through the discarding change below.
+  const closeState = useRef({ snapshot, side, working, promoting, discarding, request })
+  closeState.current = { snapshot, side, working, promoting, discarding, request }
+  const discardRef = useRef(discard)
+  discardRef.current = discard
+  useEffect(() => registerSideChatClose(ownerId, targetId, machine, () => {
+    const state = closeState.current
+    if (!ownSideChat || state.request || state.working || state.promoting || state.discarding) return false
+    if (state.side?.status === 'archived' || getNav().composerDrafts[`thread:${targetId}`]) return false
+    if (!isUnusedSideChat(state.snapshot, ownerId, state.side?.forked_from?.turn_id)) return false
+    void discardRef.current()
+    return true
+  }), [ownerId, targetId, machine, ownSideChat, discarding])
   const [missed, setMissed] = useState('')
   useEffect(() => {
     if (request && snapshot.loaded && side && !attachSideSelection(request, pane)) setMissed(request.quote.id)

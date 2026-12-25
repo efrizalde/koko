@@ -177,6 +177,11 @@ pub struct PeerMoveCommitParams {
     /// it. Absent from an older daemon, which simply moves no goal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<crate::methods::ThreadGoal>,
+    /// Whether the source thread was pinned; the moved thread keeps the
+    /// pin. Absent from an older daemon, which moves it unpinned, and an
+    /// older destination ignores the field the same way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     pub items: Vec<HistoryItem>,
     /// Items dropped from the front to fit [`MAX_HISTORY_BYTES`].
     #[serde(default)]

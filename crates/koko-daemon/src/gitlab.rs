@@ -143,6 +143,47 @@ pub(crate) fn is_gitlab_host(host: &str, configured: &str) -> bool {
     host == "gitlab.com" || configured.lines().any(|entry| entry.trim().eq_ignore_ascii_case(host))
 }
 
+/// The hostname part of a `host` or `host:port` value. Bracketed IPv6 keeps its brackets.
+fn host_name(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest.split_once(']').map_or(host, |(name, _)| &host[..name.len() + 2]);
+    }
+    host.split_once(':').map_or(host, |(name, _)| name)
+}
+
+/// Resolve a parsed remote against the configured self-hosted hosts.
+///
+/// An SSH remote names only the hostname, so it cannot carry the port an instance
+/// serves HTTPS on. When exactly one configured entry for that hostname carries a
+/// port, that entry becomes the web and API host. Matching stays exact otherwise:
+/// an HTTPS remote on another port, or two configured ports for one hostname,
+/// resolves to nothing instead of guessing where credentials would go.
+pub(crate) fn configured_remote(remote: Remote, configured: &str) -> Option<Remote> {
+    if is_gitlab_host(&remote.host, configured) {
+        return Some(remote);
+    }
+    if host_name(&remote.host) != remote.host {
+        return None;
+    }
+    let mut adopted: Option<String> = None;
+    for entry in configured.lines().map(str::trim).filter(|entry| !entry.is_empty()) {
+        let Some((name, port)) = entry.rsplit_once(':') else { continue };
+        if !name.eq_ignore_ascii_case(&remote.host) || port.parse::<u16>().is_err() {
+            continue;
+        }
+        let entry = entry.to_ascii_lowercase();
+        match &adopted {
+            None => adopted = Some(entry),
+            Some(known) if *known != entry => return None,
+            Some(_) => {}
+        }
+    }
+    let host = adopted?;
+    let web_base = Url::parse(&format!("https://{host}/")).ok()?;
+    let api_base = Url::parse(&format!("https://{host}/api/v4/")).ok()?;
+    Some(Remote { host, web_base, api_base, ..remote })
+}
+
 async fn remote(cwd: &Path) -> Result<Option<Remote>> {
     let raw = crate::github::run(cwd, "git", &["remote", "get-url", "origin"]).await.ok();
     let Some(remote) = raw.and_then(|raw| Remote::parse(&raw)) else {
@@ -153,7 +194,7 @@ async fn remote(cwd: &Path) -> Result<Option<Remote>> {
     } else {
         crate::github::run(cwd, "git", &["config", "--global", "--get-all", "koko.gitLabHost"]).await.unwrap_or_default()
     };
-    Ok(is_gitlab_host(&remote.host, &configured).then_some(remote))
+    Ok(configured_remote(remote, &configured))
 }
 
 pub(crate) async fn is_remote(cwd: &Path) -> bool {
@@ -595,6 +636,14 @@ fn pipeline_check(value: &Value, pipeline_required: bool) -> Option<PrCheck> {
 /// raw conclusion, but is never required: the shared checks folding reads `allow_failure`
 /// and counts a failed or canceled result as non-blocking instead of a failed check.
 /// Requiredness comes only from GitLab's own flag, never from the job name or stage.
+/// An external job's details page, from the commit status its system posted. Only
+/// http(s) counts: the URL is set outside GitLab and ends up opened from the UI.
+fn external_url(value: &Value) -> Option<String> {
+    let raw = value.get("target_url").and_then(Value::as_str)?.trim();
+    let url = Url::parse(raw).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| raw.to_owned())
+}
+
 fn job_check(job: &Value) -> Option<PrCheck> {
     let (status, conclusion) = check_state(job.get("status")?.as_str()?)?;
     let allow_failure = job.get("allow_failure").and_then(Value::as_bool).unwrap_or_default();
@@ -602,7 +651,8 @@ fn job_check(job: &Value) -> Option<PrCheck> {
         name: text(job, "name"),
         status: status.into(),
         conclusion: conclusion.into(),
-        url: text(job, "web_url"),
+        // An external job links to where it ran, not to its internal GitLab page.
+        url: external_url(job).unwrap_or_else(|| text(job, "web_url")),
         is_required: allow_failure.then_some(false),
         allow_failure,
         workflow_name: Some("GitLab CI".into()),
@@ -830,6 +880,18 @@ pub(crate) async fn pr_page(cwd: &Path, remote: Remote, p: &PrPageParams) -> Res
                 let page = client.page(client.project_endpoint(&format!("pipelines/{id}/jobs")), page_number, PAGE_SIZE).await?;
                 result.has_more = page.has_more;
                 result.checks = page.rows.iter().filter_map(job_check).collect();
+                // External jobs ride the first page only, so paging never repeats them.
+                if page_number == 1 {
+                    let known: std::collections::HashSet<u64> =
+                        page.rows.iter().filter_map(|row| row.get("id").and_then(Value::as_u64)).collect();
+                    result.checks.extend(
+                        external_statuses(&client, &text(&detail, "sha"), id)
+                            .await?
+                            .iter()
+                            .filter(|row| row.get("id").and_then(Value::as_u64).is_none_or(|job_id| !known.contains(&job_id)))
+                            .filter_map(job_check),
+                    );
+                }
             }
         }
         PrPageKind::Timeline => {
@@ -1254,6 +1316,14 @@ pub(crate) async fn actions_run(cwd: &Path, p: &ActionsRunParams) -> Result<Acti
     )?;
     jobs.extend(triggers);
     let run = parse_pipeline(&pipeline).context("GitLab returned an invalid pipeline")?;
+    let known: std::collections::HashSet<u64> = jobs.iter().map(|job| job.id).collect();
+    jobs.extend(
+        external_statuses(&client, &run.head_sha, run_id)
+            .await?
+            .iter()
+            .filter_map(parse_external_job)
+            .filter(|job| !known.contains(&job.id)),
+    );
     let stage_order = match pipeline.get("iid").and_then(Value::as_u64) {
         Some(iid) if !jobs.is_empty() => match pipeline_stages(&client, iid).await {
             Ok(stages) => stages,
@@ -1280,6 +1350,32 @@ async fn pipeline_jobs(client: &ClientState, url: Url, trigger: bool) -> Result<
         ensure!(jobs.len() > before, "GitLab returned a pipeline job page without any new jobs.");
     }
     Ok(jobs)
+}
+
+/// External jobs on one pipeline: commit statuses an outside system posted, which the
+/// pipeline jobs endpoint does not return. A status counts only when it belongs to this
+/// pipeline and carries an external details URL, so plain builds stay out.
+async fn external_statuses(client: &ClientState, sha: &str, pipeline_id: u64) -> Result<Vec<Value>> {
+    if sha.is_empty() {
+        return Ok(Vec::new());
+    }
+    let url = client.project_endpoint(&format!("repository/commits/{sha}/statuses"));
+    let mut statuses = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for page in 1.. {
+        let next = client.page(url.clone(), page, 100).await?;
+        let rows = next.rows.len();
+        statuses.extend(next.rows.into_iter().filter(|row| {
+            row.get("pipeline_id").and_then(Value::as_u64) == Some(pipeline_id)
+                && external_url(row).is_some()
+                && row.get("id").and_then(Value::as_u64).is_some_and(|id| ids.insert(id))
+        }));
+        if !next.has_more {
+            break;
+        }
+        ensure!(rows > 0, "GitLab returned an empty commit status page.");
+    }
+    Ok(statuses)
 }
 
 async fn pipeline_stages(client: &ClientState, iid: u64) -> Result<Vec<String>> {
@@ -1316,6 +1412,7 @@ async fn pipeline_stages(client: &ClientState, iid: u64) -> Result<Vec<String>> 
 fn parse_job(value: &Value, trigger: bool) -> Option<WorkflowJob> {
     let id = value.get("id")?.as_u64()?;
     let (status, conclusion) = actions_status(value.get("status")?.as_str()?);
+    let external = external_url(value);
     Some(WorkflowJob {
         id,
         name: text(value, "name"),
@@ -1323,7 +1420,7 @@ fn parse_job(value: &Value, trigger: bool) -> Option<WorkflowJob> {
         conclusion: conclusion.into(),
         started_at: value.get("started_at").and_then(Value::as_str).map(str::to_owned),
         completed_at: value.get("finished_at").and_then(Value::as_str).map(str::to_owned),
-        url: text(value, "web_url"),
+        url: external.clone().unwrap_or_else(|| text(value, "web_url")),
         labels: value
             .get("tag_list")
             .and_then(Value::as_array)
@@ -1337,7 +1434,15 @@ fn parse_job(value: &Value, trigger: bool) -> Option<WorkflowJob> {
         allow_failure: value.get("allow_failure").and_then(Value::as_bool).unwrap_or_default(),
         trigger,
         downstream_url: value.pointer("/downstream_pipeline/web_url").and_then(Value::as_str).map(str::to_owned),
+        external_url: external,
     })
+}
+
+/// One external commit status as a pipeline job, in GitLab's own `external` stage.
+fn parse_external_job(value: &Value) -> Option<WorkflowJob> {
+    let mut job = parse_job(value, false)?;
+    job.stage = Some("external".into());
+    Some(job)
 }
 
 pub(crate) async fn actions_log(cwd: &Path, p: &ActionsLogParams) -> Result<ActionsLogResult> {
@@ -1433,6 +1538,30 @@ mod tests {
         assert_eq!(https.host, "gitlab.example.com");
         assert_eq!(https.project_path, "platform/tools/koko");
         assert_eq!(https.project_id(), "platform%2Ftools%2Fkoko");
+    }
+
+    #[test]
+    fn ssh_remotes_adopt_the_configured_https_port() {
+        // An SSH remote cannot name the HTTPS port, so the one configured
+        // host:port entry for its hostname becomes the web and API host.
+        for url in ["git@code.example.org:platform/tools/koko.git", "ssh://git@code.example.org:2222/platform/tools/koko.git"] {
+            let remote = configured_remote(Remote::parse(url).unwrap(), "code.example.org:8443").unwrap();
+            assert_eq!(remote.host, "code.example.org:8443", "{url}");
+            assert_eq!(remote.api_base.as_str(), "https://code.example.org:8443/api/v4/", "{url}");
+            assert_eq!(remote.merge_request_url(7), "https://code.example.org:8443/platform/tools/koko/-/merge_requests/7", "{url}");
+        }
+        // Exact matches keep working, case included, and duplicates agree.
+        let https = Remote::parse("https://code.example.org:8443/a/b.git").unwrap();
+        assert_eq!(configured_remote(https.clone(), "CODE.example.org:8443\ncode.example.org:8443"), Some(https));
+        // No guessing: another port, two configured ports, a bare entry for a
+        // ported HTTPS remote, and a bad port all resolve to nothing.
+        let ssh = || Remote::parse("git@code.example.org:a/b.git").unwrap();
+        assert!(configured_remote(ssh(), "other.example.org:8443").is_none());
+        assert!(configured_remote(ssh(), "code.example.org:8443\ncode.example.org:9443").is_none());
+        assert!(configured_remote(ssh(), "code.example.org:https").is_none());
+        let ported = Remote::parse("https://code.example.org:9443/a/b.git").unwrap();
+        assert!(configured_remote(ported, "code.example.org").is_none());
+        assert!(configured_remote(ssh(), "").is_none());
     }
 
     #[test]
@@ -1733,5 +1862,36 @@ mod tests {
             assert_eq!(job.downstream_url.as_deref(), Some("https://gitlab.com/a/b/-/pipelines/9"));
             assert!(job.trigger && job.allow_failure);
         }
+    }
+
+    #[test]
+    fn external_jobs_link_to_their_external_details_page() {
+        let status = serde_json::json!({
+            "id": 9, "name": "jenkins/build", "status": "failed", "pipeline_id": 3,
+            "target_url": "https://ci.example.com/job/build/9",
+            "web_url": "https://gitlab.example.com/a/b/-/jobs/9",
+            "started_at": "2026-12-25T10:00:00Z", "finished_at": "2026-12-25T10:02:00Z"
+        });
+        let job = parse_external_job(&status).unwrap();
+        assert_eq!(job.stage.as_deref(), Some("external"));
+        assert_eq!(job.url, "https://ci.example.com/job/build/9");
+        assert_eq!(job.external_url.as_deref(), Some("https://ci.example.com/job/build/9"));
+        let check = job_check(&status).unwrap();
+        assert_eq!(check.url, "https://ci.example.com/job/build/9");
+        assert_eq!(check.conclusion, "FAILURE");
+        // A target that is not http(s) never becomes the link; the internal page stays.
+        let mut unsafe_target = status.clone();
+        unsafe_target["target_url"] = serde_json::json!("javascript:alert(1)");
+        assert_eq!(external_url(&unsafe_target), None);
+        assert_eq!(parse_external_job(&unsafe_target).unwrap().url, "https://gitlab.example.com/a/b/-/jobs/9");
+        assert_eq!(job_check(&unsafe_target).unwrap().url, "https://gitlab.example.com/a/b/-/jobs/9");
+        // Plain jobs keep their internal link and carry no external URL.
+        let plain = parse_job(
+            &serde_json::json!({"id": 4, "name": "test", "status": "success", "web_url": "https://gitlab.example.com/a/b/-/jobs/4"}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(plain.url, "https://gitlab.example.com/a/b/-/jobs/4");
+        assert_eq!(plain.external_url, None);
     }
 }

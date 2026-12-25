@@ -1482,6 +1482,18 @@ function positionalArgs(args: readonly string[]): string[] {
   return positional
 }
 
+// Only a quoted delimiter gives us literal file text. Stop at its closing
+// line, since Claude often runs tests in the same Bash call.
+export function shellWriteContent(input: JsonValue): string | null {
+  const command = inputText(input, ["command", "cmd"])
+  if (!command?.includes("<<")) return null
+  const [header, ...body] = command.split(/\r?\n/)
+  const match = /^(?:cd\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s*&&\s*)?cat\s*>\s*(?:"[^"]+"|'[^']+'|[^\s;&|<>]+)\s*<<\s*(['"])(\w+)\1\s*$/.exec(header!)
+  if (!match) return null
+  const end = body.indexOf(match[2]!)
+  return end > 0 ? body.slice(0, end).join("\n") + "\n" : null
+}
+
 /** The file a command writes through `>`/`>>`, if any. */
 function redirectTarget(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i += 1) {

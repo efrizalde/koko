@@ -29,6 +29,8 @@ mod agent_items;
 mod antigravity_rules;
 mod archive_cascade;
 mod aside;
+mod asset_intake;
+use asset_intake::{asset_extension, validated_image_part};
 mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
@@ -80,6 +82,8 @@ mod oversized;
 mod pick_request;
 mod picker_refusals;
 mod pins;
+mod plan_policy;
+use plan_policy::{PLAN_READ_ONCE, asks_user, plan_app_tool_allowed, plan_read_once_input, plan_read_only};
 mod prewarm;
 mod project_map;
 pub(crate) mod project_roots;
@@ -160,6 +164,18 @@ impl std::fmt::Display for ThreadBusy {
 }
 
 impl std::error::Error for ThreadBusy {}
+
+const COMMIT_MESSAGE_DIFF_LIMIT: usize = 20_000;
+
+/// A generated-message diff cut to the prompt budget, with the cut named in
+/// the prompt instead of silent (#109).
+fn commit_message_prompt_diff(diff: &str, truncated: bool) -> String {
+    let mut shown: String = diff.chars().take(COMMIT_MESSAGE_DIFF_LIMIT).collect();
+    if truncated || shown.chars().count() < diff.chars().count() {
+        shown.push_str("\n\n[Diff truncated: only the first part is shown. Describe only what is shown.]");
+    }
+    shown
+}
 
 impl Orchestrator {
     pub(crate) fn provider_catalog_cache(&self) -> Arc<crate::state::ProviderCatalogCache> {
@@ -1605,57 +1621,6 @@ impl Drop for AgentUpdateWaitAnnouncer {
             self.emit_ended(kind, AgentUpdateWaitOutcome::Cancelled);
         }
     }
-}
-
-/// One image part from raw bytes: the image itself under its real media
-/// type when the bytes decode, a readable text error naming only the file
-/// when they do not (#535). BMP and TIFF become PNG, as uploads already do,
-/// since providers do not take them.
-fn validated_image_part(name: Option<&str>, bytes: Vec<u8>) -> ContentPart {
-    use base64::Engine;
-    match image_validation::validate(&bytes) {
-        Ok("image/bmp" | "image/tiff") => match crate::thumbnail::portable_png(&bytes) {
-            Some(png) => ContentPart::Image { media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(png) },
-            None => ContentPart::Text { text: image_validation::error_text(name, image_validation::ImageProblem::Corrupt) },
-        },
-        Ok(mime) => ContentPart::Image { media_type: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) },
-        Err(problem) => ContentPart::Text { text: image_validation::error_text(name, problem) },
-    }
-}
-
-/// The file extension for an uploaded asset: a validated image's real type, else its name's own (short and
-/// alphanumeric), else one for its media type. A `.jfif` name is handed over as `.jpg`: agents tell a file's
-/// kind by its extension, and the bytes are JPEG.
-fn asset_extension(name: &str, media_type: &str) -> Option<String> {
-    // A validated image's real type beats its name (#535): a JPEG saved as
-    // `.png` is handed over as `.jpg`, the extension agents read it by.
-    let by_type = match media_type.split(';').next().unwrap_or("").trim() {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/avif" => Some("avif"),
-        "image/heic" => Some("heic"),
-        _ => None,
-    };
-    if let Some(ext) = by_type {
-        return Some(ext.into());
-    }
-    let own = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-    if let Some(ext) = own.filter(|ext| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())) {
-        return Some(if ext == "jfif" { "jpg".into() } else { ext });
-    }
-    let ext = match media_type.split(';').next().unwrap_or("").trim() {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/heic" => "heic",
-        "application/pdf" => "pdf",
-        "text/plain" => "txt",
-        _ => return None,
-    };
-    Some(ext.into())
 }
 
 /// Computer-use consent for one tool call, bound to its owning turn.
@@ -5484,7 +5449,10 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
-                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(thread.provider.kind)),
+                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(
+                    thread.provider.kind,
+                    self.inner.settings.get().acp_idle_limit,
+                )),
             });
         }
         live.turn_ready.notify_one();
@@ -7228,11 +7196,41 @@ impl Orchestrator {
         .await
     }
 
-    pub async fn generate_commit_message(&self, thread: &Thread) -> Result<String> {
+    /// The diff a generated commit message may describe (#109): staged only
+    /// when the commit will be staged only, so unstaged work never leaks
+    /// into the message. The staged state rides along so a change during
+    /// generation discards the text instead of describing the wrong set.
+    pub(super) async fn commit_message_diff(
+        repo: &Repo,
+        exclude: &[String],
+        include_unstaged: bool,
+    ) -> Result<(String, Option<(String, String)>)> {
+        if include_unstaged {
+            let snapshot = repo.snapshot_excluding("koko commit message", exclude).await?;
+            let head = repo.head().await.unwrap_or_default();
+            if head.is_empty() {
+                return Ok((String::new(), None));
+            }
+            let diff = repo.diff(&head, &snapshot).await?;
+            return Ok((commit_message_prompt_diff(&diff.patch, diff.patch_truncated), None));
+        }
+        let staged = (repo.head().await.unwrap_or_default(), repo.index_tree().await?);
+        let diff = repo.diff_uncommitted(true, None, COMMIT_MESSAGE_DIFF_LIMIT).await?;
+        Ok((commit_message_prompt_diff(&diff.patch, diff.patch_truncated), Some(staged)))
+    }
+
+    pub(super) async fn ensure_staged_unchanged(repo: &Repo, staged: Option<&(String, String)>) -> Result<()> {
+        let Some(staged) = staged else { return Ok(()) };
+        let now = (repo.head().await.unwrap_or_default(), repo.index_tree().await?);
+        if now != *staged {
+            return Err(anyhow!("Staged files changed during generation. Retry"));
+        }
+        Ok(())
+    }
+
+    pub async fn generate_commit_message(&self, thread: &Thread, include_unstaged: bool) -> Result<String> {
         let repo = Repo::new(&thread.cwd);
-        let snapshot = repo.snapshot("koko commit message").await?;
-        let head = repo.head().await.unwrap_or_default();
-        let diff = if head.is_empty() { String::new() } else { repo.diff(&head, &snapshot).await?.patch };
+        let (diff, staged) = Self::commit_message_diff(&repo, &[], include_unstaged).await?;
         let style = writing_style::instruction(
             &self.inner.settings.get().source_control,
             std::path::Path::new(&thread.cwd),
@@ -7241,9 +7239,10 @@ impl Orchestrator {
         .await;
         let prompt = format!(
             "Write a git commit message for the diff below. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\nWriting style (wording only; the format above still applies):\n{style}\n\nDiff:\n{}",
-            diff.chars().take(20000).collect::<String>()
+            diff
         );
         let text = self.one_shot_any(thread, methods::HelperTextFeature::CommitMessages, &prompt).await?;
+        Self::ensure_staged_unchanged(&repo, staged.as_ref()).await?;
         Ok(text.trim().trim_matches('`').trim().to_string())
     }
 
@@ -8639,6 +8638,38 @@ impl Orchestrator {
         if let Some(alias) = live.task_aliases.lock().await.get(&update.id).cloned() {
             update.id = alias;
         }
+        if !live.tasks.lock().await.contains_key(&update.id) {
+            // A replacement session can report on a child the session before
+            // it started: a live task finishing, or a stopped one resuming.
+            // Reconcile the stored task onto this session so the update lands
+            // on its original turn instead of vanishing. A task another live
+            // session still owns is that session's to report on, so a reused
+            // native id never adopts the retained owner's task.
+            let mut owners = Vec::new();
+            if let Some(current) = self.inner.sessions.lock().await.get(&thread_id).cloned()
+                && !Arc::ptr_eq(&current, live)
+            {
+                owners.push(current);
+            }
+            owners.extend(
+                self.inner
+                    .retained_sessions
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|((owner, _), (_, session))| *owner == thread_id && !Arc::ptr_eq(session, live))
+                    .map(|(_, (_, session))| session.clone()),
+            );
+            let mut owned_elsewhere = false;
+            for owner in owners {
+                owned_elsewhere |= owner.tasks.lock().await.contains_key(&update.id);
+            }
+            if !owned_elsewhere
+                && let Some(stored) = self.inner.store.runtime_tasks_for_thread(thread_id)?.into_iter().find(|task| task.id == update.id)
+            {
+                live.tasks.lock().await.entry(stored.id.clone()).or_insert(stored);
+            }
+        }
         let mut tasks = live.tasks.lock().await;
         let Some(task) = tasks.get_mut(&update.id) else {
             tracing::debug!(thread_id = %thread_id, task_id = %update.id, "provider updated an unknown runtime task");
@@ -8893,9 +8924,14 @@ impl Orchestrator {
             if let Some(internal) = turn.internal.as_mut() {
                 internal.finish(Err("The session exited before it wrote a handoff.".into()));
             } else if shutting_down {
-                self.interrupt_turn_for_shutdown(thread_id, turn.id).await;
+                // A turn waiting on a login refresh (or the shared
+                // network-edge retry) keeps its held input and retained
+                // accounting through the shutdown ending (`expired_login.rs`).
+                let (usage, cost_usd) = self.settle_retained_login_wait(thread_id, &mut turn);
+                self.interrupt_turn_for_shutdown(thread_id, turn.id, usage, cost_usd).await;
             } else if sigterm_exit {
-                self.interrupt_exited_turn(thread_id, &live, turn.id).await;
+                let (usage, cost_usd) = self.settle_retained_login_wait(thread_id, &mut turn);
+                self.interrupt_exited_turn(thread_id, &live, turn.id, usage, cost_usd).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
                 self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref(), unknown_tools)
                     .await;
@@ -8946,15 +8982,15 @@ impl Orchestrator {
     /// interrupted (never a guessed failure), its root tool calls close as
     /// failed, and its subagents are left for the next start to record as
     /// outcome unknown.
-    async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
+    async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId, usage: Usage, cost_usd: Option<f64>) {
         let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.", true);
         let _ = self.emit(
             thread_id,
             Some(turn_id),
             EventPayload::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
-                usage: Usage::default(),
-                cost_usd: None,
+                usage,
+                cost_usd,
                 duration_ms: 0,
                 terminal_message_id: None,
                 quiet: false,
@@ -8992,7 +9028,14 @@ impl Orchestrator {
     /// conversation kept, so the next message starts a clean session on
     /// the same conversation. The pump has already closed the turn's open
     /// tool calls and subagents as interrupted.
-    async fn interrupt_exited_turn(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId) {
+    async fn interrupt_exited_turn(
+        &self,
+        thread_id: ThreadId,
+        live: &Arc<LiveSession>,
+        turn_id: TurnId,
+        usage: Usage,
+        cost_usd: Option<f64>,
+    ) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
         let name = self
             .inner
@@ -9007,8 +9050,8 @@ impl Orchestrator {
             Some(turn_id),
             EventPayload::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
-                usage: Usage::default(),
-                cost_usd: None,
+                usage,
+                cost_usd,
                 duration_ms: 0,
                 terminal_message_id: None,
                 quiet: false,
@@ -10454,133 +10497,6 @@ fn json_bool(value: &serde_json::Value, keys: &[&str]) -> bool {
 fn json_false(value: &serde_json::Value, keys: &[&str]) -> bool {
     keys.iter().any(|key| value.get(*key).and_then(serde_json::Value::as_bool) == Some(false))
         || ["raw", "args", "input"].iter().any(|key| value.get(*key).is_some_and(|nested| json_false(nested, keys)))
-}
-
-/// Whether a harness request with this tool name asks the user something:
-/// a question, a form, or a plan to start implementing. Full access answers
-/// permissions, never these.
-fn asks_user(tool_name: &str) -> bool {
-    koko_protocol::is_user_input_tool(tool_name) || tool_name == "ExitPlanMode"
-}
-
-/// The marker a Plan read-only approval carries in its `input`: clients
-/// present it as one-time only (no session or always row), and the daemon
-/// downgrades a remembered grant to AllowOnce. Like `koko_plan_exit`, it is
-/// daemon-issued; a harness sending it gains nothing, since the gate stamps
-/// it only on requests it classified itself.
-const PLAN_READ_ONCE: &str = "koko_plan_read_once";
-
-/// Whether one of Koko's own tools may run in a Plan turn (#111): an
-/// explicit read-only allowlist, fail closed. Inspection reads and asking
-/// the person a question run as they do in any mode; everything else is
-/// refused, including writes that would only open an approval card,
-/// delegation and messaging (another turn could mutate), publishing,
-/// terminal and computer action, secret, login, and permission requests,
-/// gateway tools, and any name this build does not know. `koko_git` is
-/// allowed only for its read operations, by exact `op`.
-fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -> bool {
-    if name == "koko_git" {
-        return matches!(arguments.get("op").and_then(serde_json::Value::as_str), Some("status" | "log" | "diff" | "branches"));
-    }
-    matches!(
-        name,
-        "koko_agent_capabilities"
-            | "koko_agent_status"
-            | "koko_agent_wait"
-            | "koko_ask_user"
-            | "koko_computer_apps"
-            | "koko_computer_help"
-            | "koko_computer_observe"
-            | "koko_computer_screenshot"
-            | "koko_list_files"
-            | "koko_list_terminals"
-            | "koko_machines"
-            | "koko_note_read"
-            | "koko_notes_search"
-            | "koko_pending_questions"
-            | "koko_project_map"
-            | "koko_read_file"
-            | "koko_read_terminal"
-            | "koko_request_pick"
-            | "koko_runtime_tasks"
-            | "koko_schedule_list"
-            | "koko_task_read"
-            | "koko_tasks_list"
-            | "koko_thread_context"
-            | "koko_thread_read"
-            | "koko_threads_search"
-            | "koko_workspace_diff"
-    )
-}
-
-/// Whether a permission request is verifiably read-only inspection, by the
-/// exact shape its harness sends: an explicit allowlist per provider, never
-/// a substring guess on a command line. Shell and command tools are never
-/// classified, however harmless the command looks; web fetch and search,
-/// skills, subagents, MCP tools, permission grants, and anything
-/// unclassifiable stay refused in Plan. When in doubt, this says no.
-///
-/// The shapes, as the drivers emit them: Claude and Antigravity name their
-/// built-in read/search tools (`Read`/`Grep`/`Glob`, Antigravity also
-/// `LS`); OpenCode names the permission category (`read`/`grep`/`glob`/
-/// `list`, echoed in `input.permission`); Pi and Oh My Pi name their
-/// read-only builtins (`read`/`grep`/`find`/`ls`); Cursor names the ACP
-/// tool kind (`read`/`search`); Grok and generic ACP carry the typed ACP
-/// kind the driver read, in `input.koko_tool_kind`, since their tool name
-/// can be the agent's own title or meta name. Codex asks only for commands,
-/// file changes, and permission grants, so it has no read shape here.
-///
-/// An ACP-shaped request (one carrying `options`) must offer an allow-once
-/// option: without one, approving could only select a remembered grant,
-/// which Plan never does, so the request stays refused.
-fn plan_read_only(provider: ProviderKind, tool_name: &str, input: &serde_json::Value) -> bool {
-    let Some(object) = input.as_object() else { return false };
-    let named = match provider {
-        ProviderKind::ClaudeCode => matches!(tool_name, "Read" | "Grep" | "Glob"),
-        ProviderKind::Antigravity => matches!(tool_name, "Read" | "Grep" | "Glob" | "LS"),
-        ProviderKind::Opencode => {
-            matches!(tool_name, "read" | "grep" | "glob" | "list")
-                && object.get("permission").and_then(serde_json::Value::as_str) == Some(tool_name)
-        }
-        ProviderKind::Pi | ProviderKind::Omp => matches!(tool_name, "read" | "grep" | "find" | "ls"),
-        ProviderKind::Cursor => matches!(tool_name, "read" | "search"),
-        ProviderKind::GrokBuild | ProviderKind::Acp => {
-            !tool_name.starts_with("mcp__")
-                && !tool_name.starts_with("koko_")
-                && matches!(object.get("koko_tool_kind").and_then(serde_json::Value::as_str), Some("read" | "search"))
-        }
-        ProviderKind::Codex => false,
-    };
-    if !named {
-        return false;
-    }
-    match object.get("options") {
-        None => true,
-        Some(serde_json::Value::Array(options)) => !options.is_empty() && options.iter().any(|option| option_kind_is(option, "allowonce")),
-        Some(_) => false,
-    }
-}
-
-/// An ACP permission option's kind, compared without case or separators:
-/// the default card spells it `allow_once`, Cursor's `AllowOnce`.
-fn option_kind_is(option: &serde_json::Value, wanted: &str) -> bool {
-    option
-        .get("kind")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|kind| kind.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).eq(wanted.chars()))
-}
-
-/// A Plan read's presented input: the one-time marker stamped, and the
-/// harness's allow-always options removed so no client offers a grant the
-/// daemon would not honor.
-fn plan_read_once_input(mut input: serde_json::Value) -> serde_json::Value {
-    if let Some(object) = input.as_object_mut() {
-        object.insert(PLAN_READ_ONCE.into(), serde_json::Value::Bool(true));
-        if let Some(serde_json::Value::Array(options)) = object.get_mut("options") {
-            options.retain(|option| !option_kind_is(option, "allowalways"));
-        }
-    }
-    input
 }
 
 fn json_text(value: &serde_json::Value, keys: &[&str]) -> Option<String> {

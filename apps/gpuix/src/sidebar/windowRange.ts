@@ -12,3 +12,10 @@ export function pixelWindowRange(length: number, height: (index: number) => numb
   while (end < length && remaining > 0) remaining -= Math.max(1, height(end++))
   return { start, end }
 }
+
+/** One past the last row on screen from the painted top; a row counts once half of it shows. */
+export function rowsInViewEnd(length: number, height: (index: number) => number, first: number, offset: number, viewport: number) {
+  let end = Math.max(0, Math.min(length, first)), y = -offset
+  while (end < length && y + height(end) / 2 < viewport) y += height(end++)
+  return end
+}

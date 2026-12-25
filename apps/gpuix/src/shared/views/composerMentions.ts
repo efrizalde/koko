@@ -49,7 +49,7 @@ const PREFIXES: Record<string, MentionKind> = {
 export function parseMentionQuery(query: string): { kind: MentionKind | null; prefixLength: number; term: string } {
   const match = /^([a-z]+):/i.exec(query)
   const kind = match ? PREFIXES[match[1]!.toLowerCase()] : undefined
-  return kind ? { kind, prefixLength: match![0].length, term: query.slice(match![0].length) } : { kind: null, prefixLength: 0, term: query }
+  return kind ? { kind, prefixLength: match![0].length, term: query.slice(match![0].length).trim() } : { kind: null, prefixLength: 0, term: query.trim() }
 }
 
 /** A trigger sigil begins a token at the start, after whitespace, or after the shared punctuation and bracket boundary. */
@@ -57,19 +57,25 @@ const TRIGGER_BEFORE = new RegExp(`[\\s${COMPOSER_TRIGGER_BEFORE}]`)
 /** Whitespace or full-width sentence punctuation inside the query closes the picker: the sentence has moved on. */
 const QUERY_END = new RegExp(`[\\s${FULLWIDTH_PUNCTUATION}]`)
 
+/** Words joined by single spaces, with one trailing space while the next word is typed. */
+const SPACED_QUERY = new RegExp(`^[^\\s$@#${FULLWIDTH_PUNCTUATION}]+(?: [^\\s$@#${FULLWIDTH_PUNCTUATION}]+)* ?$`)
+
 /**
  * The `@` token the caret is in, or null. `@` must begin a token (start of
  * text, after whitespace, or after full-width punctuation or an opening
- * bracket), so an email like `a@b.com` never opens the picker.
+ * bracket), so an email like `a@b.com` never opens the picker. Spaces stay
+ * in the query only when `continuationStart` names this same `@`: the picker
+ * was already open there and the user is still typing a multi-word name.
+ * Without it, an old `@` in prose never reopens.
  */
-export function mentionAtCaret(text: string, caret: number): { start: number; query: string } | null {
+export function mentionAtCaret(text: string, caret: number, continuationStart?: number | null): { start: number; query: string } | null {
   const before = text.slice(0, caret)
   const at = before.lastIndexOf("@")
   if (at === -1) return null
   if (at > 0 && !TRIGGER_BEFORE.test(before[at - 1]!)) return null
   const query = before.slice(at + 1)
-  if (QUERY_END.test(query)) return null
-  return { start: at, query }
+  if (!QUERY_END.test(query)) return { start: at, query }
+  return continuationStart === at && SPACED_QUERY.test(query) ? { start: at, query } : null
 }
 
 /**

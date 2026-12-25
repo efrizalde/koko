@@ -13,7 +13,8 @@ export type ChatLink =
   | { kind: "folder"; path: string }
   /** `koko://prompt?text=...`: a prefilled new-thread draft, never auto-sent (#45). */
   | ({ kind: "prompt" } & PromptLink)
-  | { kind: "unsupported" };
+  /** `host` names an unrecognized `koko://<host>` so the refusal can say which host was refused (#45). */
+  | { kind: "unsupported"; host?: string };
 
 /** What a `koko://<target>/<id>` reference points at: a note or a task of the connected computer. */
 export type KokoRefTarget = "note" | "task";
@@ -92,6 +93,15 @@ function firstPackedFile(value: string): string {
   return packed && packed.index > 0 ? value.slice(0, packed.index) : value;
 }
 
+/** Hosts a `koko://` link may name. A known host with a bad shape stays a plain refusal. */
+const KOKO_HOSTS = new Set(["prompt", "thread", "note", "task", "folder", "asset", "project", "model", "computer", "pair", "join", "secret", "anchor", "dev-kit"]);
+
+/** The refusal for a link naming a host Koko does not know, naming that host. */
+export function kokoLinkRefusal(host: string): string {
+  const shown = host.length > 48 ? `${host.slice(0, 47)}…` : host;
+  return `This link names the host "${shown}", which Koko does not know. Nothing was opened.`;
+}
+
 export function chatLink(href: string, basePath?: string): ChatLink {
   let value = href.trim();
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
@@ -106,6 +116,12 @@ export function chatLink(href: string, basePath?: string): ChatLink {
   if (prompt) return { kind: "prompt", ...prompt };
   const thread = parseThreadLink(value);
   if (thread) return { kind: "thread", threadId: thread.threadId, ...(thread.machineId ? { machineId: thread.machineId } : {}), ...(thread.text ? { text: thread.text, removedInvisible: thread.removedInvisible ?? 0 } : {}), ...(thread.seq ? { seq: thread.seq } : {}) };
+  if (/^koko:\/\//i.test(value)) {
+    try {
+      const host = new URL(value).hostname.toLowerCase();
+      if (host && !KOKO_HOSTS.has(host)) return { kind: "unsupported", host };
+    } catch { /* fall through to the plain refusal below */ }
+  }
   if (value.startsWith("#")) {
     try { return { kind: "anchor", id: decodeURIComponent(value.slice(1)) }; }
     catch { return { kind: "unsupported" }; }

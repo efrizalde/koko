@@ -39,7 +39,7 @@ function Chip({ chip, index, since }: { chip: ChipInfo; index: number; since: nu
       <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>{chip.name}</Label>
       {failed
         ? <Label color={t.textSecondary} size={13} lineHeight={18} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>Couldn’t read</Label>
-        : <Roll value={chip.sessions} size={13} lineHeight={18} color={t.textSecondary} weight={500} />}
+        : <Roll value={chip.sessions} size={13} lineHeight={18} color={t.textSecondary} weight={500} style={{ minWidth: Math.max(18, String(chip.sessions).length * 9 + 4), justifyContent: 'flex-end' }} />}
       <Swap active={chip.state} kind="icon" still blur={false} style={{ width: 14, height: 14, flexShrink: 0 }}>
         {chip.state === 'scanning'
           ? <Spinner size={14} label="Reading" />
