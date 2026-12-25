@@ -29,7 +29,8 @@ import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource
 import { N } from './nav/glyphs.ts'
 import { A } from './motion/actionGlyphs.ts'
 import { activeEnvironment } from './shell/environment.ts'
-import { Tip } from './nav/overlay.tsx'
+import { ContextMenu, MenuItem, Tip } from './nav/overlay.tsx'
+import { claimEditClick, editRows, type EditAction } from './kit/editMenuModel.ts'
 import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } from './shell/persist.ts'
 // The composer (`views/Composer.tsx`, `composerPickerStyles.ts`): a 19.2px-radius
 // card with the editor on top and a footer of 28px chips (+ menu, permission
@@ -125,7 +126,7 @@ import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
+import { clearNativeSelection, readClipboardPaste, writeClipboardText, writeClipboardTextSync } from './platform/os.ts'
 import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
@@ -1255,6 +1256,8 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }, [renderer, props.draftKey, props.readOnly])
   const [selection, setSelection] = useState<InputSelection>({ start: text.length, end: text.length, reversed: false, composing: false })
+  // The right-click edit menu (#177), captured at click time in source offsets, chips included.
+  const [editMenu, setEditMenu] = useState<{ x: number; y: number; value: string; start: number; end: number; composing: boolean } | null>(null)
   const readSelection = () => {
     if (!tokenEditor.current) return
     const next = tokenEditor.current.selection()
@@ -1750,6 +1753,39 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const pasteTextRef = useRef(pasteText)
   pasteTextRef.current = pasteText
+  // Edit menu rows act through the same paths as their chords: copy and cut take the chip-aware
+  // source text, paste takes the attachment, rich-link, secret, and large-paste intake above.
+  // Paste stays enabled without a clipboard probe, since files and images paste too.
+  const openEditMenu = (e: { isRightClick?: boolean; button?: number; x?: number; y?: number; stopPropagation?: () => void }) => {
+    if (!claimEditClick(e)) return
+    const sel = tokenEditor.current?.selection()
+    const value = textNow.current
+    const start = Math.min(sel?.start ?? value.length, sel?.end ?? value.length)
+    const end = Math.max(sel?.start ?? value.length, sel?.end ?? value.length)
+    setEditMenu({ x: e.x ?? 0, y: e.y ?? 0, value, start, end, composing: !!sel?.composing })
+  }
+  const actEditMenu = (action: EditAction) => {
+    const menu = editMenu
+    setEditMenu(null)
+    if (!menu) return
+    focusEditor()
+    if (action === 'select-all') { tokenEditor.current?.select(0, textNow.current.length); readSelection(); return }
+    if (action === 'paste') {
+      if (pasteAttachments()) return
+      const at = textNow.current === menu.value ? menu : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
+      pasteText({ start: at.start, end: at.end })
+      return
+    }
+    if (textNow.current !== menu.value || menu.end <= menu.start) return
+    const selected = menu.value.slice(menu.start, menu.end)
+    const finish = () => { if (action === 'cut' && textNow.current === menu.value) edit(menu.start, menu.end, '') }
+    if (process.platform === 'darwin') {
+      try { writeClipboardTextSync(selected) } catch { setError('Unable to copy. Try the keyboard shortcut again.'); return }
+      finish()
+    } else {
+      void writeClipboardText(selected).then(finish, () => setError('Unable to copy. Try the keyboard shortcut again.'))
+    }
+  }
 
   // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
   // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
@@ -2772,7 +2808,7 @@ export function ComposerView(input: ComposerViewProps) {
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, minWidth: 0 }}>
               {!legacy && addControl}
-              <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
+              <div onAuxClick={openEditMenu} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
                 {!text && (
                   <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
                     <Label color={legacy ? muted(t, 0.4) : t.textSecondary} lineHeight={LINE_HEIGHT} truncate>
@@ -2919,6 +2955,14 @@ export function ComposerView(input: ComposerViewProps) {
                   theme={editorTheme}
                   style={editorStyle}
                 />
+                {editMenu && (
+                  <ContextMenu at={editMenu} priority={9} width={192} testId="composer-edit-menu" onClose={() => setEditMenu(null)}>
+                    {editRows({ value: editMenu.value, start: editMenu.start, end: editMenu.end, disabled: !!props.readOnly || (!!props.launch && sending) || editMenu.composing }).map(row => (
+                      <MenuItem key={row.action} id={row.action} label={row.label} shortcut={row.shortcut} disabled={row.disabled}
+                        testId={`composer-edit-${row.action}`} onSelect={() => actEditMenu(row.action)} />
+                    ))}
+                  </ContextMenu>
+                )}
               </div>
               {!legacy && submitControl}
             </div>
