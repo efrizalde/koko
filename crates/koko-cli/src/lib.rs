@@ -464,6 +464,9 @@ enum Cmd {
         thread: String,
         #[arg(long)]
         detach: bool,
+        /// Interaction mode for this turn only: plan inspects without changing anything, debug works evidence first. The thread keeps its own mode.
+        #[arg(long, value_parser = parse_interaction)]
+        interaction: Option<InteractionMode>,
         prompt: Vec<String>,
     },
     /// Steer the currently running turn using the provider's native input control.
@@ -2500,7 +2503,7 @@ pub async fn run() -> Result<()> {
                 render::follow_turn(&client, sub.subscription_id, thread.id, json).await?;
             }
         }
-        Cmd::Send { thread, detach, prompt } => {
+        Cmd::Send { thread, detach, interaction, prompt } => {
             let thread_id: ThreadId = thread.parse().context("thread id must be a UUID")?;
             let prompt = join_prompt(prompt)?;
             let sub = if detach {
@@ -2523,7 +2526,7 @@ pub async fn run() -> Result<()> {
                     thread_id,
                     message: UserMessage::text(prompt),
                     message_id: Some(uuid::Uuid::now_v7()),
-                    interaction_mode: None,
+                    interaction_mode: interaction,
                 })
                 .await?;
             eprintln!("turn {}", r.turn_id);
@@ -4247,6 +4250,27 @@ mod tests {
             "updated_at": "2026-01-01T00:00:00Z",
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn send_takes_a_per_turn_interaction_mode() {
+        // The full command tree overflows a default test thread stack in debug builds.
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let cli = Cli::try_parse_from(["koko", "send", "--interaction", "plan", "thread-id", "look first"]).unwrap();
+                let Cmd::Send { interaction, prompt, .. } = cli.cmd else { panic!("send command") };
+                assert_eq!(interaction, Some(InteractionMode::Plan));
+                assert_eq!(prompt, ["look first"]);
+                // Absent leaves the turn to the thread's own mode.
+                let cli = Cli::try_parse_from(["koko", "send", "thread-id", "go"]).unwrap();
+                let Cmd::Send { interaction, .. } = cli.cmd else { panic!("send command") };
+                assert_eq!(interaction, None);
+                assert!(Cli::try_parse_from(["koko", "send", "--interaction", "yolo", "thread-id", "go"]).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

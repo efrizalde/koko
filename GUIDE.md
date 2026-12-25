@@ -156,6 +156,7 @@ koko new -p . --worktree "Trace how the first screen opens."
 koko new -p . --interaction plan "Plan the export change before touching code."
 koko threads
 koko send <thread-id> "Summarize the changes and their checks."
+koko send --interaction debug <thread-id> "Reproduce the failure before fixing it."
 koko ls <project-id> src
 koko terminal run <thread-id> "git status"
 koko watch
