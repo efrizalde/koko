@@ -44,7 +44,7 @@ export function InteractionPicker({
       gap={4}
       disabled={locked}
       trigger={(open) => (
-        <Tip label={info.label + ' mode'} size={28}>
+        <Tip label={info.label + ' mode'} size={28} disabled={open}>
           <div style={{ display: 'flex' }}>
             <PickerChip bare motion="interactionPicker" open={open} chevron={false} label={info.label}
               lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />} />

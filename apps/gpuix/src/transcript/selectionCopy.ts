@@ -91,3 +91,55 @@ export function quotedSelectionCopy(selection: string, source: string): string |
   const [only] = outputs
   return only === selection ? null : only!
 }
+
+/**
+ * The language of the fenced code block a selection lies wholly inside, so
+ * "Save to note" can mark the excerpt as code (#312). An empty string means
+ * code with no language named; null means not plainly code: prose, a
+ * selection spanning out of the block, or the same lines in blocks of two
+ * languages. The first and last picked lines may start or end mid-line.
+ */
+export function codeSelectionLanguage(selection: string, source: string): string | null {
+  const picked = selection.split('\n')
+  while (picked.length && !picked[picked.length - 1]!.trim()) picked.pop()
+  while (picked.length && !picked[0]!.trim()) picked.shift()
+  if (!picked.length || !picked.some((line) => line.trim())) return null
+  // One short line matches too much by accident to call it code.
+  if (picked.length === 1 && picked[0]!.trim().length < 4) return null
+  if (picked.some((line) => /^ {0,3}(`{3,}|~{3,})/.test(line))) return null
+  const blocks: { language: string; lines: string[] }[] = []
+  let open: { marker: string; language: string; lines: string[] } | null = null
+  for (const rawLine of source.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (open) {
+      if (marker && marker[1]![0] === open.marker[0] && marker[1]!.length >= open.marker.length && !marker[2]!.trim()) {
+        blocks.push({ language: open.language, lines: open.lines })
+        open = null
+      } else open.lines.push(line)
+      continue
+    }
+    if (marker && !(marker[1]![0] === '`' && marker[2]!.includes('`'))) {
+      const word = marker[2]!.trim().split(/\s+/)[0] ?? ''
+      open = { marker: marker[1]!, language: /^[\w#+.-]+$/.test(word) ? word : '', lines: [] }
+    }
+  }
+  if (open) blocks.push({ language: open.language, lines: open.lines })
+  const languages = new Set<string>()
+  for (const block of blocks) {
+    for (let start = 0; start + picked.length <= block.lines.length; start++) {
+      let matched = true
+      for (let offset = 0; offset < picked.length; offset++) {
+        const want = picked[offset]!.trimEnd()
+        const have = block.lines[start + offset]!.trimEnd()
+        const edge = offset === 0 || offset === picked.length - 1
+        if (want === have) continue
+        if (edge && want.trim() && have.includes(want.trim())) continue
+        matched = false
+        break
+      }
+      if (matched) languages.add(block.language)
+    }
+  }
+  return languages.size === 1 ? [...languages][0]! : null
+}

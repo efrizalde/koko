@@ -1,6 +1,6 @@
-// Step 2 of 4 (Projects & Workflow): split workspace combining past chat discovery/import on the left
-// with core coding defaults on the right (default permission mode, Git worktrees, default code editor,
-// and commit/PR writing style). Starting an import runs in the background so the user moves on immediately.
+// Step 2 of 4 (Projects & Workflow): centered, bounded workspace combining past chat discovery/import
+// on the left with core coding defaults on the right (default permission mode, Git worktrees, default
+// code editor, and commit/PR writing style). Starting an import runs in the background immediately.
 import { useGpuixRequired, useWindowSize } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { WritingStyle } from '../../../../packages/koko-client/src/types.ts'
@@ -22,7 +22,7 @@ import { chipsFor, countLine, failureLine, MODE_OPTIONS, totalLabel, totals } fr
 import { ProjectsChips } from './ProjectsChips.tsx'
 import { ProjectsList } from './ProjectsList.tsx'
 import { allRows, cancelScan, chooseFolder, isEmptyScan, rescan, setMode, startImport, startScan, useProjects } from './projectsStore.ts'
-import { SceneHeading, useScenePrimary } from './sceneKit.tsx'
+import { canvasColor, SceneHeading, useScenePrimary } from './sceneKit.tsx'
 import { viewSkipped } from './SkippedDialog.tsx'
 import { skippedTitle } from './skipped.ts'
 import { STEP_FOOTER_H, StepFooter } from './StepFooter.tsx'
@@ -39,8 +39,8 @@ export function ProjectsScene() {
   const dark = t.variant === 'dark'
   const renderer = useGpuixRequired()
   const size = useWindowSize({ intervalMs: 300 })
-  const width = size?.width ?? 1280
-  const height = size?.height ?? 800
+  const width = size?.width ?? 1440
+  const height = size?.height ?? 900
 
   useEffect(() => { startScan(); void refreshSettings() }, [])
 
@@ -79,12 +79,15 @@ export function ProjectsScene() {
   })
   useScenePrimary('projects', primary)
 
-  const stacked = width < 1020
-  const padX = 36
-  const gap = 28
-  const rightW = stacked ? width - padX * 2 : Math.min(460, Math.max(380, Math.round((width - padX * 2) * 0.40)))
-  const leftW = stacked ? width - padX * 2 : width - padX * 2 - rightW - gap
-  const cardBg = dark ? '#161619' : '#FFFFFF'
+  const stacked = width < 1000
+  const padX = 32
+  const stageW = Math.min(1080, Math.max(320, width - padX * 2))
+  const availH = Math.max(460, height - STEP_BAR_H - STEP_FOOTER_H)
+  const centerVertically = !stacked && availH > 640
+  const gap = 20
+  const rightW = stacked ? stageW : Math.min(420, Math.max(380, Math.round(stageW * 0.40)))
+  const leftW = stacked ? stageW : stageW - rightW - gap
+  const panelBg = dark ? '#131316' : '#FFFFFF'
   const writingStyle = settings?.source_control?.writing_style ?? 'repository'
 
   const setWritingStyle = (next: WritingStyle) => {
@@ -117,186 +120,224 @@ export function ProjectsScene() {
         bottom: 0,
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: dark ? '#151515' : '#F1F0EA',
+        backgroundColor: canvasColor(t),
       }}
     >
-      {/* Header */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: padX, paddingRight: padX, paddingTop: 22, paddingBottom: 14, flexShrink: 0 }}>
-        <SceneHeading id="projects" label="Bring in projects and set coding defaults">
-          <div style={{ width: '100%', display: 'flex', alignItems: 'flex-start' }}>
-            <Label color={t.text} size={26} lineHeight={32} weight={700}>Bring in projects and set coding defaults</Label>
-          </div>
-        </SceneHeading>
-        <Label color={t.textSecondary} size={13.5} lineHeight={19}>
-          Imports run quietly in the background while you finish setup. Change any default later in Settings.
-        </Label>
-      </div>
-
-      {/* Main split body */}
+      {/* Centered bounded stage */}
       <div
         style={{
           flexGrow: 1,
           minHeight: 0,
           display: 'flex',
-          flexDirection: stacked ? 'column' : 'row',
-          gap,
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: centerVertically ? 'center' : 'flex-start',
           paddingLeft: padX,
           paddingRight: padX,
-          paddingBottom: 16,
-          overflowY: stacked ? 'scroll' : 'hidden',
+          paddingTop: centerVertically ? 0 : 16,
+          paddingBottom: centerVertically ? 0 : 16,
+          overflowY: 'scroll',
         }}
       >
-        {/* Left column: Projects & Chat History */}
-        <div style={{ width: leftW, flexGrow: stacked ? 0 : 1, minHeight: stacked ? 360 : 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <Label color={t.text} size={13} lineHeight={18} weight={600}>
-              {found > 0
-                ? `Found ${new Intl.NumberFormat('en').format(found)} past chats`
-                : status === 'scanning' || status === 'idle'
-                  ? 'Looking through your agents’ chat history…'
-                  : 'Projects'}
-            </Label>
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Button testId="projects-choose-folder" variant="secondary" size="sm" icon={N.folder} disabled={importing} onClick={choose}>
-                Choose a folder
-              </Button>
-              <Button testId="projects-free-chat" variant="ghost" size="sm" icon={N.newThread} disabled={importing} onClick={freeChat}>
-                Free chat
-              </Button>
-            </div>
-          </div>
-
-          {!empty && !failedView && chips.chips.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <ProjectsChips data={chips} since={sceneAt.current} />
-              {failure && status !== 'scanning' && (
-                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Label color={t.textSecondary} size={12} lineHeight={16}>{failure}</Label>
-                  <Button testId="projects-rescan" variant="ghost" size="sm" onClick={() => rescan()}>Scan again</Button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {!empty && !failedView && (
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <Label color={t.textSecondary} size={12} lineHeight={16} weight={600} style={{ whiteSpace: 'nowrap' }}>Chats to bring in</Label>
-              <Segmented
-                testId="projects-mode"
-                aria-label="Chats to bring in"
-                tone="neutral"
-                busy={importing}
-                options={MODE_OPTIONS}
-                value={mode}
-                onChange={(value) => setMode(value as ImportMode)}
-              />
-              <div style={{ flexGrow: 1 }} />
-              {total.kind === 'chats' && (
-                <div testId="projects-total" style={{ display: 'flex', alignItems: 'center' }}>
-                  <Label color={t.text} size={12.5} lineHeight={16} weight={600} style={{ whiteSpace: 'nowrap' }}>
-                    {`${new Intl.NumberFormat('en').format(total.chats)} ${total.noun}`}
-                  </Label>
-                </div>
-              )}
-              {total.kind === 'projects-only' && (
-                <Label color={t.textSecondary} size={12} lineHeight={16} style={{ whiteSpace: 'nowrap' }}>Projects only</Label>
-              )}
-            </div>
-          )}
-
-          {empty || failedView ? (
-            <div style={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 14, borderWidth: 1, borderColor: t.cardEdge, backgroundColor: cardBg }}>
-              {empty ? (
-                <Empty testId="projects-empty" style={{ padding: 24 }}>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon" icon={N.folder} />
-                    <EmptyTitle>No past chats found</EmptyTitle>
-                    <EmptyDescription>{`Your agents have no chat history on ${host} yet. Choose a folder to work in, or start a free chat.`}</EmptyDescription>
-                  </EmptyHeader>
-                  <EmptyContent style={{ flexDirection: 'row', justifyContent: 'center', gap: 8 }}>
-                    <Button testId="projects-empty-folder" variant="secondary" size="lg" icon={N.folder} onClick={choose}>Choose a folder</Button>
-                    <Button testId="projects-empty-free" variant="ghost" size="lg" icon={N.newThread} onClick={freeChat}>Start a free chat</Button>
-                  </EmptyContent>
-                </Empty>
-              ) : (
-                <Empty testId="projects-failed" style={{ padding: 24 }}>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon" icon={N.alert} />
-                    <EmptyTitle>Couldn’t read your chat history</EmptyTitle>
-                    <EmptyDescription>{scanError ? `${scanError} Or choose a folder to work in.` : 'Scan again, or choose a folder to work in.'}</EmptyDescription>
-                  </EmptyHeader>
-                  <EmptyContent style={{ flexDirection: 'row', justifyContent: 'center', gap: 8 }}>
-                    <Button testId="projects-rescan" variant="secondary" size="lg" onClick={() => rescan()}>Scan again</Button>
-                    <Button testId="projects-failed-folder" variant="ghost" size="lg" icon={N.folder} onClick={choose}>Choose a folder</Button>
-                  </EmptyContent>
-                </Empty>
-              )}
-            </div>
-          ) : (
-            <div style={{ flexGrow: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-              <ProjectsList rowWidth={Math.max(320, leftW - 8)} />
-            </div>
-          )}
-
-          {importError && <Label color={t.red} size={12} lineHeight={16}>{importError}</Label>}
-          {skipped > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Label color={t.textSecondary} size={12.5} lineHeight={18}>{`${skippedTitle(skipped)}.`}</Label>
-              <Button testId="projects-view-skipped" variant="ghost" size="sm" onClick={viewSkipped}>View skipped</Button>
-            </div>
-          )}
-        </div>
-
-        {/* Right column: Permissions & Coding Workflow Defaults */}
-        <div style={{ width: rightW, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'scroll' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 16, borderRadius: 14, backgroundColor: cardBg, borderWidth: 1, borderColor: t.cardEdge }}>
-            <Label color={t.text} size={13} lineHeight={18} weight={600}>When an agent wants to change something</Label>
-            <PermissionList column={rightW - 34} />
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 16, borderRadius: 14, backgroundColor: cardBg, borderWidth: 1, borderColor: t.cardEdge }}>
-            <Label color={t.text} size={13} lineHeight={18} weight={600}>Coding workflow</Label>
-
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minWidth: 0 }}>
-                <Label color={t.text} size={13} lineHeight={18} weight={500}>Use a worktree for new threads</Label>
-                <Label color={t.textSecondary} size={11.5} lineHeight={16}>Each thread gets its own branch and folder.</Label>
+        <div
+          style={{
+            width: stageW,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 16,
+          }}
+        >
+          {/* Header */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+            <SceneHeading id="projects" label="Projects and workflow">
+              <div style={{ width: '100%', display: 'flex', alignItems: 'flex-start' }}>
+                <Label color={t.text} size={24} lineHeight={30} weight={700}>Projects & workflow</Label>
               </div>
-              <Switch
-                testId="onboarding-worktrees"
-                aria-label="Use a worktree for new threads"
-                checked={settings?.worktrees_default ?? false}
-                onCheckedChange={(worktrees_default) => void updateSettings({ worktrees_default })}
-              />
+            </SceneHeading>
+            <Label color={t.textSecondary} size={13.5} lineHeight={19}>
+              Import past chats in the background and set your coding defaults.
+            </Label>
+          </div>
+
+          {/* Main split body: stretched columns so left and right panels share identical height */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: stacked ? 'column' : 'row',
+              alignItems: 'stretch',
+              gap,
+            }}
+          >
+            {/* Left column: Framed Projects & Chat History */}
+            <div
+              style={{
+                width: leftW,
+                flexGrow: stacked ? 0 : 1,
+                minHeight: stacked ? 340 : 0,
+                borderRadius: 14,
+                backgroundColor: panelBg,
+                borderWidth: 1,
+                borderColor: t.cardEdge,
+                padding: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexShrink: 0 }}>
+                <Label color={t.text} size={13.5} lineHeight={18} weight={600}>
+                  {found > 0
+                    ? `Found ${new Intl.NumberFormat('en').format(found)} past chats`
+                    : status === 'scanning' || status === 'idle'
+                      ? 'Scanning agent chat history…'
+                      : 'Projects'}
+                </Label>
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Button testId="projects-choose-folder" variant="secondary" size="sm" icon={N.folder} disabled={importing} onClick={choose}>
+                    Choose folder
+                  </Button>
+                  <Button testId="projects-free-chat" variant="ghost" size="sm" icon={N.newThread} disabled={importing} onClick={freeChat}>
+                    Free chat
+                  </Button>
+                </div>
+              </div>
+
+              {!empty && !failedView && chips.chips.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
+                  <ProjectsChips data={chips} since={sceneAt.current} />
+                  {failure && status !== 'scanning' && (
+                    <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Label color={t.textSecondary} size={12} lineHeight={16}>{failure}</Label>
+                      <Button testId="projects-rescan" variant="ghost" size="sm" onClick={() => rescan()}>Scan again</Button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!empty && !failedView && (
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                  <Label color={t.textSecondary} size={12} lineHeight={16} weight={500} style={{ whiteSpace: 'nowrap' }}>History</Label>
+                  <Segmented
+                    testId="projects-mode"
+                    aria-label="Chats to bring in"
+                    tone="neutral"
+                    busy={importing}
+                    options={MODE_OPTIONS}
+                    value={mode}
+                    onChange={(value) => setMode(value as ImportMode)}
+                  />
+                  <div style={{ flexGrow: 1 }} />
+                  {total.kind === 'chats' && (
+                    <div testId="projects-total" style={{ display: 'flex', alignItems: 'center' }}>
+                      <Label color={t.text} size={12} lineHeight={16} weight={600} style={{ whiteSpace: 'nowrap' }}>
+                        {`${new Intl.NumberFormat('en').format(total.chats)} ${total.noun}`}
+                      </Label>
+                    </div>
+                  )}
+                  {total.kind === 'projects-only' && (
+                    <Label color={t.textSecondary} size={12} lineHeight={16} style={{ whiteSpace: 'nowrap' }}>Projects only</Label>
+                  )}
+                </div>
+              )}
+
+              {empty || failedView ? (
+                <div style={{ flexGrow: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {empty ? (
+                    <Empty testId="projects-empty" style={{ padding: 20 }}>
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon" icon={N.folder} />
+                        <EmptyTitle>No past chats found</EmptyTitle>
+                        <EmptyDescription>{`No agent history found on ${host} yet. Pick a folder to work in, or start a free chat.`}</EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent style={{ flexDirection: 'row', justifyContent: 'center', gap: 8 }}>
+                        <Button testId="projects-empty-folder" variant="secondary" size="lg" icon={N.folder} onClick={choose}>Choose a folder</Button>
+                        <Button testId="projects-empty-free" variant="ghost" size="lg" icon={N.newThread} onClick={freeChat}>Start a free chat</Button>
+                      </EmptyContent>
+                    </Empty>
+                  ) : (
+                    <Empty testId="projects-failed" style={{ padding: 20 }}>
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon" icon={N.alert} />
+                        <EmptyTitle>Couldn’t read chat history</EmptyTitle>
+                        <EmptyDescription>{scanError ? `${scanError} Or choose a folder to work in.` : 'Scan again, or choose a folder to work in.'}</EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent style={{ flexDirection: 'row', justifyContent: 'center', gap: 8 }}>
+                        <Button testId="projects-rescan" variant="secondary" size="lg" onClick={() => rescan()}>Scan again</Button>
+                        <Button testId="projects-failed-folder" variant="ghost" size="lg" icon={N.folder} onClick={choose}>Choose a folder</Button>
+                      </EmptyContent>
+                    </Empty>
+                  )}
+                </div>
+              ) : (
+                <div style={{ position: 'relative', flexGrow: 1, minHeight: stacked ? 240 : 180, borderTopWidth: 1, borderColor: t.borderLight }}>
+                  <div style={{ position: 'absolute', left: 0, top: 6, right: 0, bottom: 0, display: 'flex', flexDirection: 'column' }}>
+                    <ProjectsList rowWidth={Math.max(300, leftW - 40)} />
+                  </div>
+                </div>
+              )}
+
+              {importError && <Label color={t.red} size={12} lineHeight={16}>{importError}</Label>}
+              {skipped > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <Label color={t.textSecondary} size={12} lineHeight={16}>{`${skippedTitle(skipped)}.`}</Label>
+                  <Button testId="projects-view-skipped" variant="ghost" size="sm" onClick={viewSkipped}>View skipped</Button>
+                </div>
+              )}
             </div>
 
-            {editors.length > 0 && (
-              <>
-                <div style={{ height: 1, backgroundColor: t.borderLight }} />
+            {/* Right column: Permissions & Coding Workflow Defaults */}
+            <div style={{ width: rightW, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 14, borderRadius: 14, backgroundColor: panelBg, borderWidth: 1, borderColor: t.cardEdge }}>
+                <Label color={t.text} size={13} lineHeight={18} weight={600}>When an agent wants to change something</Label>
+                <PermissionList column={rightW - 30} />
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 14, backgroundColor: panelBg, borderWidth: 1, borderColor: t.cardEdge }}>
+                <Label color={t.text} size={13} lineHeight={18} weight={600}>Coding workflow</Label>
+
                 <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <Label color={t.text} size={13} lineHeight={18} weight={500}>Open files in</Label>
-                  <Select
-                    label="Open files in"
-                    testId="onboarding-editor"
-                    value={editor}
-                    onValueChange={(value) => { setDefaultEditor(value); setEditor(value) }}
-                    options={editors.map((e) => ({ value: e.id, label: e.name }))}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minWidth: 0 }}>
+                    <Label color={t.text} size={13} lineHeight={18} weight={500}>Use a worktree for new threads</Label>
+                    <Label color={t.textSecondary} size={11.5} lineHeight={16}>Each thread gets its own branch and folder.</Label>
+                  </div>
+                  <Switch
+                    testId="onboarding-worktrees"
+                    aria-label="Use a worktree for new threads"
+                    checked={settings?.worktrees_default ?? false}
+                    onCheckedChange={(worktrees_default) => void updateSettings({ worktrees_default })}
                   />
                 </div>
-              </>
-            )}
 
-            <div style={{ height: 1, backgroundColor: t.borderLight }} />
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ whiteSpace: 'nowrap' }}>Commit & PR style</Label>
-              <Segmented
-                testId="onboarding-writing-style"
-                aria-label="Commit and pull request writing style"
-                size="sm"
-                options={WRITING_STYLES}
-                value={writingStyle}
-                onChange={(value) => setWritingStyle(value as WritingStyle)}
-              />
+                {editors.length > 0 && (
+                  <>
+                    <div style={{ height: 1, backgroundColor: t.borderLight }} />
+                    <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                      <Label color={t.text} size={13} lineHeight={18} weight={500}>Open files in</Label>
+                      <Select
+                        label="Open files in"
+                        testId="onboarding-editor"
+                        value={editor}
+                        onValueChange={(value) => { setDefaultEditor(value); setEditor(value) }}
+                        options={editors.map((e) => ({ value: e.id, label: e.name }))}
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div style={{ height: 1, backgroundColor: t.borderLight }} />
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ whiteSpace: 'nowrap' }}>Commit & PR style</Label>
+                  <Segmented
+                    testId="onboarding-writing-style"
+                    aria-label="Commit and pull request writing style"
+                    size="sm"
+                    options={WRITING_STYLES}
+                    value={writingStyle}
+                    onChange={(value) => setWritingStyle(value as WritingStyle)}
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </div>

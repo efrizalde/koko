@@ -355,3 +355,17 @@ test("the cap still splits between whole characters, combining marks included", 
   assert.ok(chip.text.endsWith("e"));
   assert.equal(chip.truncated, true);
 });
+
+test("a selection seeded into a side chat is held there, not in the source thread", () => {
+  const sideKey = "side-thread-test";
+  const chip = makeQuoteChip("this claim is wrong", source(31));
+  assert.equal(addQuoteToDraft(sideKey, chip), "added");
+  assert.deepEqual(quoteChipsFor(sideKey).map((held) => held.text), ["this claim is wrong"]);
+  assert.equal(quoteChipsFor(sideKey)[0].sourceThreadId, "thread-1");
+  assert.equal(quoteChipsFor("thread-1").some((held) => held.id === chip.id), false);
+  assert.equal(
+    serializeQuoteChips(quoteChipsFor(sideKey)),
+    "Quoting the assistant's earlier reply:\n> this claim is wrong",
+  );
+  takeQuoteChips(sideKey);
+});

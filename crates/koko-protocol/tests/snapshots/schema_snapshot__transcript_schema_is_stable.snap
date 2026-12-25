@@ -163,6 +163,10 @@ expression: schema_for!(TranscriptEntry)
           "type": "string",
           "format": "date-time"
         },
+        "interaction_mode": {
+          "description": "The interaction mode this turn ran in (#111); absent means\n`default`, including turns recorded before modes existed.",
+          "$ref": "#/$defs/InteractionMode"
+        },
         "role": {
           "type": "string",
           "const": "user"
@@ -2035,6 +2039,15 @@ expression: schema_for!(TranscriptEntry)
           "type": "string",
           "const": "schedule"
         }
+      ]
+    },
+    "InteractionMode": {
+      "description": "How a turn itself should work, orthogonal to [`PermissionMode`] (#111):\n`default` is today's behavior, `plan` inspects and proposes without\nmutating, and `debug` follows an evidence-first loop. The mode never\ngrants permission; it only steers the turn and, for `plan`, refuses\napproval-gated mutations. Persisted per thread, overridable per turn, and\nrecorded on `turn_started` so transcripts explain themselves.",
+      "type": "string",
+      "enum": [
+        "default",
+        "plan",
+        "debug"
       ]
     },
     "ToolCall": {

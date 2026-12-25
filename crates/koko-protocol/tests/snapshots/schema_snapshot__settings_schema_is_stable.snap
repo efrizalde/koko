@@ -1211,6 +1211,17 @@ expression: schema_for!(Settings)
       "description": "A project's cleanup when its threads settle. Everything is off by default.",
       "type": "object",
       "properties": {
+        "older_after": {
+          "description": "This project's auto-settle time, overriding the global `older_after`. Absent: inherit it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OlderAfter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "settle_after": {
           "description": "When an idle thread settles.",
           "$ref": "#/$defs/SettleAfter",
@@ -1220,6 +1231,10 @@ expression: schema_for!(Settings)
           "description": "Stop the processes and ports a thread started once it settles.",
           "type": "boolean",
           "default": false
+        },
+        "clean_on_settle": {
+          "description": "Remove the build output of a thread's worktree once it settles. Only folders git ignores are removed.",
+          "type": "boolean"
         },
         "clean_on_archive": {
           "description": "Remove the build output of a thread's worktree when the thread is archived.",

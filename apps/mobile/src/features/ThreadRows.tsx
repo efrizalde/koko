@@ -257,6 +257,8 @@ export type ThreadRowContext = {
   activeId?: string;
   /** The thread's logical project label (resolved by thread, never by its raw project id alone). */
   projectName: (thread: Pick<Thread, "id" | "project_id">) => string;
+  /** "Compare 1 of 3" when the thread is one of several live comparison runs. */
+  compareLabel?: (thread: Thread) => string | undefined;
   /** Where a thread lives, with more than one machine; its glyph and greyed state follow. */
   machine?: (threadId: string) => ThreadMachine | undefined;
   /** Live work of every machine's threads. Without it the computer's own activity is used. */
@@ -292,6 +294,7 @@ function sameRow(a: { row: ThreadRow; ctx: ThreadRowContext }, b: { row: ThreadR
       showProject: ctx.showProject,
       selected: ctx.activeId === row.thread.id,
       projectName: ctx.projectName(row.thread),
+      compareLabel: ctx.compareLabel?.(row.thread),
       machine: ctx.machine?.(row.thread.id),
       working: ctx.activity ? threadHasActivity(row.thread, ctx.activity) : undefined,
     });
@@ -377,6 +380,8 @@ function ThreadListRowView({
     );
     const withProject = ctx.variant === "list" || ctx.showProject;
     const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
+    const compare = ctx.compareLabel?.(thread);
+    if (compare) parts.push(compare);
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);

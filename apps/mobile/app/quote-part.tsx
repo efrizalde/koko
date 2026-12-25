@@ -4,14 +4,18 @@ import { TextInput, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { createNote } from "../src/state/notes";
 import { savedMessageMarkdown } from "../src/state/notesModel";
+import { createSideChat } from "../src/features/sideChatActions";
 import {
   clearPendingQuotePart,
   newChatFromPart,
   pendingQuotePart,
+  quoteIntoThread,
   quotePart,
 } from "../src/state/quote";
 import { selectedQuoteText } from "../src/state/quoteChipsModel";
-import { errorText, getState } from "../src/state/runtime";
+import { errorText, getState, useListedThread } from "../src/state/runtime";
+import { sideChatRefusal } from "../src/state/sideChatModel";
+import { failedToast } from "../src/ui/failedToast";
 import { Button, Empty, Page, T } from "../src/ui/primitives";
 import { showToast } from "../src/ui/Toast";
 import { gutter, radius, space, useTheme, useType } from "../src/ui/theme";
@@ -20,9 +24,9 @@ import { gutter, radius, space, useTheme, useType } from "../src/ui/theme";
  * Pick the part of a message to quote (#39). The transcript has no text
  * selection surface, so the message opens here in a field that cannot be
  * edited: long-press and drag the handles over the part, then Quote holds
- * exactly that selection as a citation chip. New chat seeds a chat with
- * the same selection, and Save to note keeps it as an excerpt anchored to
- * its message (#312).
+ * exactly that selection as a citation chip. New chat and Side chat seed
+ * that chat with the same selection, and Save to note keeps it as an
+ * excerpt anchored to its message (#312).
  */
 export default function QuotePart() {
   const { colors } = useTheme();
@@ -32,6 +36,8 @@ export default function QuotePart() {
   const [pending] = useState(pendingQuotePart);
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   const [saving, setSaving] = useState(false);
+  const [startingSide, setStartingSide] = useState(false);
+  const parent = useListedThread(pending?.source.threadId);
 
   if (!pending)
     return (
@@ -48,7 +54,7 @@ export default function QuotePart() {
   // Quote returns to the thread; New chat navigates to the new-chat
   // composer itself, so it must not also pop this sheet.
   const act = (run: (text: string) => void, back: boolean) => {
-    if (!selected || saving) return;
+    if (!selected || saving || startingSide) return;
     clearPendingQuotePart();
     run(selected);
     if (back) router.back();
@@ -72,6 +78,27 @@ export default function QuotePart() {
     } catch (e) {
       showToast(errorText(e, "save the note"));
       setSaving(false);
+    }
+  };
+  // A side chat cannot start from every thread (a side chat itself, an
+  // archived thread); those sheets simply do not offer it, like the thread
+  // menu and the composer entry.
+  const canSideChat = !!parent && sideChatRefusal(parent) === null;
+  const startSideChat = async () => {
+    if (!selected || !parent || startingSide) return;
+    setStartingSide(true);
+    try {
+      // Replace this sheet with the side chat, seeded before it opens, so
+      // back returns to the parent thread and the chip is already held.
+      await createSideChat(parent, {
+        replace: true,
+        seed: (threadId) => quoteIntoThread(threadId, selected, pending.source),
+      });
+      clearPendingQuotePart();
+    } catch (e) {
+      // The sheet and its selection stay, so Quote or a retry still works.
+      failedToast(e, "start a side chat", { params: { thread_id: parent.id } });
+      setStartingSide(false);
     }
   };
 
@@ -119,13 +146,13 @@ export default function QuotePart() {
           },
         ]}
       />
-      {/* Quote is the sheet's one primary. Save to note and New chat step
-          down full width, so their labels fit at 320pt. */}
+      {/* Quote is the sheet's one primary. Save to note steps down full
+          width, and the two seeded chats share a quieter row. */}
       <View style={{ gap: space.sm }}>
         <Button
           role="prominent"
           icon="quote.bubble"
-          disabled={!selected || saving}
+          disabled={!selected || saving || startingSide}
           onPress={() => act((text) => quotePart(text, pending.source), true)}
         >
           Quote
@@ -139,14 +166,32 @@ export default function QuotePart() {
         >
           Save to note
         </Button>
-        <Button
-          role="tinted"
-          icon="square.and.pencil"
-          disabled={!selected || saving}
-          onPress={() => act((text) => newChatFromPart(text, pending.source), false)}
-        >
-          New chat
-        </Button>
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          <View style={{ flex: 1 }}>
+            <Button
+              role="tinted"
+              icon="square.and.pencil"
+              disabled={!selected || saving || startingSide}
+              onPress={() => act((text) => newChatFromPart(text, pending.source), false)}
+            >
+              New chat
+            </Button>
+          </View>
+          {canSideChat && (
+            <View style={{ flex: 1 }}>
+              <Button
+                role="tinted"
+                icon="bubble.left.and.bubble.right"
+                label="Side chat with this quote"
+                busy={startingSide}
+                disabled={!selected}
+                onPress={() => void startSideChat()}
+              >
+                Side chat
+              </Button>
+            </View>
+          )}
+        </View>
       </View>
     </View>
   );

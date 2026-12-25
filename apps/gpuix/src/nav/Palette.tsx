@@ -48,6 +48,7 @@ import {
   type PaletteMachineFilter,
 } from './paletteMachines.ts'
 import { rowHighlightStyle } from '../kit/highlightRing.ts'
+import { paletteSpoken } from './paletteSpoken.ts'
 import {
   DEFAULT_PALETTE_TAB,
   PALETTE_ARCHIVED_LIMIT,
@@ -307,7 +308,7 @@ function PaletteDialog() {
       // Notes and Tasks have no dock.
       ...(page === 'notes' || page === 'tasks'
         ? []
-        : [{ id: 'dock', label: 'Toggle right sidebar', keywords: 'panel dock changes terminal', group: 'Suggested' as const, icon: <Icon source={N.panelRight} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', 'J']), run: () => toggleDock() }]),
+        : [{ id: 'dock', label: 'Toggle right sidebar', keywords: 'panel dock changes terminal', group: 'Suggested' as const, icon: <Icon source={N.panelRight} size={15} color={muted(t, 1)} />, meta: commandChord('toggle-dock') ? kbd(chordCaps(commandChord('toggle-dock')!)) : undefined, run: () => toggleDock() }]),
       ...(selectedId && page === 'home'
         ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '\\']), run: () => void splitFocusedPane('horizontal') }]
         : []),
@@ -596,6 +597,19 @@ function PaletteDialog() {
     if (el) renderer?.scrollIntoView?.(el.id)
   }
 
+  // The empty line is spoken word for word through the live region below,
+  // so it is named once here instead of written twice.
+  const emptyText = machineScope.gone
+    ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
+    : machineScope.offline && tab !== 'active'
+      ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
+      : tab === 'archived' && !query.trim()
+        ? machineFilter ? `No archived threads on ${selectedMachineName}.` : 'No archived threads.'
+        : machineFilter
+          ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
+          : 'No matches. Try a thread title or a project name.'
+  const spoken = paletteSpoken({ query, results: flat.length, loadingArchived: flat.length === 0 && tab !== 'active' && !archivedLoaded, emptyText })
+
   let index = -1
   return (
     // The desktop's CommandDialogPopup has no backdrop filter; here the card frosts like a menu on whole-window glass (the dialog path).
@@ -655,6 +669,7 @@ function PaletteDialog() {
             }}
           />
         </div>
+        <div testId="palette-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
           <Segmented
             testId="palette-status-tabs"
@@ -745,17 +760,7 @@ function PaletteDialog() {
         )}
         {flat.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40, paddingBottom: 40 }}>
-            {tab !== 'active' && !archivedLoaded ? <Working size={14} label="Loading archived threads" /> : <Label color={muted(t, 0.79)}>
-              {machineScope.gone
-                  ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
-                  : machineScope.offline && tab !== 'active'
-                    ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
-                    : tab === 'archived' && !query.trim()
-                      ? machineFilter ? `No archived threads on ${selectedMachineName}.` : 'No archived threads.'
-                      : machineFilter
-                        ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
-                        : 'No matches. Try a thread title or a project name.'}
-            </Label>}
+            {tab !== 'active' && !archivedLoaded ? <Working size={14} label="Loading archived threads" /> : <Label color={muted(t, 0.79)}>{emptyText}</Label>}
           </div>
         ) : (
           <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, minHeight: 0, flexShrink: 1, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>

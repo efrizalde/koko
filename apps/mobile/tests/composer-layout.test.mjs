@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
+  composerInputLabel,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -115,4 +116,57 @@ test("the composer wires responsive caps, theme keyboard, budget and /new-thread
   assert.match(composer, /showAttachmentBudget\(attachments\.length, uploads\.length\)/);
   assert.match(composer, /router\.dismissTo\("\/new-thread"\)/);
   assert.doesNotMatch(composer, /router\.dismissTo\("\/"\)/);
+});
+
+test("the composer input speaks why a thread cannot take a message", () => {
+  assert.equal(composerInputLabel(false), "Message");
+  assert.equal(composerInputLabel(true), "Follow-up message");
+  assert.equal(composerInputLabel(false, "  "), "Message");
+  assert.equal(
+    composerInputLabel(false, "This subagent has finished"),
+    "Message. This subagent has finished.",
+  );
+  assert.equal(
+    composerInputLabel(
+      false,
+      "This thread is read-only. It can no longer be continued.",
+    ),
+    "Message. This thread is read-only. It can no longer be continued.",
+  );
+  assert.equal(
+    composerInputLabel(
+      false,
+      "This thread only records tool calls from another machine",
+    ),
+    "Message. This thread only records tool calls from another machine.",
+  );
+  assert.equal(
+    composerInputLabel(
+      false,
+      "This thread is moving or has moved to another machine",
+    ),
+    "Message. This thread is moving or has moved to another machine.",
+  );
+  const composer = read("../src/features/Composer.tsx");
+  assert.match(
+    composer,
+    /accessibilityLabel=\{composerInputLabel\(running, blockedReason\)\}/,
+  );
+  assert.doesNotMatch(composer, /composerInputLabel\(running, placeholderOverride\)/);
+  // A working subagent placeholder invites a message. It is visual only:
+  // the spoken name stays plain Message or Follow-up message, with no
+  // repeated invitation, because no blocked reason is passed for it.
+  const thread = read("../app/thread/[id].tsx");
+  assert.match(thread, /blockedReason=\{composerBlockedReason\}/);
+  assert.match(thread, /placeholder=\{composerPlaceholder\}/);
+  assert.match(
+    thread,
+    /composerPlaceholder =\s*composerBlockedReason \?\?\s*\(subagentWorking \? "Message this subagent\u2026" : undefined\)/,
+  );
+  const blockedBlock = thread.slice(
+    thread.indexOf("const composerBlockedReason"),
+    thread.indexOf("const composerPlaceholder"),
+  );
+  assert.doesNotMatch(blockedBlock, /Message this subagent/);
+  assert.match(blockedBlock, /subagent && !subagentWorking/);
 });
