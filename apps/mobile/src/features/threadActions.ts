@@ -14,10 +14,11 @@ import { optimisticThreadWrite } from "../state/optimisticThread";
 import { errorText, listedThread, mutate, refresh, rpc } from "../state/runtime";
 import { noteUnseenActivity } from "../state/listState";
 import { isArchiveNewActivity } from "../../../../packages/koko-client/src/problems";
+import { Alert } from "../ui/Alert";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
-import { isSnoozed, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
 
 /**
  * Archive a thread, then "Thread archived · Undo" for five seconds. The
@@ -152,6 +153,33 @@ export async function wakeThread(thread: Thread) {
   }, 5000);
 }
 
+/**
+ * Ask for a custom snooze time, the mobile counterpart of the desktop
+ * dialog's custom field. An unreadable value shows an error and snoozes
+ * nothing; it never silently reuses the last duration.
+ */
+export function promptCustomSnooze(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void) {
+  Alert.prompt(
+    "Snooze custom time",
+    "Try “45m”, “2 hours”, “tomorrow 9am”, or a date and time.",
+    [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Snooze",
+        onPress: (value) => {
+          const choice = parseCustomSnooze(value ?? "");
+          if (!choice) {
+            Alert.alert("That time could not be read", "Try “45m”, “2 hours”, “tomorrow 9am”, or a date and time.");
+            return;
+          }
+          void snoozeThread(thread, choice).then(refresh).catch(fail);
+        },
+      },
+    ],
+    "plain-text",
+  );
+}
+
 /** Settle with a five-second Undo toast (#47); Undo reopens and restores the pin settling cleared. */
 export async function settleThread(thread: Thread) {
   const updated = await mutate("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) });
@@ -172,7 +200,7 @@ export async function reopenThread(thread: Thread) {
   }, 5000);
 }
 
-/** The Snooze / Wake menu items: presets and indefinite (custom times are desktop for now). */
+/** The Snooze / Wake menu items: presets, indefinite, and a custom time. */
 export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void): MenuItem[] {
   const items: MenuItem[] = [];
   if (isSnoozed(thread))
@@ -183,6 +211,7 @@ export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e
       icon: "moon",
       onPress: () => void snoozeThread(thread, preset.choice(new Date())).then(refresh).catch(fail),
     });
+  items.push({ title: "Snooze custom time…", icon: "moon", onPress: () => promptCustomSnooze(thread, refresh, fail) });
   return items;
 }
 
