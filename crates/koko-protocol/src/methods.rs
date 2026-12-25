@@ -2249,6 +2249,11 @@ pub struct ThreadsCreateParams {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// The interaction mode the thread starts in (#111), persisted on the
+    /// thread so a first message in this same call already runs in it.
+    /// Absent starts in `default`, as every create did before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
     /// Create a git worktree for this thread. Defaults to the project override, then global off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,

@@ -439,6 +439,9 @@ enum Cmd {
         effort: Option<String>,
         #[arg(long, value_parser = parse_mode)]
         mode: Option<PermissionMode>,
+        /// Interaction mode the thread starts in: plan inspects without changing anything, debug works evidence first.
+        #[arg(long, value_parser = parse_interaction)]
+        interaction: Option<InteractionMode>,
         #[arg(long)]
         worktree: bool,
         /// Branch to start from: the worktree forks from it, or the checkout switches to it.
@@ -1921,6 +1924,11 @@ fn parse_mode(s: &str) -> Result<PermissionMode, String> {
         .map_err(|_| format!("unknown mode {s}; use supervised|accept-edits|auto|full-access"))
 }
 
+fn parse_interaction(s: &str) -> Result<InteractionMode, String> {
+    serde_json::from_value(serde_json::Value::String(s.to_string()))
+        .map_err(|_| format!("unknown interaction mode {s}; use default|plan|debug"))
+}
+
 /// Run the CLI with the process arguments. `koko` is a thin wrapper around this.
 #[tokio::main]
 pub async fn run() -> Result<()> {
@@ -2422,7 +2430,21 @@ pub async fn run() -> Result<()> {
                 .await?;
             if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::threads(&r.threads) }
         }
-        Cmd::New { project, provider, account, model, effort, mode, worktree, branch, folders, no_folders, detach, prompt } => {
+        Cmd::New {
+            project,
+            provider,
+            account,
+            model,
+            effort,
+            mode,
+            interaction,
+            worktree,
+            branch,
+            folders,
+            no_folders,
+            detach,
+            prompt,
+        } => {
             let project_id = resolve_project(&client, &project, true).await?;
             let roots = if folders.is_empty() && !no_folders {
                 None
@@ -2469,6 +2491,7 @@ pub async fn run() -> Result<()> {
                     quoted_from: None,
                     comparison_group_id: None,
                     fresh_base: true,
+                    interaction_mode: interaction,
                 })
                 .await?;
             eprintln!("thread {}", thread.id);

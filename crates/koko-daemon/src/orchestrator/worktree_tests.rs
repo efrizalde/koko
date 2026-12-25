@@ -801,6 +801,7 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
         quoted_from: None,
         comparison_group_id: None,
         fresh_base,
+        interaction_mode: None,
     };
     let has_dev = |thread: &Thread| PathBuf::from(&thread.cwd).join("dev.txt").exists();
 
