@@ -54,6 +54,7 @@ import { goBack, goForward, newThread, openThread, useNavigationAvailability } f
 import { Menu, MenuItem, MenuSeparator, MenuSub, muted, Tip } from './overlay.tsx'
 import { eventHint, requestRowJump, useThreadEvents } from '../transcript/eventLines.ts'
 import { getNav, setNav, useNav } from './store.ts'
+import { chordCaps, useCommandChord } from './keybindings.ts'
 import { parentMachineOf } from './remoteChildren.ts'
 import { providerLabel } from '../sidebar/model.ts'
 import { useSidebarDragging, useSidebarWidth } from '../shell/layout.ts'
@@ -655,10 +656,11 @@ function PanelToggles() {
   const pane = usePaneAccess()
   const threadId = useApp((s) => s.selectedId)
   const dock = useDock(threadId)
+  const dockChord = useCommandChord('toggle-dock')
   return (
     <>
       {threadId && <EnvironmentTrigger key={threadId} threadId={threadId} />}
-      <ChromeIcon icon={N.panelRight} motion="toggleDock" label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar (⌘J)`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
+      <ChromeIcon icon={N.panelRight} motion="toggleDock" label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar${dockChord ? ` (${chordCaps(dockChord).join('')})` : ''}`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
     </>
   )
 }

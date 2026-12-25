@@ -465,7 +465,7 @@ export function OrbitalCapture({
       }}
     >
       {/* Minimal whisper header */}
-      <div style={{ position: 'absolute', left: 28, top: 20, display: 'flex', flexDirection: 'column', gap: 3, pointerEvents: 'none' }}>
+      <div style={{ position: 'absolute', left: Math.max(28, Math.round((geo.width - 1080) / 2)), top: 20, display: 'flex', flexDirection: 'column', gap: 3, pointerEvents: 'none' }}>
         <Label color={t.text} size={19} lineHeight={24} weight={600}>Capture your agents</Label>
         <Label color={t.textTertiary} size={12} lineHeight={16}>{quietStatus}</Label>
       </div>

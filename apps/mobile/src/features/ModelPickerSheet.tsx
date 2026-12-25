@@ -1096,7 +1096,7 @@ export function ModelPickerPanel({
           }}
         >
           <Tap
-            label={`Provider ${providerName}${accountChip ? `, account ${accountChip}` : ""}. Change provider and account`}
+            label={`Provider ${providerName}${accountChip ? `, account ${accountChip}` : ""}. ${thread?.subagent ? "A subagent uses its parent's agent and account" : "Change provider and account"}`}
             disabled={busy || !canSwitchAgent}
             feedback="none"
             onPress={() => setPanel("providers")}

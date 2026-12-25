@@ -1,4 +1,4 @@
-import { inputRecords, toolLine, toolOutputDiff } from "./toolActivity.ts"
+import { inputRecords, shellWriteContent, toolLine, toolOutputDiff } from "./toolActivity.ts"
 import type { JsonValue, ToolCall } from "./types.ts"
 import { array, record, string } from "./userInput.ts"
 
@@ -147,6 +147,7 @@ export function toolDiff(kind: string, input: JsonValue, output: JsonValue | nul
   return resultDiff(output)
     ?? inputPatch(fields, kind === "write")
     ?? inputPatch(record(fields.raw), kind === "write")
+    ?? (kind === "edit" ? replacement("", shellWriteContent(input) ?? "") : null)
 }
 
 export type LineCounts = { additions: number; deletions: number }
@@ -280,5 +281,6 @@ export function toolLineCounts(call: ToolCall, output: JsonValue | null = null):
     const counts = inputCounts(fields, kind === "write")
     if (counts) return counts
   }
-  return null
+  const content = kind === "edit" ? shellWriteContent(call.input) : null
+  return content ? { additions: lines(content).length, deletions: 0 } : null
 }

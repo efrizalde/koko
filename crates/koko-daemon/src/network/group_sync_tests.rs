@@ -127,6 +127,39 @@ fn group_keys_ignore_order_and_name_the_root_first() {
     assert_eq!(member_entity("group:k", &b).as_deref(), Some("group:k|remote:github.com/x/b"));
 }
 
+fn identity(root: Option<&str>, remote: Option<&str>) -> RepoIdentity {
+    RepoIdentity {
+        root_commit: root.map(str::to_string),
+        root_commits: root.map(|root| vec![root.to_string()]).unwrap_or_default(),
+        remote: remote.map(str::to_string),
+    }
+}
+
+#[test]
+fn a_root_and_a_remote_recorded_together_match_a_checkout_known_by_either_alone() {
+    let full = identity(Some("aaa"), Some("github.com/x/docs"));
+    let ties = full_ties([full.clone()]);
+    let by_remote = identity(None, Some("github.com/x/docs"));
+    let by_root = identity(Some("aaa"), None);
+    assert!(same_tied(&by_remote, &by_root, &ties), "the recorded tie joins the two names");
+    assert!(!same_tied(&by_remote, &by_root, &[]), "without the tie the two names share nothing");
+    // The root stays decisive: a different root reusing the remote is a different repository.
+    let rewritten = identity(Some("bbb"), Some("github.com/x/docs"));
+    assert!(!same_tied(&rewritten, &by_root, &ties));
+    assert!(!same_tied(&rewritten, &full, &ties));
+    assert!(indistinguishable(&by_remote, &by_root, &[]), "no shared name to compare");
+    assert!(!indistinguishable(&by_remote, &by_root, &ties), "the tie tells them apart, as one repository");
+    assert!(!indistinguishable(&full, &identity(Some("bbb"), None), &ties), "different roots are provably different");
+    assert!(!indistinguishable(&by_remote, &identity(Some("bbb"), Some("github.com/x/other")), &ties), "a different remote decides");
+    assert!(indistinguishable(&full, &RepoIdentity::default(), &ties), "an empty repository could be either");
+    // Both names are recorded in the register shape older daemons read.
+    let recorded = variants(&full);
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(member_entity("group:k", &recorded[0]).as_deref(), Some("group:k|root:aaa"));
+    assert_eq!(member_entity("group:k", &recorded[1]).as_deref(), Some("group:k|remote:github.com/x/docs"));
+    assert_eq!(dedup_identities(recorded, &ties), vec![full]);
+}
+
 #[test]
 fn a_passing_failure_waits_longer_each_time_up_to_the_long_wait() {
     let min = Duration::from_secs(15);
@@ -343,4 +376,128 @@ async fn a_busy_machine_once_only_delays_the_copy() {
     rounds_until(&t.p, "fedora's group has notes", || member_paths(&t.p.b, t.on_b).contains(&"notes".to_string())).await;
     assert_eq!(t.p.a.state.network.group_sync.refuse_bundles.load(Ordering::Relaxed), 0, "the first try was turned away");
     assert!(pending(&t.p.b.state, t.on_b).is_empty());
+}
+
+/// A bare repository with no commits yet, standing in for a remote a project starts from.
+fn empty_remote(work: &Path, name: &str) -> PathBuf {
+    let bare = work.join("remotes").join(format!("{name}.git"));
+    std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+    git(work, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    bare
+}
+
+/// The registers naming `docs` on one machine: entity and present, sorted.
+fn docs_registers(node: &Node, id: ProjectId) -> Vec<(String, bool)> {
+    let Some(lineage) = load_local(&node.state).unwrap().get(&id).map(|l| l.lineage.clone()) else { return Vec::new() };
+    let mut out: Vec<(String, bool)> = members(&load(&node.state).unwrap(), &lineage)
+        .into_iter()
+        .filter(|(_, m)| m.path == "docs")
+        .map(|(entity, m)| (entity, m.present))
+        .collect();
+    out.sort();
+    out
+}
+
+/// A shop group where `docs` joined empty on both machines, then got its first commit on both, so
+/// the group records it under its root and its remote together.
+async fn empty_docs_group(name: &str) -> Option<Shop> {
+    let t = shop(name).await?;
+    let docs = empty_remote(t.work.path(), "docs");
+    clone_into(&docs, &t.mac.join("docs"));
+    clone_into(&docs, &t.fedora.join("docs"));
+    set_members(&t.p.a, t.on_a, &["api", "web", "docs"]);
+    rounds_until(&t.p, "fedora's group has the empty docs", || member_paths(&t.p.b, t.on_b).contains(&"docs".to_string())).await;
+    std::fs::write(t.mac.join("docs/README"), "docs").unwrap();
+    git(&t.mac.join("docs"), &["add", "README"]);
+    git(&t.mac.join("docs"), &["commit", "-q", "-m", "docs"]);
+    git(&t.mac.join("docs"), &["push", "-q", "-u", "origin", "HEAD"]);
+    git(&t.fedora.join("docs"), &["fetch", "-q", "origin"]);
+    git(&t.fedora.join("docs"), &["reset", "-q", "--hard", "origin/main"]);
+    let tied = |node: &Node, id| {
+        let registers = docs_registers(node, id);
+        registers.len() == 2 && registers.iter().all(|(_, present)| *present)
+    };
+    rounds_until(&t.p, "docs is recorded under both names on both machines", || tied(&t.p.a, t.on_a) && tied(&t.p.b, t.on_b)).await;
+    Some(t)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repository_added_empty_stays_one_folder_after_its_first_commit_and_a_removed_origin() {
+    let Some(t) = empty_docs_group("group-sync-empty").await else { return };
+    git(&t.fedora.join("docs"), &["remote", "remove", "origin"]);
+    for _ in 0..3 {
+        round(&t.p).await;
+        until(|| !adding(&t.p.a) && !adding(&t.p.b)).await;
+    }
+    assert_eq!(member_paths(&t.p.b, t.on_b), vec!["api", "docs", "web"]);
+    assert!(!t.fedora.join("docs-2").exists(), "no numbered copy beside it");
+    assert!(pending(&t.p.b.state, t.on_b).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_recorded_names_tie_a_repository_on_a_machine_whose_local_memory_is_cleared() {
+    let Some(t) = empty_docs_group("group-sync-empty-cleared").await else { return };
+    git(&t.fedora.join("docs"), &["remote", "remove", "origin"]);
+    // Only the group registers are left to tie the remote name to the root name here.
+    let mut locals = load_local(&t.p.b.state).unwrap();
+    locals.remove(&t.on_b);
+    save_local(&t.p.b.state, &locals).unwrap();
+    t.p.b.state.store.project_set_repo_identity(t.on_b, None).unwrap();
+    for _ in 0..3 {
+        round(&t.p).await;
+        until(|| !adding(&t.p.a) && !adding(&t.p.b)).await;
+    }
+    assert_eq!(member_paths(&t.p.b, t.on_b), vec!["api", "docs", "web"]);
+    assert!(!t.fedora.join("docs-2").exists(), "no numbered copy beside it");
+    assert!(pending(&t.p.b.state, t.on_b).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_a_repository_recorded_under_both_names_removes_both() {
+    let Some(t) = empty_docs_group("group-sync-empty-removed").await else { return };
+    set_members(&t.p.a, t.on_a, &["api", "web"]);
+    rounds_until(&t.p, "fedora's group drops docs", || !member_paths(&t.p.b, t.on_b).contains(&"docs".to_string())).await;
+    round(&t.p).await;
+    for (node, id) in [(&t.p.a, t.on_a), (&t.p.b, t.on_b)] {
+        let registers = docs_registers(node, id);
+        assert_eq!(registers.len(), 2, "both names stay recorded: {registers:?}");
+        assert!(registers.iter().all(|(_, present)| !present), "and both are removed: {registers:?}");
+        assert!(registers.iter().any(|(entity, _)| entity.contains("|root:")));
+        assert!(registers.iter().any(|(entity, _)| entity.contains("|remote:")));
+    }
+    assert!(t.fedora.join("docs/README").is_file(), "the folder stays on disk");
+    assert!(!t.fedora.join("docs-2").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_taken_folder_that_cannot_be_told_apart_shows_a_problem_and_no_clone() {
+    let Some(t) = shop("group-sync-taken-unknown").await else { return };
+    let docs = empty_remote(t.work.path(), "docs");
+    clone_into(&docs, &t.mac.join("docs"));
+    // Fedora already has a `docs` folder: a repository with commits and no origin, so it cannot
+    // be told apart from the empty repository the group knows by its remote alone.
+    local_repo(&t.fedora.join("docs"));
+    set_members(&t.p.a, t.on_a, &["api", "web", "docs"]);
+    let problem = || pending(&t.p.b.state, t.on_b).into_iter().find(|m| m.path == "docs").and_then(|m| m.problem);
+    rounds_until(&t.p, "fedora shows a problem for docs", || problem().is_some()).await;
+    let hint = problem().unwrap().hint.unwrap_or_default();
+    assert!(hint.contains("origin"), "the problem says what to do: {hint}");
+    // The client only shows hints up to 240 characters, so a longer one would be replaced.
+    assert!(hint.len() <= 240, "the hint reaches the person: {} characters", hint.len());
+    assert!(!member_paths(&t.p.b, t.on_b).contains(&"docs".to_string()));
+    assert!(!t.fedora.join("docs-2").exists(), "no clone beside the folder it cannot tell apart");
+    assert_eq!(std::fs::read_to_string(t.fedora.join("docs/n.md")).unwrap(), "n", "the folder there is left alone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_taken_folder_that_is_a_different_repository_still_clones_beside_it() {
+    let Some(t) = shop("group-sync-taken-different").await else { return };
+    let docs = remote(t.work.path(), "docs");
+    clone_into(&docs, &t.mac.join("docs"));
+    // Fedora's `docs` has a different root commit: provably a different repository.
+    local_repo(&t.fedora.join("docs"));
+    set_members(&t.p.a, t.on_a, &["api", "web", "docs"]);
+    rounds_until(&t.p, "fedora's group has docs-2", || member_paths(&t.p.b, t.on_b).contains(&"docs-2".to_string())).await;
+    assert!(t.fedora.join("docs-2/README").is_file());
+    assert_eq!(std::fs::read_to_string(t.fedora.join("docs/n.md")).unwrap(), "n", "the folder there is left alone");
 }

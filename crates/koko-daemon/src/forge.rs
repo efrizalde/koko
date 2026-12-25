@@ -50,15 +50,16 @@ impl Forge {
                 _ => {}
             }
             let hosts = github::run(cwd, "git", &["config", "--global", "--get-all", "koko.gitLabHost"]).await.unwrap_or_default();
-            if gitlab::is_gitlab_host(&remote.host, &hosts) {
+            let host = remote.host.clone();
+            if let Some(remote) = gitlab::configured_remote(remote, &hosts) {
                 return Ok(Self::Gitlab(remote));
             }
-            if std::env::var("GH_HOST").is_ok_and(|h| h.eq_ignore_ascii_case(&remote.host)) {
+            if std::env::var("GH_HOST").is_ok_and(|h| h.eq_ignore_ascii_case(&host)) {
                 return Ok(Self::Github);
             }
             bail!(
                 "Unknown Git host {}. For self-hosted GitLab, register the host with git config --global --add koko.gitLabHost <host>. For GitHub Enterprise set GH_HOST.",
-                remote.host
+                host
             )
         }
         if !url.contains("://") && Path::new(url).is_absolute() && Path::new(url).components().any(|p| p.as_os_str() == "github.com") {

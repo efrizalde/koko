@@ -47,7 +47,7 @@ export function saveSelectionToNote(selection: QuoteSelection) {
     : pane.threads.find((thread) => thread.id === selection.threadId)?.title ?? ''
   clearQuoteSelection()
   clearNativeSelection()
-  openSaveToNote({ text: selection.text, threadTitle: title, threadId: selection.threadId, seq: selection.seq })
+  openSaveToNote({ text: selection.text, threadTitle: title, threadId: selection.threadId, seq: selection.seq, excerpt: { codeLanguage: selection.codeLanguage } })
 }
 
 /** The small new-chat composer with the selection attached as structured context. */

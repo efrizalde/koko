@@ -57,6 +57,9 @@ export function expectedAssets(version, { apk = false, signed = true, channel = 
     ...cliAssets(),
     'sha256.sum',
     'dist-manifest.json',
+    // Published beside the feed and read by the updater manifest, which
+    // treats it as optional, so the gate is what requires it.
+    'daemon-compatibility.json',
     // Per-platform SBOMs and the integrity manifest that binds every asset
     // to the release commit; publication gates on them like any bundle.
     ...sbomNames(),

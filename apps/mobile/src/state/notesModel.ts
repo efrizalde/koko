@@ -1,6 +1,6 @@
 // Pure note logic: ordering, change folding, search, and grouping for the list.
 // Keep this file free of React and native imports so it stays unit-testable.
-import type { NoteSummary, Project } from "./protocol";
+import type { NoteSummary, Project, Thread } from "./protocol";
 import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 
 /** Matches RpcError CONFLICT from the daemon. */
@@ -26,6 +26,16 @@ export function noteTitle(note: Pick<NoteSummary, "title"> & { preview?: string 
 /** No title, no text, no checklist: an abandoned note the list folds away (ux-app H3). */
 export const isEmptyNote = (note: Pick<NoteSummary, "title" | "preview" | "checklist">) =>
   !note.title.trim() && !note.preview.trim() && !(note.checklist?.total ?? 0);
+
+/** Who wrote a note: the agent thread's name, or you. */
+export function noteAuthor(
+  note: Pick<NoteSummary, "created_by_thread">,
+  threads: readonly Pick<Thread, "id" | "title" | "coordinator_project_id">[],
+): string {
+  if (!note.created_by_thread) return "You";
+  const thread = threads.find((item) => item.id === note.created_by_thread);
+  return thread?.coordinator_project_id ? "Coordinator" : thread?.title?.trim() || "An agent";
+}
 
 /** "3/7" for notes with checklist items, otherwise nothing. */
 export function checklistBadge(note: Pick<NoteSummary, "checklist">) {

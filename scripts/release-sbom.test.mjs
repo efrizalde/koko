@@ -113,6 +113,14 @@ test('a complete signed set verifies; altered, unsigned, unlisted and mismatched
   writeFileSync(join(dir, 'extra.bin'), 'surprise')
   assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /unlisted file extra\.bin/)
   rmSync(join(dir, 'extra.bin'))
+  writeFileSync(join(dir, 'extra.bin.koko.sig'), 'signature')
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /unlisted file extra\.bin\.koko\.sig/)
+  rmSync(join(dir, 'extra.bin.koko.sig'))
+  writeFileSync(join(dir, 'koko-mobile_9.9.9.apk'), 'apk bytes')
+  writeFileSync(join(dir, 'koko-mobile_9.9.9.apk.koko.sig'), 'signature')
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /unlisted file koko-mobile_9\.9\.9\.apk/)
+  rmSync(join(dir, 'koko-mobile_9.9.9.apk'))
+  rmSync(join(dir, 'koko-mobile_9.9.9.apk.koko.sig'))
   rmSync(join(dir, `${sbomName('android')}.koko.sig`))
   assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /missing signature koko-android\.cdx\.json\.koko\.sig/)
   writeFileSync(join(dir, `${sbomName('android')}.koko.sig`), 'signature')
@@ -126,8 +134,9 @@ test('signature verification uses the independently provisioned public key', t =
   const pub = join(dir, 'key.pub.pem')
   execFileSync('openssl', ['genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', key], { stdio: 'pipe' })
   execFileSync('openssl', ['pkey', '-in', key, '-pubout', '-out', pub], { stdio: 'pipe' })
+  writeFileSync(join(dir, 'koko-mobile_0.2.5.apk'), 'apk bytes')
   const manifest = JSON.parse(readFileSync(join(dir, 'integrity.json'), 'utf8'))
-  for (const name of [...manifest.assets.map(asset => asset.name), 'integrity.json']) {
+  for (const name of [...manifest.assets.map(asset => asset.name), 'integrity.json', 'koko-mobile_0.2.5.apk']) {
     execFileSync('openssl', ['dgst', '-sha256', '-sign', key, '-out', join(dir, `${name}.koko.sig`), join(dir, name)], { stdio: 'pipe' })
   }
   rmSync(key)
@@ -139,6 +148,12 @@ test('signature verification uses the independently provisioned public key', t =
   writeFileSync(pubOutside, readFileSync(pub))
   rmSync(pub)
   assert.ok(verifyRelease({ dir, tag: identity.tag, commit, publicKey: pubOutside }) > 0)
+  writeFileSync(join(dir, 'koko-mobile_0.2.5.apk'), 'tampered apk bytes')
+  assert.throws(
+    () => verifyRelease({ dir, tag: identity.tag, commit, publicKey: pubOutside }),
+    /signature verification failed for koko-mobile_0\.2\.5\.apk/,
+  )
+  writeFileSync(join(dir, 'koko-mobile_0.2.5.apk'), 'apk bytes')
   writeFileSync(join(dir, 'integrity.json'), `${readFileSync(join(dir, 'integrity.json'), 'utf8')} `)
   assert.throws(
     () => verifyRelease({ dir, tag: identity.tag, commit, publicKey: pubOutside }),
