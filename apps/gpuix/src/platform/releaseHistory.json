@@ -3,8 +3,12 @@
     "version": "0.4.5",
     "channel": "Stable",
     "date": "2026-12-24",
-    "summary": "Onboarding redesign, edit line counts, saved image opening and dialog fixes on desktop, plus mobile jump list queued sends and faster reconnect probing across 8 updates.",
+    "summary": "Color themes, custom themes and window backdrops with reorganized appearance settings, onboarding redesign, edit line counts, saved image opening and dialog fixes on desktop, plus mobile jump list queued sends and faster reconnect probing across 9 updates.",
     "links": [
+      {
+        "label": "Color themes, custom themes and window backdrops",
+        "url": "https://github.com/efrizalde/koko/pull/1715"
+      },
       {
         "label": "Preserve Claude steered turns after tool diagnostics",
         "url": "https://github.com/efrizalde/koko/pull/1719"
