@@ -1641,6 +1641,19 @@ impl Store {
         })
     }
 
+    /// Side chats forked from a thread, oldest first. A promoted side chat
+    /// has the marker cleared and is a normal thread again, so it is not
+    /// listed; neither is an ordinary fork.
+    pub fn side_chat_children(&self, parent_thread_id: ThreadId) -> Result<Vec<Thread>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "{THREAD_SELECT} WHERE json_extract(forked_from, '$.thread_id') = ?1
+                 AND json_extract(forked_from, '$.side_chat') = 1 ORDER BY created_at, id"
+            ))?;
+            Ok(known_threads(st.query_map([parent_thread_id.to_string()], row_to_thread)?)?)
+        })
+    }
+
     /// How many delegated children of a thread are still `running`.
     pub fn delegation_active_count(&self, parent_thread_id: ThreadId) -> Result<u32> {
         self.with(|c| {
