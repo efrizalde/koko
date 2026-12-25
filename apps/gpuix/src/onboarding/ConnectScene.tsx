@@ -120,7 +120,7 @@ export function ConnectScene() {
   const badgeBg = dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(21, 21, 21, 0.05)'
   const accentInk = dark ? KOKO_COLORS.lime : '#526D28'
   const readyNames = agentsView.ready.map((k) => `${AGENT_NAMES[k]}${k === agentsView.default ? ' (default)' : ''}`)
-  const statusDot = tsNote === 'connected' ? t.green : tsNote === 'checking' ? t.textTertiary : t.warning
+  const statusDot = tsNote === 'connected' ? t.green : netOn && tsNote !== 'checking' ? t.warning : t.textTertiary
 
   return (
     <div
@@ -247,13 +247,17 @@ export function ConnectScene() {
                 >
                   <div style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: statusDot, marginTop: 5, flexShrink: 0 }} />
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minWidth: 0 }}>
-                    <Label color={t.text} size={12.5} lineHeight={17} weight={600}>{tsGuide.title}</Label>
+                    <Label color={t.text} size={12.5} lineHeight={17} weight={600}>{!netOn && tsNote !== 'connected' ? 'Off' : tsGuide.title}</Label>
                     <Label color={t.textSecondary} size={11.5} lineHeight={16} style={{ whiteSpace: 'normal' }}>
-                      {peers.length > 0
-                        ? `${peers.length} other ${peers.length === 1 ? 'machine' : 'machines'} reachable on tailnet.`
-                        : tsNote === 'connected'
+                      {!netOn
+                        ? tsNote === 'connected'
                           ? 'Ready on this machine. Switch on Koko network to sync.'
-                          : tsGuide.action}
+                          : 'Turn on Koko network to sync with your other machines.'
+                        : peers.length > 0
+                          ? `${peers.length} other ${peers.length === 1 ? 'machine' : 'machines'} reachable on tailnet.`
+                          : tsNote === 'connected'
+                            ? 'Ready on this machine.'
+                            : tsGuide.action}
                     </Label>
                   </div>
                 </div>
@@ -456,14 +460,14 @@ export function ConnectScene() {
               >
                 <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                   <Icon source={N.circleCheck} size={14} color={accentInk} />
-                  <Label color={accentInk} size={12.5} lineHeight={17} weight={600}>Ready to build</Label>
+                  <Label color={accentInk} size={12.5} lineHeight={17} weight={600}>Setup so far</Label>
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  <RecapRow label="Agents" value={readyNames.length > 0 ? readyNames.join(', ') : 'Set up later'} />
+                  <RecapRow label="Agents" value={readyNames.length > 0 ? readyNames.join(', ') : 'None connected yet'} />
                   <RecapRow
                     label="Projects"
-                    value={`${importSummary.projects > 0 ? `${importSummary.projects} importing` : 'Start fresh'}${settings?.worktrees_default ? ' · Worktrees' : ''}`}
+                    value={`${importSummary.projects > 0 ? `${importSummary.projects} importing` : 'None imported'}${settings?.worktrees_default ? ' · Worktrees' : ''}`}
                   />
                   <RecapRow label="Style" value={`${activeTheme.name} · ${iconLabel}`} />
                 </div>
@@ -476,7 +480,6 @@ export function ConnectScene() {
       <StepFooter
         backLabel="Look & Feel"
         onBack={() => goFrom('connect', 'style')}
-        summary="Change any of these anytime in Settings"
         primaryLabel="Start building"
         primaryTestId="onboarding-done"
         showSkip={false}
