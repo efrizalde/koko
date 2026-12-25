@@ -14,7 +14,7 @@ import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 import { limitPanelActive, recoveryTimeLabel, waitingUntil } from "../state/errorCardModel";
 import { setLimitPanelActive } from "../state/limitPanel";
-import { rememberArmedSwitch, takeArmedSwitch } from "../state/armedSwitch";
+import { forgetArmedSwitch, rememberArmedSwitch, staleArmedSwitch, takeArmedSwitch } from "../state/armedSwitch";
 import { usePendingSends } from "../state/pendingSends";
 import { Busy } from "../ui/Busy";
 
@@ -57,7 +57,23 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     fetchedAt.current = now;
     let alive = true;
     rpc("threads.target.get", { thread_id: id })
-      .then((result) => {
+      .then(async (result) => {
+        // An arm this phone picked before the app was killed lapses on
+        // reopen instead of reviving (#218); the lapse answers with the
+        // settled target, so the row never flashes. A failed lapse keeps
+        // the arm shown, and leaving the thread retries it.
+        const stale = await staleArmedSwitch(id, result);
+        if (stale) {
+          try {
+            const settled = await rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: stale });
+            forgetArmedSwitch(id, stale);
+            rememberArmedSwitch(id, settled);
+            if (alive) setTarget(settled);
+            return;
+          } catch {
+            // Fall through: the arm stays shown with its Cancel.
+          }
+        }
         rememberArmedSwitch(id, result);
         if (alive) setTarget(result);
       })
@@ -74,7 +90,10 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     if (!id) return;
     return () => {
       const armedId = takeArmedSwitch(id);
-      if (armedId) void rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: armedId }).catch(() => {});
+      if (armedId)
+        void rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: armedId })
+          .then(() => forgetArmedSwitch(id, armedId))
+          .catch(() => {});
     };
   }, [id]);
   const panelActive = limitPanelActive(target);
