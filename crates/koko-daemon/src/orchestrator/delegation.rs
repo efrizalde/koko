@@ -1610,6 +1610,7 @@ impl Orchestrator {
         // Answer questions this turn consumed before the delegation settles, so a
         // child's reply to its parent can tell it apart from the batched result.
         self.messaging_turn_finished(thread_id, turn_id, &outcome).await;
+        self.pal_group_turn_finished(thread_id, turn_id, &outcome);
         let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(()) };
         // A thread already running its next turn (a queued follow-up started
         // before this bookkeeping ran) reports when that turn ends instead.

@@ -12,6 +12,7 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Give an agent the right amount of access | [Permissions](#full-access) |
 | Work across repositories and folders elsewhere | [Project folders](#project-folders) |
 | Organize an ongoing project | [Coordinator](#the-project-coordinator) |
+| Work with persistent teammates | [Koko Pals](#koko-pals) |
 | Run from a phone or another desktop | [Device pairing](#connect-to-another-machine-over-tailscale) |
 | Understand disk use | [Storage](#check-storage) |
 
@@ -313,6 +314,19 @@ koko history read <thread-id> --limit 50
 ```
 
 Opening again returns the existing thread. `--message-file -` reads an opening message from standard input. History can page backward or within long content with `--before-seq`, `--message-seq`, and `--text-offset`.
+
+<a id="koko-pals"></a>
+
+## Work with Koko Pals
+
+A **Pal** is a named, long-lived agent with its own profile, avatar, `SOUL` personality instructions, user context, scoped memory, routines, and one continuous conversation. Ordinary thread lists keep Pal conversations separate so your project feed stays uncluttered.
+
+- **Create and pick a model.** Start from a preset portrait (including built-in **Riri**), upload a square avatar or choose an emoji, or describe a Pal in plain words to draft its profile and personality. Every Pal requires an explicit model choice before its first turn rather than falling back silently to a default agent.
+- **Memory, routines, and learning.** Pals read and save scoped memories, show memory receipts under replies, and support nightly review and weekly tidy routines. Pause, resume, restart, duplicate, hide, export, or delete a Pal (with an option to keep its chat as an ordinary thread).
+- **Desktop layout.** The left sidebar shows Pals in a 4-column grid that you can reorder by drag and drop or via **Move up** and **Move down** in the right-click menu. Inside a Pal chat, sending delivers directly without interrupting active background work; a floating avatar and status chip sit above the transcript, clickable delegation and relay cards open child threads, and a bottom desk strip tracks live background work. Clicking the avatar or chip opens the 4-tab **Pal details** sidebar (`PAL · v0.1`): **Work**, **Safety**, **Mind**, and **Device** (with **Computer use** controls and **Browser use** listed as coming soon).
+- **Group chats.** Put multiple Pals in one conversation with member avatars, `@mentions`, shared plans, attachments, and Pal-to-Pal handoffs. Groups open directly in the main chat area.
+- **Chat channels and packages.** Connect Slack, Telegram, or Discord in Pal settings to talk to a Pal outside Koko (outbound connections are listed in [where traffic goes](NETWORK.md)). Export a Pal as a portable package or move it between paired computers.
+- **Mobile companion.** On the phone, **Pals** sits beside **Home** in the default bottom bar (`Home`, `Pals`, `Tasks`, `Menu`, plus `Search`), using the bot icon, with **Schedules** waiting in **Menu**. See the [mobile Pals guide](apps/mobile/README.md#pals).
 
 <a id="asking-for-secrets"></a>
 

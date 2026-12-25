@@ -59,6 +59,10 @@ test("filterThreads scopes by space, archived, agent and search, pinned first", 
   assert.deepEqual(ids({ scope: "pinned" }), ["b"]);
   assert.deepEqual(ids({ agent: "codex" }), ["e"]);
   assert.deepEqual(ids({ query: "KOK" }), ["b", "a", "e"]);
+  // A Pal's conversations show under the Pal (#248), never in the ordinary list.
+  const hidden = new Set(["a", "d"]);
+  assert.deepEqual(filterThreads({ threads, projects, spaceId: "s1", filter: DEFAULT_FILTER, isWorking: working, hidden }).map((t) => t.id), ["b", "e"]);
+  assert.deepEqual(filterThreads({ threads, projects, spaceId: "s1", filter: { ...DEFAULT_FILTER, archived: true }, isWorking: working, hidden }).map((t) => t.id), []);
   assert.deepEqual(ids({ query: "codex" }), ["e"]);
   assert.deepEqual(ids({ tag: "urgent" }), ["e"], "the tag filter matches case-insensitively");
   assert.deepEqual(ids({ tag: "waiting" }), []);

@@ -1119,6 +1119,8 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         | PeerMoveAbort::NAME
         | PeerAccountsList::NAME
         | PeerUsageSnapshotMethod::NAME => state.orchestrator.peer_dispatch(&link.machine_id, method, params).await,
+        // A Pal moved here from another member (#248).
+        PeerPalsAdopt::NAME => ok(state.orchestrator.peer_pals_adopt(&link.machine_id, parse(params)?).await?),
         // Attachment bytes staged for a queued send, settled before the send itself is delivered.
         PeerAssetsBegin::NAME | PeerAssetsChunk::NAME | PeerAssetsFinish::NAME => {
             super::assets_push::serve(state, link, method, params).await

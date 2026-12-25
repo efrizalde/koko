@@ -53,6 +53,10 @@ import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabConte
 import { chooseTab, closeTab, dirtyDockBuffer, dockBufferKey, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
 import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { PalDetailPane } from '../pals/PalDetailPane.tsx'
+import { GroupDetailPane, groupDockKey } from '../pals/GroupChat.tsx'
+import { useGroup, useGroupsUi } from '../pals/groups.ts'
+import { usePalForThread } from '../pals/store.ts'
 
 /**
  * The dock's width (`App.tsx`: stiffness 420, damping 42, mass 0.7, an overdamped spring that is visually done in ~300 ms). The width
@@ -87,8 +91,12 @@ export const dockPanels = (coordinator: boolean) => coordinator ? PANELS : regul
 
 export function Dock({ sidebarOpen }: { sidebarOpen: boolean }) {
   const t = useTheme()
-  const threadId = useApp((s) => s.selectedId)
-  const scope = useApp(s => s.selectedId ? threadSyncKey(s.selectedId, s.selectedMachineId) : 'home')
+  const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
+  const openGroupRecord = useGroup(openGroupId)
+  const selectedId = useApp((s) => s.selectedId)
+  const selectedScope = useApp(s => s.selectedId ? threadSyncKey(s.selectedId, s.selectedMachineId) : 'home')
+  const threadId = openGroupRecord ? groupDockKey(openGroupRecord.id) : selectedId
+  const scope = openGroupRecord ? groupDockKey(openGroupRecord.id) : selectedScope
   const page = useNav((s) => s.page)
   const settings = useNav((s) => s.settingsOpen)
   const dock = useDock(threadId)
@@ -156,10 +164,15 @@ function DockShell({ threadId, open, mounted, setMounted, sidebarOpen, still, ba
 }
 
 function DockContent({ threadId, thread, width }: { threadId: string | null; thread: Thread | null; width: number }) {
+  const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
+  const openGroupRecord = useGroup(openGroupId)
+  const pal = usePalForThread(thread?.id)
+  if (openGroupRecord) return <GroupDetailPane key={openGroupRecord.id} group={openGroupRecord} width={width} />
   if (!thread) return <>
     <TabStrip threadId={threadId} width={width} coordinator={false} activeTasks={0} stats={[0, 0]} />
     <DockEmpty icon={N.panelRight} title="Open a thread" body="Open a thread to see its agents, activity and files." />
   </>
+  if (pal) return <PalDetailPane key={pal.id} pal={pal} thread={thread} width={width} />
   return <ThreadDock key={thread.id} thread={thread} width={width} />
 }
 

@@ -83,6 +83,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+**Pals upstream (Apache-2.0).** Koko Pals (#248) adapt an upstream companion design: the Pal profile, version and session-link model, the Pal folder, the session prompt and its guidance text, the memory engine and its search, presets of behavior, and the desktop and mobile flows. Adapted files carry a header with the upstream copyright, and each was modified for Koko. The upstream work is licensed under the Apache License 2.0; its full text and `NOTICE`, retained verbatim, are in [third_party/pals-upstream](third_party/pals-upstream/).
+
+```text
+Cindy
+Copyright 2026 XD Inc.
+
+This product includes software developed by XD Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use these files except in compliance with the License. You may obtain a copy
+of the License at http://www.apache.org/licenses/LICENSE-2.0
+```
+
 ## Icon artwork in the mobile app
 
 The mobile Anime, Kawaii, and Line icon sets bundle SVG artwork from `@withicons/static` 0.6.0, the Clay set bundles SVG artwork from `@withicons/static-plus` 0.6.0, and the Kubai set bundles SVG artwork from `kubai-icons-static` 0.28.1 (the colour set, with shadow and highlight filters stripped for the mobile SVG renderer). The artwork lives in `apps/mobile/src/ui/iconArtwork/`; only the glyphs Koko's meaning registry names are bundled.

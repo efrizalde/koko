@@ -1039,6 +1039,12 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut unread = ctx.principal.has(Scope::OrchestrationRead).then(|| state.manual_unread.subscribe());
     let mut tasks = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_tasks());
     let mut schedules = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_schedules());
+    // Pals live in free chat: a client restricted to projects hears them only with free chat allowed.
+    let pals_allowed = ctx.principal.has(Scope::OrchestrationRead) && ctx.principal.allows_project(koko_protocol::FREE_CHAT_PROJECT_ID);
+    let mut pals_changed = pals_allowed.then(|| state.orchestrator.pals().subscribe());
+    let mut memory_changed = pals_allowed.then(|| state.orchestrator.pals().memory().subscribe());
+    let mut pal_groups_changed = pals_allowed.then(|| state.orchestrator.pals().groups().subscribe());
+    let mut pal_channels_changed = pals_allowed.then(|| state.orchestrator.pals().channels().subscribe());
     let mut usage = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.usage().subscribe());
     let mut harness_updates = ctx.principal.has(Scope::OrchestrationRead).then(|| state.harness_updates.subscribe());
     let mut helper_health = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.helper_health().subscribe());
@@ -1249,6 +1255,74 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                         tracing::warn!(conn = %ctx.id, lagged = n, "client missed task changes");
                     }
                     Err(_) => tasks = None,
+                }
+            }
+            changed = async {
+                match pals_changed.as_mut() {
+                    Some(pals) => pals.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PALS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // Clients re-read the whole list; one late notice is enough.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = ctx.out.notify(koko_protocol::PALS_CHANGED_NOTIFICATION, koko_protocol::PalsChangedNotification::default()).await;
+                    }
+                    Err(_) => pals_changed = None,
+                }
+            }
+            changed = async {
+                match pal_groups_changed.as_mut() {
+                    Some(groups) => groups.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PAL_GROUPS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // A missed notice is only a missed refresh; the next one brings the client up to date.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => pal_groups_changed = None,
+                }
+            }
+            changed = async {
+                match pal_channels_changed.as_mut() {
+                    Some(channels) => channels.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PAL_CHANNELS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // Clients re-read the whole list; one late notice is enough.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = ctx
+                            .out
+                            .notify(koko_protocol::PAL_CHANNELS_CHANGED_NOTIFICATION, koko_protocol::PalChannelsChangedNotification::default())
+                            .await;
+                    }
+                    Err(_) => pal_channels_changed = None,
+                }
+            }
+            changed = async {
+                match memory_changed.as_mut() {
+                    Some(memory) => memory.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::MEMORY_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(conn = %ctx.id, lagged = n, "client missed memory changes");
+                    }
+                    Err(_) => memory_changed = None,
                 }
             }
             schedule = async {

@@ -166,6 +166,8 @@ import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute,
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
+import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
+import { usePalForThread } from './pals/store.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
 import { threadCatalogKey, uncataloguedName } from './composer/modelName.ts'
@@ -275,6 +277,8 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
   const pane = usePaneAccess()
   const threadId = thread.id
+  const pal = usePalForThread(threadId)
+  const palNeedsModel = !!pal && !hasExplicitPalModel(pal.profile.capabilities.model)
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
   // An accepted send counts too: its turn is still connecting and the thread
@@ -348,20 +352,26 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   return (
     <ComposerView
       draftKey={`thread:${threadId}`}
+      chatOnly={!!pal}
+      readOnly={palNeedsModel}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
       currentThreadId={threadId}
       thread={thread}
       placeholder={
-        approval
-          ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
-          : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
-          : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
-          : running
-            ? 'Ask for follow-up changes'
-            : coordinator
-              ? `What should we work on in ${projectName ?? 'this project'}?`
-              : undefined
+        palNeedsModel
+          ? `Select a model above to wake ${pal?.profile.name || 'your Pal'} up…`
+          : approval
+            ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
+            : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
+            : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
+            : running
+              ? 'Ask for follow-up changes'
+              : pal
+                ? `Message ${pal.profile.name || 'your Pal'}…`
+                : coordinator
+                  ? `What should we work on in ${projectName ?? 'this project'}?`
+                  : undefined
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
@@ -1067,6 +1077,8 @@ export interface ComposerViewProps {
   onEmptyDown?: () => boolean
   /** Receives a function that focuses the editor (focus comes back from the pick-up). */
   focusRef?: (focus: () => void) => void | (() => void)
+  /** Chat-only composer mode for Koko Pals: keeps only attach (+), text field, and send. */
+  chatOnly?: boolean
   /** The placeholder's entrance (the thread composer holds it while a prompt flies off the card). */
   placeholderEnter?: PaintTransformProps
   /** The machine chip of a new chat (`composer/MachinePicker.tsx`), before the agent and model chips. */
@@ -1292,8 +1304,8 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  const previewSteer = running && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  const steering = !!running && !props.chatOnly && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
+  const previewSteer = running && !props.chatOnly && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
   useEffect(() => {
     if (!previewSteer) { setSteerHeld(false); return }
     return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
@@ -1975,7 +1987,7 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
     try {
-      const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
+      const sendId = await props.onSend({ parts }, running ? (!props.chatOnly && delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
       // Only the sent draft is cleared. A draft typed while the send ran (this
@@ -2745,7 +2757,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
-  const submitControl = <ComposerSubmit stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
+  const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
     steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
     advanceHint={props.advanceHint} compare={props.compare} hasStop={!!props.onStop} actionsRef={footerActionsRef} />
 
@@ -2813,14 +2825,15 @@ export function ComposerView(input: ComposerViewProps) {
           }),
         }}
       >
-        <div testId="composer-editor" backdrop={legacy ? undefined : surface.editor} style={{
+        <div testId="composer-editor" backdrop={legacy && !props.chatOnly ? undefined : surface.editor} style={{
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
-          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
-          ...(!legacy && !surface.attached && { borderWidth: 1, borderColor: t.border }),
-          backgroundColor: legacy ? undefined : surface.fill,
+          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly ? 0 : COMPOSER_RADIUS,
+          ...((props.chatOnly || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
+          backgroundColor: legacy && !props.chatOnly ? undefined : surface.fill,
+          ...(props.chatOnly && props.readOnly ? { opacity: 0.5, pointerEvents: 'none' as const } : {}),
         }}>
-          {surface.attached && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
+          {surface.attached && !props.chatOnly && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}
           {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
@@ -2838,7 +2851,7 @@ export function ComposerView(input: ComposerViewProps) {
               {attachmentTray}
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, minWidth: 0 }}>
-              {!legacy && addControl}
+              {(!legacy || props.chatOnly) && addControl}
               <div onAuxClick={openEditMenu} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
                 {!text && (
                   <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
@@ -2958,7 +2971,7 @@ export function ComposerView(input: ComposerViewProps) {
                     // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
                     if (isAdvanceKey(e.key, e.modifiers)) {
                       e.preventDefault()
-                      void submit(running ? 'steer' : 'queue', !running)
+                      void submit(running && !props.chatOnly ? 'steer' : 'queue', !running)
                       return
                     }
                     if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
@@ -2995,7 +3008,7 @@ export function ComposerView(input: ComposerViewProps) {
                   </ContextMenu>
                 )}
               </div>
-              {!legacy && submitControl}
+              {(!legacy || props.chatOnly) && submitControl}
             </div>
             {editingQueued && (
               <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
@@ -3016,6 +3029,7 @@ export function ComposerView(input: ComposerViewProps) {
             )}
           </div>
         </div>
+        {!props.chatOnly && (
         <ComposerFooter
           legacyControls={legacy ? { add: addControl, submit: submitControl } : undefined}
           attached={surface.attached}
@@ -3063,6 +3077,7 @@ export function ComposerView(input: ComposerViewProps) {
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
+        )}
       </div>
     </div>
   )
@@ -3149,7 +3164,8 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   )
 })
 
-const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+  chatOnly?: boolean
   running: boolean
   starting: boolean
   sending: boolean
@@ -3166,8 +3182,9 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const showPalDualSend = !!chatOnly && running && !starting && canSend
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-    {running && canSteer !== undefined && (
+    {!chatOnly && running && canSteer !== undefined && (
       <RunningControls
         showLabel={showLabel}
         sending={sending}
@@ -3186,7 +3203,33 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
         </div>
       </Tip>
     )}
-    <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    {showPalDualSend ? (
+      <>
+        <SendButton
+          running={false}
+          stopping={false}
+          sending={sending}
+          canSend={canSend}
+          steering={false}
+          disabledReason={disabledReason}
+          onSubmit={() => actionsRef.current.submit('queue')}
+        />
+        {hasStop && (
+          <SendButton
+            running
+            stopping={stopping}
+            sending={false}
+            canSend={false}
+            steering={false}
+            disabledReason={null}
+            onSubmit={() => {}}
+            onStop={() => actionsRef.current.stop()}
+          />
+        )}
+      </>
+    ) : (
+      <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    )}
   </div>
 })
 

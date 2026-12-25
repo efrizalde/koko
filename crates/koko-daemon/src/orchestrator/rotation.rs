@@ -900,6 +900,13 @@ impl Orchestrator {
         Ok(out)
     }
 
+    /// Seed the next turn of `thread_id` with `text`, in the provider's copy only, as a rotation
+    /// does: a Pal's carry-over after it moved to this computer (#248).
+    pub(super) fn seed_next_turn(&self, thread_id: ThreadId, text: String) -> Result<()> {
+        let seed = RotationSeed { rotation_id: format!("pal-move-{}", Uuid::now_v7()), text, handoff: (0, 0) };
+        self.inner.store.meta_set(&seed_key(thread_id), &serde_json::to_string(&seed)?)
+    }
+
     /// The seed the next turn of this thread must carry, if a rotation left one.
     pub(super) fn rotation_seed(&self, thread_id: ThreadId) -> Result<Option<RotationSeed>> {
         let Some(saved) = self.inner.store.meta_get(&seed_key(thread_id))?.filter(|saved| !saved.is_empty()) else { return Ok(None) };

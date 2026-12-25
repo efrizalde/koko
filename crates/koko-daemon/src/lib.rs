@@ -56,6 +56,8 @@ mod native_tools_mcp;
 #[allow(dead_code)]
 mod network;
 mod orchestrator;
+mod pal_memory;
+mod pals;
 mod pi_sessions;
 mod pick;
 mod policy;
@@ -554,6 +556,10 @@ async fn serve() -> Result<()> {
     state.orchestrator.remote_start();
     // Schedules (#297): runs the restart cut off, then every due time.
     let schedules_worker = tokio::spawn(state.orchestrator.clone().schedules_run(state.shutdown.clone()));
+    // Pals' nightly learning review and weekly memory tidy (#248).
+    let pal_learning_worker = tokio::spawn(state.orchestrator.clone().pal_learning_run(state.shutdown.clone()));
+    // Pal chat apps (#248): outbound connections to Slack, Telegram and Discord.
+    let pal_channels_worker = tokio::spawn(state.orchestrator.clone().pal_channels_run(state.shutdown.clone()));
     // Which repository each project is, for matching checkouts across machines (design §4.4).
     let repo_identity_worker = tokio::spawn(network::repo_identity::run(state.clone()));
     // "Keep all machines on the same version": follows the newest version another member runs.
@@ -624,6 +630,8 @@ async fn serve() -> Result<()> {
     let _ = network_worker.await;
     outbox_worker.abort();
     schedules_worker.abort();
+    pal_learning_worker.abort();
+    let _ = pal_channels_worker.await;
     accounts_worker.abort();
     repo_identity_worker.abort();
     follow_updates_worker.abort();

@@ -10,6 +10,7 @@ import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 import { requestSideChatClose } from './sideDiscard.ts'
 import type { Tab } from '../tabs/model.ts'
 import { clampPanelWidth, flushSharedPanelWidth, getSharedPanelWidth, PANEL_WIDTH_DEFAULT, setSharedPanelWidthEnabled, setSharedPanelWidthValue, subscribeSharedPanelWidth } from './sharedWidth.ts'
+import { getGroupsUi } from '../pals/groups.ts'
 
 export type DockTab = 'agents' | 'side' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'review' | 'artifacts' | 'terminal' | 'preview' | 'links' | 'devices'
   | `side:${string}` | `browser:${string}` | `terminal:${string}` | `file:${'thread' | 'project'}:${string}` | `diff:${string}`
@@ -162,7 +163,8 @@ export function setDock(id: string | null, patch: Partial<DockState>, machine = 
   emit()
 }
 export function toggleDock(instant = false) {
-  const id = getState().selectedId
+  const openGroupId = getGroupsUi().open?.groupId
+  const id = openGroupId ? `pal-group:${openGroupId}` : getState().selectedId
   setDock(id, { open: !getDock(id).open, instant })
 }
 /** Leaving the dock's active file tab for another (#296): a failed/conflicted draft, or a pending autosave

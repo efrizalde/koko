@@ -8,7 +8,7 @@
 import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText } from '../../../../packages/koko-client/src/searchText.ts'
 
 export type SettingsTabId =
-  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'agents' | 'accounts' | 'integrations' | 'tools'
+  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'memory' | 'agents' | 'accounts' | 'integrations' | 'tools'
   | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
   | 'background' | 'storage' | 'about'
 
@@ -56,6 +56,9 @@ export const SETTINGS_SECTIONS = [
   // Keyboard
   section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned next tab previous tab rename next area previous area focus'),
   section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
+  // Memory
+  section('memory-scope', 'memory', 'Whose memories', 'pals about you saved memories remember forget scope pal memory'),
+  section('memory-entries', 'memory', 'Saved memories', 'search edit delete memory entries preferences projects references feedback'),
   // Agent providers
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
   section('omp-profiles', 'agents', 'OMP profiles', 'default profile project overrides profile name'),

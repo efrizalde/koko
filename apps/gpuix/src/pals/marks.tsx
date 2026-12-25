@@ -1,0 +1,64 @@
+// A Pal's one mark (`palMark`): read from its threads' live state (waiting on an approval or a question, running, unread) and
+// the Pal's own status. Each mark owns a silhouette, as a thread row's `StatusGlyph` does.
+import type { Pal } from '../../../../packages/koko-client/src/types.ts'
+import { pendingBadge } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { palMark, palThreads, PAL_MARK_LABEL, type PalMark } from '../../../../packages/koko-client/src/pals.ts'
+import { glyph, Icon } from '../icons.tsx'
+import { WorkingGlyph } from '../kit/Working.tsx'
+import { muted } from '../nav/overlay.tsx'
+import { N } from '../nav/glyphs.ts'
+import { useNav } from '../nav/store.ts'
+import { useApp } from '../state.ts'
+import { useTheme } from '../ui.tsx'
+
+const PAUSED = glyph('pause')
+
+/** The mark a Pal's row shows now. */
+export function usePalMark(pal: Pal): PalMark {
+  const ids = palThreads(pal)
+  const key = ids.join(',')
+  const threadState = useApp((s) => {
+    let waiting = false
+    let working = false
+    for (const thread of s.threads) {
+      if (!key.includes(thread.id) || !ids.includes(thread.id)) continue
+      if (thread.status === 'awaiting-approval') waiting = true
+      if (thread.status === 'running') working = true
+    }
+    return (waiting ? 2 : 0) | (working ? 1 : 0)
+  })
+  const navState = useNav((s) => {
+    let waiting = false
+    let working = false
+    let unread = false
+    for (const id of ids) {
+      if (pendingBadge('idle', s.pending[id])) waiting = true
+      if (s.activity[id] === 'working') working = true
+      if (s.unread[id]) unread = true
+    }
+    return (waiting ? 4 : 0) | (working ? 2 : 0) | (unread ? 1 : 0)
+  })
+  return palMark({
+    status: pal.status,
+    attention: pal.attention,
+    waiting: (threadState & 2) !== 0 || (navState & 4) !== 0,
+    working: (threadState & 1) !== 0 || (navState & 2) !== 0,
+    unread: (navState & 1) !== 0,
+  })
+}
+
+/** amber-600 / dark:amber-300/90, as a waiting thread row. */
+const amber = (dark: boolean) => (dark ? 'rgba(255, 210, 48, 0.9)' : '#e17100')
+
+/** The glyph for a mark, 15px wide; nothing for `none`. */
+export function PalMarkGlyph({ mark }: { mark: PalMark }) {
+  const t = useTheme()
+  if (mark === 'none') return null
+  const glyphNode =
+    mark === 'waiting' ? <Icon source={N.statusPending} size={13} color={amber(t.variant === 'dark')} />
+    : mark === 'error' ? <Icon source={N.statusFailed} size={13} color={t.red} />
+    : mark === 'working' ? <WorkingGlyph size={13} />
+    : mark === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
+    : <Icon source={PAUSED} size={12} color={muted(t, 0.6)} />
+  return <div aria-label={PAL_MARK_LABEL[mark]} style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>
+}

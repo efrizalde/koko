@@ -13,6 +13,7 @@ Setiap thread punya diff sendiri. Stage satu file atau satu hunk, beri komentar 
 ![Panel Changes di samping percakapan, menampilkan diff dengan tombol stage dan discard](assets/readme/desktop-changes.webp)
 
 - **Kerja paralel.** Beri thread git worktree sendiri supaya dua agent tidak mengubah checkout yang sama.
+- **Punya rekan kerja jangka panjang.** [Koko Pals](GUIDE.md#koko-pals) adalah agent bernama dengan gaya bahasa, memori, rutinitas, obrolan grup, dan koneksi aplikasi chat sendiri di desktop dan ponsel.
 - **Bandingkan jawaban.** Kirim satu prompt ke beberapa model sekaligus, lalu pilih hasil terbaik.
 - **Tanya di samping.** `/btw` mengajukan pertanyaan selagi giliran utama tetap jalan.
 - **Pasang tujuan.** Thread mengingat tujuannya dari giliran ke giliran.
@@ -95,7 +96,7 @@ Model, metode login, dan pilihan persetujuan mengikuti harness yang terpasang.
 ## Dari membaca diff sampai meninggalkan meja
 
 - **Mau lihat hasil?** Buka diff dari percakapan dan cek branch yang dipakai.
-- **Mau minta review?** Beri konteks ke thread kedua. Untuk pekerjaan rutin satu project, pakai [Coordinator](GUIDE.md#the-project-coordinator).
+- **Mau minta review?** Beri konteks ke thread kedua. Untuk pekerjaan rutin satu project, pakai [Coordinator](GUIDE.md#the-project-coordinator). Untuk rekan kerja jangka panjang dengan memori sendiri, pakai [Koko Pals](GUIDE.md#koko-pals).
 - **Mau cek UI atau pipeline?** Buka preview, terminal, atau halaman pull request. Koko mendukung GitHub dan konfigurasi GitLab yang didukung.
 - **Mau lanjut dari ponsel?** Buat undangan di menu environment desktop. Di ponsel, pilih **Connect your computer**. Komputer harus tetap hidup dan bisa dijangkau. Baca [panduan pairing](apps/mobile/README.md#pair-with-a-machine).
 
