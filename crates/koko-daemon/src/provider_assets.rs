@@ -143,7 +143,7 @@ fn layout(kind: ProviderKind, env: &BTreeMap<String, String>, home: &Path) -> (P
         ProviderKind::Acp => (home.join(".koko-acp"), vec![]),
         ProviderKind::GrokBuild => {
             let configured = env.get("GROK_HOME").cloned().or_else(|| std::env::var("GROK_HOME").ok());
-            (koko_drivers::binary::grok_home(Some(home), configured.as_deref()).unwrap_or_else(|| home.join(".grok")), vec![])
+            (koko_drivers::binary::grok_home(Some(home), configured.as_deref()).unwrap_or_else(|| home.join(".grok")), skills)
         }
         ProviderKind::Pi => {
             (configured("PI_CODING_AGENT_DIR", home.join(".pi/agent")), vec![("skills", "skills", Dir), ("extensions", "extensions", Dir)])

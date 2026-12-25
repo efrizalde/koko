@@ -41,9 +41,11 @@ use tokio::sync::broadcast;
 
 use crate::settings::SettingsStore;
 
-/// Providers with a turn-free way to read the account's limits. Grok Build has none: `grok` reports
-/// cost per turn only, so it is not listed and its limits read as unavailable.
-const LIVE: [ProviderKind; 4] = [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::Antigravity];
+/// Providers with a turn-free way to read the account's limits.
+const LIVE: [ProviderKind; 5] =
+    [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild];
+/// The longest a `grok usage` read may take: it starts Grok's background service, about 10 seconds.
+pub(crate) const GROK_READ: Duration = Duration::from_secs(25);
 /// Forced reads closer together than this share one result.
 const MIN_SPACING: Duration = Duration::from_secs(10);
 /// A turn ending refreshes its provider only if a client asked this recently.
@@ -58,8 +60,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 
 /// How long a live read stays fresh. Claude Code and Cursor use provider-owned
 /// usage surfaces; Codex starts its app-server for about a second.
-fn fresh_for(_kind: ProviderKind) -> Duration {
-    Duration::from_secs(60)
+fn fresh_for(kind: ProviderKind) -> Duration {
+    match kind {
+        // Each read starts Grok's background service, and its allowance is weekly.
+        ProviderKind::GrokBuild => Duration::from_secs(5 * 60),
+        _ => Duration::from_secs(60),
+    }
 }
 
 /// Wait after a turn ends before reading. Cursor's billing lands a few seconds
@@ -954,6 +960,12 @@ impl UsageMonitor {
             .await
             .unwrap_or_else(|_| Err(unavailable("the read timed out")))
             .map(|limits| plain((limits, None))),
+            ProviderKind::GrokBuild => tokio::time::timeout(GROK_READ, koko_drivers::grok::read_account_usage(home, binary.as_ref(), env))
+                .await
+                .ok()
+                .flatten()
+                .map(plain)
+                .ok_or_else(|| unavailable("Grok Build reported no usage")),
             _ => Err(unavailable("no account limits to read")),
         };
         tracing::debug!(provider = %kind, ok = read.is_ok(), elapsed_ms = started.elapsed().as_millis() as u64, "read account limits");

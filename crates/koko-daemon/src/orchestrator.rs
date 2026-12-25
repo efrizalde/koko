@@ -3089,7 +3089,41 @@ impl Orchestrator {
         Some(self.inner.harness_gates.get(&kind)?.lock.clone().read_owned().await)
     }
 
-    pub async fn create_thread(&self, params: methods::ThreadsCreateParams) -> Result<Thread> {
+    /// Cursor is Grok Build now, so a new chat that still asks for Cursor (a saved schedule, an older app, an
+    /// agent) runs on Grok Build with the same model. It stays on Cursor's own engine while this machine has no
+    /// signed-in Grok Build that lists that model. Chats already on Cursor never move.
+    fn unify_cursor(&self, params: &mut methods::ThreadsCreateParams) -> Result<()> {
+        if params.provider.kind != ProviderKind::Cursor {
+            return Ok(());
+        }
+        let project_id = params.project_id.unwrap_or(FREE_CHAT_PROJECT_ID);
+        let Some((statuses, _)) = self.inner.provider_catalogs.last_known(&project_id.to_string()) else { return Ok(()) };
+        // Signed out, Grok lists only its automatic pick.
+        let grok = statuses.iter().find(|status| status.kind == ProviderKind::GrokBuild && status.available && status.models.len() > 1);
+        let Some(grok) = grok else { return Ok(()) };
+        let settings = self.inner.settings.get();
+        let configured = settings.providers.get(&ProviderKind::Cursor).and_then(|provider| provider.model.clone());
+        let wanted = params.model.clone().or(configured);
+        let model = wanted.as_deref().map(|model| koko_drivers::grok::from_cursor_model(model, &grok.models));
+        if model == Some(None) {
+            return Ok(());
+        }
+        let model = model.flatten();
+        let project = self.inner.store.project_get(project_id)?.map(|project| project.path);
+        let provider = settings.providers.get(&ProviderKind::GrokBuild).cloned().unwrap_or_default();
+        let instance = crate::provider_accounts::resolve(&provider, project.as_deref(), None);
+        // An effort the model lacks there would refuse the chat; its default runs instead.
+        let entry = grok.models.iter().find(|entry| {
+            model.as_deref().is_none_or(|model| entry.id == model || entry.variants.iter().any(|variant| variant.id == model))
+        });
+        params.effort = params.effort.take().filter(|effort| entry.is_some_and(|entry| entry.efforts.contains(effort)));
+        params.provider = ProviderInstance { kind: ProviderKind::GrokBuild, instance };
+        params.model = model;
+        Ok(())
+    }
+
+    pub async fn create_thread(&self, mut params: methods::ThreadsCreateParams) -> Result<Thread> {
+        self.unify_cursor(&mut params)?;
         if let Some(message) = &params.message {
             self.ensure_attachments_here(message)?;
         }
@@ -11482,6 +11516,56 @@ mod tests {
         assert_eq!(background.kind, RuntimeTaskKind::Process);
         assert!(background.backgrounded);
         assert!(!background.capabilities.stop);
+    }
+
+    #[test]
+    fn a_new_cursor_chat_runs_on_grok_build_only_when_it_lists_the_model() {
+        use base64::Engine;
+        let fixture = Fixture::new();
+        let ask = |model: Option<&str>, effort: Option<&str>| -> methods::ThreadsCreateParams {
+            let provider = json!({ "kind": "cursor", "instance": "work" });
+            let params = json!({ "project_id": fixture.project.id, "provider": provider, "model": model, "effort": effort });
+            let mut params = serde_json::from_value(params).unwrap();
+            fixture.orchestrator.unify_cursor(&mut params).unwrap();
+            params
+        };
+        let catalog = |available: bool, models: serde_json::Value| {
+            let status = json!({
+                "kind": "grok-build", "display_name": "Grok Build", "available": available, "supported_permission_modes": ["auto"],
+                "supports_fork": false, "supports_model_switch": true, "models": models, "instances": ["default"],
+            });
+            let status: ProviderStatus = serde_json::from_value(status).unwrap();
+            fixture.orchestrator.inner.provider_catalogs.remember(&fixture.project.id.to_string(), &[status]);
+        };
+        let auto = json!({ "id": "default", "display_name": "Auto" });
+        let grok = json!({
+            "id": "grok-4.7", "display_name": "Grok 4.7", "efforts": ["low", "high"],
+            "parameters": [{ "id": "fast", "label": "Speed", "default": "false",
+                "values": [{ "value": "false", "label": "Standard" }, { "value": "true", "label": "Fast" }] }],
+            "variants": [{ "id": "grok-4.7", "params": { "fast": "false" } }, { "id": "grok-4.7[fast=true]", "params": { "fast": "true" } }],
+        });
+
+        // Nothing known, not installed, or signed out (only its automatic pick is listed): Cursor's own engine runs it.
+        assert_eq!(ask(None, None).provider.kind, ProviderKind::Cursor);
+        catalog(false, json!([auto, grok]));
+        assert_eq!(ask(None, None).provider.kind, ProviderKind::Cursor);
+        catalog(true, json!([auto]));
+        assert_eq!(ask(None, None).provider.kind, ProviderKind::Cursor);
+
+        catalog(true, json!([auto, grok]));
+        let selection = json!({ "id": "grok-4.7", "params": [{ "id": "fast", "value": "true" }] });
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(selection.to_string());
+        let moved = ask(Some(&format!("cursor-model:{encoded}")), Some("low"));
+        assert_eq!(moved.provider, ProviderInstance::default_for(ProviderKind::GrokBuild), "not the Cursor account's id");
+        assert_eq!((moved.model.as_deref(), moved.effort.as_deref()), (Some("grok-4.7[fast=true]"), Some("low")));
+        // An effort it lacks there falls to the model's default instead of refusing the chat.
+        assert_eq!(ask(Some("grok-4.7"), Some("max")).effort, None);
+        // A model Grok Build does not list is never swapped for another one.
+        let kept = ask(Some("gone-1"), Some("low"));
+        assert_eq!(
+            (kept.provider.kind, kept.model.as_deref(), kept.effort.as_deref()),
+            (ProviderKind::Cursor, Some("gone-1"), Some("low"))
+        );
     }
 
     #[test]

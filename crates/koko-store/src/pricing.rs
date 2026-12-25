@@ -31,12 +31,19 @@ fn base_model(model: &str) -> &str {
     }
 }
 
-/// Read an encoded Cursor model selection (`cursor-model:` plus base64 JSON
-/// holding `id` and `params`) as the model it names, with whether it chose
-/// fast mode. Stored rows carry padding and alphabet variants, so both
+/// Read a model selection with its settings as the model it names, with whether
+/// it chose fast mode: Grok Build's `grok-4.7[context=500000,fast=true]`, or an
+/// encoded Cursor one (`cursor-model:` plus base64 JSON holding `id` and `params`). Stored rows carry padding and alphabet variants, so both
 /// alphabets decode with or without padding. Anything else is not a
 /// selection this can name: `None`, never a guess.
 pub fn decode_cursor_selection(model: &str) -> Option<(String, bool)> {
+    // Only `[setting=value]`: other harnesses end a model's own id in brackets (`[1m]`).
+    if let Some((id, settings)) = model.strip_suffix(']').and_then(|model| model.split_once('['))
+        && !id.is_empty()
+        && settings.split(',').all(|setting| setting.contains('='))
+    {
+        return Some((id.to_string(), settings.split(',').any(|setting| matches!(setting, "fast=true" | "fast=on"))));
+    }
     let encoded = model.strip_prefix("cursor-model:")?.trim();
     if encoded.is_empty() || encoded.len() > 65_536 {
         return None;
@@ -292,6 +299,9 @@ mod tests {
             assert_eq!(estimate_cost(Some(selection), &usage(1_000_000, 0, 0)), CostEstimate { cost_usd: Some(2.0), unpriced: false });
         }
         // Undecodable selectors stay unpriced and are never guessed at.
+        assert_eq!(decode_cursor_selection("grok-4.7[context=500000,fast=true]"), Some(("grok-4.7".into(), true)));
+        assert_eq!(decode_cursor_selection("grok-4.7[context=500000]"), Some(("grok-4.7".into(), false)));
+        assert_eq!(decode_cursor_selection("claude-opus-5-5[1m]"), None, "a model id's own brackets are not settings");
         for bad in ["cursor-model:not-base64!!", "cursor-model:eyJmb28iOiJiYXIifQ", "cursor-model:", "grok-4.5"] {
             assert_eq!(decode_cursor_selection(bad), None, "{bad}");
         }

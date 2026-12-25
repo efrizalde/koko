@@ -253,6 +253,14 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
     /// a new one for the next message instead of sending it to a dead connection.
     const ENDS_WITH_PROCESS: bool = false;
+    /// The agent's subagents send their own updates on this connection, under their own session ids: they
+    /// belong to the subagent ([`AcpFlavor::child_task`]), never to the reply. Off, every update is the reply's.
+    const CHILD_SESSIONS: bool = false;
+    /// Show the agent's plan updates as calls of a plan tool, which every client draws as one checklist.
+    const PLAN_AS_TOOL: bool = false;
+    /// The agent takes a message into its running turn through a method of its own
+    /// ([`AcpFlavor::interjection`]) and says later whether it was read (`SteerSettled`).
+    const INTERJECTS: bool = false;
 
     /// The agent's process: binary, arguments for the permission mode, environment. The core adds the
     /// working folder, pipes, `kill_on_drop` and the process group.
@@ -273,6 +281,8 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// `spawn`'s error when the agent quit before the session was bound; its stderr tail says why.
     fn exited_during_startup(&self, stderr: &std::sync::Mutex<String>) -> DriverError;
 
+    /// What the agent said at `initialize`, before its session is opened or configured.
+    fn initialized(&self, _init: &InitializeResponse) {}
     /// `initialize`'s `_meta`.
     fn initialize_meta(&self) -> Option<Meta> {
         None
@@ -375,6 +385,10 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn native_plan_mode(&self, _modes: Option<&SessionModeState>) -> Option<&'static str> {
         None
     }
+    /// The session mode that leaving the native plan mode goes back to.
+    fn mode_after_plan(&self, mode: PermissionMode, modes: Option<&SessionModeState>) -> Option<&'static str> {
+        self.session_mode_in(mode, modes)
+    }
     /// The session is bound: what `initialize` and `session/new` (or `session/load`) reported (in V1's
     /// shape whichever `protocol` the agent speaks, 1 or 2), with the config options once the model and
     /// effort were applied.
@@ -410,6 +424,22 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn recognizes_notice(&self, _method: &str, _params: &Value) -> bool {
         false
     }
+    /// What an extension notification reports besides a completion (a subagent, a settled steer).
+    fn notice_events(&self, _method: &str, _params: &Value) -> Vec<DriverEvent> {
+        Vec::new()
+    }
+    /// The subagent a child session belongs to: its task id, and the tool call that started it.
+    fn child_task(&self, _session_id: &str) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// The request that puts `text` in the running turn (see `INTERJECTS`).
+    fn interjection(&self, _session_id: &str, _id: &str, _text: &str) -> Option<UntypedMessage> {
+        None
+    }
+    /// How full the context is, from the prompt answer's `_meta`.
+    fn prompt_context(&self, _meta: Option<&Meta>) -> Option<ContextUsage> {
+        None
+    }
     /// A turn's tokens and cost from the prompt answer's `_meta`. Plain ACP: the standard
     /// per-prompt counters the wire kept under [`wire::PROMPT_USAGE`], for every agent. A flavor
     /// whose agent reports something else (a cost, cumulative counters) overrides this.
@@ -424,6 +454,10 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// What a tool call is, from its kind, title, `_meta` and input.
     fn tool_identity(&self, kind: &ToolKind, title: &str, _meta: Option<&Meta>, _raw_input: Option<&Value>) -> ToolIdentity {
         ToolIdentity { name: tool_name(kind, title), mcp_arguments: None }
+    }
+    /// A tool call that only repeats what another update shows (the plan tool, see `PLAN_AS_TOOL`).
+    fn hides_tool(&self, _meta: Option<&Meta>) -> bool {
+        false
     }
     /// A started tool call's name and input.
     fn tool_call(&self, call: &AcpToolCall) -> (String, Value) {
@@ -545,7 +579,16 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     };
     // A guide the agent's system prompt carries never rides on a prompt.
     let guide = if bound.guide_in_system_prompt { None } else { guide };
-    let handle = Handle { flavor, commands: cmd_tx, guide: Mutex::new(guide), shared, steers: bound.steers, closed, worker };
+    let handle = Handle {
+        flavor,
+        commands: cmd_tx,
+        guide: Mutex::new(guide),
+        shared,
+        steers: bound.steers,
+        pending_steers: Default::default(),
+        closed,
+        worker,
+    };
     Ok(SpawnedSession { session: Box::new(handle), events: events_rx })
 }
 
@@ -597,7 +640,12 @@ struct Shared {
     /// The agent's latest advertised commands include `compact`, so the compact
     /// action can send it even when the flavor names no fixed command.
     compact_advertised: std::sync::atomic::AtomicBool,
+    /// Steers the agent has settled, for a session torn down before its events are read (`INTERJECTS`).
+    settled_steers: std::sync::Mutex<std::collections::VecDeque<(String, crate::SteerOutcome)>>,
 }
+
+/// How many settled steers a session remembers.
+const SETTLED_STEERS_KEPT: usize = 32;
 
 impl Shared {
     fn new(events: ingress::Ingress, mode: PermissionMode, cwd: PathBuf) -> Self {
@@ -614,6 +662,7 @@ impl Shared {
             idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
             compact_advertised: std::sync::atomic::AtomicBool::new(false),
+            settled_steers: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }
     }
 
@@ -629,6 +678,20 @@ impl Shared {
     /// the session's provider default, so a later change applies to the next turn.
     fn idle_limit(&self) -> AcpIdleLimit {
         *self.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Emit what an extension notification reported, and remember the steers it settled.
+    fn report(&self, events: Vec<DriverEvent>) {
+        for event in events {
+            if let DriverEvent::SteerSettled { steer_id, outcome } = &event {
+                let mut settled = self.settled_steers.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if settled.len() == SETTLED_STEERS_KEPT {
+                    settled.pop_front();
+                }
+                settled.push_back((steer_id.clone(), *outcome));
+            }
+            self.events.emit(event);
+        }
     }
 
     fn lock_activity(&self) -> std::sync::MutexGuard<'_, turn::Activity> {
@@ -701,7 +764,7 @@ struct Connection<F> {
 /// call (`saw_tool`). When a split does occur, the session marks it with [`DriverEvent::ResponseBoundary`]
 /// so the daemon opens a new message for it.
 #[derive(Default)]
-struct MessageIds {
+pub(crate) struct MessageIds {
     count: u64,
     open: bool,
     /// Another message began since the last run, and the session has not yet said so.
@@ -843,6 +906,7 @@ struct Control<'a, F> {
     cx: &'a ConnectionTo<Agent>,
     session_id: &'a SessionId,
     flavor: &'a F,
+    shared: &'a Shared,
     started: std::time::Instant,
 }
 
@@ -852,7 +916,27 @@ impl<'a, F: AcpFlavor> turn::PromptControl<'a> for Control<'a, F> {
     }
 
     fn steer(&mut self, blocks: Vec<ContentBlock>) -> Option<(String, turn::PromptAnswer<'a>)> {
-        Some(send_prompt(self.cx, self.session_id, self.flavor, blocks, self.started))
+        Some(send_prompt(self.cx, self.session_id, self.flavor, self.shared, blocks, self.started))
+    }
+
+    fn interject(&mut self, id: String, text: String, reply: oneshot::Sender<Result<()>>) {
+        let Some(request) = self.flavor.interjection(&self.session_id.0, &id, &text) else {
+            let _ = reply.send(Err(DriverError::SteerFallback));
+            return;
+        };
+        let sent = self.cx.send_request(request);
+        // Answered off the turn's wait. A refused message is not lost: the daemon sends it as a follow-up.
+        let spawned = self.cx.spawn(async move {
+            let answer = sent.block_task().await.map(|_: Value| ()).map_err(|error| {
+                tracing::debug!(%error, "the agent did not take a message into its turn");
+                DriverError::SteerFallback
+            });
+            let _ = reply.send(answer);
+            Ok(())
+        });
+        if let Err(error) = spawned {
+            tracing::debug!(%error, "the connection closed before a steer was sent");
+        }
     }
 }
 
@@ -861,6 +945,7 @@ fn send_prompt<'a, F: AcpFlavor>(
     cx: &'a ConnectionTo<Agent>,
     session_id: &SessionId,
     flavor: &'a F,
+    shared: &'a Shared,
     blocks: Vec<ContentBlock>,
     started: std::time::Instant,
 ) -> (String, turn::PromptAnswer<'a>) {
@@ -869,6 +954,10 @@ fn send_prompt<'a, F: AcpFlavor>(
     let answer = async move {
         match prompt.block_task().await {
             Ok(r) => {
+                if let Some(context) = flavor.prompt_context(r.meta.as_ref()) {
+                    let context = Some(context);
+                    shared.events.emit(DriverEvent::UsageUpdated(ProviderUsage { context, limits: None, prompt_cache: None }));
+                }
                 let (usage, cost_usd) = flavor.turn_usage(r.meta.as_ref());
                 let duration_ms = started.elapsed().as_millis() as u64;
                 DriverEvent::TurnCompleted {
@@ -985,6 +1074,66 @@ fn pipes<F: AcpFlavor>(
     (client_writes, client_reads)
 }
 
+/// A finished tool call: the flavor's output, with the edit's diff beside it.
+fn tool_completed<F: AcpFlavor>(
+    flavor: &F,
+    status: Option<&str>,
+    update: agent_client_protocol::schema::v1::ToolCallUpdate,
+) -> DriverEvent {
+    let diff = diff::content_diff(update.fields.content.as_ref());
+    let (mut output, is_error) = flavor.tool_output(status, update.fields);
+    // A flavor whose output is text (Antigravity's, as `-p` reports it) keeps it beside the diff;
+    // an empty one is left out, so clients still see a result to open.
+    if let (Some(_), Value::String(text)) = (&diff, &output) {
+        output = if text.is_empty() { json!({}) } else { json!({ "output": text }) };
+    }
+    if let (Some(diff), Some(object)) = (diff, output.as_object_mut()) {
+        object.entry("diff").or_insert(Value::String(diff));
+    }
+    DriverEvent::ToolCompleted { tool_call_id: update.tool_call_id.to_string(), output, is_error }
+}
+
+/// A subagent's update as its own transcript's events. Its message and tool ids carry its session id, so
+/// they never meet the reply's or another subagent's.
+pub(crate) fn child_events<F: AcpFlavor>(
+    flavor: &F,
+    ids: &mut MessageIds,
+    session_id: &str,
+    task_id: String,
+    call_id: Option<String>,
+    update: SessionUpdate,
+) -> Vec<DriverEvent> {
+    let origin = EventOrigin::Agent { task_id, provider_thread_id: Some(session_id.to_owned()) };
+    let scoped = |id: &str| format!("{session_id}:{id}");
+    match update {
+        SessionUpdate::AgentMessageChunk(c) => {
+            let (message_id, delta) = ids.chunk(Part::Text, chunk_source(&c, false).0.as_deref(), &wire::chunk_text(&c.content), false);
+            vec![DriverEvent::TextDelta { message_id: scoped(&message_id), origin, delta }]
+        }
+        SessionUpdate::AgentThoughtChunk(c) => {
+            let (message_id, delta) = ids.chunk(Part::Thinking, chunk_source(&c, false).0.as_deref(), &wire::chunk_text(&c.content), false);
+            vec![DriverEvent::ThinkingDelta { message_id: scoped(&message_id), origin, delta }]
+        }
+        SessionUpdate::ToolCall(call) if !flavor.hides_tool(call.meta.as_ref()) => {
+            ids.tool_started();
+            let (name, input) = flavor.tool_call(&call);
+            vec![DriverEvent::ToolStarted(ToolCall { id: scoped(&call.tool_call_id.0), name, input, parent_id: call_id })]
+        }
+        SessionUpdate::ToolCallUpdate(update) if !flavor.hides_tool(update.meta.as_ref()) => {
+            let status = match update.fields.status {
+                Some(ToolCallStatus::Completed) => "completed",
+                Some(ToolCallStatus::Failed) => "failed",
+                _ => return Vec::new(),
+            };
+            let mut update = update;
+            update.tool_call_id = scoped(&update.tool_call_id.0).into();
+            vec![tool_completed(flavor, Some(status), update)]
+        }
+        // Its prompt is the spawning call's own input, and its modes and commands are not the thread's.
+        _ => Vec::new(),
+    }
+}
+
 /// Set the model and effort through the session's config options: the model now in use, or (when it
 /// couldn't be set) the model to report and a notice. `starting` words the notice for a new session.
 async fn apply_config<F: AcpFlavor>(
@@ -1098,6 +1247,8 @@ impl<F: AcpFlavor> Connection<F> {
 
         let cwd = config.cwd.clone();
         let messages = Arc::new(Mutex::new(MessageIds::default()));
+        // Each subagent streams its own messages (`CHILD_SESSIONS`).
+        let children: Arc<Mutex<HashMap<String, MessageIds>>> = Arc::default();
         // `session/load` replays the whole conversation as updates; those are history, not new output.
         // Their arrival times tell when the replay has gone quiet.
         let loading = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1106,16 +1257,32 @@ impl<F: AcpFlavor> Connection<F> {
         let (completions_tx, mut completions) = mpsc::channel::<F::Completion>(64);
 
         let on_update = {
-            let (flavor, shared, events, messages, loading, last_replay, wire) = (
+            let (flavor, shared, events, messages, children, loading, last_replay, wire) = (
                 flavor.clone(),
                 shared.clone(),
                 shared.events.clone(),
                 messages.clone(),
+                children.clone(),
                 loading.clone(),
                 last_replay.clone(),
                 wire.clone(),
             );
             async move |n: SessionNotification, _cx| {
+                if F::CHILD_SESSIONS
+                    && let Some((task_id, call_id)) = flavor.child_task(&n.session_id.0)
+                {
+                    // A subagent at work is the turn at work, so the silence watchdog hears it too.
+                    if is_progress(&n.update) {
+                        shared.lock_activity().progressed();
+                    }
+                    let child = n.session_id.to_string();
+                    let mut children = children.lock().await;
+                    let ids = children.entry(child.clone()).or_default();
+                    for event in child_events(&*flavor, ids, &child, task_id, call_id, n.update) {
+                        shared.events.emit(event);
+                    }
+                    return Ok(());
+                }
                 let v2 = wire.generation() == Some(wire::Generation::V2);
                 // The agent's config options are its state, whenever they change.
                 if let SessionUpdate::ConfigOptionUpdate(update) = &n.update {
@@ -1180,6 +1347,17 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.reply_open = true;
                     }
                 }
+                if F::PLAN_AS_TOOL
+                    && let SessionUpdate::Plan(plan) = &n.update
+                {
+                    // Each update is the whole plan, shown like any harness's plan tool.
+                    let id = format!("plan:{}", uuid::Uuid::new_v4().simple());
+                    let input = json!({ "plan": plan.entries });
+                    let call = ToolCall { id: id.clone(), name: "update_plan".into(), input: input.clone(), parent_id: None };
+                    events.emit(DriverEvent::ToolStarted(call));
+                    events.emit(DriverEvent::ToolCompleted { tool_call_id: id, output: input, is_error: false });
+                    return Ok(());
+                }
                 // A reply the agent starts by itself, with no prompt open, is a turn of its own.
                 if F::BACKGROUND_REPLIES && output && shared.open_background_turn() {
                     events.emit(DriverEvent::ResponseStarted);
@@ -1220,6 +1398,8 @@ impl<F: AcpFlavor> Connection<F> {
                             Some(DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
+                    SessionUpdate::ToolCall(tc) if flavor.hides_tool(tc.meta.as_ref()) => None,
+                    SessionUpdate::ToolCallUpdate(u) if flavor.hides_tool(u.meta.as_ref()) => None,
                     SessionUpdate::ToolCall(tc) => {
                         messages.lock().await.tool_started();
                         let (name, input) = flavor.tool_call(&tc);
@@ -1228,17 +1408,7 @@ impl<F: AcpFlavor> Connection<F> {
                     SessionUpdate::ToolCallUpdate(u) => {
                         let status = u.fields.status.map(|s| format!("{s:?}").to_lowercase());
                         if matches!(status.as_deref(), Some("completed") | Some("failed")) {
-                            let diff = diff::content_diff(u.fields.content.as_ref());
-                            let (mut output, is_error) = flavor.tool_output(status.as_deref(), u.fields);
-                            // A flavor whose output is text (Antigravity's, as `-p` reports it) keeps it beside the diff;
-                            // an empty one is left out, so clients still see a result to open.
-                            if let (Some(_), Value::String(text)) = (&diff, &output) {
-                                output = if text.is_empty() { json!({}) } else { json!({ "output": text }) };
-                            }
-                            if let (Some(diff), Some(object)) = (diff, output.as_object_mut()) {
-                                object.entry("diff").or_insert(Value::String(diff));
-                            }
-                            Some(DriverEvent::ToolCompleted { tool_call_id: u.tool_call_id.to_string(), output, is_error })
+                            Some(tool_completed(&*flavor, status.as_deref(), u))
                         } else {
                             None
                         }
@@ -1262,9 +1432,12 @@ impl<F: AcpFlavor> Connection<F> {
         };
 
         let on_notice = {
-            let flavor = flavor.clone();
+            let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |n: UntypedMessage, _cx| {
-                if let Some(complete) = flavor.completion(&n.method, &n.params) {
+                let reported = flavor.notice_events(&n.method, &n.params);
+                if !reported.is_empty() {
+                    shared.report(reported);
+                } else if let Some(complete) = flavor.completion(&n.method, &n.params) {
                     let _ = completions_tx.try_send(complete);
                 } else if !flavor.recognizes_notice(&n.method, &n.params) {
                     // Not used, and not this flavor's own housekeeping either:
@@ -1300,10 +1473,14 @@ impl<F: AcpFlavor> Connection<F> {
                     return responder.respond(response);
                 }
                 let card = flavor.permission_card(&req, &shared.cwd);
+                // A subagent's call is shown under its session's id (`child_events`).
+                let child = F::CHILD_SESSIONS && flavor.child_task(&req.session_id.0).is_some();
+                let tool_call_id = req.tool_call.tool_call_id.to_string();
+                let tool_call_id = if child { format!("{}:{tool_call_id}", req.session_id) } else { tool_call_id };
                 let rx = shared
                     .ask(Ask::Permission, |request_id| DriverEvent::PermissionRequest {
                         request_id,
-                        tool_call_id: Some(req.tool_call.tool_call_id.to_string()),
+                        tool_call_id: Some(tool_call_id),
                         tool_name: card.tool_name,
                         input: card.input,
                         summary: card.summary,
@@ -1384,6 +1561,7 @@ impl<F: AcpFlavor> Connection<F> {
                         return Err(fail_startup(&mut bound, flavor.startup_error(Startup::Initialize, &detail, &stderr)));
                     }
                 };
+                flavor.initialized(&init);
                 let method = flavor.auth_method().filter(|method| init.auth_methods.iter().any(|m| m.id().to_string() == *method));
                 if let Some(method) = method.map(str::to_owned) {
                     let _ = cx.send_request(AuthenticateRequest::new(method)).block_task().await;
@@ -1580,7 +1758,7 @@ impl<F: AcpFlavor> Connection<F> {
                                     anchors: Default::default(),
                                     partial: false,
 };
-                                let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, started };
+                                let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, shared: &shared, started };
                                 let settled = turn::settle_watched(
                                     std::future::pending(),
                                     "",
@@ -1631,8 +1809,8 @@ impl<F: AcpFlavor> Connection<F> {
                                 activity.reply_open = false;
                                 activity.last_progress = tokio::time::Instant::now();
                             }
-                            let (prompt_id, answer) = send_prompt(&cx, &session_id, &*flavor, blocks, started);
-                            let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, started };
+                            let (prompt_id, answer) = send_prompt(&cx, &session_id, &*flavor, &shared, blocks, started);
+                            let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, shared: &shared, started };
                             let settled = turn::settle_watched(
                                 answer,
                                 &prompt_id,
@@ -1655,7 +1833,7 @@ impl<F: AcpFlavor> Connection<F> {
                             }
                         }
                         // The turn it was meant for has ended: the daemon sends it as a follow-up.
-                        SessionCommand::Steer { reply, .. } => {
+                        SessionCommand::Steer { reply, .. } | SessionCommand::Interject { reply, .. } => {
                             let _ = reply.send(Err(DriverError::SteerFallback));
                         }
                         SessionCommand::Cancel => {
@@ -1698,6 +1876,8 @@ pub(crate) struct Handle<F> {
     shared: Arc<Shared>,
     /// The agent carries a running turn on with the next prompt.
     steers: bool,
+    /// Messages the agent took into its turn and has not yet said it read (`INTERJECTS`).
+    pending_steers: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Changes (closes) when the worker has ended.
     closed: tokio::sync::watch::Receiver<()>,
     worker: crate::process_tree::SessionTask,
@@ -1735,7 +1915,16 @@ impl<F: AcpFlavor> Handle<F> {
         let (_finished, closed) = tokio::sync::watch::channel(());
         let shared = Arc::new(Shared::new(events, PermissionMode::Auto, PathBuf::new()));
         let worker = crate::process_tree::SessionTask(tokio::spawn(async {}));
-        Self { flavor: Arc::new(flavor), commands, guide: Mutex::new(None), shared, steers: false, closed, worker }
+        Self {
+            flavor: Arc::new(flavor),
+            commands,
+            guide: Mutex::new(None),
+            shared,
+            steers: false,
+            pending_steers: Default::default(),
+            closed,
+            worker,
+        }
     }
 
     #[cfg(test)]
@@ -1789,7 +1978,22 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
         })
     }
 
-    async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
+    async fn steer(&self, message_id: &str, message: &UserMessage) -> Result<()> {
+        if F::INTERJECTS {
+            // Only words can join a running turn; a message with an image or a file follows it instead.
+            let mut text = String::new();
+            for block in self.flavor.blocks(message) {
+                let ContentBlock::Text(block) = block else { return Err(DriverError::SteerFallback) };
+                text.push_str(&block.text);
+            }
+            if text.trim().is_empty() || text.trim_start().starts_with('/') {
+                return Err(DriverError::SteerFallback);
+            }
+            let id = message_id.to_owned();
+            self.request(|reply| SessionCommand::Interject { id, text, reply }).await?;
+            self.pending_steers.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(message_id.to_owned());
+            return Ok(());
+        }
         if !self.steers {
             return Err(if F::STEER_FALLBACK { DriverError::SteerFallback } else { DriverError::Unsupported(crate::NO_STEERING.into()) });
         }
@@ -1799,6 +2003,20 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
             self.restore_guide(guide).await;
         }
         sent
+    }
+
+    fn steer_may_pend(&self) -> bool {
+        F::INTERJECTS
+    }
+
+    fn take_pending_steer(&self, message_id: &str) -> bool {
+        self.pending_steers.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(message_id)
+    }
+
+    fn take_settled_steer(&self, message_id: &str) -> Option<crate::SteerOutcome> {
+        let mut settled = self.shared.settled_steers.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = settled.iter().position(|(id, _)| id == message_id)?;
+        settled.remove(at).map(|(_, outcome)| outcome)
     }
 
     async fn compact(&self) -> Result<()> {
@@ -1851,7 +2069,7 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
             return Ok(());
         }
         *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-        let Some(id) = self.flavor.session_mode_in(permission, modes.as_ref()) else { return Ok(()) };
+        let Some(id) = self.flavor.mode_after_plan(permission, modes.as_ref()) else { return Ok(()) };
         self.request(|reply| SessionCommand::SetMode { mode: permission, id, reply }).await
     }
 

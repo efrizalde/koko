@@ -134,7 +134,8 @@ fn forwards_transcript(provider: ProviderKind, task: &RuntimeTask) -> bool {
         ProviderKind::Opencode => task.provider_thread_id.is_some(),
         ProviderKind::Cursor => task.id.starts_with("cursor-sdk:"),
         ProviderKind::Antigravity => task.id.starts_with("agy:"),
-        ProviderKind::Pi | ProviderKind::Omp | ProviderKind::GrokBuild | ProviderKind::Acp => false,
+        ProviderKind::GrokBuild => task.id.starts_with(koko_drivers::grok::TASK_PREFIX),
+        ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Acp => false,
     }
 }
 
