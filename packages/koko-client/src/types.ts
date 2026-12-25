@@ -1551,6 +1551,8 @@ export type TranscriptEntry =
       seq: EventSeq;
       message: UserMessage;
       at: DateTime;
+      /** The interaction mode this turn ran in (#111); absent is `default`. */
+      interaction_mode?: InteractionMode;
     }
   | {
       role: "assistant";

@@ -3920,6 +3920,10 @@ pub enum TranscriptEntry {
         seq: EventSeq,
         message: UserMessage,
         at: DateTime<Utc>,
+        /// The interaction mode this turn ran in (#111); absent means
+        /// `default`, including turns recorded before modes existed.
+        #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+        interaction_mode: InteractionMode,
     },
     Assistant {
         id: MessageId,
