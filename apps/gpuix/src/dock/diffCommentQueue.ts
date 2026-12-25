@@ -11,6 +11,8 @@ import {
   MAX_DIFF_COMMENTS,
   parseStoredDiffComments,
   reanchorComment,
+  renamedCommentPath,
+  staleAgainstThreadPatch,
   type DiffComment,
 } from './diffComments.ts'
 
@@ -65,10 +67,31 @@ export function createDiffCommentQueue(
       const queue = commentsFor(threadId)
       let changed = false
       const next = queue.map((comment) => {
-        if (comment.path !== path || comment.source !== source) return comment
+        // A renamed file revalidates under its new path, so its comments
+        // follow the rename instead of stranding on the old path.
+        if (comment.source !== source) return comment
+        if (comment.path !== path && renamedCommentPath(comment.path, patch) !== path) return comment
         const reanchored = reanchorComment(comment, patch)
         if (reanchored !== comment) changed = true
         return reanchored
+      })
+      if (changed) setQueue(threadId, next)
+    },
+    /**
+     * Recheck one file's historical comments (anchored in a turn or commit)
+     * against the cumulative thread patch, so a later turn that changed
+     * their quoted lines marks them stale. Same-source comments revalidate
+     * through `revalidate` instead and are left alone here.
+     */
+    recheckAgainstThread(threadId: string, path: string, patch: string) {
+      const queue = commentsFor(threadId)
+      let changed = false
+      const next = queue.map((comment) => {
+        if (comment.path !== path) return comment
+        if (!comment.source.startsWith('turn:') && !comment.source.startsWith('commit:')) return comment
+        const rechecked = staleAgainstThreadPatch(comment, patch)
+        if (rechecked !== comment) changed = true
+        return rechecked
       })
       if (changed) setQueue(threadId, next)
     },
@@ -116,6 +139,11 @@ export function clearDiffComments(threadId: string) {
 
 export function revalidateDiffComments(threadId: string, path: string, source: string, patch: string) {
   store.revalidate(threadId, path, source, patch)
+}
+
+/** Recheck a file's turn and commit comments against the cumulative thread patch. */
+export function recheckDiffCommentsAgainstThread(threadId: string, path: string, patch: string) {
+  store.recheckAgainstThread(threadId, path, patch)
 }
 
 /** Mark a source's comments stale (its turn was reverted). */

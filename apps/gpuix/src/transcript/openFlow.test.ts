@@ -13,7 +13,7 @@ function page(lastSeq: number, entries: number[], extra: Partial<ThreadsGetResul
 /** A user prompt event at `seq`: each adds one row. */
 const prompt = (seq: number): ThreadEvent => ({ seq, thread_id: 'th', turn_id: `e${seq}`, at: AT, kind: 'turn_started', message_id: `e${seq}`, message: { parts: [{ type: 'text', text: `live ${seq}` }] } }) as unknown as ThreadEvent
 
-type Sub = { params: EventsSubscribeParams; handler: (e: ThreadEvent) => void; onSubscribed?: (head: number, replay: { resumed: boolean; supported: boolean }) => void; onReady?: (head: number, resumed: boolean) => void; onSnapshot?: (s: ThreadsGetResult, head: number) => void; stopped: boolean }
+type Sub = { params: EventsSubscribeParams; handler: (e: ThreadEvent) => void; onSubscribed?: (head: number, replay: { resumed: boolean; supported: boolean }) => void; onReady?: (head: number, resumed: boolean) => void; onSnapshot?: (s: ThreadsGetResult, head: number) => void; stopped: boolean; paused?: boolean }
 /** A client whose answers the test releases by hand, in the order it wants. */
 function fakeClient() {
   const log: string[] = []
@@ -28,7 +28,7 @@ function fakeClient() {
       log.push(`subscribe${params.after_seq !== undefined ? `@${params.after_seq}` : ''}${params.gap_snapshot ? '+gap' : ''}`)
       const sub: Sub = { params, handler, ...(onSubscribed ? { onSubscribed } : {}), ...(onReady ? { onReady } : {}), ...(onSnapshot ? { onSnapshot } : {}), stopped: false }
       subs.push(sub)
-      return { unsubscribe: () => { sub.stopped = true }, lastSeq: undefined }
+      return { unsubscribe: () => { sub.stopped = true }, setPaused: (paused: boolean) => { sub.paused = paused }, lastSeq: undefined }
     },
   }
   return { client: client as unknown as KokoClient, log, subs, calls, answer: (method: string, value: unknown) => { const i = calls.findIndex(c => c.method === method); calls.splice(i, 1)[0]!.resolve(value) } }
@@ -125,6 +125,16 @@ describe('opening a thread in one round trip', () => {
     await flush()
     expect(h.sources).toEqual([])
     expect(f.subs[0]!.stopped).toBe(true)
+  })
+
+  test('pausing forwards to the subscription, so a hidden thread reads nothing on reconnect', async () => {
+    const f = fakeClient(), h = harness()
+    const stream = openThreadStream(f.client, { threadId: 'th' }, h)
+    stream.setPaused(true)
+    expect(f.subs[0]!.paused).toBe(true)
+    stream.setPaused(false)
+    expect(f.subs[0]!.paused).toBe(false)
+    stream.stop()
   })
 
   test('a failed page rejects ready', async () => {

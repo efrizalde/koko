@@ -7,17 +7,20 @@ import {
   PLAIN_FOLDER_NOTE,
   accessLabel,
   addCandidates,
+  addExistingProjects,
   aliasProblem,
   applyParams,
   draftChanged,
   draftFromProject,
   draftPaths,
+  existingProjectChoices,
   moveRoot,
   relocateRoot,
   removeRoot,
   saveBlocker,
   setRootAccess,
   supportsLocateMain,
+  supportsProjectRootsExistingProject,
   supportsProjectRootsLocate,
   withIssues,
   type RootsDraft,
@@ -32,7 +35,8 @@ import { Button, Empty, ErrorBanner, Page, T } from "../src/ui/primitives";
 import { space } from "../src/ui/theme";
 
 // A project's additional folders on the phone (#997): the same one-batch draft as the desktop's Folders dialog
-// (`projectRoots.ts`). Folders are picked from the host's own folder browser, previewed by the daemon, reviewed
+// (`projectRoots.ts`). Folders are picked from the host's own folder browser, or an existing project on the same
+// computer joins by its main folder alone. Both are previewed by the daemon, reviewed
 // (access, order, removal) and saved once with the revision the draft started from. Back discards the draft.
 export default function ProjectFolders() {
   const { projectId } = useLocalSearchParams<{ projectId: string }>();
@@ -45,13 +49,13 @@ export default function ProjectFolders() {
         <T tone="secondary">This project is no longer on your computer.</T>
       </Page>
     );
-  return <FoldersEditor key={project.id} project={project} />;
+  return <FoldersEditor key={project.id} project={project} projects={lists.projects} />;
 }
 
 /** The host's case rule for comparing paths: Windows and macOS fold case. */
 const foldCaseOf = (path: string) => /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("/Users/");
 
-function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof useLists>["projects"][number]> }) {
+function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<typeof useLists>["projects"][number]>; projects: ReturnType<typeof useLists>["projects"] }) {
   const target = machineHub().routeFor({ project_id: project.id });
   const hostId = target ?? "here";
   const home = homeOf(currentClient()?.info?.data_dir);
@@ -62,9 +66,11 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
   const [stale, setStale] = useState(false);
   const [browse, setBrowse] = useState<ProjectsBrowseResult | null>(null);
   const [locateKey, setLocateKey] = useState<string | null>(null);
+  const [pickingProject, setPickingProject] = useState(false);
   const canLocate = supportsProjectRootsLocate(currentClient()?.info?.features);
   const canLocateMain = supportsLocateMain(currentClient()?.info?.features);
   const [mainMissing, setMainMissing] = useState(false);
+  const canAddProject = supportsProjectRootsExistingProject(currentClient()?.info?.features);
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -132,6 +138,23 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
     }
   };
 
+  const addProject = async (choice: (typeof projects)[number]) => {
+    const ticket = ++generation.current;
+    setBusy("adding");
+    setError("");
+    try {
+      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [choice.path], draft: draftPaths(draft) }, target);
+      if (ticket !== generation.current) return;
+      const candidate = result.candidates[0];
+      if (candidate) setDraft((current) => addExistingProjects(current, { hostId, projectId: project.id }, [{ project: choice, candidate }], foldCase));
+      setPickingProject(false);
+    } catch (e) {
+      if (ticket === generation.current) setError(errorText(e, "check that project"));
+    } finally {
+      if (ticket === generation.current) setBusy(null);
+    }
+  };
+
   const save = async () => {
     if (busy || saveBlocker(draft) || !draftChanged(draft)) return;
     const ticket = ++generation.current;
@@ -158,6 +181,8 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
 
   const blocker = saveBlocker(draft);
   const full = draft.rows.length >= PROJECT_ROOTS_MAX;
+  const sameMachine = projects.filter((choice) => machineHub().routeFor({ project_id: choice.id }) === target);
+  const choices = existingProjectChoices(sameMachine, project, draft, foldCase);
 
   return (
     <Page grouped>
@@ -225,6 +250,30 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
         {"Folders stay where they are; nothing is moved or copied. A chat keeps the folders it starts with."}
       </SectionFooter>
 
+      {pickingProject ? (
+        <>
+          <SectionHeader title="Add a project" inset />
+          <InsetGroup>
+            {choices.length ? (
+              choices.map((choice) => (
+                <ListRow
+                  key={choice.id}
+                  title={choice.name}
+                  subtitle={shortPath(choice.path, home)}
+                  subtitleLines={1}
+                  leading={choice.is_git ? "arrow.triangle.branch" : "folder"}
+                  disabled={busy !== null || full}
+                  onPress={() => void addProject(choice)}
+                />
+              ))
+            ) : (
+              <Empty variant="inline" title="No other projects can be added." detail="Projects already in this one are not listed." />
+            )}
+          </InsetGroup>
+          <SectionFooter inset>{"Only the project's main folder joins. Its other folders and chats stay its own."}</SectionFooter>
+        </>
+      ) : null}
+
       {browse ? (
         <>
           <SectionHeader title={locateKey ? `Locate ${locateKey === "main" ? project.name : draft.rows.find((row) => row.key === locateKey)?.alias ?? "folder"} in ${shortPath(browse.path, home)}` : `Choose a folder in ${shortPath(browse.path, home)}`} inset />
@@ -241,9 +290,20 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
       ) : null}
 
       <View style={{ gap: space.md, marginTop: space.lg }}>
-        {!browse ? (
-          <Button role="tinted" icon="folder.badge.plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
-            {full ? `${PROJECT_ROOTS_MAX} folders is the most a project can have` : "Add folder…"}
+        {!browse && !pickingProject ? (
+          <>
+            <Button role="tinted" icon="folder.badge.plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
+              {full ? `${PROJECT_ROOTS_MAX} folders is the most a project can have` : "Add folder…"}
+            </Button>
+            {canAddProject ? (
+              <Button role="plain" disabled={busy !== null || full} onPress={() => setPickingProject(true)}>
+                Add a project…
+              </Button>
+            ) : null}
+          </>
+        ) : pickingProject ? (
+          <Button role="plain" onPress={() => setPickingProject(false)}>
+            Done choosing
           </Button>
         ) : (
           <Button role="plain" onPress={() => { setLocateKey(null); setBrowse(null); }}>

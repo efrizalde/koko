@@ -156,6 +156,11 @@ pub mod features {
     /// record points at the folder's new home (#997). Clients hide Locate without it, because an
     /// older daemon ignores the new path and keeps the missing one.
     pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
+    /// `projects.roots.preview` and `projects.roots.apply` refuse a folder that is another
+    /// project's main folder when that project already reaches this one through its own folders,
+    /// so choosing an existing project never grants access through a cycle (#997). Clients hide
+    /// the existing-project picker without it, because an older daemon would accept the cycle.
+    pub const PROJECT_ROOTS_EXISTING_PROJECT_V1: &str = "projects.roots.existing_project.v1";
     /// `github.pr.create` takes `root_id`, so a pull request opens from one of a thread's
     /// additional Git folders (#997). Clients hide that action for a folder without it, because
     /// an older daemon ignores `root_id` there and would open the pull request from the main
@@ -169,6 +174,11 @@ pub mod features {
     /// `projects.locate_main`: a missing main folder can be pointed at its new home, keeping the
     /// project. Clients hide that Locate without it, because an older daemon has no such method.
     pub const PROJECT_ROOTS_LOCATE_MAIN_V1: &str = "projects.roots.locate_main.v1";
+    /// `git.log` and the commit source of `threads.diff` take `root_id`, so commit history
+    /// reads one of a thread's additional Git folders (#997). Clients hide the folder picker
+    /// without it, because an older daemon ignores `root_id` there and would show the main
+    /// checkout's history instead.
+    pub const PROJECT_ROOTS_GIT_HISTORY_V1: &str = "projects.roots.git_history.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].

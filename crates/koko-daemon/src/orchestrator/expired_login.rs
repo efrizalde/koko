@@ -7,7 +7,9 @@
 //! real input that arrived during the wait is sent instead of the synthetic
 //! continuation. The failed attempt's usage and cost ride in the turn's
 //! `pending_completion`, so they settle exactly once with whatever ends the
-//! turn: the continuation, a second failure, or Stop during the wait.
+//! turn: the continuation, a second failure, or Stop during the wait. Input
+//! held during the wait is never lost when the turn does not continue: it
+//! queues for the next turn, paused by the stopped or failed turn's hold.
 //! The wait itself is shared with the network-edge retry (`network_edge.rs`),
 //! so Stop, held input and a provider exit settle either wait the same way.
 //! Recovery is attempted at most once per turn, never for a subagent thread
@@ -223,20 +225,20 @@ impl Orchestrator {
     /// Stop for a thread whose turn waits for its login to refresh: the turn
     /// ends interrupted now, settling the failed attempt's retained usage
     /// and cost, and the refresh finishing later finds nothing to continue.
-    /// Returns whether Stop is done here.
+    /// Input held during the wait queues for the next turn instead of being
+    /// lost; the stopped turn's queue hold keeps it paused until resumed,
+    /// so Stop still stops. Returns whether Stop is done here.
     pub(super) async fn stop_login_recovery(&self, thread_id: ThreadId) -> bool {
         let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else { return false };
         let claimed = {
             let mut turn = live.turn.lock().await;
             match turn.as_mut() {
-                Some(turn) if turn.login_recovery.is_some() => {
-                    turn.login_recovery = None;
-                    Some(turn.id)
-                }
+                Some(turn) if turn.login_recovery.is_some() => turn.login_recovery.take().map(|wait| (turn.id, wait)),
                 _ => None,
             }
         };
-        let Some(turn_id) = claimed else { return false };
+        let Some((turn_id, wait)) = claimed else { return false };
+        self.queue_held_input(thread_id, &wait);
         tracing::info!(%thread_id, %turn_id, "stopped a turn waiting for its login to refresh");
         let _ = self
             .process_driver_event(

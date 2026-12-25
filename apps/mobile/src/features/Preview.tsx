@@ -2,6 +2,7 @@
 // a WebView loaded from a short-lived ticket URL. Device sizes come from the shared
 // `previewViewport.ts`; a preset renders the page at that size, scaled to fit. Used by the
 // full-screen route and the iPad inspector's Preview tab.
+import * as Clipboard from "expo-clipboard";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
@@ -13,6 +14,16 @@ import {
   viewportPreset,
 } from "../../../../packages/koko-client/src/previewViewport";
 import type { PreviewServer } from "../state/protocol";
+import {
+  appendPreviewConsole,
+  emptyPreviewConsole,
+  filterPreviewConsole,
+  parsePreviewConsoleMessage,
+  previewConsoleText,
+  previewConsoleTime,
+  PREVIEW_CONSOLE_SCRIPT,
+  type PreviewConsoleFilter,
+} from "../state/previewConsole";
 import { closePreview, openPreview, type PreviewPage } from "../state/previews";
 import { onPreviewRequested, usePreviewRequest } from "../state/previewRequests";
 import { errorText, getState, rpc, useApp } from "../state/runtime";
@@ -21,9 +32,9 @@ import { showToast } from "../ui/Toast";
 import { MenuButton, type MenuItem } from "../ui/ActionMenu";
 import { confirm } from "../ui/Alert";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../ui/List";
-import { Empty, ErrorBanner, IconButton, T } from "../ui/primitives";
+import { Button, Empty, ErrorBanner, IconButton, T, Tap } from "../ui/primitives";
 import { SearchField } from "../ui/Search";
-import { space, useTheme } from "../ui/theme";
+import { radius, space, useTheme } from "../ui/theme";
 import { Working } from "../ui/Working";
 
 const serverTitle = (server: PreviewServer) => server.title || server.framework || `localhost:${server.port}`;
@@ -41,6 +52,9 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
   const [preset, setPreset] = useState(RESPONSIVE_PRESET_ID);
   const [slot, setSlot] = useState({ w: 0, h: 0 });
   const [title, setTitle] = useState("");
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleBuffer, setConsoleBuffer] = useState(emptyPreviewConsole);
+  const [consoleFilter, setConsoleFilter] = useState<PreviewConsoleFilter>("all");
   const web = useRef<WebView<unknown>>(null);
   const pageRef = useRef<PreviewPage | null>(null);
   pageRef.current = page;
@@ -60,6 +74,12 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
     if (app.status === "open") void loadServers();
   }, [loadServers, app.status, app.activeId]);
   useEffect(() => () => closePreview(pageRef.current), []);
+  // Console entries belong to one page: a new page (a new ticket) starts
+  // empty, so they never leak across preview sessions. Reload keeps them.
+  useEffect(() => {
+    setConsoleBuffer(emptyPreviewConsole);
+    setConsoleFilter("all");
+  }, [page?.uri]);
 
   const open = useCallback(
     async (input: string, allowFolder = false) => {
@@ -113,6 +133,114 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
     })),
   ];
 
+  const shownConsole = filterPreviewConsole(consoleBuffer.entries, consoleFilter);
+  // A text chip, not an icon: the terminal glyph already means the thread
+  // terminal, and no other glyph says console. Same call as desktop, where
+  // Console is a checked text row in the More menu.
+  const consoleChip = (
+    <Tap
+      label={consoleOpen ? "Hide console" : "Show console"}
+      selected={consoleOpen}
+      onPress={() => setConsoleOpen(!consoleOpen)}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        minHeight: 32,
+        paddingHorizontal: space.md,
+        borderRadius: radius.full,
+        backgroundColor: consoleOpen ? colors.accentSoft : colors.raised,
+      }}
+    >
+      <T variant="subhead" tone={consoleOpen ? "accent" : "secondary"} numberOfLines={1} style={{ fontWeight: "600" }}>
+        Console
+      </T>
+    </Tap>
+  );
+  const consolePanel = consoleOpen ? (
+    <View style={{ borderBottomWidth: 1, borderBottomColor: colors.line, paddingHorizontal: space.lg, paddingBottom: space.sm }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        {(["all", "log", "warn", "error"] as const).map((value) => (
+          <Tap
+            key={value}
+            label={`Show ${value === "all" ? "all levels" : value}`}
+            selected={consoleFilter === value}
+            onPress={() => setConsoleFilter(value)}
+            hitSlop={{ top: 6, bottom: 6 }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              minHeight: 32,
+              paddingHorizontal: space.sm,
+              borderRadius: radius.full,
+              backgroundColor: consoleFilter === value ? colors.accentSoft : colors.raised,
+            }}
+          >
+            <T
+              variant="subhead"
+              tone={consoleFilter === value ? "accent" : "secondary"}
+              numberOfLines={1}
+              style={{ fontWeight: "600" }}
+            >
+              {value === "all" ? "All" : value === "log" ? "Log" : value === "warn" ? "Warn" : "Error"}
+            </T>
+          </Tap>
+        ))}
+        <View style={{ flex: 1 }} />
+        <Button
+          role="plain"
+          size="small"
+          disabled={!shownConsole.length}
+          onPress={() =>
+            void Clipboard.setStringAsync(previewConsoleText(shownConsole, consoleBuffer.dropped))
+              .then(() => showToast("Copied"))
+              .catch(() => showToast("Could not copy console"))
+          }
+        >
+          Copy
+        </Button>
+        <Button
+          role="plain"
+          size="small"
+          disabled={!consoleBuffer.entries.length}
+          onPress={() => setConsoleBuffer(emptyPreviewConsole)}
+        >
+          Clear
+        </Button>
+      </View>
+      <ScrollView style={{ maxHeight: 180 }} contentContainerStyle={{ paddingTop: space.xs }}>
+        {consoleBuffer.dropped > 0 && (
+          <T variant="caption" tone="secondary">
+            {`${consoleBuffer.dropped} earlier ${consoleBuffer.dropped === 1 ? "entry" : "entries"} dropped`}
+          </T>
+        )}
+        {!shownConsole.length ? (
+          <T variant="footnote" tone="secondary">
+            {consoleBuffer.entries.length ? "Nothing at this level." : "Nothing logged yet."}
+          </T>
+        ) : (
+          shownConsole.map((entry, index) => (
+            <View key={index} style={{ flexDirection: "row", gap: space.sm, paddingVertical: space["2xs"] }}>
+              <T variant="caption" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
+                {previewConsoleTime(entry.receivedAt)}
+              </T>
+              <T
+                variant="caption"
+                tone={entry.level === "error" ? "negative" : entry.level === "warn" ? "warning" : "secondary"}
+                style={{ fontWeight: "600", minWidth: 34 }}
+              >
+                {entry.level}
+              </T>
+              <T variant="code" selectable style={{ flex: 1 }}>
+                {entry.at ? `${entry.message} (${entry.at})` : entry.message}
+              </T>
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </View>
+  ) : null;
+
   const bar = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingStart: space.lg, paddingEnd: space.xs, paddingVertical: space.sm }}>
       {page && (
@@ -131,6 +259,7 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
       </View>
       {page ? (
         <>
+          {consoleChip}
           <IconButton name="arrow.clockwise" label="Reload page" onPress={() => web.current?.reload()} />
           <MenuButton icon="iphone" label="Device size" title="Show the page at" items={deviceItems} />
         </>
@@ -185,6 +314,7 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
   return (
     <View style={{ flex: 1 }}>
       {bar}
+      {consolePanel}
       <ErrorBanner error={error} />
       {!!title && (
         <T variant="footnote" tone="secondary" numberOfLines={1} style={{ paddingHorizontal: space.lg, paddingBottom: space.xs }}>
@@ -232,6 +362,12 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
                 if (req.isTopFrame === false) return true;
                 if (/^https?:\/\//i.test(req.url)) void Linking.openURL(req.url);
                 return false;
+              }}
+              injectedJavaScriptBeforeContentLoaded={PREVIEW_CONSOLE_SCRIPT}
+              injectedJavaScript={PREVIEW_CONSOLE_SCRIPT}
+              onMessage={(e) => {
+                const entry = parsePreviewConsoleMessage(e.nativeEvent.data, Date.now());
+                if (entry) setConsoleBuffer((buffer) => appendPreviewConsole(buffer, entry));
               }}
               onNavigationStateChange={(nav) => setTitle(nav.title && !/^https?:/.test(nav.title) ? nav.title : "")}
               onHttpError={(e) => e.nativeEvent.statusCode >= 500 && setError(`The dev server answered ${e.nativeEvent.statusCode}. Check its terminal on your computer.`)}

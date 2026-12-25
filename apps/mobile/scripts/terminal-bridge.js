@@ -98,6 +98,23 @@ window.setTerminalTheme = ({ dark, ...theme }) => {
   document.body.style.backgroundColor = theme.background;
   document.getElementById("terminal").style.backgroundColor = theme.background;
 };
+// Explain this output (#104): the selection when there is one, otherwise the
+// visible screen, since touch selection in a terminal is unreliable. Only the
+// head crosses the bridge; the full trimmed length rides along so the draft
+// can state how much the cap omitted.
+window.requestExplain = () => {
+  const selection = terminal.getSelection();
+  let text = selection;
+  if (!text.trim()) {
+    const buffer = terminal.buffer.active;
+    const lines = [];
+    for (let y = buffer.viewportY; y < Math.min(buffer.length, buffer.viewportY + terminal.rows); y++)
+      lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
+    text = lines.join("\n");
+  }
+  const trimmed = text.trim();
+  send({ type: "explain", data: trimmed.slice(0, 8000), total: trimmed.length });
+};
 terminal.onData((data) => send({ type: "input", data }));
 terminal.onResize((size) => send({ type: "resize", ...size }));
 new ResizeObserver(() => fit.fit()).observe(

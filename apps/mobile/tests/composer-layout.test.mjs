@@ -67,6 +67,14 @@ test("draft chips pick the part's own glyph and keep failure states distinct", (
     "doc.plaintext",
   );
   assert.equal(
+    draftPartIcon({ type: "attachment", name: "spec.pdf", media_type: "application/pdf" }),
+    "doc.plaintext",
+  );
+  assert.equal(
+    draftPartOverlayIcon({ type: "attachment", name: "spec.pdf", media_type: "application/pdf" }),
+    "doc.plaintext",
+  );
+  assert.equal(
     draftPartIcon({ type: "attachment", name: "photo.jpg", media_type: "image/jpeg" }),
     "photo",
   );

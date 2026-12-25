@@ -270,6 +270,7 @@ expression: names
 - threads.files.write
 - threads.files.resolve
 - threads.files.outside
+- threads.pdfs.get
 - threads.videos.get
 - skills.list
 - skills.read

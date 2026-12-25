@@ -99,6 +99,7 @@ mod terminal;
 mod text_attachments;
 mod thread_export;
 mod thread_image;
+mod thread_pdf;
 mod thread_projection;
 mod thread_video;
 mod thumbnail;

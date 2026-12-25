@@ -20,7 +20,7 @@ import type {
   RootIssue,
   RootProblem,
 } from "./types.ts";
-import { PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_LOCATE_MAIN_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
+import { FREE_CHAT_PROJECT_ID, PROJECT_ROOTS_EXISTING_PROJECT_FEATURE, PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_LOCATE_MAIN_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
 
 /** A project's saved additional folders, in display order. */
 export const projectRoots = (project: Pick<Project, "roots"> | null | undefined): ProjectRoot[] => project?.roots ?? [];
@@ -36,6 +36,9 @@ export const supportsProjectRootsLocate = (features: readonly string[] | null | 
 /** The daemon can point a missing main folder at its new home. Without it, hide that Locate. */
 export const supportsLocateMain = (features: readonly string[] | null | undefined): boolean =>
   (features ?? []).includes(PROJECT_ROOTS_LOCATE_MAIN_FEATURE);
+/** The daemon refuses an existing project whose folders already reach this one. Without it, hide that picker. */
+export const supportsProjectRootsExistingProject = (features: readonly string[] | null | undefined): boolean =>
+  (features ?? []).includes(PROJECT_ROOTS_EXISTING_PROJECT_FEATURE);
 
 /** One row of the editor: a saved folder or one picked in this session. */
 export interface DraftRoot {
@@ -131,6 +134,50 @@ export function addCandidates(
     });
   }
   return { ...draft, rows };
+}
+
+/**
+ * Projects on the same machine that can still join this one as a folder: not itself, not free chat,
+ * not the main folder under another name, and not already in the draft. The caller passes only the
+ * projects of this project's machine. Choosing one attaches its main folder alone; its own
+ * additional folders, chats and settings stay its own, and the daemon refuses a cycle.
+ */
+export function existingProjectChoices(
+  projects: readonly Project[],
+  project: Pick<Project, "id" | "path">,
+  draft: RootsDraft,
+  foldCase = false,
+): Project[] {
+  return projects.filter(
+    (choice) =>
+      choice.id !== project.id &&
+      choice.id !== FREE_CHAT_PROJECT_ID &&
+      !samePath(choice.path, project.path, foldCase) &&
+      !draft.rows.some((row) => samePath(row.path, choice.path, foldCase)),
+  );
+}
+
+/**
+ * Add previewed existing projects. Each row takes the project's name when that name is free, so two
+ * checkouts both called `api` on disk stay apart by the names the user gave their projects; a taken
+ * or unusable name keeps the daemon's folder alias. Problem rows stay visible, as with folders.
+ */
+export function addExistingProjects(
+  draft: RootsDraft,
+  target: { hostId: string; projectId: string },
+  picks: readonly { project: Pick<Project, "name">; candidate: RootCandidate }[],
+  foldCase = false,
+): RootsDraft {
+  let next = draft;
+  for (const { project, candidate } of picks) {
+    next = addCandidates(next, target, [candidate], foldCase);
+    const path = candidate.canonical ?? candidate.path;
+    const row = next.rows.find((r) => samePath(r.path, path, foldCase));
+    if (!row || row.problem || row.id) continue;
+    const renamed = setRootAlias(next, row.key, project.name.trim());
+    if (!aliasProblem(renamed, row.key)) next = renamed;
+  }
+  return next;
 }
 
 const update = (draft: RootsDraft, key: string, change: (row: DraftRoot) => DraftRoot): RootsDraft => ({

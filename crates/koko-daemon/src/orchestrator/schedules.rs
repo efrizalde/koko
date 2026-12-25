@@ -2187,6 +2187,7 @@ impl Orchestrator {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }))
         .await?;
         Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output, queued: false })

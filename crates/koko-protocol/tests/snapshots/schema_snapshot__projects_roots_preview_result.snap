@@ -186,6 +186,11 @@ expression: schema_for!(ProjectsRootsPreviewResult)
           "description": "A root id that is not one of the project's folders.",
           "type": "string",
           "const": "unknown_root"
+        },
+        {
+          "description": "The folder is another project's main folder, and that project already reaches this one\nthrough its own folders, so adding it would grant access through a cycle.",
+          "type": "string",
+          "const": "project_cycle"
         }
       ]
     }

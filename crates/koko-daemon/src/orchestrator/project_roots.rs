@@ -144,6 +144,41 @@ fn conflict(candidate: &Resolved, main: Option<&Resolved>, earlier: &[&Resolved]
     None
 }
 
+/// One project as the cycle check sees it: its main folder and its saved additional folders.
+struct ProjectLink {
+    id: koko_protocol::ProjectId,
+    main: Resolved,
+    roots: Vec<Resolved>,
+}
+
+/// Choosing an existing project attaches only its main folder, never its own additional folders.
+/// That still must not grant access through a cycle: when the chosen project already reaches this
+/// one through its folders (directly, or through other projects' main folders), refuse it.
+fn project_cycle(candidate: &Resolved, project_id: koko_protocol::ProjectId, links: &[ProjectLink]) -> Option<RootProblem> {
+    let mut visited: HashSet<koko_protocol::ProjectId> = HashSet::new();
+    let mut queue: Vec<&ProjectLink> = links.iter().filter(|link| link.id != project_id && link.main.same(candidate)).collect();
+    while let Some(link) = queue.pop() {
+        if !visited.insert(link.id) {
+            continue;
+        }
+        for root in &link.roots {
+            for next in links.iter().filter(|next| next.main.same(root)) {
+                if next.id == project_id {
+                    return Some(problem(
+                        RootProblemKind::ProjectCycle,
+                        "That project already includes this one, so adding it would create a cycle. Add its folders one by one instead.",
+                        Some(&candidate.display),
+                    ));
+                }
+                if !visited.contains(&next.id) {
+                    queue.push(next);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Check an alias the user typed. Aliases are labels only, but they appear in agent instructions
 /// and file mentions, so they stay short and free of separators.
 fn alias_problem(alias: &str) -> Option<RootProblem> {
@@ -205,6 +240,25 @@ impl Orchestrator {
         self.inner.store.project_get(project_id).map_err(RpcError::internal)?.ok_or_else(|| RpcError::not_found("project"))
     }
 
+    /// Every project on this machine as main folder plus saved folders, for the cycle check.
+    /// A folder that no longer resolves cannot be matched, so it takes no part.
+    fn project_links(&self) -> Result<Vec<ProjectLink>, RpcError> {
+        Ok(self
+            .inner
+            .store
+            .projects_list()
+            .map_err(RpcError::internal)?
+            .iter()
+            .filter_map(|project| {
+                resolve(&project.path).ok().map(|main| ProjectLink {
+                    id: project.id,
+                    main,
+                    roots: project.roots.iter().filter_map(|root| resolve(&root.path).ok()).collect(),
+                })
+            })
+            .collect::<Vec<_>>())
+    }
+
     /// `projects.roots.preview`: check a batch of picked folders without saving anything.
     pub async fn preview_project_roots(&self, params: ProjectsRootsPreviewParams) -> Result<ProjectsRootsPreviewResult, RpcError> {
         let mut project = self.roots_project(params.project_id)?;
@@ -220,6 +274,7 @@ impl Orchestrator {
             Some(paths) => paths.iter().filter_map(|path| resolve(path).ok()).collect(),
             None => saved.iter().map(|(resolved, _)| resolved.clone()).collect(),
         };
+        let links = self.project_links()?;
         let mut taken: HashSet<String> = project.roots.iter().map(|root| root.alias.to_lowercase()).collect();
         taken.extend(draft.iter().map(|resolved| folder_name(&resolved.display.to_string_lossy()).to_lowercase()));
         let mut accepted: Vec<Resolved> = Vec::new();
@@ -249,7 +304,7 @@ impl Orchestrator {
             candidate.canonical = Some(resolved.display.to_string_lossy().into_owned());
             candidate.existing_root_id = saved.iter().find(|(saved, _)| saved.same(&resolved)).map(|(_, root)| root.id);
             let earlier: Vec<&Resolved> = draft.iter().chain(accepted.iter()).collect();
-            candidate.problem = conflict(&resolved, main.as_ref(), &earlier);
+            candidate.problem = conflict(&resolved, main.as_ref(), &earlier).or_else(|| project_cycle(&resolved, project.id, &links));
             if candidate.problem.is_none() && accepted.len() >= room {
                 candidate.problem = Some(problem(
                     RootProblemKind::TooMany,
@@ -278,6 +333,7 @@ impl Orchestrator {
         if project.roots_revision != params.expected_revision {
             return Err(stale(project.roots_revision));
         }
+        let links = self.project_links()?;
         let saved: HashMap<ProjectRootId, &ProjectRoot> = project.roots.iter().map(|root| (root.id, root)).collect();
         let main = resolve(&project.path).ok();
         let mut issues = Vec::new();
@@ -342,7 +398,7 @@ impl Orchestrator {
             };
             if let Some(resolved) = &resolved {
                 let earlier: Vec<&Resolved> = resolved_all.iter().flatten().collect();
-                if let Some(problem) = conflict(resolved, main.as_ref(), &earlier) {
+                if let Some(problem) = conflict(resolved, main.as_ref(), &earlier).or_else(|| project_cycle(resolved, project.id, &links)) {
                     issues.push(RootIssue { index, root_id: draft.id, problem });
                 }
             }
@@ -565,6 +621,30 @@ mod tests {
         assert!(alias_problem("").is_some());
         assert!(alias_problem(&"x".repeat(65)).is_some());
         assert!(alias_problem("Specs (read-only)").is_none());
+    }
+
+    #[test]
+    fn a_project_that_already_reaches_this_one_is_a_cycle() {
+        let (_tmp, root) = dirs();
+        let (a, b, c) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let link = |id, main: &str, roots: &[&str]| ProjectLink {
+            id,
+            main: resolve(&at(&root, main)).unwrap(),
+            roots: roots.iter().map(|rel| resolve(&at(&root, rel)).unwrap()).collect(),
+        };
+        // B holds A's main folder: A adding B is a direct cycle.
+        let links = vec![link(a, "web", &[]), link(b, "api", &["web"])];
+        let api = resolve(&at(&root, "api")).unwrap();
+        assert_eq!(project_cycle(&api, a, &links).map(|p| p.kind), Some(RootProblemKind::ProjectCycle));
+        // B holds C and C holds A: the cycle is transitive, and still refused.
+        let links = vec![link(a, "web", &[]), link(b, "api", &["design"]), link(c, "design", &["web"])];
+        assert_eq!(project_cycle(&api, a, &links).map(|p| p.kind), Some(RootProblemKind::ProjectCycle));
+        // B holds C only: adding B attaches B's main folder alone, C is not imported with it.
+        let links = vec![link(a, "web", &[]), link(b, "api", &["design"]), link(c, "design", &[])];
+        assert!(project_cycle(&api, a, &links).is_none());
+        // A plain folder that is no project's main folder is never a cycle.
+        let specs = resolve(&at(&root, "design/specs")).unwrap();
+        assert!(project_cycle(&specs, a, &links).is_none());
     }
 
     #[test]

@@ -18,7 +18,7 @@ import { osLabels } from '../platform/os.ts'
 import { machineHub } from '../machines/index.ts'
 import { foreignOwner, MACHINE_ALL, ownerClient, pinnedIds, recordFederation } from '../machines/federated.ts'
 
-export interface Capture { text: string; threadTitle: string; threadId: string }
+export interface Capture { text: string; threadTitle: string; threadId: string; /** The message the selection came from, so the saved link can jump back (#312). */ seq?: number }
 interface Display { layout: 'gallery' | 'list'; group: NotesGroupBy; sort: NotesSortBy; hints: boolean; outline: boolean }
 interface State { /** "All machines": notes of every machine in the list; the footer names the ones left out. */ allMachines: boolean; federation: Federation | null; notes: NoteSummary[]; /** When categories began (`notes.list` `history_since`): undated notes predate it. */ historySince: string | null; loaded: boolean; error: Failure | null; selected: string | null; filter: NotesFilter; display: Display; quick: boolean; capture: Capture | null; query: string }
 const defaults: Display = { layout: 'gallery', group: 'none', sort: 'edited', hints: true, outline: true }

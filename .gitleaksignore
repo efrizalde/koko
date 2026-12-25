@@ -32,3 +32,5 @@ cd289e9127c21cf700fe99db00394029662e044e:crates/koko-client/src/readiness.rs:gen
 1ee7a9c03754bdb41834b9a14479bbb42282b50b:crates/koko-daemon/src/pal_memory/tool_tests.rs:generic-api-key:193
 # Synthetic key fragment in the Pal memory secret-refusal tests, assembled in source; the history scan reads every branch, so it blocks unrelated PRs until recorded here.
 be8f39a65dffbbd63ed24707d8fde10578fe0c59:crates/koko-daemon/src/pal_memory/tool_tests.rs:generic-api-key:150
+# Generated xterm bundle identifier in the mobile terminal explain change; not a credential.
+6ff4059da77b9aa9bc37b039310a83a84ed87199:apps/mobile/src/generated/terminal.json:generic-api-key:1
