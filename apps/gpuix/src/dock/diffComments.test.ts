@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import {
   diffCommentTruncated,
   firstChangedLine,
+  firstLineOnSide,
   MAX_QUOTED_LINES,
   quoteRange,
   reanchorComment,
@@ -51,6 +52,16 @@ test('a range quotes exactly its lines, markers by kind', () => {
   ])
   expect(quoteRange(PATCH, 'src/a.ts', 'old', 2, 2)).toEqual([{ kind: 'del', text: 'const b = 2' }])
   expect(firstChangedLine(PATCH, 'src/a.ts')).toEqual({ side: 'old', line: 2 })
+})
+
+test('the side switch lands on each side first changed line', () => {
+  expect(firstLineOnSide(PATCH, 'src/a.ts', 'new')).toBe(2)
+  expect(firstLineOnSide(PATCH, 'src/a.ts', 'old')).toBe(2)
+  const addedOnly = PATCH.replace('-const b = 2\n', '')
+  expect(firstLineOnSide(addedOnly, 'src/a.ts', 'old')).toBe(1)
+  const noOld = `diff --git a/src/a.ts b/src/a.ts\n--- /dev/null\n+++ b/src/a.ts\n@@ -0,0 +1,1 @@\n+const a = 1\n`
+  expect(firstLineOnSide(noOld, 'src/a.ts', 'old')).toBeNull()
+  expect(firstLineOnSide(noOld, 'src/a.ts', 'new')).toBe(1)
 })
 
 test('refreshing the same diff keeps the anchor', () => {
