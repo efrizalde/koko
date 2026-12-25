@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeCountdown, wakeLabel } from "./snooze.ts";
+import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, wakeCountdown, wakeLabel } from "./snooze.ts";
 import type { Thread } from "./types.ts";
 
 const thread = (patch: Partial<Thread>): Thread => ({ id: "t", updated_at: "2026-12-15T00:00:00Z", ...patch }) as Thread;
@@ -37,6 +37,13 @@ describe("isSnoozed and ordering", () => {
     expect(isSnoozed(thread({ snoozed_until: "2026-12-15T13:00:00Z" }), now)).toBe(true);
     expect(isSnoozed(thread({ snoozed_indefinitely: true }), now)).toBe(true);
     expect(isSnoozed(thread({}), now)).toBe(false);
+  });
+  test("undo restores a live snooze, never an expired one", () => {
+    expect(snoozeRestorePatch(thread({ snoozed_until: "2026-12-15T13:00:00Z" }), now)).toEqual({ snoozed_until: "2026-12-15T13:00:00Z" });
+    expect(snoozeRestorePatch(thread({ snoozed_indefinitely: true }), now)).toEqual({ snooze_indefinitely: true });
+    // The deadline passed while the Undo toast was up: it ended on time.
+    expect(snoozeRestorePatch(thread({ snoozed_until: "2026-12-15T11:00:00Z" }), now)).toBeNull();
+    expect(snoozeRestorePatch(thread({}), now)).toBeNull();
   });
   test("soonest wake first, indefinite last", () => {
     const rows = [

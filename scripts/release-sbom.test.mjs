@@ -161,6 +161,48 @@ test('signature verification uses the independently provisioned public key', t =
   )
 })
 
+test('verification cross-checks manifest and SBOM identity, workflow and build inputs', t => {
+  const dir = fixtureRelease(t)
+  const manifestPath = join(dir, 'integrity.json')
+  const manifestText = readFileSync(manifestPath, 'utf8')
+  const tamperManifest = change => {
+    const manifest = JSON.parse(manifestText)
+    change(manifest)
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  }
+  tamperManifest(manifest => { manifest.version = '9.9.9' })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /integrity manifest is for version 9\.9\.9/)
+  tamperManifest(manifest => { manifest.sboms = manifest.sboms.filter(sbom => sbom.platform !== 'android') })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /does not map SBOM koko-android\.cdx\.json to platform android/)
+  tamperManifest(manifest => { manifest.assets.push(manifest.assets[0]) })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /lists asset .* more than once/)
+  writeFileSync(manifestPath, manifestText)
+
+  // Rewriting the manifest after each SBOM edit keeps hashes and signature
+  // presence valid, so only the identity cross-check can refuse the set.
+  const sbomPath = join(dir, sbomName('android'))
+  const sbomText = readFileSync(sbomPath, 'utf8')
+  const tamperSbom = change => {
+    const sbom = JSON.parse(sbomText)
+    change(sbom)
+    writeFileSync(sbomPath, `${JSON.stringify(sbom, null, 2)}\n`)
+    writeIntegrity({ root, dir, ...identity })
+  }
+  tamperSbom(sbom => { sbom.metadata.component.version = '9.9.9' })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /SBOM koko-android\.cdx\.json is for version 9\.9\.9/)
+  tamperSbom(sbom => {
+    sbom.metadata.component.properties.find(prop => prop.name === 'koko:workflow').value = '.github/workflows/other.yml'
+  })
+  assert.throws(() => verifyRelease({ dir, tag: identity.tag, commit }), /SBOM koko-android\.cdx\.json names workflow/)
+  tamperSbom(sbom => {
+    sbom.metadata.component.properties.find(prop => prop.name === 'koko:build-input:Cargo.lock').value = '0'.repeat(64)
+  })
+  assert.throws(
+    () => verifyRelease({ dir, tag: identity.tag, commit }),
+    /SBOM koko-android\.cdx\.json build input Cargo\.lock does not match the integrity manifest/,
+  )
+})
+
 test('generation refuses a short commit or a tag that disagrees with the version', () => {
   assert.throws(() => generateSboms({ root, out: tmpdir(), ...identity, commit: 'abc' }), /full 40-hex/)
   assert.throws(() => generateSboms({ root, out: tmpdir(), ...identity, version: '9.9.9' }), /does not match version/)

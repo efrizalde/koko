@@ -131,6 +131,7 @@ export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: bo
   const settingsOpen = useNav((s) => s.settingsOpen)
   const { canBack, canForward } = useNavigationAvailability()
   const sidebarWidth = useSidebarWidth()
+  const panelChord = useCommandChord('toggle-thread-panel')
   const resizing = useSidebarDragging()
   const { leading, trailing } = useWindowControlsLayout()
   // The title column rides the panel slide, so it follows the slide's start (a frame after the panel's
@@ -150,7 +151,7 @@ export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: bo
     <div {...ISLAND} windowDrag testId="titlebar-drag" style={{ display: 'flex', width: '100%', height: TITLEBAR, flexShrink: 0, position: 'relative' }}>
       <div style={{ position: 'absolute', left: leading, top: 0, height: TITLEBAR, display: 'flex', alignItems: 'center' }}>
         {showNavigation && (
-          <ChromeIcon icon={N.layoutSidebar} motion="toggleSidebar" label="Toggle thread sidebar" tooltip="Toggle sidebar (⌘B)" onClick={toggle} testId="sidebar-toggle" />
+          <ChromeIcon icon={N.layoutSidebar} motion="toggleSidebar" label="Toggle thread sidebar" tooltip={`Toggle sidebar${panelChord ? ` (${chordCaps(panelChord).join('')})` : ''}`} onClick={toggle} testId="sidebar-toggle" />
         )}
         <AppMenu />
         {showDivider && (

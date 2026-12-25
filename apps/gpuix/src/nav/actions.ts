@@ -18,7 +18,7 @@ import { toast } from '../shell/toasts.tsx'
 import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
-import { isSnoozed, snoozeAdvanceTarget, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, snoozeAdvanceTarget, snoozePatch, snoozeRestorePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
 import { undoToast } from './undo.ts'
 import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
 import { openThread } from './history.ts'
@@ -195,9 +195,13 @@ export async function archiveThread(threadId: ThreadId, options?: { title?: stri
   if (counted && countedProjectId) countArchived(countedProjectId, counted)
   if (!listed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
-    // place in the lists instead of jumping to the top.
+    // place in the lists instead of jumping to the top. Archiving ends a
+    // snooze, so Undo also puts the snooze back: exact prior state, not just
+    // place. An explicit Unarchive still comes back awake.
+    const prior = listed ?? child
+    const priorSnooze = prior ? { snoozed_until: prior.snoozed_until, snoozed_indefinitely: prior.snoozed_indefinitely } : undefined
     undoToast(options?.title ?? (archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived'), () =>
-      void unarchiveThread(threadId, owner, listed?.updated_at, counted)
+      void unarchiveThread(threadId, owner, listed?.updated_at, counted, priorSnooze)
         .then(() => options?.onUndo?.())
         .catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
     )
@@ -224,9 +228,21 @@ export async function archiveThread(threadId: ThreadId, options?: { title?: stri
  *  machine it is on when that is not the one the user is at. `knownRestored` is how many of the restored batch the
  *  Archived count carries, when the caller knows it (the archive Undo, the archived list's folded row); the result
  *  does not name the children that came back with it (#457), so a caller that does not know leaves it out and the
- *  list read below settles the count. */
-export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string, knownRestored?: number): Promise<Thread> {
-  const thread = await owner.call('threads.unarchive', { thread_id: threadId, ...(restoreUpdatedAt ? { restore_updated_at: restoreUpdatedAt } : {}) })
+ *  list read below settles the count. `restoreSnooze` is the snooze the thread had before archiving (the archive
+ *  Undo): archiving ended it, so it goes back on before the row returns. Left out, the thread comes back awake. */
+export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string, knownRestored?: number, restoreSnooze?: Pick<Thread, 'snoozed_until' | 'snoozed_indefinitely'>): Promise<Thread> {
+  let thread = await owner.call('threads.unarchive', { thread_id: threadId, ...(restoreUpdatedAt ? { restore_updated_at: restoreUpdatedAt } : {}) })
+  const snooze = restoreSnooze ? snoozeRestorePatch(restoreSnooze) : null
+  let restoreError: unknown
+  if (snooze) {
+    try {
+      thread = await owner.call('threads.update', { thread_id: threadId, ...snooze })
+    } catch (e) {
+      // The thread is back either way; its row returns below and the caller
+      // still hears that the snooze did not.
+      restoreError = e
+    }
+  }
   markUnarchived(threadId)
   const local = owner === threadClient(null)
   if (local) noteConfirmedThread(thread)
@@ -239,6 +255,7 @@ export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<type
     else replaceThread(thread)
   }
   void refreshLists()
+  if (restoreError) throw restoreError
   return thread
 }
 
@@ -250,13 +267,6 @@ export async function togglePin(thread: Thread) {
   undoToast(pinned ? 'Thread pinned' : 'Thread unpinned', () =>
     void updateThread(thread.id, { pinned: !pinned }).catch((e) => toastProblem(e, { action: pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id })),
   )
-}
-
-/** The patch that restores a thread's prior snooze state (Undo). */
-function priorSnoozePatch(thread: Thread) {
-  if (thread.snoozed_indefinitely) return { snooze_indefinitely: true }
-  if (thread.snoozed_until && isSnoozed(thread)) return { snoozed_until: thread.snoozed_until }
-  return { ...WAKE_PATCH }
 }
 
 /** The next active (not snoozed) thread in visible sidebar order, wrapping past the last row. */
@@ -273,13 +283,13 @@ function nextActiveThreadId(currentId: ThreadId): ThreadId | null {
  * advances to the next active one. Undo restores the prior snooze state.
  */
 export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
-  const prior = priorSnoozePatch(thread)
+  const prior = { snoozed_until: thread.snoozed_until, snoozed_indefinitely: thread.snoozed_indefinitely }
   const wasOpen = getState().selectedId === thread.id
   const next = wasOpen ? nextActiveThreadId(thread.id) : null
   await updateThread(thread.id, snoozePatch(choice))
   const label = 'indefinitely' in choice ? 'Snoozed indefinitely' : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`
   undoToast(label, () =>
-    void updateThread(thread.id, prior).catch((e) => toastProblem(e, { action: 'undo the snooze', projectId: thread.project_id })),
+    void updateThread(thread.id, snoozeRestorePatch(prior) ?? { ...WAKE_PATCH }).catch((e) => toastProblem(e, { action: 'undo the snooze', projectId: thread.project_id })),
   )
   if (wasOpen && next && getState().selectedId === thread.id) {
     const target = getState().threads.find((t) => t.id === next)
@@ -289,11 +299,12 @@ export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
 
 /** Wake a snoozed thread now, with Undo back to its prior snooze. */
 export async function wakeThread(thread: Thread) {
-  const prior = priorSnoozePatch(thread)
+  const prior = { snoozed_until: thread.snoozed_until, snoozed_indefinitely: thread.snoozed_indefinitely }
   await updateThread(thread.id, { ...WAKE_PATCH })
-  undoToast('Thread woken', () =>
-    void updateThread(thread.id, prior).catch((e) => toastProblem(e, { action: 'snooze the thread again', projectId: thread.project_id })),
-  )
+  undoToast('Thread woken', () => {
+    const restore = snoozeRestorePatch(prior)
+    if (restore) void updateThread(thread.id, restore).catch((e) => toastProblem(e, { action: 'snooze the thread again', projectId: thread.project_id }))
+  })
 }
 
 /** The conversation so far as plain text (user and assistant turns, tool calls in one line), to seed a new thread. */

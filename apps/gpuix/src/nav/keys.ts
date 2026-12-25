@@ -2,7 +2,7 @@ import { closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, sp
 import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
-// ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
+// ⌘B thread panel (rebindable in Settings), ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
@@ -178,6 +178,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
   const settings = commandChord('open-settings')
   if (settings && isCustomized('open-settings') && chordMatches(settings, event)) return false
+  const panel = commandChord('toggle-thread-panel')
+  if (panel && isCustomized('toggle-thread-panel') && chordMatches(panel, event)) return false
   const dock = commandChord('toggle-dock')
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const undo = commandChord('undo-sidebar-action')
@@ -225,14 +227,6 @@ function shortcut(event: EventPayload): boolean {
       setNav({ settingsOpen: false, paletteOpen: false })
       newThread()
       return true
-    case 'b':
-      if (nav.settingsOpen || nav.page === 'notes' || nav.page === 'usage') return false
-      if (nav.page === 'pulls') setNav({ pullsPeek: !nav.pullsPeek, panelInstant: true })
-      else {
-        setNav({ panelInstant: true })
-        set({ sidebarOpen: !getState().sidebarOpen })
-      }
-      return true
   }
   return false
 }
@@ -246,6 +240,25 @@ function settingsShortcut(event: EventPayload): boolean {
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   setNav({ settingsOpen: true, paletteOpen: false })
+  return true
+}
+
+/** The thread panel toggle (#35): mod+b by default, rebindable in Settings.
+ *  It acts exactly where the fixed chord did (the pulls page peeks the
+ *  panel, notes, usage, and Settings keep their layout), surface handlers
+ *  still run first so an editor keeps its own chord, and a bare
+ *  hand-edited chord does not steal typing. */
+function panelShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.settingsOpen || nav.page === 'notes' || nav.page === 'usage') return false
+  const chord = commandChord('toggle-thread-panel')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  if (nav.page === 'pulls') setNav({ pullsPeek: !nav.pullsPeek, panelInstant: true })
+  else {
+    setNav({ panelInstant: true })
+    set({ sidebarOpen: !getState().sidebarOpen })
+  }
   return true
 }
 
@@ -305,7 +318,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (settingsShortcut(event) || dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -314,7 +327,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-dock', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

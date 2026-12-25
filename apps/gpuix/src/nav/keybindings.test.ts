@@ -57,6 +57,8 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
   expect(builtinCollision(parseChord('mod+,')!)).toBeNull()
   expect(chordOwners(parseChord('mod+,')!).commands.map((owner) => owner.command.id)).toEqual(['open-settings'])
+  expect(builtinCollision(parseChord('mod+b')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+b')!).commands.map((owner) => owner.command.id)).toEqual(['toggle-thread-panel'])
   // Sidebar undo, rename, area cycling, and tab cycling are bindable now, not fixed built-ins.
   expect(builtinCollision(parseChord('f2')!)).toBeNull()
   expect(builtinCollision(parseChord('f6')!)).toBeNull()
@@ -237,7 +239,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(18)
+  expect(searchCommands('')).toHaveLength(19)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {

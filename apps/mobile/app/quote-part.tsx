@@ -2,6 +2,8 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { TextInput, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { createNote } from "../src/state/notes";
+import { savedMessageMarkdown } from "../src/state/notesModel";
 import { createSideChat } from "../src/features/sideChatActions";
 import {
   clearPendingQuotePart,
@@ -11,10 +13,11 @@ import {
   quotePart,
 } from "../src/state/quote";
 import { selectedQuoteText } from "../src/state/quoteChipsModel";
-import { useListedThread } from "../src/state/runtime";
+import { errorText, getState, useListedThread } from "../src/state/runtime";
 import { sideChatRefusal } from "../src/state/sideChatModel";
 import { failedToast } from "../src/ui/failedToast";
 import { Button, Empty, Page, T } from "../src/ui/primitives";
+import { showToast } from "../src/ui/Toast";
 import { gutter, radius, space, useTheme, useType } from "../src/ui/theme";
 
 /**
@@ -22,7 +25,8 @@ import { gutter, radius, space, useTheme, useType } from "../src/ui/theme";
  * selection surface, so the message opens here in a field that cannot be
  * edited: long-press and drag the handles over the part, then Quote holds
  * exactly that selection as a citation chip. New chat and Side chat seed
- * that chat with the same selection.
+ * that chat with the same selection, and Save to note keeps it as an
+ * excerpt anchored to its message (#312).
  */
 export default function QuotePart() {
   const { colors } = useTheme();
@@ -31,6 +35,7 @@ export default function QuotePart() {
   const { width } = useWindowDimensions();
   const [pending] = useState(pendingQuotePart);
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [saving, setSaving] = useState(false);
   const [startingSide, setStartingSide] = useState(false);
   const parent = useListedThread(pending?.source.threadId);
 
@@ -49,10 +54,31 @@ export default function QuotePart() {
   // Quote returns to the thread; New chat navigates to the new-chat
   // composer itself, so it must not also pop this sheet.
   const act = (run: (text: string) => void, back: boolean) => {
-    if (!selected || startingSide) return;
+    if (!selected || saving || startingSide) return;
     clearPendingQuotePart();
     run(selected);
     if (back) router.back();
+  };
+  // The excerpt lands in a new note in the source thread's project, with
+  // the same From link a whole-message save writes, so opening it jumps
+  // back to this message. A failed save keeps the sheet and its selection.
+  const saveToNote = async () => {
+    if (!selected || saving) return;
+    setSaving(true);
+    try {
+      const thread = getState().threads.find((candidate) => candidate.id === pending.source.threadId);
+      const body = savedMessageMarkdown(selected, thread?.title ?? "", pending.source.threadId, pending.source.seq);
+      const note = await createNote({ projectId: thread?.project_id ?? null, body });
+      clearPendingQuotePart();
+      router.back();
+      showToast("Saved to a new note", {
+        title: "Open",
+        onPress: () => router.push({ pathname: "/note", params: { id: note.id } }),
+      });
+    } catch (e) {
+      showToast(errorText(e, "save the note"));
+      setSaving(false);
+    }
   };
   // A side chat cannot start from every thread (a side chat itself, an
   // archived thread); those sheets simply do not offer it, like the thread
@@ -88,7 +114,7 @@ export default function QuotePart() {
       }}
     >
       <T variant="footnote" tone="secondary">
-        {selected ? "Quote holds the selected part." : "Select the part to quote."}
+        {selected ? "Quote or save the selected part." : "Select the part to quote or save."}
       </T>
       <TextInput
         value={pending.text}
@@ -101,7 +127,7 @@ export default function QuotePart() {
         spellCheck={false}
         smartInsertDelete={false}
         textAlignVertical="top"
-        accessibilityLabel="Message text. Select the part to quote."
+        accessibilityLabel="Message text. Select the part to quote or save."
         selectionColor={colors.accent}
         underlineColorAndroid="transparent"
         onChangeText={() => {}}
@@ -120,23 +146,32 @@ export default function QuotePart() {
           },
         ]}
       />
-      {/* Quote is the sheet's one primary; the two seeded chats step down
-          to a quieter row. Three across would clip their labels at 320dp. */}
+      {/* Quote is the sheet's one primary. Save to note steps down full
+          width, and the two seeded chats share a quieter row. */}
       <View style={{ gap: space.sm }}>
         <Button
           role="prominent"
           icon="quote.bubble"
-          disabled={!selected || startingSide}
+          disabled={!selected || saving || startingSide}
           onPress={() => act((text) => quotePart(text, pending.source), true)}
         >
           Quote
+        </Button>
+        <Button
+          role="tinted"
+          icon="note.text.badge.plus"
+          busy={saving}
+          disabled={!selected}
+          onPress={() => void saveToNote()}
+        >
+          Save to note
         </Button>
         <View style={{ flexDirection: "row", gap: space.sm }}>
           <View style={{ flex: 1 }}>
             <Button
               role="tinted"
               icon="square.and.pencil"
-              disabled={!selected || startingSide}
+              disabled={!selected || saving || startingSide}
               onPress={() => act((text) => newChatFromPart(text, pending.source), false)}
             >
               New chat
