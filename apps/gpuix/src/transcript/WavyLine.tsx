@@ -1,17 +1,16 @@
 // The wavy rule either side of a transcript event line: "∿∿∿ Opus 5.5 · High ∿∿∿", "∿∿∿ New session ∿∿∿", "∿∿∿ Compacted… ∿∿∿".
 // One wave source per side, wider than any transcript column, clipped by its flexing box. Each side starts its wave at the
 // label, so the two halves mirror each other however wide the column is. Every event row shares the same vertical rhythm.
-// The wave is Koko's brand accent (lime in dark, olive in light, DESIGN.md "Colors"), kept translucent so it reads as a
+// The wave is the brand accent (`brandAccent`: the color theme's own, DESIGN.md "Colors"), kept translucent so it reads as a
 // mark between turns, not a control; "Where you left off" uses the stronger `mark` tone.
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useMemo, type ReactNode } from 'react'
-import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { enterTransform, fadeTransform, lineEnterTransform } from '../motion/kit.tsx'
 import { type Theme } from '../theme.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Collapse } from '../motion/kit.tsx'
-import { alpha, Chevron, muted } from './kit.tsx'
+import { brandAccent, Chevron, muted } from './kit.tsx'
 
 /** Space above and below an event row; the label line sits between. */
 export const WAVE_ROW_GAP = 16
@@ -25,15 +24,13 @@ const HALF = 10 // half a wavelength, in px: a gentle swell, one crest every 20p
 const AMPLITUDE = 1.75 // px either side of the centre line: 3.5px crest to trough
 const STROKE = 1.5
 const WIDTH = 1600 // wider than any transcript column; a multiple of 2 × HALF so both ends are in phase
-/** Light mode's brand accent (`brand-accent`, DESIGN.md): olive, since lime vanishes on bone. */
-const OLIVE = '#526d28'
 
 export type WaveTone = 'event' | 'mark'
 
 /** The wave's colour: the brand accent at a quiet alpha for events, stronger for the "Where you left off" mark. */
 export function waveColor(t: Theme, tone: WaveTone = 'event'): string {
   const dark = t.variant === 'dark'
-  return alpha(dark ? KOKO_COLORS.lime : OLIVE, tone === 'mark' ? (dark ? 0.8 : 0.7) : (dark ? 0.36 : 0.45))
+  return brandAccent(t, tone === 'mark' ? (dark ? 0.8 : 0.7) : (dark ? 0.36 : 0.45))
 }
 
 /** A wave that starts at the label: at x = 0 for the right side, at x = WIDTH (drawn leftwards) for the left. */
