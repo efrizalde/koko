@@ -8,6 +8,7 @@ import { GroupSettingsSheet } from './GroupChat.tsx'
 import { usePalGroupsFeed } from './groups.ts'
 import { DeletePalDialog } from './DeletePal.tsx'
 import { PalOnboardingDialog } from './Onboarding.tsx'
+import { PalDragLayer } from './palReorder.tsx'
 import { PalSettingsDrawer } from './PalSettings.tsx'
 import { MemoryEntryEditor } from './SavedMemories.tsx'
 import { closeMemoryEntry, usePals, usePalsUi, type PalsUi } from './store.ts'
@@ -25,6 +26,7 @@ export function PalsLayer() {
       <MemoryEntrySheet />
       <TransferDialogs />
       <GroupsLayer />
+      <PalDragLayer />
     </>
   )
 }

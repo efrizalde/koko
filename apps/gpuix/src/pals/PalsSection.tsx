@@ -22,6 +22,16 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
+import { commitStepPal, orderPals, usePalOrder } from './palOrder.ts'
+import {
+  beginPalDrag,
+  consumePalDrag,
+  endPalPending,
+  registerPalCardNode,
+  trackPalDrag,
+  usePalDragState,
+} from './palReorder.tsx'
+import { leftSource } from '../drag/leave.ts'
 import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
 import { ComputerFilter, PalsEmptyLine, PalTransferItems, RemotePalsList, useImportPal } from './transfer/ComputerPals.tsx'
 import { computerChoices, newPalLabel, selectedChoice, showComputerFilter } from './transfer/logic.ts'
@@ -76,6 +86,7 @@ export function PalsSection() {
   const t = useTheme()
   const supported = usePals((s) => s.supported)
   const pals = usePals((s) => s.pals)
+  const savedOrder = usePalOrder()
   const sections = useMemo(() => palSections(pals), [pals])
   const [showHidden, setShowHidden] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -92,7 +103,9 @@ export function PalsSection() {
   if (supported !== true) return null
   const remote = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
   const newLabel = newPalLabel(choice)
-  const allCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
+  const defaultCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
+  const allCards = orderPals(defaultCards, savedOrder)
+  const allCardIds = allCards.map((pal) => pal.id)
   const shownCards = expanded ? allCards : allCards.slice(0, CARD_LIMIT)
   const rows = chunkRows(shownCards, COLS)
   const more = allCards.length - shownCards.length
@@ -134,7 +147,10 @@ export function PalsSection() {
         <div testId="pals-grid" style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: INSET.paddingLeft + 4, paddingRight: INSET.paddingRight + 4, paddingTop: 2, paddingBottom: 4 }}>
           {rows.map((row, rowIndex) => (
             <div key={rowIndex} style={{ display: 'flex', gap: 6, width: '100%' }}>
-              {row.map((pal) => <PalCard key={pal.id} pal={pal} />)}
+              {row.map((pal, colIndex) => {
+                const index = rowIndex * COLS + colIndex
+                return <PalCard key={pal.id} pal={pal} index={index} allIds={allCardIds} />
+              })}
               {row.length < COLS && Array.from({ length: COLS - row.length }).map((_, idx) => (
                 <div key={`pad-${idx}`} style={{ flexGrow: 1, flexBasis: 0, minWidth: 0 }} />
               ))}
@@ -168,34 +184,70 @@ export function PalsSection() {
   )
 }
 
-/** A compact, responsive Pal card for the 4-column sidebar grid: state-ringed avatar and crisp name. */
-function PalCard({ pal }: { pal: Pal }) {
+/** A compact, responsive Pal card for the 4-column sidebar grid: state-ringed avatar, crisp name, and drag-and-drop sorting. */
+function PalCard({ pal, index, allIds }: { pal: Pal; index: number; allIds: readonly string[] }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
+  const { renderer } = useGpuix()
   const menu = useRowMenu()
   const mark = usePalMark(pal)
   const selected = usePalSelected(pal)
+  const { draggingId, targetId } = usePalDragState()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   const name = pal.profile.name || 'Untitled Pal'
   const ring = mark === 'none' ? 'idle' : mark
-  const fill = selected ? accentActive(t) : hover || focused ? accent(t) : ink(t, dark ? 0.025 : 0.02)
-  const borderColor = selected
-    ? withAlpha(t.link, dark ? 0.52 : 0.44)
-    : hover || focused
-      ? ink(t, dark ? 0.13 : 0.12)
-      : ink(t, dark ? 0.06 : 0.06)
+  const isDragging = draggingId === pal.id
+  const isDropTarget = targetId === pal.id
+  const fill = isDropTarget
+    ? withAlpha(t.link, dark ? 0.16 : 0.12)
+    : selected
+      ? accentActive(t)
+      : hover || focused
+        ? accent(t)
+        : ink(t, dark ? 0.025 : 0.02)
+  const borderColor = isDropTarget
+    ? withAlpha(t.link, dark ? 0.72 : 0.65)
+    : selected
+      ? withAlpha(t.link, dark ? 0.52 : 0.44)
+      : hover || focused
+        ? ink(t, dark ? 0.13 : 0.12)
+        : ink(t, dark ? 0.06 : 0.06)
+
+  const reorder: PalReorderActions = {
+    canMoveUp: index > 0,
+    canMoveDown: index < allIds.length - 1,
+    onMoveUp: () => commitStepPal(allIds, pal.id, -1),
+    onMoveDown: () => commitStepPal(allIds, pal.id, 1),
+  }
 
   return (
     <div style={{ position: 'relative', flexGrow: 1, flexBasis: 0, minWidth: 0 }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div
         testId={`pal-card-${pal.id}`}
-        ref={(el) => { menu.ref.current = el }}
+        ref={(el) => {
+          menu.ref.current = el
+          registerPalCardNode(pal.id, el)
+        }}
         role="button"
         tabIndex={0}
         aria-label={[name, PAL_MARK_LABEL[mark], pal.pinned ? 'pinned' : '', pal.hidden ? 'hidden' : ''].filter(Boolean).join(', ')}
         aria-current={selected ? 'page' : undefined}
-        onClick={() => void openPal(pal)}
+        onMouseDown={(e) => {
+          const box = menu.ref.current ? renderer?.getElementBounds?.(menu.ref.current.id) ?? null : null
+          beginPalDrag(pal, allIds, e, renderer, box)
+        }}
+        onMouseMove={(e) => trackPalDrag(e)}
+        onMouseUp={() => endPalPending()}
+        onMouseLeave={(e) => {
+          if (!leftSource(e, renderer)) return
+          trackPalDrag(e, true)
+          endPalPending()
+        }}
+        onClick={() => {
+          if (consumePalDrag(pal.id)) return
+          void openPal(pal)
+        }}
         onAuxClick={menu.onAuxClick}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
@@ -218,10 +270,10 @@ function PalCard({ pal }: { pal: Pal }) {
           borderRadius: 11,
           borderWidth: 1,
           borderColor,
-          cursor: 'pointer',
+          cursor: draggingId ? 'grabbing' : 'pointer',
           backgroundColor: fill,
           ...(focused ? { boxShadow: highlightRing(t) } : {}),
-          ...(pal.hidden ? { opacity: 0.55 } : {}),
+          ...(isDragging ? { opacity: 0.28 } : pal.hidden ? { opacity: 0.55 } : {}),
           ...pressRow(t, fill ?? accent(t)),
         }}
       >
@@ -232,12 +284,12 @@ function PalCard({ pal }: { pal: Pal }) {
           lineHeight={14}
           weight={selected ? 600 : 500}
           truncate
-          style={{ maxWidth: '100%', textAlign: 'center' }}
+          style={{ maxWidth: '100%', textAlign: 'center', pointerEvents: 'none' }}
         >
           {name}
         </Label>
       </div>
-      {(hover || focused || !!menu.at) && (
+      {!draggingId && (hover || focused || !!menu.at) && (
         <div
           testId={`pal-card-more-${pal.id}`}
           role="button"
@@ -263,24 +315,49 @@ function PalCard({ pal }: { pal: Pal }) {
           <Icon source={N.ellipsis} size={11} color={t.textSecondary} style={{ pointerEvents: 'none' }} />
         </div>
       )}
-      {menu.at && <PalMenu at={menu.at} pal={pal} onClose={menu.close} />}
+      {menu.at && <PalMenu at={menu.at} pal={pal} onClose={menu.close} reorder={reorder} />}
     </div>
   )
 }
 
+export interface PalReorderActions {
+  canMoveUp: boolean
+  canMoveDown: boolean
+  onMoveUp: () => void
+  onMoveDown: () => void
+}
+
 /** The menu every Pal row, tile and header shares. */
-export function PalMenu({ at, pal, onClose, priority }: { at: MenuAt; pal: Pal; onClose: () => void; priority?: number }) {
+export function PalMenu({
+  at,
+  pal,
+  onClose,
+  priority,
+  reorder,
+}: {
+  at: MenuAt
+  pal: Pal
+  onClose: () => void
+  priority?: number
+  reorder?: PalReorderActions
+}) {
   return (
     <ContextMenu at={at} onClose={onClose} width={200} testId="pal-menu" priority={priority}>
-      <PalMenuItems pal={pal} />
+      <PalMenuItems pal={pal} reorder={reorder} />
     </ContextMenu>
   )
 }
 
-export function PalMenuItems({ pal, open = true }: { pal: Pal; open?: boolean }) {
+export function PalMenuItems({ pal, open = true, reorder }: { pal: Pal; open?: boolean; reorder?: PalReorderActions }) {
   return (
     <>
       {open && <MenuItem id="open" testId="pal-menu-open" icon={N.arrowRight} label="Open" onSelect={() => void openPal(pal)} />}
+      {reorder && (
+        <>
+          <MenuItem id="move-up" testId="pal-menu-move-up" icon={N.arrowUp} label="Move up" disabled={!reorder.canMoveUp} onSelect={reorder.onMoveUp} />
+          <MenuItem id="move-down" testId="pal-menu-move-down" icon={N.arrowDown} label="Move down" disabled={!reorder.canMoveDown} onSelect={reorder.onMoveDown} />
+        </>
+      )}
       <MenuItem id="pin" testId="pal-menu-pin" icon={pal.pinned ? N.pinFilled : N.pin} motion="pin" label={pal.pinned ? 'Unpin' : 'Pin'} onSelect={() => void setPalFlags(pal, { pinned: !pal.pinned })} />
       <MenuItem id="hide" testId="pal-menu-hide" icon={pal.hidden ? SHOW : HIDE} label={pal.hidden ? 'Show' : 'Hide'} onSelect={() => void setPalFlags(pal, { hidden: !pal.hidden })} />
       {!pal.built_in && <MenuItem id="duplicate" testId="pal-menu-duplicate" icon={N.copy} label="Duplicate" onSelect={() => void duplicatePal(pal)} />}

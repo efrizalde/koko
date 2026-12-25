@@ -289,18 +289,28 @@ export function PalDetailPane({
         overflow: 'hidden',
       }}
     >
-      {/* Floating top-right dismiss button */}
+      {/* Top bar: settings gear on top-left, dismiss on top-right */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'flex-end',
+          justifyContent: 'space-between',
           paddingTop: 10,
           paddingRight: 10,
-          paddingLeft: 12,
+          paddingLeft: 10,
           flexShrink: 0,
         }}
       >
+        <Tip label="Pal settings">
+          <IconButton
+            icon={N.settings}
+            label="Pal settings"
+            size="sm"
+            glyph={15}
+            testId="pal-detail-settings"
+            onClick={() => openPalSettings(pal.id)}
+          />
+        </Tip>
         <IconButton
           icon={N.x}
           label="Close Pal details"
