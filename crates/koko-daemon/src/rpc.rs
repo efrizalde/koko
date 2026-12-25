@@ -123,6 +123,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_EXISTING_PROJECT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());

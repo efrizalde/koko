@@ -156,6 +156,11 @@ pub mod features {
     /// record points at the folder's new home (#997). Clients hide Locate without it, because an
     /// older daemon ignores the new path and keeps the missing one.
     pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
+    /// `projects.roots.preview` and `projects.roots.apply` refuse a folder that is another
+    /// project's main folder when that project already reaches this one through its own folders,
+    /// so choosing an existing project never grants access through a cycle (#997). Clients hide
+    /// the existing-project picker without it, because an older daemon would accept the cycle.
+    pub const PROJECT_ROOTS_EXISTING_PROJECT_V1: &str = "projects.roots.existing_project.v1";
     /// `github.pr.create` takes `root_id`, so a pull request opens from one of a thread's
     /// additional Git folders (#997). Clients hide that action for a folder without it, because
     /// an older daemon ignores `root_id` there and would open the pull request from the main

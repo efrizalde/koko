@@ -107,6 +107,8 @@ A project can include more folders than its main one: a service in another check
 
 Open the project's **Folders**: on the desktop, use **Add projects or folders…** in the project's menu, or the same command in the palette; on the phone, use **Folders** on the project's screen. Then add the folders, and choose an access for each:
 
+**Add a project…** in **Folders** adds another project on the same computer by its main folder alone. Its own additional folders, chats and settings stay its own, and a project that already includes this one is refused, so access never goes through a cycle.
+
 | Access | What an agent can do |
 | :--- | :--- |
 | Read and write | Read and edit the folder. This is the default for a Git checkout. |

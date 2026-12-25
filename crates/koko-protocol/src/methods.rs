@@ -1665,6 +1665,9 @@ pub enum RootProblemKind {
     AliasInvalid,
     /// A root id that is not one of the project's folders.
     UnknownRoot,
+    /// The folder is another project's main folder, and that project already reaches this one
+    /// through its own folders, so adding it would grant access through a cycle.
+    ProjectCycle,
 }
 
 /// Most additional folders a project may have; with the main folder that is 64 roots.
