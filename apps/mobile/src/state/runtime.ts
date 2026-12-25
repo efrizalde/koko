@@ -122,6 +122,8 @@ interface State {
   status: ConnectionStatus;
   error: string | null;
   projects: Project[];
+  /** True once a projects list has landed for this computer; empty before that means not loaded yet. */
+  projectsLoaded: boolean;
   threads: Thread[];
   providers: ProviderStatus[];
   approvals: ApprovalRequest[];
@@ -141,6 +143,7 @@ let state: State = {
   status: "idle",
   error: null,
   projects: [],
+  projectsLoaded: false,
   threads: [],
   providers: [],
   approvals: [],
@@ -586,6 +589,11 @@ export function useListedThread(id: string | null | undefined): Thread | undefin
 /** The environment's projects; re-renders only when the list itself changes. */
 export function useProjects() {
   const read = () => state.projects;
+  return useSyncExternalStore(subscribeApp, read, read);
+}
+/** True once the first projects list for this computer has landed. */
+export function useProjectsLoaded() {
+  const read = () => state.projectsLoaded;
   return useSyncExternalStore(subscribeApp, read, read);
 }
 const threadIdentity = (snapshot: ThreadState) => snapshot;
@@ -1375,6 +1383,7 @@ export function connect(id: string | null) {
     status: "idle",
     error: null,
     projects: [],
+    projectsLoaded: false,
     threads: [],
     providers: [],
     approvals: [],
@@ -1414,7 +1423,7 @@ export function connect(id: string | null) {
     const projects = (params as ProjectsChangedNotification | null)?.projects;
     if (!Array.isArray(projects)) return;
     projectChanges++;
-    publish({ projects });
+    publish({ projects, projectsLoaded: true });
   });
   next.onStatus((status, detail) => {
     if (generation !== thisGeneration) return;
@@ -1690,6 +1699,7 @@ export async function refresh(machineId?: unknown): Promise<void> {
         ...state,
         // A `projects.changed` received meanwhile is newer than this list.
         projects: projectChanges === projectsSeen ? projects.projects : state.projects,
+        projectsLoaded: true,
         threads: withNewChats(list.threads),
         // Other machines' waiting approvals stay (`syncRemoteApprovals`): this computer lists only its own.
         approvals: [...approvals.approvals, ...remoteApprovalList()],
