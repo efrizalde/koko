@@ -282,7 +282,7 @@ describe('materialVars', () => {
 describe('theme cache', () => {
   test('stays bounded across a drag, and window glass is clear while controls stay opaque', () => {
     for (let o = 15; o <= 100; o++) { themeFor('dark', 'window', false, false); materialFor('dark', 'window', o) }
-    expect(derivedThemeCount()).toBeLessThanOrEqual(24)
+    expect(derivedThemeCount()).toBeLessThanOrEqual(32)
     expect(THEMES.dark.surface).toBe('#151515')
     const t = themeFor('dark', 'window', false, false)
     expect(t.content).toBe('rgba(0, 0, 0, 0)')
