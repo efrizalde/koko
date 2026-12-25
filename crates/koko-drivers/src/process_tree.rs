@@ -22,6 +22,8 @@ pub struct ProcessTree {
     pid: u32,
     #[cfg(windows)]
     job: Option<job::Job>,
+    /// A guard process for a server tree; see [`ProcessTree::server`].
+    guard: Option<std::process::Child>,
 }
 
 impl ProcessTree {
@@ -32,6 +34,7 @@ impl ProcessTree {
             pid,
             #[cfg(windows)]
             job: job::Job::adopt(pid),
+            guard: None,
         }
     }
 
@@ -44,6 +47,40 @@ impl ProcessTree {
             pid,
             #[cfg(windows)]
             job: None,
+            guard: None,
+        }
+    }
+
+    /// Own a provider server: a long-lived process with no stdin, so nothing
+    /// tells it when this process ends. A provider with a stdin pipe stops
+    /// when the pipe closes, even on a force kill; a server would keep
+    /// running its agents with no window left to stop them.
+    ///
+    /// A small guard process (this binary in its `provider-guard` mode) holds
+    /// the other end of a pipe this tree keeps open. The pipe closing is the
+    /// one signal a force kill cannot suppress: the guard then stops the
+    /// tree the same way dropping this tree does, with the same grace before
+    /// the final kill, so a planned stop and a vanished daemon give a server
+    /// mid-write the same chance to finish. On Windows the guard also holds
+    /// a duplicate of the job handle, so it reaches descendants whose root
+    /// already exited. If the guard cannot start, the server still runs and
+    /// only this protection is missing.
+    pub fn server(pid: u32) -> Self {
+        let mut tree = Self::new(pid);
+        tree.guard = spawn_guard(&tree);
+        tree
+    }
+
+    /// Tell the guard the tree is already stopped, so it must not act on a
+    /// process id that may since have been recycled, and reap it.
+    fn disarm_guard(&mut self) {
+        if let Some(mut guard) = self.guard.take() {
+            if let Some(mut stdin) = guard.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(b"done\n");
+            }
+            let _ = guard.kill();
+            let _ = guard.wait();
         }
     }
 
@@ -107,13 +144,16 @@ impl ProcessTree {
         if self.job.is_none() {
             // Nothing links a dead root to its descendants here. The drop
             // reaper still tries `taskkill /T` while the root lives; once it
-            // is gone a full stop cannot be proven.
+            // is gone a full stop cannot be proven. The guard's fallback
+            // needs that same live root, so it has nothing left to protect.
+            self.disarm_guard();
             std::mem::forget(self);
             return false;
         }
         let deadline = tokio::time::Instant::now() + grace;
         loop {
             if !self.alive() {
+                self.disarm_guard();
                 std::mem::forget(self);
                 return true;
             }
@@ -125,6 +165,7 @@ impl ProcessTree {
         // Descendants outlived the grace: kill the group/job and prove it.
         let reaper = self.take_reaper();
         reaper.force_kill();
+        self.disarm_guard();
         std::mem::forget(self);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
@@ -141,6 +182,7 @@ impl ProcessTree {
     /// Kill the group now, for a process that ignored `terminate`.
     pub fn kill_now(mut self) {
         self.take_reaper().force_kill();
+        self.disarm_guard();
         std::mem::forget(self);
     }
 
@@ -157,6 +199,13 @@ impl Drop for ProcessTree {
     fn drop(&mut self) {
         self.terminate();
         let reaper = self.take_reaper();
+        // Closing the guard's pipe is its cue to stop the tree with the same
+        // grace, which still happens if this process exits before the reaper
+        // thread below finishes. The thread also reaps the guard.
+        let mut guard = self.guard.take();
+        if let Some(guard) = &mut guard {
+            drop(guard.stdin.take());
+        }
         // Drop cannot wait, so a detached thread finishes the job. It stops
         // polling as soon as the group is gone, so it never signals a
         // recycled id. A Windows job is killed at the deadline whether or not
@@ -166,11 +215,16 @@ impl Drop for ProcessTree {
             let deadline = std::time::Instant::now() + TERMINATE_GRACE;
             while std::time::Instant::now() < deadline {
                 if !reaper.alive() {
-                    return;
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            reaper.force_kill();
+            if reaper.alive() {
+                reaper.force_kill();
+            }
+            if let Some(mut guard) = guard {
+                let _ = guard.wait();
+            }
         });
     }
 }
@@ -219,6 +273,112 @@ impl Reaper {
     }
 }
 
+/// Start the guard for a server tree and hand it its setup line: the job
+/// handle duplicated into it on Windows, `none` elsewhere. The guard then
+/// waits on the pipe; see [`run_provider_guard`].
+fn spawn_guard(tree: &ProcessTree) -> Option<std::process::Child> {
+    use std::io::Write;
+    let exe = std::env::current_exe().ok()?;
+    let mut command = std::process::Command::new(exe).no_window();
+    // In tests this binary is the test harness, which runs the guard as one
+    // named test; the daemon and the CLI intercept `provider-guard` instead.
+    #[cfg(test)]
+    command
+        .args(["--exact", "process_tree::guard_tests::provider_guard_entry", "--nocapture"])
+        .env("KOKO_TEST_PROVIDER_GUARD_PID", tree.pid.to_string());
+    #[cfg(not(test))]
+    command.args(["provider-guard", &tree.pid.to_string()]);
+    command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Its own group, so a signal to the daemon's group cannot kill the
+    // guard before it stops the server.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut guard = match command.spawn() {
+        Ok(guard) => guard,
+        Err(error) => {
+            tracing::debug!(pid = tree.pid, %error, "could not start the provider guard");
+            return None;
+        }
+    };
+    #[cfg(windows)]
+    let setup =
+        tree.job.as_ref().and_then(|job| job.duplicate_into(guard.id())).map_or_else(|| "none".to_string(), |handle| handle.to_string());
+    #[cfg(not(windows))]
+    let setup = "none";
+    let written = guard.stdin.as_mut().is_some_and(|stdin| writeln!(stdin, "{setup}").and_then(|()| stdin.flush()).is_ok());
+    if !written {
+        tracing::debug!(pid = tree.pid, "could not hand the provider guard its setup");
+        let _ = guard.kill();
+        let _ = guard.wait();
+        return None;
+    }
+    Some(guard)
+}
+
+/// The guard process for one server tree, run as `provider-guard <pid>` by
+/// the daemon and CLI entry points. It reads a setup line, then waits: end
+/// of input means the process that started the server is gone or dropped
+/// the tree, so stop the tree; any further input means the tree is already
+/// stopped and the guard must not act.
+pub fn run_provider_guard(pid: u32) -> i32 {
+    use std::io::{BufRead, Read};
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut setup = String::new();
+    let job_handle = match input.read_line(&mut setup) {
+        Ok(0) | Err(_) => {
+            // Gone before setup arrived. The pid alone still names the tree.
+            stop_guarded_tree(pid, None);
+            return 0;
+        }
+        Ok(_) => setup.trim().parse::<usize>().ok(),
+    };
+    let mut rest = [0u8; 1];
+    if matches!(input.read(&mut rest), Ok(0) | Err(_)) {
+        stop_guarded_tree(pid, job_handle);
+    }
+    0
+}
+
+/// Stop a guarded tree the way dropping its `ProcessTree` does: ask it to
+/// exit, give it `TERMINATE_GRACE`, then kill what remains.
+fn stop_guarded_tree(pid: u32, job_handle: Option<usize>) {
+    #[cfg(unix)]
+    {
+        let _ = job_handle;
+        if signal_group(pid, "-0") {
+            signal_group(pid, "-TERM");
+            let deadline = std::time::Instant::now() + TERMINATE_GRACE;
+            while std::time::Instant::now() < deadline && signal_group(pid, "-0") {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if signal_group(pid, "-0") {
+                signal_group(pid, "-KILL");
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: the handle was duplicated into this process for the guard
+        // and is owned by the `Job` from here.
+        let job = job_handle.map(|handle| unsafe { job::Job::from_raw(handle) });
+        let reaper = Reaper { pid, job };
+        // No signal asks a Windows server to exit and it has no stdin to
+        // close, so the grace is simply time to finish a write before the
+        // forced stop, as when the tree is dropped.
+        let deadline = std::time::Instant::now() + TERMINATE_GRACE;
+        while std::time::Instant::now() < deadline && reaper.alive() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if reaper.alive() {
+            reaper.force_kill();
+        }
+    }
+}
+
 #[cfg(unix)]
 fn signal_group(group: u32, signal: &str) -> bool {
     std::process::Command::new("/bin/kill")
@@ -254,8 +414,10 @@ fn root_alive(pid: u32) -> bool {
 /// - No `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The daemon exiting (an update
 ///   restart, a crash) must not hard-kill a provider that is saving a rotated
 ///   OAuth token, or an updater halfway through an install. Their stdin
-///   closes, which is the graceful stop, as before jobs. Only the forced stop
-///   of a `ProcessTree` kills the job.
+///   closes, which is the graceful stop, as before jobs. A server has no
+///   stdin to close, so its guard holds a duplicate of the job handle and
+///   kills the job only after the same grace. Only the forced stop of a
+///   `ProcessTree`, or its guard after that grace, kills the job.
 /// - The root joins just after `spawn` returns; it is not created suspended,
 ///   because std and tokio give no handle to its main thread to resume. A
 ///   child the root starts in that window stays outside the job. The window
@@ -266,12 +428,12 @@ fn root_alive(pid: u32) -> bool {
 ///   anyway, the tree falls back to `taskkill /T` on the live root.
 #[cfg(windows)]
 mod job {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
         QueryInformationJobObject, TerminateJobObject,
     };
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
     pub(super) struct Job(HANDLE);
 
@@ -330,6 +492,39 @@ mod job {
             unsafe {
                 TerminateJobObject(self.0, 1);
             }
+        }
+
+        /// Duplicate this job handle into process `pid`, returning the
+        /// handle value there. The guard uses it after this process is gone,
+        /// when nothing else links a dead root to its descendants.
+        pub(super) fn duplicate_into(&self, pid: u32) -> Option<usize> {
+            // SAFETY: plain Win32 calls. The process handle opened here is
+            // closed here; the duplicated handle is owned by `pid`.
+            unsafe {
+                let process = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
+                if process.is_null() {
+                    tracing::debug!(pid, error = %std::io::Error::last_os_error(), "could not open the provider guard");
+                    return None;
+                }
+                let mut duplicated: HANDLE = std::ptr::null_mut();
+                let ok = DuplicateHandle(GetCurrentProcess(), self.0, process, &raw mut duplicated, 0, 0, DUPLICATE_SAME_ACCESS) != 0;
+                let error = std::io::Error::last_os_error();
+                CloseHandle(process);
+                if !ok || duplicated.is_null() {
+                    tracing::debug!(pid, %error, "could not give the provider guard its job");
+                    return None;
+                }
+                Some(duplicated as usize)
+            }
+        }
+
+        /// Own a job handle duplicated into this process.
+        ///
+        /// # Safety
+        /// `handle` must be a live job handle in this process that nothing
+        /// else owns or closes.
+        pub(super) unsafe fn from_raw(handle: usize) -> Self {
+            Job(handle as HANDLE)
         }
     }
 
@@ -453,6 +648,178 @@ pub(crate) async fn output_within(
         }
     }
     Ok(Partial { status, stdout: snapshot(&stdout), stderr: snapshot(&stderr) })
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    /// The guard process in tests: `spawn_guard` re-enters this test binary
+    /// here. Without the pid variable this is an ordinary passing test.
+    #[test]
+    fn provider_guard_entry() {
+        if let Ok(pid) = std::env::var("KOKO_TEST_PROVIDER_GUARD_PID") {
+            std::process::exit(run_provider_guard(pid.parse().unwrap()));
+        }
+    }
+
+    /// A stand-in daemon: starts a guarded server tree, records its pids,
+    /// then waits to be killed. Without the folder variable this passes.
+    #[test]
+    fn guarded_parent_entry() {
+        let Ok(dir) = std::env::var("KOKO_TEST_GUARDED_PARENT") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let child = spawn_server(&dir);
+        let tree = ProcessTree::server(child.id());
+        std::fs::write(dir.join("server-pid"), child.id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        drop(tree);
+        drop(child);
+    }
+
+    /// A long-lived server with no stdin, in its own group on Unix, with a
+    /// descendant in that group whose pid it records.
+    fn spawn_server(dir: &std::path::Path) -> std::process::Child {
+        #[cfg(unix)]
+        let mut command = {
+            use std::os::unix::process::CommandExt;
+            let mut command = std::process::Command::new("sh");
+            command
+                .current_dir(dir)
+                .args(["-c", "sleep 60 & echo $! > descendant-pid; wait"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0);
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("ping").no_window();
+            command.args(["-t", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        };
+        command.spawn().unwrap()
+    }
+
+    fn alive(pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            std::process::Command::new("/bin/kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success()
+        }
+        #[cfg(windows)]
+        {
+            root_alive(pid)
+        }
+    }
+
+    fn recorded_pid(dir: &std::path::Path, name: &str) -> u32 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(dir.join(name))
+                && let Ok(pid) = text.trim().parse()
+            {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name} was never recorded");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn gone_within(pids: &[u32], within: Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while pids.iter().any(|pid| alive(*pid)) {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    fn cleanup(server: u32) {
+        #[cfg(unix)]
+        {
+            let _ = std::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{server}")]).stderr(Stdio::null()).status();
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill").no_window().args(["/PID", &server.to_string(), "/T", "/F"]).output();
+        }
+    }
+
+    /// The acceptance case: the parent is force-killed with no cleanup, and
+    /// the server tree it started must not keep running.
+    #[test]
+    fn server_tree_stops_when_its_parent_is_force_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = std::process::Command::new(std::env::current_exe().unwrap());
+        parent
+            .args(["--exact", "process_tree::guard_tests::guarded_parent_entry", "--nocapture"])
+            .env("KOKO_TEST_GUARDED_PARENT", dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            parent.process_group(0);
+        }
+        let mut parent = parent.spawn().unwrap();
+        let server = recorded_pid(dir.path(), "server-pid");
+        #[cfg(unix)]
+        let tree = vec![server, recorded_pid(dir.path(), "descendant-pid")];
+        #[cfg(windows)]
+        let tree = vec![server];
+        assert!(tree.iter().all(|pid| alive(*pid)), "the server tree should be running before the kill");
+        #[cfg(unix)]
+        assert!(
+            std::process::Command::new("/bin/kill").args(["-KILL", &parent.id().to_string()]).status().unwrap().success(),
+            "force-killing the parent failed"
+        );
+        #[cfg(windows)]
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let gone = gone_within(&tree, TERMINATE_GRACE + Duration::from_secs(10));
+        if !gone {
+            cleanup(server);
+        }
+        assert!(gone, "server tree {tree:?} kept running after its parent was force-killed");
+    }
+
+    /// A planned stop still stops only this tree, with the guard enforcing
+    /// the same grace after the tree is dropped.
+    #[test]
+    fn dropping_a_server_tree_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = spawn_server(dir.path());
+        let server = child.id();
+        let tree = ProcessTree::server(server);
+        #[cfg(unix)]
+        let descendant = Some(recorded_pid(dir.path(), "descendant-pid"));
+        #[cfg(windows)]
+        let descendant = None;
+        drop(tree);
+        // The root is this process's child, so it counts as gone only once
+        // reaped; a zombie still answers a liveness probe.
+        let deadline = std::time::Instant::now() + TERMINATE_GRACE + Duration::from_secs(10);
+        let gone = loop {
+            let root_gone = matches!(child.try_wait(), Ok(Some(_)));
+            if root_gone && descendant.is_none_or(|pid| !alive(pid)) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if !gone {
+            cleanup(server);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(gone, "server {server} kept running after its tree was dropped");
+    }
 }
 
 #[cfg(all(test, unix))]

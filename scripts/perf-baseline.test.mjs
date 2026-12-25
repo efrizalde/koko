@@ -8,6 +8,7 @@ import {
   measureExec,
   measureSimulatedAgents,
   parseArgs,
+  parseConnectEndpoint,
   parseFrameTimes,
   parseHistoryBench,
   sampleProcess,
@@ -160,4 +161,47 @@ test('empty ingest files fail before anything spawns', async () => {
   const base = parseArgs(['--runs', '1', '--agents', '1', '--agent-seconds', '0.1'])
   await assert.rejects(buildReport({ ...base, frameTimesFile: frames }), /no frame samples/)
   await assert.rejects(buildReport({ ...base, historyBenchFile: history }), /no history bench rows/)
+test('connect endpoint parses host, bracketed IPv6, and rejects bad ports', () => {
+  assert.deepEqual(parseConnectEndpoint('daemon.local:4711'), { host: 'daemon.local', port: 4711 })
+  assert.deepEqual(parseConnectEndpoint('[fd7a:115c::1]:4711'), { host: 'fd7a:115c::1', port: 4711 })
+  assert.throws(() => parseConnectEndpoint('fd7a:115c::1:4711'), /host:port/)
+  assert.throws(() => parseConnectEndpoint('daemon.local:70000'), /out of range/)
+  assert.throws(() => parseArgs(['--connect', 'daemon.local:nope']), /host:port/)
+})
+
+test('connect to a silent endpoint times out instead of hanging', async () => {
+  await assert.rejects(measureConnect('10.255.255.1', 65000, 1, 250))
+})
+
+test('exec fails fast when the ready pattern never appears', async () => {
+  await assert.rejects(
+    measureExec({
+      command: process.execPath,
+      args: ['-e', "console.log('starting'); setInterval(() => {}, 1000)"],
+      readyPattern: /ready/,
+      readyTimeoutMs: 300,
+      idleSeconds: 0.1,
+      soakSeconds: 3600,
+    }),
+    /ready pattern .* not seen within 300ms/,
+  )
+})
+
+test('exec keeps only an output tail, so a chatty soak cannot grow memory', async () => {
+  const result = await measureExec({
+    command: process.execPath,
+    args: ['-e', "process.stdout.write('x'.repeat(300000)); console.log('ready'); setInterval(() => {}, 1000)"],
+    readyPattern: /ready/,
+    idleSeconds: 0.2,
+  })
+  assert.equal(result.ready_matched, true)
+  assert.ok(result.output_bytes >= 300000)
+  assert.equal(result.orphaned, false)
+})
+
+test('parseArgs rejects windows that would fake empty workloads', () => {
+  assert.throws(() => parseArgs(['--agent-seconds', 'nope']), /--agent-seconds/)
+  assert.throws(() => parseArgs(['--idle-seconds', '-1']), /--idle-seconds/)
+  assert.throws(() => parseArgs(['--soak-seconds', 'NaN']), /--soak-seconds/)
+  assert.throws(() => parseArgs(['--transcript-entries', '1.5']), /--transcript-entries/)
 })

@@ -1,4 +1,5 @@
-// The two ways to add a project (L3 sheet 1): "Repository…" is today's flow (the system folder panel, or the folder
+// The two ways to add a project (L3 sheet 1): "Repository…" is the system folder panel, where picking several folders
+// opens the Main chooser (#997), or the folder
 // browser on a remote daemon); "Group of repositories…" chooses the group folder the same way and then opens the
 // checklist sheet. The sidebar "+" menu and the palette both call these.
 import type { NativeRenderer } from '@gpuix/native/host'
@@ -13,8 +14,10 @@ type Renderer = Pick<NativeRenderer, 'promptForPaths'> | null | undefined
 export async function addRepository(renderer: Renderer) {
   if (getState().status !== 'open') return
   if (!activeEnvironment().local) return showDialog({ kind: 'project' })
-  const paths = await renderer?.promptForPaths?.({ directories: true, files: false, prompt: 'Add project' })
-  if (paths?.[0]) await addProject(paths[0]).catch((e) => console.error('[sidebar] Unable to add project:', errorText(e)))
+  const paths = await renderer?.promptForPaths?.({ directories: true, files: false, multiple: true, prompt: 'Add project' })
+  const picked = [...new Set(paths ?? [])]
+  if (picked.length > 1) return showDialog({ kind: 'new-project', paths: picked })
+  if (picked[0]) await addProject(picked[0]).catch((e) => console.error('[sidebar] Unable to add project:', errorText(e)))
 }
 
 export async function addGroup(renderer: Renderer) {

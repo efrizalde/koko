@@ -174,7 +174,12 @@ export function captureEnvironment() {
     total_memory_bytes: os.totalmem(),
     node_version: process.version,
     git_commit: gitField(['rev-parse', 'HEAD']),
-    git_dirty: gitField(['status', '--porcelain']) ? true : false,
+    // Unknown (not a checkout, git missing) stays null. Reporting a clean
+    // tree we never checked would make the provenance lie.
+    git_dirty: (() => {
+      const status = gitField(['status', '--porcelain'])
+      return status == null ? null : status.length > 0
+    })(),
   }
 }
 
@@ -307,18 +312,22 @@ async function terminateAndVerify(child, graceMs = 5000) {
 
 // Cold startup (spawn to ready pattern, or to exit for short-lived
 // commands), then an idle/soak window sampled for CPU and RSS, then cleanup.
-export async function measureExec({ command, args = [], readyPattern = null, idleSeconds = 2, soakSeconds = 0, env = {} }) {
+export async function measureExec({ command, args = [], readyPattern = null, readyTimeoutMs = 30_000, idleSeconds = 2, soakSeconds = 0, env = {} }) {
   const windowSeconds = Math.max(idleSeconds, soakSeconds)
   const started = performance.now()
   const child = spawn(command, args, {
     env: { ...process.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let output = ''
+  // Keep only a tail for the ready pattern. A 24 to 72 hour soak against a
+  // chatty daemon must not accumulate its whole log in this process.
+  let outputTail = ''
+  let outputBytes = 0
   let readyAt = null
   const onData = chunk => {
-    output += chunk
-    if (readyPattern && readyAt == null && readyPattern.test(output)) {
+    outputBytes += chunk.length
+    outputTail = (outputTail + chunk).slice(-65_536)
+    if (readyPattern && readyAt == null && readyPattern.test(outputTail)) {
       readyAt = performance.now()
     }
   }
@@ -326,11 +335,24 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
   child.stderr.on('data', onData)
   const spawnError = new Promise(resolvePromise => child.once('error', resolvePromise))
   const exited = new Promise(resolvePromise => child.once('exit', resolvePromise))
-  const deadline = started + Math.max(30_000, windowSeconds * 1000 + 30_000)
+  // Readiness gets its own deadline, independent of the idle or soak
+  // window: a daemon that never prints its ready marker fails in seconds,
+  // not after a day-long soak window, and never publishes a startup number
+  // for a marker that was not seen.
+  const deadline = started + readyTimeoutMs
   while (readyAt == null && child.exitCode == null && performance.now() < deadline) {
     const error = await Promise.race([spawnError, sleep(10).then(() => null)])
-    if (error) throw error
+    if (error) {
+      await terminateAndVerify(child).catch(() => null)
+      throw error
+    }
     if (!readyPattern) break
+  }
+  if (readyPattern && readyAt == null) {
+    const reason = child.exitCode == null ? `within ${readyTimeoutMs}ms` : `before exit (code ${child.exitCode})`
+    await terminateAndVerify(child)
+    await exited
+    throw new Error(`ready pattern ${readyPattern} not seen ${reason}; no startup sample recorded`)
   }
   const startupMs = round((readyAt ?? performance.now()) - started)
   const samples = []
@@ -366,7 +388,14 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
   }
   const cleanup = await terminateAndVerify(child)
   await exited
-  return { startup_ms: startupMs, idle, ...cleanup, exit_code: child.exitCode }
+  return {
+    startup_ms: startupMs,
+    ready_matched: readyPattern ? readyAt != null : null,
+    output_bytes: outputBytes,
+    idle,
+    ...cleanup,
+    exit_code: child.exitCode,
+  }
 }
 
 // Simulated agents: deterministic periodic work in separate processes, so
@@ -439,12 +468,18 @@ export async function measureSimulatedAgents(count, seconds) {
 // TCP connect latency to a daemon endpoint. Over a tailnet or from a phone
 // this is the transport floor under every RPC; it is not an RPC measurement
 // and is labelled as connect latency in the report.
-export async function measureConnect(host, port, repetitions) {
+export async function measureConnect(host, port, repetitions, timeoutMs = 10_000) {
   const samples = []
   for (let index = 0; index < repetitions; index++) {
     const started = performance.now()
     await new Promise((resolvePromise, reject) => {
       const socket = net.connect({ host, port })
+      // A dead tailnet endpoint drops SYNs instead of refusing them. Without
+      // a timeout the baseline hangs instead of reporting the failure.
+      socket.setTimeout(timeoutMs, () => {
+        socket.destroy()
+        reject(new Error(`connect to ${host}:${port} timed out after ${timeoutMs}ms`))
+      })
       socket.once('connect', () => {
         samples.push(round(performance.now() - started))
         socket.end()
@@ -454,6 +489,20 @@ export async function measureConnect(host, port, repetitions) {
     })
   }
   return samples
+}
+
+// host:port, with bracketed IPv6 ([fd7a::1]:1234) for tailnet endpoints,
+// where a naive split on ':' would shred the address.
+export function parseConnectEndpoint(text) {
+  const bracketed = /^\[(.+)\]:(\d+)$/.exec(text ?? '')
+  const plain = bracketed ? null : /^([^:]+):(\d+)$/.exec(text ?? '')
+  const match = bracketed ?? plain
+  if (!match) throw new Error(`--connect needs host:port or [ipv6]:port, got: ${text}`)
+  const port = Number(match[2])
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`--connect port out of range: ${match[2]}`)
+  }
+  return { host: match[1], port }
 }
 
 // Deterministic synthetic transcript, sized like the daemon history
@@ -544,8 +593,8 @@ export async function buildReport(options) {
     })
   }
   if (options.connect) {
-    const [host, portText] = options.connect.split(':')
-    const samples = await measureConnect(host, Number(portText), options.runs)
+    const { host, port } = parseConnectEndpoint(options.connect)
+    const samples = await measureConnect(host, port, options.runs)
     workloads['daemon-connect-ms'] = workload('ms', samples, { endpoint: options.connect })
   }
   for (const count of options.agents) {
@@ -694,6 +743,21 @@ export function parseArgs(argv) {
   if (options.agents.some(count => !Number.isInteger(count) || count < 1)) {
     throw new Error('--agents must be positive integers')
   }
+  // A NaN or negative window would otherwise produce empty workloads that
+  // look like measurements. Fail before anything is spawned.
+  for (const [flag, value, allowZero] of [
+    ['--agent-seconds', options.agentSeconds, false],
+    ['--idle-seconds', options.idleSeconds, true],
+    ['--soak-seconds', options.soakSeconds, true],
+  ]) {
+    if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) {
+      throw new Error(`${flag} must be a ${allowZero ? 'non-negative' : 'positive'} number`)
+    }
+  }
+  if (!Number.isInteger(options.transcriptEntries) || options.transcriptEntries < 0) {
+    throw new Error('--transcript-entries must be a non-negative integer')
+  }
+  if (options.connect) parseConnectEndpoint(options.connect)
   return options
 }
 

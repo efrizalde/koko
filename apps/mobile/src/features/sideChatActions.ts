@@ -48,12 +48,22 @@ const starting = new Map<string, Promise<void>>();
 /**
  * Create a side chat beside `parent` and enter it. Throws with the refusal
  * or the daemon error; the saved start stays for the retry either way.
+ * `seed` runs with the new thread id before it opens, so a quote picked in
+ * the parent is already held in the side chat's composer on arrival (#39).
+ * `replace` swaps the current route for the side chat instead of pushing
+ * it, so back returns to the parent, not to the sheet that started it.
  */
-export function createSideChat(parent: Thread): Promise<void> {
-  return singleFlight(starting, parent.id, () => startSideChat(parent));
+export function createSideChat(
+  parent: Thread,
+  options: { seed?: (threadId: string) => void; replace?: boolean } = {},
+): Promise<void> {
+  return singleFlight(starting, parent.id, () => startSideChat(parent, options));
 }
 
-async function startSideChat(parent: Thread): Promise<void> {
+async function startSideChat(
+  parent: Thread,
+  options: { seed?: (threadId: string) => void; replace?: boolean },
+): Promise<void> {
   const refusal = sideChatRefusal(parent);
   if (refusal) throw new Error(refusal);
   const operationId = pendingOperationId(await readPending(), parent.id, randomUUID());
@@ -74,7 +84,8 @@ async function startSideChat(parent: Thread): Promise<void> {
     operation_id: operationId,
   });
   await clearPending(operationId);
-  openThread(result.thread.id);
+  options.seed?.(result.thread.id);
+  openThread(result.thread.id, options.replace);
 }
 
 /** The side-question entry: most recent side chat, or a new one. */

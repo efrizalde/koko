@@ -93,6 +93,8 @@ import {
   type PromptStashEntry,
 } from "../state/promptStash";
 import { showToast } from "../ui/Toast";
+import * as Clipboard from "expo-clipboard";
+import { promptLinkHref, PROMPT_LINK_MAX } from "../../../../packages/koko-client/src/promptLinks";
 import {
   attachmentQueue,
   MAX_ATTACHMENT_BYTES,
@@ -219,6 +221,7 @@ import { problemText } from "../state/problems";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
+  composerInputLabel,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -655,6 +658,7 @@ export const Composer = memo(function Composer({
   focusOnOpen,
   onReveal,
   placeholder: placeholderOverride,
+  blockedReason,
 }: {
   thread?: Thread | null;
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
@@ -677,6 +681,12 @@ export const Composer = memo(function Composer({
   onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
+  /**
+   * Why this thread cannot take a message, spoken with the input name.
+   * Separate from the placeholder, which may instead invite a message
+   * (a working subagent), so the invitation is never spoken as a reason.
+   */
+  blockedReason?: string;
   focusOnOpen?: boolean;
   onReveal?: () => void;
 }) {
@@ -850,10 +860,19 @@ export const Composer = memo(function Composer({
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
-  const trigger = composerTrigger(text, selection);
-  const triggerKey = trigger
-    ? `${trigger.start}:${trigger.marker}:${trigger.query}`
-    : "";
+  // The `@` whose picker is open, so typing spaces in a multi-word name
+  // keeps it open. Cleared when the caret leaves that query or the picker
+  // is dismissed, so an old `@` in prose never reopens.
+  const [mentionContinuation, setMentionContinuation] = useState<
+    number | null
+  >(null);
+  const trigger = composerTrigger(text, selection, mentionContinuation);
+  const triggerKey = trigger ? `${trigger.start}:${trigger.marker}` : "";
+  const triggerMarker = trigger?.marker;
+  const triggerStart = trigger?.start;
+  useEffect(() => {
+    setMentionContinuation(triggerMarker === "@" ? (triggerStart ?? null) : null);
+  }, [triggerMarker, triggerStart]);
   const [adding, setAdding] = useState(false);
   // Draft attachments carry their stable `@image1` label with them (#244);
   // pre-uploads carry theirs in the queue manifest, across remounts.
@@ -1717,6 +1736,19 @@ export const Composer = memo(function Composer({
     !selectedParts.length &&
     !quoteChips.length &&
     !foldedPastes.length;
+  /** Copy a shareable prompt link for the draft text (#45). It only prefills a draft, never sends. */
+  function copyPromptLink() {
+    let prompt = text;
+    for (const paste of [...foldedPastes].sort((a, b) => b.at - a.at)) prompt = withPasteInline(prompt, paste).text;
+    if (!prompt.trim()) { showToast("Write a prompt first"); return; }
+    void Clipboard.setStringAsync(promptLinkHref({ text: prompt })).then(() => {
+      const notes = [
+        ...(prompt.length > PROMPT_LINK_MAX ? ["the prompt was cut to fit the link"] : []),
+        ...(attachments.length || quoteChips.length ? ["attachments and quotes are not in the link"] : []),
+      ];
+      showToast(notes.length ? `Prompt link copied, ${notes.join(", ")}` : "Prompt link copied");
+    }).catch(() => showToast("Could not copy the prompt link"));
+  }
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
    * as their uploaded parts with their labels, folded large pastes (#41)
@@ -2115,6 +2147,12 @@ export const Composer = memo(function Composer({
           onPress: () => stashCurrent(),
         },
         {
+          title: "Copy prompt link",
+          icon: "doc.on.doc",
+          disabled: draftEmpty || busy || stashBusy,
+          onPress: () => copyPromptLink(),
+        },
+        {
           title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
           icon: "tray.2",
           disabled: !stashEntries.length || busy || stashBusy,
@@ -2343,6 +2381,8 @@ export const Composer = memo(function Composer({
               selection,
               { type: "text", text: `@${label}` },
               true,
+              undefined,
+              mentionContinuation,
             );
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
@@ -2351,7 +2391,7 @@ export const Composer = memo(function Composer({
           }}
           onAction={runAction}
           onCatalog={setSkillCatalog}
-          onDismiss={() => setDismissed(triggerKey)}
+          onDismiss={() => { setMentionContinuation(null); setDismissed(triggerKey); }}
           onPick={(part) => {
             // An attachment picked from the menu counts against the same budget.
             if (part.type === "attachment" && partToken(part) === null) {
@@ -2366,7 +2406,7 @@ export const Composer = memo(function Composer({
               }
             }
             const literal = pickedToken(part, selectedParts) ?? undefined;
-            const next = insertComposerPart(text, selection, part, true, literal);
+            const next = insertComposerPart(text, selection, part, true, literal, mentionContinuation);
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
@@ -2836,7 +2876,7 @@ export const Composer = memo(function Composer({
             underlineColorAndroid="transparent"
             ref={input}
             autoFocus={autoFocus}
-            accessibilityLabel={running ? "Follow-up message" : "Message"}
+            accessibilityLabel={composerInputLabel(running, blockedReason)}
             placeholder={
               departed && sendTransition.flight
                 ? ""

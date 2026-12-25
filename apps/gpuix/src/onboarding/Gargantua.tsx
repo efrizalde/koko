@@ -14,22 +14,24 @@ import { REDUCED_MOTION, useTheme } from '../ui.tsx'
 import {
   buildGargantuaGrid,
   buildGargantuaLut,
+  computeBackdropGridMetrics,
   GARGANTUA_MORPH_TICK_MS,
   GARGANTUA_PALETTE,
   GARGANTUA_PHASE_STEP,
   GARGANTUA_TICK_MS,
+  MONO_ADVANCE_RATIO,
   renderGargantuaCameraFrame,
   renderGargantuaFrame,
   sampleBannerCamera,
   sampleBrollCamera,
   sampleMorphCamera,
+  type BackdropGridMetrics,
   type GargantuaCamera,
   type GargantuaLayers,
 } from './gargantuaEngine.ts'
 import { computeAgentsCorePoint } from './OrbitalCapture.tsx'
 
-/** Monospace advance width ratio for `FONT_MONO` on GPUIX (tuned live against Orbital Capture). */
-export const MONO_ADVANCE_RATIO = 0.602
+export { computeBackdropGridMetrics, MONO_ADVANCE_RATIO, type BackdropGridMetrics }
 
 // ── Shared tick feed so OrbitalCapture's ASCII tethers stay locked to Gargantua's cadence ──
 let sharedTick = 0
@@ -156,18 +158,14 @@ interface MorphState {
 function computeAgentsTargetCamera(
   width: number,
   height: number,
-  cols: number,
-  rows: number,
-  cellW: number,
-  lineHeight: number,
-  gridAspect: number,
+  metrics: BackdropGridMetrics,
 ): GargantuaCamera {
   const core = computeAgentsCorePoint(width, height)
-  const colPos = core.x / cellW
-  const rowPos = core.y / lineHeight
-  const centerX = (colPos / cols - 0.5) * 2.0 * gridAspect
-  const centerY = (rowPos / rows - 0.5) * 2.0
-  const halfHeightPx = (rows * lineHeight) / 2
+  const colPos = (core.x - metrics.offsetLeft) / metrics.cellW
+  const rowPos = (core.y - metrics.offsetTop) / metrics.lineHeight
+  const centerX = (colPos / metrics.cols - 0.5) * 2.0 * metrics.gridAspect
+  const centerY = (rowPos / metrics.rows - 0.5) * 2.0
+  const halfHeightPx = metrics.gridH / 2
   const zoom = Math.min(core.innerRx * 0.64, core.innerRy * 0.84) / (1.3 * Math.max(1, halfHeightPx))
   return {
     centerX,
@@ -188,20 +186,16 @@ export const GargantuaBackdrop = memo(function GargantuaBackdrop({ mode }: { mod
   const width = size?.width ?? 1440
   const height = size?.height ?? 900
 
-  const fontSize = width < 1040 ? 11 : 13
-  const lineHeight = width < 1040 ? 13 : 15.2
-  const cellW = fontSize * MONO_ADVANCE_RATIO
-  const cols = Math.min(210, Math.ceil(width / cellW) + 2)
-  const rows = Math.min(72, Math.ceil(height / lineHeight) + 1)
-  const gridAspect = (cols * cellW) / (rows * lineHeight)
+  const metrics = useMemo(() => computeBackdropGridMetrics(width, height), [width, height])
+  const { fontSize, lineHeight, cols, rows, gridW, gridH, gridAspect, offsetLeft, offsetTop } = metrics
 
   const grid = useMemo(
     () => buildGargantuaGrid({ cols, rows, gridAspect, stars: true }),
     [cols, rows, gridAspect],
   )
   const targetCamera = useMemo(
-    () => computeAgentsTargetCamera(width, height, cols, rows, cellW, lineHeight, gridAspect),
-    [width, height, cols, rows, cellW, lineHeight, gridAspect],
+    () => computeAgentsTargetCamera(width, height, metrics),
+    [width, height, metrics],
   )
 
   const [awake, setAwake] = useState(() => isWindowVisible())
@@ -355,6 +349,8 @@ export const GargantuaBackdrop = memo(function GargantuaBackdrop({ mode }: { mod
 
   if (mode === 'hidden') return null
   const palette = GARGANTUA_PALETTE[t.variant]
+  const layerW = Math.ceil(gridW) + 4
+  const layerH = Math.ceil(gridH) + 2
 
   return (
     <div
@@ -377,10 +373,10 @@ export const GargantuaBackdrop = memo(function GargantuaBackdrop({ mode }: { mod
           key={tier}
           style={{
             position: 'absolute',
-            left: 0,
-            top: 0,
-            width,
-            height,
+            left: offsetLeft,
+            top: offsetTop,
+            width: layerW,
+            height: layerH,
             display: 'flex',
             pointerEvents: 'none',
           }}

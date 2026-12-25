@@ -468,6 +468,7 @@ impl Repo {
             allow_failure: false,
             trigger: false,
             downstream_url: None,
+            external_url: None,
         }
     }
 
