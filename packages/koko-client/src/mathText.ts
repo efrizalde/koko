@@ -1,7 +1,7 @@
 /** A piece of a Markdown document: prose to draw as Markdown, or a display formula to typeset. */
 export type MathSegment =
   | { kind: 'markdown'; text: string }
-  /** `tex` is the formula; `source` is what the reader wrote (delimiters kept for `$$` / `\[...\]`, the body for a fence), which the source view shows and Copy reads. */
+  /** `tex` is the formula; `source` is what the reader wrote (delimiters kept for `$$` / `\[...\]`, the body for a fence, a bare environment whole), which the source view shows and Copy reads. */
   | { kind: 'math'; tex: string; source: string; fence: boolean }
 
 export const DISPLAY_TEX_LIMIT = 8192
@@ -21,9 +21,26 @@ const DISPLAY_BRACKET_OPEN = /^ {0,3}\\\[(.*)$/
 const FOOTNOTE_DEFINITION = /^ {0,3}(?:>[ \t]?)* {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?\[\^[^\]\s]+\]:/
 const MATH_FENCE_HINT = /(?:`{3,}|~{3,})[ \t]*(?:math|latex|tex|katex)\b/im
 
+/**
+ * TeX math environments agents emit bare, with no dollar delimiters: `\begin{aligned}` …
+ * `\end{aligned}`, `\begin{cases}` …, `\begin{equation}` …. Only these names typeset;
+ * text environments (`itemize`, `tabular`, `document`) stay prose. An environment opens a
+ * formula only at the start of a line, the display-block reading `$$` already uses, so an
+ * environment mentioned mid-sentence stays prose. Quoted forms stay prose for now.
+ */
+const MATH_ENVS = new Set([
+  'aligned', 'alignedat', 'gathered', 'cases', 'dcases', 'rcases', 'array', 'subarray',
+  'matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix',
+  'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*', 'xalignat', 'xalignat*',
+  'xxalignat', 'flalign', 'flalign*', 'gather', 'gather*', 'multline', 'multline*',
+  'eqnarray', 'eqnarray*', 'dmath', 'dgroup', 'CD',
+])
+const MATH_ENV_OPEN = /^ {0,3}\\begin\{([A-Za-z]+\*?)\}/
+const MATH_ENV_HINT = /\\begin\{(?:aligned|alignedat|gathered|cases|dcases|rcases|array|subarray|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|equation\*?|align\*?|alignat\*?|xalignat\*?|xxalignat|flalign\*?|gather\*?|multline\*?|eqnarray\*?|dmath|dgroup|CD)\}/
+
 /** A cheap test that comes before any splitting: most Markdown has no math and is left alone. */
 export function hasMath(source: string): boolean {
-  return source.includes('$') || source.includes('\\[') || source.includes('\\(') || MATH_FENCE_HINT.test(source)
+  return source.includes('$') || source.includes('\\[') || source.includes('\\(') || MATH_FENCE_HINT.test(source) || MATH_ENV_HINT.test(source)
 }
 
 /**
@@ -196,7 +213,8 @@ function containerOf(before: string): { prefix: string; markerOnly: boolean } | 
 /**
  * `source` cut at its display formulas: `$$...$$` and `\[...\]` blocks (opened at the start of a
  * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, math fences
- * (`math`, `latex`, `tex`, `katex`), and any of those nested in a blockquote or list item across
+ * (`math`, `latex`, `tex`, `katex`), bare TeX math environments opened at the start of a line, and
+ * any of those nested in a blockquote or list item across
  * lines. Math inside another fence stays in Markdown, where its own block draws it. An unclosed
  * delimiter (streaming) stays prose until closed.
  */
@@ -254,6 +272,49 @@ export function splitMath(source: string): MathSegment[] {
       }
       i = close
       continue
+    }
+
+    const envOpen = MATH_ENV_OPEN.exec(line)
+    if (envOpen && MATH_ENVS.has(envOpen[1]!)) {
+      const endMark = `\\end{${envOpen[1]!}}`
+      const start = line.indexOf('\\begin')
+      const sameLine = line.indexOf(endMark, envOpen[0].length)
+      if (sameLine >= 0) {
+        const tex = line.slice(start, sameLine + endMark.length)
+        const inner = line.slice(envOpen[0].length, sameLine)
+        if (inner.trim() && tex.length <= DISPLAY_TEX_LIMIT) {
+          pushMath(tex, tex, false)
+          const after = line.slice(sameLine + endMark.length)
+          if (after.trim()) lines.splice(i + 1, 0, after)
+          continue
+        }
+      } else {
+        const body = [line.slice(start)]
+        let close = i + 1
+        let tex: string | null = null
+        let tail = ''
+        while (close < lines.length) {
+          const curLine = lines[close]!
+          const at = curLine.indexOf(endMark)
+          if (at >= 0) {
+            body.push(curLine.slice(0, at + endMark.length))
+            tail = curLine.slice(at + endMark.length)
+            tex = body.join('\n')
+            break
+          }
+          body.push(curLine)
+          if (body.join('\n').length > DISPLAY_TEX_LIMIT) break
+          close++
+        }
+        const inner = tex?.slice(envOpen[0].length - start, tex.length - endMark.length)
+        if (tex !== null && inner?.trim() && tex.length <= DISPLAY_TEX_LIMIT) {
+          pushMath(tex, tex, false)
+          if (tail.trim()) lines.splice(close + 1, 0, tail)
+          i = close
+          continue
+        }
+      }
+      // Unclosed, empty, or oversized: prose, like an unclosed display delimiter.
     }
 
     const openDollar = DISPLAY_DOLLAR_OPEN.exec(line)
