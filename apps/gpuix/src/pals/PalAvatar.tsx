@@ -50,7 +50,7 @@ export function palStateColor(t: ReturnType<typeof useTheme>, state: PalRingStat
 }
 
 /** The avatar from its parts; `image` is the picture file for an uploaded avatar (or a fresh upload not saved yet). */
-export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size = 20, ring, testId }: {
+export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size = 20, radius, ring, testId }: {
   avatar: Avatar | null
   name: string
   /** Keeps the fallback hue stable (the Pal's id, or a preset's). */
@@ -60,12 +60,15 @@ export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size =
   /** Optional preset id so bundled starter portraits render for emoji-backed presets before creation. */
   presetId?: string | null
   size?: number
+  /** Corner radius; defaults to a full circle (`size / 2`). */
+  radius?: number
   /** Optional subtle state ring rendered around the avatar. */
   ring?: PalRingState
   testId?: string
 }) {
   const t = useTheme()
-  const round = { width: size, height: size, borderRadius: size / 2, flexShrink: 0 }
+  const corner = radius ?? size / 2
+  const round = { width: size, height: size, borderRadius: corner, flexShrink: 0 }
   const src = avatar?.kind === 'image' && image ? image : presetPortraitPath(avatar, presetId)
   const core = src ? (
     <img
@@ -116,13 +119,14 @@ export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size =
   const pad = size >= 56 ? 3 : size >= 28 ? 2 : 1.5
   const stroke = size >= 56 ? (active ? 2.5 : 1.5) : size >= 28 ? (active ? 2 : 1) : 1.5
   const outer = size + (pad + stroke) * 2
+  const outerRadius = radius !== undefined ? corner + pad + stroke : outer / 2
   return (
     <div
       testId={testId}
       style={{
         width: outer,
         height: outer,
-        borderRadius: outer / 2,
+        borderRadius: outerRadius,
         padding: pad,
         borderWidth: stroke,
         borderColor: palStateColor(t, ring),
@@ -138,7 +142,7 @@ export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size =
 }
 
 /** A listed Pal's avatar; an uploaded picture is read once per revision, with Riri's bundled portrait as instant fallback. */
-export function PalAvatar({ pal, size = 20, ring, testId }: { pal: Pal; size?: number; ring?: PalRingState; testId?: string }) {
+export function PalAvatar({ pal, size = 20, radius, ring, testId }: { pal: Pal; size?: number; radius?: number; ring?: PalRingState; testId?: string }) {
   const image = usePalAvatarFile(pal)
   const fallback = pal.built_in && (pal.profile.avatar.kind === 'image' || pal.profile.avatar.kind === 'preset') ? RIRI_PORTRAIT : null
   return (
@@ -149,6 +153,7 @@ export function PalAvatar({ pal, size = 20, ring, testId }: { pal: Pal; size?: n
       hue={pal.profile.hue}
       image={image ?? fallback}
       size={size}
+      radius={radius}
       ring={ring}
       testId={testId}
     />

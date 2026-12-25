@@ -1,15 +1,13 @@
-// Redesigned Koko-native Pal Detail right sidebar:
-// Centered companion hero (avatar + quick edit badge, live status, clickable model chip) above a 4-tab frosted pill bar:
-//   1. Activity      — collapsible scheduled routines + time-grouped delegated/background tasks
-//   2. Approvals     — live & historical approvals timeline + quick safety/display controls
-//   3. Identity      — persona/vibe card, signature Koko SOUL & MEMORY studio tiles (+ inline SavedMemories), chat apps & teammates
-//   4. Computer/Web  — live Koko Computer Use toggle, driver status & approved apps + Browser Use ("Coming soon")
+// Koko-original contemporary Pal Dossier right sidebar (`DESIGN.md`: "The quiet workbench"):
+// Asymmetric left-aligned rounded-square portrait + editorial header + compact model bar,
+// hairline-underlined 4-tab text navigation (Work, Safety, Mind, Device), and flat hairline-ruled
+// workbench sections with carbon-and-bone neutrals and Koko's brand lime/olive accent reserved for state.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ComputerStatus, Pal, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { setDock } from '../dock/store.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
-import { GlassEdge } from '../kit/GlassEdge.tsx'
+import { highlightRing } from '../kit/highlightRing.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Switch, withAlpha } from '../kit/Switch.tsx'
 import { TokenChip } from '../kit/TokenChip.tsx'
@@ -17,7 +15,6 @@ import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { setNav } from '../nav/store.ts'
-import { frostBackdrop, frostFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { listKey } from '../schedules/homes.ts'
 import { timingShort, whenLabel } from '../schedules/format.ts'
 import { openSchedule, sortedSchedules, useSchedules, useSchedulesFeed } from '../schedules/store.ts'
@@ -25,13 +22,14 @@ import { DRIVER_NAME, activeDriver, computerOs } from '../settings/computerModel
 import { openSettingsTab } from '../settings/SettingsScreen.tsx'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from '../settings/store.ts'
 import { getClient, useApp } from '../state.ts'
+import { FONT_MONO } from '../theme.ts'
 import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { PROVIDER_NAME, statusChip, type ChannelTone } from './channels/model.ts'
 import { useChannels, usePalChannelsFeed } from './channels/store.ts'
 import { usePalMark } from './marks.tsx'
 import { useMemoryEntries } from './memory.ts'
-import { PalAvatar, palStateColor } from './PalAvatar.tsx'
+import { PalAvatar } from './PalAvatar.tsx'
 import {
   extractPalApprovals,
   formatActivityTime,
@@ -56,124 +54,158 @@ import {
 export type PalDetailTab = 'activity' | 'approvals' | 'identity' | 'computer'
 
 const SHIELD_GLYPH = glyph('shield-check')
-const SPARKLES_GLYPH = glyph('ai-sparkles')
 const COMPUTER_GLYPH = glyph('computer')
 const BROWSER_GLYPH = glyph('browser')
-const FLASH_GLYPH = glyph('flash')
-const BRAIN_GLYPH = glyph('ai-brain-01')
-const HEART_GLYPH = glyph('favourite')
-const TERMINAL_GLYPH = glyph('computer-terminal-01')
 
-const TAB_DEFS: readonly { id: PalDetailTab; label: string; icon: string }[] = [
-  { id: 'activity', label: 'Activity & schedules', icon: N.tasks },
-  { id: 'approvals', label: 'Approvals & safety', icon: SHIELD_GLYPH },
-  { id: 'identity', label: 'Identity, soul & memory', icon: SPARKLES_GLYPH },
-  { id: 'computer', label: 'Computer & browser use', icon: COMPUTER_GLYPH },
+const TAB_DEFS: readonly { id: PalDetailTab; label: string }[] = [
+  { id: 'activity', label: 'Work' },
+  { id: 'approvals', label: 'Safety' },
+  { id: 'identity', label: 'Mind' },
+  { id: 'computer', label: 'Device' },
 ]
 
 function channelDotColor(t: ReturnType<typeof useTheme>, tone: ChannelTone): string {
   const dark = t.variant === 'dark'
-  if (tone === 'success') return dark ? '#40c977' : '#16a34a'
+  if (tone === 'success') return dark ? '#40c977' : '#008A38'
   if (tone === 'info') return t.link
-  if (tone === 'warning') return dark ? '#e6b86a' : '#c97b00'
+  if (tone === 'warning') return dark ? '#DFBD7C' : '#856014'
   if (tone === 'danger') return t.red
   return ink(t, 0.34)
 }
 
-function approvalGlyph(category: PalApprovalCategory): string {
+function approvalCategoryTag(category: PalApprovalCategory): string {
   switch (category) {
-    case 'web': return N.globe
-    case 'command': return TERMINAL_GLYPH
-    case 'computer': return COMPUTER_GLYPH
-    case 'file': return N.file
-    case 'schedule': return N.schedules
-    default: return SHIELD_GLYPH
+    case 'web': return 'WEB'
+    case 'command': return 'CMD'
+    case 'computer': return 'APP'
+    case 'file': return 'FILE'
+    case 'schedule': return 'SCHED'
+    default: return 'PERM'
   }
 }
 
-function KokoCard({
-  children,
-  testId,
-  padding = 14,
-  gap = 10,
-}: {
-  children: ReactNode
-  testId?: string
-  padding?: number
-  gap?: number
-}) {
+function Hairline({ inset = false }: { inset?: boolean }) {
   const t = useTheme()
-  const g = useGlass()
+  const dark = t.variant === 'dark'
   return (
     <div
-      testId={testId}
       style={{
-        ...settingsCardStyle(t, g),
-        borderRadius: 14,
-        display: 'flex',
-        flexDirection: 'column',
+        height: 1,
+        backgroundColor: ink(t, dark ? 0.085 : 0.08),
+        marginLeft: inset ? 16 : 0,
+        marginRight: inset ? 16 : 0,
         flexShrink: 0,
-        paddingLeft: padding,
-        paddingRight: padding,
-        paddingTop: padding,
-        paddingBottom: padding,
-        gap,
-        overflow: 'hidden',
+      }}
+    />
+  )
+}
+
+function SectionRowHeader({
+  title,
+  count,
+  action,
+  collapsible,
+  collapsed,
+  onToggle,
+}: {
+  title: string
+  count?: number
+  action?: ReactNode
+  collapsible?: boolean
+  collapsed?: boolean
+  onToggle?: () => void
+}) {
+  const t = useTheme()
+  const left = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+      {collapsible && (
+        <Icon source={collapsed ? N.chevronRight : N.chevronDown} size={11} color={t.textTertiary} />
+      )}
+      <Label color={t.textSecondary} size={11.5} lineHeight={16} weight={600}>
+        {title}
+      </Label>
+      {count !== undefined && count > 0 && (
+        <Label color={t.textTertiary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO }}>
+          {String(count)}
+        </Label>
+      )}
+    </div>
+  )
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        paddingTop: 2,
+        paddingBottom: 2,
       }}
     >
-      {g.on && <GlassEdge radius={14} color={g.highlight} />}
-      {children}
+      {collapsible && onToggle ? (
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onToggle() }}
+          style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', flexGrow: 1, minWidth: 0 }}
+        >
+          {left}
+        </div>
+      ) : (
+        left
+      )}
+      {action}
     </div>
   )
 }
 
-function SectionHeading({
-  title,
-  collapsible = false,
-  collapsed = false,
-  onToggle,
-  trailing,
+function QuietAction({
+  label,
+  icon,
+  testId,
+  onClick,
 }: {
-  title: string
-  collapsible?: boolean
-  collapsed?: boolean
-  onToggle?: () => void
-  trailing?: ReactNode
+  label: string
+  icon?: string
+  testId?: string
+  onClick: () => void
 }) {
   const t = useTheme()
-  if (collapsible && onToggle) {
-    return (
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={onToggle}
-        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onToggle() }}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          paddingTop: 2,
-          paddingBottom: 2,
-          cursor: 'pointer',
-        }}
-      >
-        <Label color={t.text} size={13.5} lineHeight={18} weight={600}>
-          {title}
-        </Label>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {trailing}
-          <Icon source={collapsed ? N.chevronRight : N.chevronDown} size={13} color={ink(t, 0.5)} />
-        </div>
-      </div>
-    )
-  }
+  const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 2, paddingBottom: 2 }}>
-      <Label color={t.text} size={13.5} lineHeight={18} weight={600}>
-        {title}
+    <div
+      testId={testId}
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      onClick={onClick}
+      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 4,
+        paddingLeft: 6,
+        paddingRight: 6,
+        height: 22,
+        borderRadius: 6,
+        cursor: 'pointer',
+        backgroundColor: hover ? t.hover : 'transparent',
+        ...(focused ? { boxShadow: highlightRing(t) } : {}),
+        flexShrink: 0,
+      }}
+    >
+      {icon && <Icon source={icon} size={11.5} color={hover ? t.text : t.textSecondary} />}
+      <Label color={hover ? t.text : t.textSecondary} size={11.5} lineHeight={15} weight={500}>
+        {label}
       </Label>
-      {trailing}
     </div>
   )
 }
@@ -190,12 +222,13 @@ export function PalDetailPane({
   initialTab?: PalDetailTab
 }) {
   const t = useTheme()
-  const g = useGlass()
   const dark = t.variant === 'dark'
   const [tab, setTab] = useState<PalDetailTab>(initialTab)
   const [memoryOpen, setMemoryOpen] = useState(false)
-  const [editHover, setEditHover] = useState(false)
+  const [portraitHover, setPortraitHover] = useState(false)
   const [modelHover, setModelHover] = useState(false)
+  const [modelFocused, setModelFocused] = useState(false)
+  const [focusedTab, setFocusedTab] = useState<PalDetailTab | null>(null)
 
   const mark = usePalMark(pal)
   const ring = mark === 'none' ? 'idle' : mark
@@ -205,6 +238,7 @@ export function PalDetailPane({
   const allThreads = useApp((s) => s.threads)
   const parentId = pal.canonical_thread_id ?? ''
   const fetchedChildren = useChildThreads(parentId, connected && !!getClient() && !!parentId)
+  const schedulesMap = useSchedules((s) => s.schedules)
   const { settings } = useSettings()
   const [computerStatus, setComputerStatus] = useState<ComputerStatus | null>(null)
 
@@ -236,20 +270,25 @@ export function PalDetailPane({
     return [...byId.values()].filter((th) => !!th.delegation || !th.subagent)
   }, [fetchedChildren, allThreads, parentId])
 
+  const allSchedules = useMemo(() => sortedSchedules(schedulesMap), [schedulesMap])
+  const palSchedules = useMemo(() => matchPalSchedules(allSchedules, pal), [allSchedules, pal])
+
   const approvals = useMemo(
     () => extractPalApprovals(pendingApprovals, openBlocks),
     [pendingApprovals, openBlocks],
   )
   const pendingApprovalCount = approvals.filter((a) => a.pending).length
+  const runningCount = childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
 
   const name = pal.profile.name || 'Untitled Pal'
+  const tagline = pal.profile.description?.trim() || 'Companion workspace'
   const paused = pal.status === 'paused'
   const model = pal.profile.capabilities.model
   const modelChosen = hasExplicitPalModel(model)
-  const modelText = modelChosen ? palModelLabel(model) : 'Select model'
+  const modelText = modelChosen ? palModelLabel(model) : 'Select a model'
 
-  const amber = dark ? '#e6b86a' : '#c97b00'
-  const positive = dark ? '#40c977' : '#16a34a'
+  const amber = dark ? '#DFBD7C' : '#856014'
+  const positive = dark ? '#40C977' : '#008A38'
   const computerReady = !!settings?.computer_use?.enabled && (computerStatus?.ready ?? true)
 
   const statusText = paused
@@ -259,13 +298,13 @@ export function PalDetailPane({
       : mark === 'waiting'
         ? 'Needs approval'
         : mark === 'error'
-          ? 'Attention needed'
+          ? 'Attention'
           : connected
-            ? 'Connected'
+            ? 'Ready'
             : 'Offline'
 
   const statusColor = paused
-    ? ink(t, 0.48)
+    ? ink(t, 0.45)
     : mark === 'working'
       ? t.link
       : mark === 'waiting'
@@ -289,28 +328,39 @@ export function PalDetailPane({
         overflow: 'hidden',
       }}
     >
-      {/* Top bar: settings gear on top-left, dismiss on top-right */}
+      {/* Top workbench utility bar: settings gear top-left, revision tag, dismiss top-right */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          paddingTop: 10,
-          paddingRight: 10,
-          paddingLeft: 10,
+          height: 38,
+          paddingLeft: 8,
+          paddingRight: 8,
           flexShrink: 0,
         }}
       >
-        <Tip label="Pal settings">
-          <IconButton
-            icon={N.settings}
-            label="Pal settings"
-            size="sm"
-            glyph={15}
-            testId="pal-detail-settings"
-            onClick={() => openPalSettings(pal.id)}
-          />
-        </Tip>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <Tip label="Pal settings">
+            <IconButton
+              icon={N.settings}
+              label="Pal settings"
+              size="sm"
+              glyph={15}
+              testId="pal-detail-settings"
+              onClick={() => openPalSettings(pal.id)}
+            />
+          </Tip>
+          <Label
+            color={t.textTertiary}
+            size={10.5}
+            lineHeight={14}
+            weight={500}
+            style={{ fontFamily: FONT_MONO }}
+          >
+            {`PAL · v${pal.version}`}
+          </Label>
+        </div>
         <IconButton
           icon={N.x}
           label="Close Pal details"
@@ -321,227 +371,212 @@ export function PalDetailPane({
         />
       </div>
 
-      {/* Centered Companion Hero */}
+      {/* Asymmetric Koko Editorial Identity Header */}
       <div
         testId="pal-detail-identity"
         style={{
           display: 'flex',
           flexDirection: 'column',
-          alignItems: 'center',
-          paddingLeft: 18,
-          paddingRight: 18,
-          paddingTop: 2,
-          paddingBottom: 14,
-          gap: 6,
+          paddingLeft: 16,
+          paddingRight: 16,
+          paddingTop: 6,
+          paddingBottom: 12,
+          gap: 10,
           flexShrink: 0,
         }}
       >
-        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <PalAvatar pal={pal} size={80} ring={ring} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          {/* 56x56 rounded-square editorial portrait */}
           <div
             testId="pal-detail-edit-avatar"
             role="button"
             tabIndex={0}
-            aria-label={`Edit ${name}`}
-            onMouseEnter={() => setEditHover(true)}
-            onMouseLeave={() => setEditHover(false)}
+            aria-label={`Edit ${name} profile`}
+            onMouseEnter={() => setPortraitHover(true)}
+            onMouseLeave={() => setPortraitHover(false)}
             onClick={() => openPalSettings(pal.id, 'profile')}
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'profile') }}
-            backdrop={frostBackdrop(g, 'pills', 14)}
-            style={{
-              position: 'absolute',
-              right: -2,
-              bottom: -2,
-              width: 28,
-              height: 28,
-              borderRadius: 14,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderWidth: 1,
-              borderColor: raisedRim(g, editHover ? withAlpha(t.link, 0.5) : ink(t, dark ? 0.16 : 0.14)),
-              backgroundColor: frostFill(g, 'pills', dark ? '#242426' : '#ffffff'),
-              cursor: 'pointer',
-              ...(g.on ? {} : { boxShadow: { offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: 0, color: dark ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.14)' } }),
-            }}
+            style={{ position: 'relative', display: 'flex', flexShrink: 0, cursor: 'pointer' }}
           >
-            {g.on && <GlassEdge radius={14} color={g.frostHighlight} />}
-            <Icon source={N.pencil} size={13} color={editHover ? t.link : t.text} />
-          </div>
-        </div>
-
-        <Label color={t.text} size={18} lineHeight={22} weight={650} truncate style={{ maxWidth: '100%', marginTop: 4 }}>
-          {name}
-        </Label>
-
-        <div testId="pal-detail-status" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          {connected && !paused && mark !== 'error' && mark !== 'waiting' ? (
+            <PalAvatar pal={pal} size={54} radius={13} ring={ring} />
             <div
               style={{
-                width: 15,
-                height: 15,
-                borderRadius: 8,
-                backgroundColor: withAlpha(statusColor, dark ? 0.22 : 0.16),
+                position: 'absolute',
+                right: -3,
+                bottom: -3,
+                width: 20,
+                height: 20,
+                borderRadius: 6,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                borderWidth: 1,
+                borderColor: portraitHover ? t.link : ink(t, dark ? 0.16 : 0.14),
+                backgroundColor: dark ? '#202020' : '#FFFFFF',
               }}
             >
-              <Icon source={FLASH_GLYPH} size={10} color={statusColor} />
+              <Icon source={N.pencil} size={10.5} color={portraitHover ? t.link : t.textSecondary} />
             </div>
-          ) : (
-            <div style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: statusColor }} />
-          )}
-          <Label color={t.textSecondary} size={12.5} lineHeight={16} weight={500}>
-            {statusText}
-          </Label>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flexGrow: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
+              <Label color={t.text} size={18} lineHeight={22} weight={650} truncate style={{ flexShrink: 1 }}>
+                {name}
+              </Label>
+              <div testId="pal-detail-status" style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusColor }} />
+                <Label color={statusColor} size={11.5} lineHeight={15} weight={500}>
+                  {statusText}
+                </Label>
+              </div>
+            </div>
+            <Label color={t.textSecondary} size={12} lineHeight={16} truncate>
+              {tagline}
+            </Label>
+          </div>
         </div>
 
-        {/* Quiet clickable Koko model chip */}
+        {/* Full-width compact workbench model selector strip */}
         <div
           testId="pal-detail-model-chip"
           role="button"
           tabIndex={0}
-          aria-label={`Model: ${modelText} — change model`}
+          aria-label={`Model: ${modelText}. Activate to change model.`}
           onMouseEnter={() => setModelHover(true)}
           onMouseLeave={() => setModelHover(false)}
+          onFocus={() => setModelFocused(true)}
+          onBlur={() => setModelFocused(false)}
           onClick={() => openPalSettings(pal.id, 'model')}
           onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'model') }}
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 5,
-            height: 24,
-            paddingLeft: 9,
-            paddingRight: 9,
-            marginTop: 2,
-            borderRadius: 999,
+            justifyContent: 'space-between',
+            gap: 8,
+            height: 30,
+            paddingLeft: 10,
+            paddingRight: 8,
+            borderRadius: 8,
             borderWidth: 1,
             borderColor: modelChosen
-              ? (modelHover ? withAlpha(t.link, 0.45) : ink(t, dark ? 0.1 : 0.09))
-              : withAlpha(amber, 0.45),
+              ? (modelHover ? ink(t, dark ? 0.16 : 0.15) : ink(t, dark ? 0.085 : 0.08))
+              : withAlpha(amber, 0.5),
             backgroundColor: modelChosen
-              ? (modelHover ? ink(t, dark ? 0.09 : 0.06) : ink(t, dark ? 0.045 : 0.035))
-              : withAlpha(amber, dark ? 0.14 : 0.1),
+              ? (modelHover ? ink(t, dark ? 0.065 : 0.045) : ink(t, dark ? 0.035 : 0.025))
+              : withAlpha(amber, dark ? 0.12 : 0.08),
             cursor: 'pointer',
-            maxWidth: '100%',
+            ...(modelFocused ? { boxShadow: highlightRing(t) } : {}),
           }}
         >
-          {modelChosen && model.provider && <ProviderMark kind={model.provider.kind} size={12} />}
-          <Label
-            color={modelChosen ? t.textSecondary : amber}
-            size={11.5}
-            lineHeight={15}
-            weight={500}
-            truncate
-          >
-            {modelText}
-          </Label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flexGrow: 1 }}>
+            {modelChosen && model.provider && <ProviderMark kind={model.provider.kind} size={12} />}
+            <Label
+              color={modelChosen ? t.text : amber}
+              size={11.5}
+              lineHeight={15}
+              weight={500}
+              truncate
+              style={{ fontFamily: modelChosen ? FONT_MONO : undefined }}
+            >
+              {modelText}
+            </Label>
+          </div>
+          <Icon source={N.chevronRight} size={12} color={modelHover ? t.text : t.textTertiary} style={{ flexShrink: 0 }} />
         </div>
       </div>
 
-      {/* 4-Tab Koko Frosted Pill Bar */}
-      <div style={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 14, flexShrink: 0 }}>
-        <div
-          testId="pal-detail-tabs"
-          role="tablist"
-          style={{
-            position: 'relative',
-            display: 'flex',
-            alignItems: 'center',
-            height: 36,
-            padding: 3,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: ink(t, dark ? 0.1 : 0.09),
-            backgroundColor: ink(t, dark ? 0.055 : 0.045),
-          }}
-        >
-          {TAB_DEFS.map((item, index) => {
-            const active = tab === item.id
-            const prevActive = index > 0 && tab === TAB_DEFS[index - 1]!.id
-            const showDivider = index > 0 && !active && !prevActive
-            const badgeColor =
-              item.id === 'approvals' && pendingApprovalCount > 0
-                ? amber
-                : item.id === 'computer' && computerReady
-                  ? positive
-                  : null
-            return (
-              <div
-                key={item.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  flexGrow: 1,
-                  flexBasis: 0,
-                  height: '100%',
-                  minWidth: 0,
-                }}
+      {/* Contemporary Koko Text-Underline Tab Strip */}
+      <div
+        testId="pal-detail-tabs"
+        role="tablist"
+        style={{
+          display: 'flex',
+          alignItems: 'stretch',
+          paddingLeft: 16,
+          paddingRight: 16,
+          gap: 18,
+          height: 34,
+          borderBottomWidth: 1,
+          borderColor: ink(t, dark ? 0.09 : 0.085),
+          flexShrink: 0,
+        }}
+      >
+        {TAB_DEFS.map((item) => {
+          const active = tab === item.id
+          const count =
+            item.id === 'activity'
+              ? runningCount
+              : item.id === 'approvals'
+                ? pendingApprovalCount
+                : 0
+          const showDot = item.id === 'computer' && computerReady
+          const isFocused = focusedTab === item.id
+          return (
+            <div
+              key={item.id}
+              testId={`pal-detail-tab-${item.id}`}
+              role="tab"
+              tabIndex={0}
+              aria-selected={active}
+              onFocus={() => setFocusedTab(item.id)}
+              onBlur={() => setFocusedTab((cur) => (cur === item.id ? null : cur))}
+              onClick={() => setTab(item.id)}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setTab(item.id) }}
+              style={{
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                height: '100%',
+                cursor: 'pointer',
+                paddingLeft: 2,
+                paddingRight: 2,
+                borderRadius: 4,
+                ...(isFocused ? { boxShadow: highlightRing(t) } : {}),
+              }}
+            >
+              <Label
+                color={active ? t.text : t.textSecondary}
+                size={12.5}
+                lineHeight={16}
+                weight={active ? 600 : 500}
               >
-                {showDivider && (
-                  <div
-                    style={{
-                      width: 1,
-                      height: 14,
-                      backgroundColor: ink(t, dark ? 0.11 : 0.1),
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
-                <Tip label={item.label} rootStyle={{ display: 'flex', flexGrow: 1, height: '100%', minWidth: 0 }}>
-                  <div
-                    testId={`pal-detail-tab-${item.id}`}
-                    role="tab"
-                    tabIndex={0}
-                    aria-selected={active}
-                    aria-label={item.label}
-                    onClick={() => setTab(item.id)}
-                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setTab(item.id) }}
-                    style={{
-                      position: 'relative',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      width: '100%',
-                      height: '100%',
-                      borderRadius: 999,
-                      cursor: 'pointer',
-                      borderWidth: 1,
-                      borderColor: active ? withAlpha(t.link, dark ? 0.55 : 0.5) : 'transparent',
-                      backgroundColor: active
-                        ? (dark ? withAlpha(t.link, 0.14) : withAlpha(t.link, 0.12))
-                        : 'transparent',
-                      hover: active ? undefined : { backgroundColor: ink(t, dark ? 0.05 : 0.04) },
-                    }}
-                  >
-                    <Icon
-                      source={item.icon}
-                      size={15}
-                      color={active ? (dark ? t.link : t.text) : ink(t, dark ? 0.62 : 0.56)}
-                    />
-                    {badgeColor && (
-                      <div
-                        style={{
-                          position: 'absolute',
-                          top: 5,
-                          right: 12,
-                          width: 5,
-                          height: 5,
-                          borderRadius: 3,
-                          backgroundColor: badgeColor,
-                        }}
-                      />
-                    )}
-                  </div>
-                </Tip>
-              </div>
-            )
-          })}
-        </div>
+                {item.label}
+              </Label>
+              {count > 0 && (
+                <Label
+                  color={item.id === 'approvals' ? amber : (dark ? t.link : t.text)}
+                  size={10.5}
+                  lineHeight={14}
+                  weight={600}
+                  style={{ fontFamily: FONT_MONO }}
+                >
+                  {String(count)}
+                </Label>
+              )}
+              {showDot && (
+                <div style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: positive }} />
+              )}
+              {active && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: -1,
+                    height: 2,
+                    borderRadius: 1,
+                    backgroundColor: t.link,
+                  }}
+                />
+              )}
+            </div>
+          )
+        })}
       </div>
 
-      {/* Scrollable Tab Body */}
+      {/* Scrollable Editorial Body */}
       <div
         style={{
           display: 'flex',
@@ -550,73 +585,135 @@ export function PalDetailPane({
           minHeight: 0,
           minWidth: 0,
           overflowY: 'scroll',
-          paddingLeft: 16,
-          paddingRight: 16,
-          paddingBottom: 20,
-          gap: 16,
+          paddingTop: 14,
+          paddingBottom: 24,
         }}
       >
-        {tab === 'activity' && <ActivityTab pal={pal} childThreads={childThreads} />}
-        {tab === 'approvals' && <ApprovalsTab pal={pal} approvals={approvals} />}
+        {tab === 'activity' && (
+          <WorkTab
+            pal={pal}
+            childThreads={childThreads}
+            palSchedules={palSchedules}
+            allSchedulesCount={allSchedules.length}
+          />
+        )}
+        {tab === 'approvals' && <SafetyTab pal={pal} approvals={approvals} />}
         {tab === 'identity' && (
-          <IdentityTab
+          <MindTab
             pal={pal}
             memoryOpen={memoryOpen}
             onToggleMemory={() => setMemoryOpen((open) => !open)}
           />
         )}
-        {tab === 'computer' && <ComputerAndBrowserTab computerStatus={computerStatus} />}
+        {tab === 'computer' && <DeviceTab computerStatus={computerStatus} />}
       </div>
     </div>
   )
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 1 — Activity: Scheduled routines + Time-grouped delegated tasks        */
+/* Tab 1: Work (Telemetry Strip + Routines + Activity Stream)                 */
 /* -------------------------------------------------------------------------- */
 
-function ActivityTab({ pal, childThreads }: { pal: Pal; childThreads: readonly Thread[] }) {
+function WorkTab({
+  pal,
+  childThreads,
+  palSchedules,
+  allSchedulesCount,
+}: {
+  pal: Pal
+  childThreads: readonly Thread[]
+  palSchedules: ReturnType<typeof matchPalSchedules>
+  allSchedulesCount: number
+}) {
   const t = useTheme()
   const dark = t.variant === 'dark'
-  const schedulesMap = useSchedules((s) => s.schedules)
-  const [schedulesCollapsed, setSchedulesCollapsed] = useState(false)
+  const [routinesCollapsed, setRoutinesCollapsed] = useState(false)
   const [collapsedBuckets, setCollapsedBuckets] = useState<Record<string, boolean>>({})
 
-  const allSchedules = useMemo(() => sortedSchedules(schedulesMap), [schedulesMap])
-  const palSchedules = useMemo(() => matchPalSchedules(allSchedules, pal), [allSchedules, pal])
   const buckets = useMemo(() => groupActivityThreads(childThreads), [childThreads])
+  const runningCount = childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
 
-  const amber = dark ? '#e6b86a' : '#c97b00'
-  const positive = dark ? '#40c977' : '#16a34a'
-
+  const amber = dark ? '#DFBD7C' : '#856014'
+  const positive = dark ? '#40C977' : '#008A38'
   const toggleBucket = (id: string) => setCollapsedBuckets((prev) => ({ ...prev, [id]: !prev[id] }))
 
   return (
-    <div testId="pal-detail-tab-panel-activity" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* Scheduled routines */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <SectionHeading
-          title={
-            palSchedules.length > 0
-              ? `${palSchedules.length} scheduled ${palSchedules.length === 1 ? 'task' : 'tasks'}`
-              : 'Scheduled tasks'
-          }
+    <div testId="pal-detail-tab-panel-activity" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* 3-Column Tabular Telemetry Strip */}
+      <div
+        style={{
+          display: 'flex',
+          marginLeft: 16,
+          marginRight: 16,
+          paddingTop: 10,
+          paddingBottom: 10,
+          borderTopWidth: 1,
+          borderBottomWidth: 1,
+          borderColor: ink(t, dark ? 0.085 : 0.08),
+        }}
+      >
+        {[
+          { label: 'Active', value: runningCount, accent: runningCount > 0 },
+          { label: 'Routines', value: palSchedules.length, accent: false },
+          { label: 'Tasks', value: childThreads.length, accent: false },
+        ].map((metric, idx) => (
+          <div
+            key={metric.label}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              flexGrow: 1,
+              flexBasis: 0,
+              minWidth: 0,
+              paddingLeft: idx === 0 ? 2 : 12,
+              borderLeftWidth: idx === 0 ? 0 : 1,
+              borderColor: ink(t, dark ? 0.085 : 0.08),
+            }}
+          >
+            <Label
+              color={metric.accent ? (dark ? t.link : t.text) : t.text}
+              size={16}
+              lineHeight={20}
+              weight={600}
+              style={{ fontFamily: FONT_MONO }}
+            >
+              {String(metric.value)}
+            </Label>
+            <Label color={t.textSecondary} size={11} lineHeight={14}>
+              {metric.label}
+            </Label>
+          </div>
+        ))}
+      </div>
+
+      {/* Scheduled Routines */}
+      <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>
+        <SectionRowHeader
+          title="Routines"
+          count={palSchedules.length}
           collapsible
-          collapsed={schedulesCollapsed}
-          onToggle={() => setSchedulesCollapsed((c) => !c)}
+          collapsed={routinesCollapsed}
+          onToggle={() => setRoutinesCollapsed((c) => !c)}
+          action={
+            <QuietAction
+              testId="pal-detail-all-schedules"
+              label={allSchedulesCount > 0 ? 'All schedules' : 'Schedules'}
+              onClick={() => setNav({ page: 'schedules' })}
+            />
+          }
         />
 
-        {!schedulesCollapsed && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {palSchedules.length === 0 ? (
-              <Label color={t.textSecondary} size={12} lineHeight={17} style={{ paddingLeft: 2 }}>
-                {`No routines scheduled for ${pal.profile.name || 'this Pal'} yet.`}
-              </Label>
-            ) : (
-              palSchedules.slice(0, 4).map((schedule) => {
+        {!routinesCollapsed && (
+          palSchedules.length === 0 ? (
+            <Label color={t.textSecondary} size={12} lineHeight={17} style={{ paddingTop: 2, paddingBottom: 2 }}>
+              {`No recurring routines linked to ${pal.profile.name || 'this Pal'}.`}
+            </Label>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              {palSchedules.slice(0, 4).map((schedule, idx) => {
                 const paused = !schedule.enabled
-                const once = schedule.timing.kind === 'once'
-                const icon = paused ? N.schedules : once ? N.bell : N.clock
                 const nextLine = paused
                   ? 'Paused'
                   : schedule.next_run_at
@@ -636,345 +733,207 @@ function ActivityTab({ pal, childThreads }: { pal: Pal; childThreads: readonly T
                     }}
                     style={{
                       display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 11,
-                      paddingLeft: 6,
-                      paddingRight: 6,
-                      paddingTop: 7,
-                      paddingBottom: 7,
-                      borderRadius: 11,
+                      alignItems: 'stretch',
+                      gap: 10,
+                      paddingTop: 9,
+                      paddingBottom: 9,
+                      paddingLeft: 4,
+                      paddingRight: 4,
+                      borderTopWidth: idx === 0 ? 0 : 1,
+                      borderColor: ink(t, dark ? 0.065 : 0.06),
+                      borderRadius: 6,
                       cursor: 'pointer',
                       hover: { backgroundColor: t.hover },
                     }}
                   >
                     <div
                       style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: 17,
+                        width: 2,
+                        borderRadius: 1,
+                        backgroundColor: paused ? amber : t.link,
                         flexShrink: 0,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        borderWidth: 1,
-                        borderColor: paused
-                          ? withAlpha(amber, dark ? 0.35 : 0.3)
-                          : ink(t, dark ? 0.1 : 0.08),
-                        backgroundColor: paused
-                          ? withAlpha(amber, dark ? 0.14 : 0.1)
-                          : once
-                            ? ink(t, dark ? 0.08 : 0.055)
-                            : withAlpha(t.link, dark ? 0.14 : 0.1),
                       }}
-                    >
-                      <Icon
-                        source={icon}
-                        size={15}
-                        color={paused ? amber : once ? t.textSecondary : (dark ? t.link : t.text)}
-                      />
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flexGrow: 1 }}>
-                      <Label color={t.text} size={13} lineHeight={17} weight={550} truncate>
+                    />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
+                      <Label color={t.text} size={13} lineHeight={17} weight={500} truncate>
                         {schedule.name || 'Scheduled task'}
                       </Label>
-                      <Label color={paused ? amber : t.textSecondary} size={12} lineHeight={16} truncate>
-                        {nextLine}
-                      </Label>
-                      <Label color={t.textTertiary} size={11.5} lineHeight={15} truncate>
-                        {cadence}
-                      </Label>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Label color={t.textTertiary} size={11.5} lineHeight={15} truncate>
+                          {cadence}
+                        </Label>
+                        <Label
+                          color={paused ? amber : t.textSecondary}
+                          size={11}
+                          lineHeight={15}
+                          style={{ fontFamily: FONT_MONO, flexShrink: 0 }}
+                        >
+                          {nextLine}
+                        </Label>
+                      </div>
                     </div>
                   </div>
                 )
-              })
-            )}
-
-            <div
-              testId="pal-detail-all-schedules"
-              role="button"
-              tabIndex={0}
-              onClick={() => setNav({ page: 'schedules' })}
-              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setNav({ page: 'schedules' }) }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                height: 30,
-                borderRadius: 9,
-                marginTop: 2,
-                cursor: 'pointer',
-                hover: { backgroundColor: t.hover },
-              }}
-            >
-              <Label color={t.text} size={12.5} lineHeight={16} weight={550}>
-                {allSchedules.length > 0 ? 'See all scheduled tasks' : 'Open schedules'}
-              </Label>
+              })}
             </div>
-          </div>
+          )
         )}
       </div>
 
-      {/* Divider */}
-      <div style={{ height: 1, backgroundColor: ink(t, dark ? 0.08 : 0.07), flexShrink: 0 }} />
+      <Hairline inset />
 
-      {/* Time-grouped Background & Delegated Tasks */}
-      {buckets.length === 0 ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <SectionHeading title="Today" />
-          <Label color={t.textSecondary} size={12} lineHeight={17} style={{ paddingLeft: 2 }}>
-            {`Tasks and delegated runs started by ${pal.profile.name || 'this Pal'} appear here.`}
-          </Label>
-        </div>
-      ) : (
-        buckets.map((bucket) => {
-          const collapsed = !!collapsedBuckets[bucket.id]
-          return (
-            <div key={bucket.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <SectionHeading
-                title={bucket.label}
-                collapsible
-                collapsed={collapsed}
-                onToggle={() => toggleBucket(bucket.id)}
-              />
-              {!collapsed && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  {bucket.items.map((th) => {
-                    const running = th.status === 'running'
-                    const waiting = th.status === 'awaiting-approval'
-                    const failed = th.status === 'failed'
-                    const icon = waiting
-                      ? SHIELD_GLYPH
-                      : running
-                        ? N.statusMonitoring
-                        : failed
-                          ? N.statusFailed
-                          : N.circleCheck
-                    const iconColor = waiting
-                      ? amber
-                      : running
-                        ? t.link
-                        : failed
-                          ? t.red
-                          : positive
-                    const subtitle = waiting
-                      ? 'Waiting for your approval'
-                      : running
-                        ? 'Running in background'
-                        : failed
-                          ? 'Ended with an error'
-                          : 'Completed'
-                    const stamp = formatActivityTime(th.updated_at || th.created_at)
-                    return (
-                      <div
-                        key={th.id}
-                        testId={`pal-detail-task-${th.id}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => openThread(th.id, (th as { machineId?: string }).machineId)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'enter' || e.key === 'space') openThread(th.id, (th as { machineId?: string }).machineId)
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'flex-start',
-                          gap: 11,
-                          paddingLeft: 6,
-                          paddingRight: 6,
-                          paddingTop: 7,
-                          paddingBottom: 7,
-                          borderRadius: 11,
-                          cursor: 'pointer',
-                          hover: { backgroundColor: t.hover },
-                        }}
-                      >
+      {/* Time-grouped Background & Delegated Activity */}
+      <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 14 }}>
+        {buckets.length === 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <SectionRowHeader title="Tasks" />
+            <Label color={t.textSecondary} size={12} lineHeight={17}>
+              {`Delegated runs started by ${pal.profile.name || 'this Pal'} appear here.`}
+            </Label>
+          </div>
+        ) : (
+          buckets.map((bucket) => {
+            const collapsed = !!collapsedBuckets[bucket.id]
+            return (
+              <div key={bucket.id} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <SectionRowHeader
+                  title={bucket.label}
+                  count={bucket.items.length}
+                  collapsible
+                  collapsed={collapsed}
+                  onToggle={() => toggleBucket(bucket.id)}
+                />
+                {!collapsed && (
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    {bucket.items.map((th, idx) => {
+                      const running = th.status === 'running'
+                      const waiting = th.status === 'awaiting-approval'
+                      const failed = th.status === 'failed'
+                      const icon = waiting
+                        ? SHIELD_GLYPH
+                        : running
+                          ? N.statusMonitoring
+                          : failed
+                            ? N.statusFailed
+                            : N.circleCheck
+                      const iconColor = waiting
+                        ? amber
+                        : running
+                          ? t.link
+                          : failed
+                            ? t.red
+                            : positive
+                      const subtitle = waiting
+                        ? 'Needs approval'
+                        : running
+                          ? 'Running'
+                          : failed
+                            ? 'Failed'
+                            : 'Done'
+                      const stamp = formatActivityTime(th.updated_at || th.created_at)
+                      return (
                         <div
+                          key={th.id}
+                          testId={`pal-detail-task-${th.id}`}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openThread(th.id, (th as { machineId?: string }).machineId)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'enter' || e.key === 'space') openThread(th.id, (th as { machineId?: string }).machineId)
+                          }}
                           style={{
-                            width: 34,
-                            height: 34,
-                            borderRadius: 10,
-                            flexShrink: 0,
                             display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            borderWidth: 1,
-                            borderColor: running || waiting
-                              ? withAlpha(iconColor, dark ? 0.34 : 0.28)
-                              : ink(t, dark ? 0.09 : 0.08),
-                            backgroundColor: running || waiting
-                              ? withAlpha(iconColor, dark ? 0.13 : 0.09)
-                              : ink(t, dark ? 0.055 : 0.04),
+                            alignItems: 'flex-start',
+                            gap: 10,
+                            paddingTop: 9,
+                            paddingBottom: 9,
+                            paddingLeft: 4,
+                            paddingRight: 4,
+                            borderTopWidth: idx === 0 ? 0 : 1,
+                            borderColor: ink(t, dark ? 0.065 : 0.06),
+                            borderRadius: 6,
+                            cursor: 'pointer',
+                            hover: { backgroundColor: t.hover },
                           }}
                         >
-                          <Icon source={icon} size={15} color={iconColor} />
-                        </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flexGrow: 1 }}>
-                          <Label color={t.text} size={13} lineHeight={17} weight={550} style={{ lineClamp: 2 }}>
-                            {th.title || 'Background task'}
-                          </Label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                            <ProviderMark kind={th.provider.kind} size={11} />
-                            <Label color={t.textSecondary} size={12} lineHeight={16} truncate>
-                              {subtitle}
-                            </Label>
+                          <div style={{ paddingTop: 2, flexShrink: 0 }}>
+                            <Icon source={icon} size={14} color={iconColor} />
                           </div>
-                          {stamp && (
-                            <Label color={t.textTertiary} size={11.5} lineHeight={15}>
-                              {stamp}
-                            </Label>
-                          )}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                              <Label color={t.text} size={13} lineHeight={17} weight={500} truncate style={{ flexGrow: 1 }}>
+                                {th.title || 'Background task'}
+                              </Label>
+                              {stamp && (
+                                <Label
+                                  color={t.textTertiary}
+                                  size={11}
+                                  lineHeight={15}
+                                  style={{ fontFamily: FONT_MONO, flexShrink: 0 }}
+                                >
+                                  {stamp}
+                                </Label>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                              <ProviderMark kind={th.provider.kind} size={11} />
+                              <Label color={waiting ? amber : t.textSecondary} size={11.5} lineHeight={15} truncate>
+                                {subtitle}
+                              </Label>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )
-        })
-      )}
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })
+        )}
+      </div>
     </div>
   )
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 2 — Approvals & Safety                                                 */
+/* Tab 2: Safety (Behavior Controls + Approvals Log)                          */
 /* -------------------------------------------------------------------------- */
 
-function ApprovalsTab({ pal, approvals }: { pal: Pal; approvals: readonly PalApprovalItem[] }) {
+function SafetyTab({ pal, approvals }: { pal: Pal; approvals: readonly PalApprovalItem[] }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
   const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
   const paused = pal.status === 'paused'
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-  const amber = dark ? '#e6b86a' : '#c97b00'
 
+  const amber = dark ? '#DFBD7C' : '#856014'
+  const positive = dark ? '#40C977' : '#008A38'
   const toggleItem = (id: string) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
 
   return (
     <div testId="pal-detail-tab-panel-approvals" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Approvals history */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <SectionHeading
-          title="Approvals history"
-          trailing={
-            approvals.length > 0 ? (
-              <Label color={t.textTertiary} size={11.5} lineHeight={15}>
-                {String(approvals.length)}
-              </Label>
-            ) : undefined
-          }
-        />
-
-        {approvals.length === 0 ? (
-          <KokoCard padding={14} gap={4}>
-            <Label color={t.text} size={13} lineHeight={18} weight={550}>
-              No approvals yet
-            </Label>
-            <Label color={t.textSecondary} size={12} lineHeight={17}>
-              {`When ${pal.profile.name || 'this Pal'} asks permission for web access, shell commands, or apps, every decision is logged here.`}
-            </Label>
-          </KokoCard>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {approvals.map((item) => {
-              const isOpen = !!expanded[item.id]
-              const ago = formatRelativeAgo(item.at)
-              const meta = ago ? `${item.outcomeLabel} · ${ago}` : item.outcomeLabel
-              const toneColor =
-                item.tone === 'pending'
-                  ? amber
-                  : item.tone === 'denied'
-                    ? t.red
-                    : t.textTertiary
-              return (
-                <div
-                  key={item.id}
-                  testId={`pal-detail-approval-${item.id}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleItem(item.id)}
-                  onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggleItem(item.id) }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 11,
-                    paddingLeft: 6,
-                    paddingRight: 6,
-                    paddingTop: 8,
-                    paddingBottom: 8,
-                    borderRadius: 11,
-                    cursor: 'pointer',
-                    backgroundColor: item.pending ? withAlpha(amber, dark ? 0.1 : 0.08) : 'transparent',
-                    hover: { backgroundColor: t.hover },
-                  }}
-                >
-                  <div
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 10,
-                      flexShrink: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderWidth: 1,
-                      borderColor: item.pending
-                        ? withAlpha(amber, 0.4)
-                        : ink(t, dark ? 0.09 : 0.08),
-                      backgroundColor: item.pending
-                        ? withAlpha(amber, dark ? 0.16 : 0.12)
-                        : ink(t, dark ? 0.06 : 0.045),
-                    }}
-                  >
-                    <Icon
-                      source={approvalGlyph(item.category)}
-                      size={15}
-                      color={item.pending ? amber : t.textSecondary}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <Label color={t.text} size={13} lineHeight={17} weight={600} truncate style={{ flexGrow: 1 }}>
-                        {item.title}
-                      </Label>
-                      <Icon
-                        source={isOpen ? N.chevronDown : N.chevronRight}
-                        size={12}
-                        color={ink(t, 0.4)}
-                        style={{ flexShrink: 0 }}
-                      />
-                    </div>
-                    <Label
-                      color={t.textSecondary}
-                      size={12}
-                      lineHeight={17}
-                      style={isOpen ? { whiteSpace: 'normal' } : { lineClamp: 3 }}
-                    >
-                      {item.description}
-                    </Label>
-                    <Label color={toneColor} size={11.5} lineHeight={15} style={{ marginTop: 1 }}>
-                      {meta}
-                    </Label>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Divider */}
-      <div style={{ height: 1, backgroundColor: ink(t, dark ? 0.08 : 0.07), flexShrink: 0 }} />
-
-      {/* Controls & Safety */}
-      <KokoCard testId="pal-detail-controls" padding={14} gap={12}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+      {/* Flat Hairline-Divided Controls */}
+      <div
+        testId="pal-detail-controls"
+        style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16 }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            paddingTop: 2,
+            paddingBottom: 11,
+          }}
+        >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
-            <Label color={t.text} size={13} lineHeight={18} weight={550}>
-              Show technical steps
+            <Label color={t.text} size={13} lineHeight={18} weight={500}>
+              Technical steps
             </Label>
             <Label color={t.textSecondary} size={11.5} lineHeight={16}>
-              Reveal tool calls and reasoning inline
+              Show tool calls and reasoning inline
             </Label>
           </div>
           <Switch
@@ -985,11 +944,20 @@ function ApprovalsTab({ pal, approvals }: { pal: Pal; approvals: readonly PalApp
           />
         </div>
 
-        <div style={{ height: 1, backgroundColor: ink(t, dark ? 0.08 : 0.07) }} />
+        <Hairline />
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            paddingTop: 11,
+            paddingBottom: 2,
+          }}
+        >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
-            <Label color={t.text} size={13} lineHeight={18} weight={550}>
+            <Label color={t.text} size={13} lineHeight={18} weight={500}>
               Pause Pal
             </Label>
             <Label color={t.textSecondary} size={11.5} lineHeight={16}>
@@ -1003,16 +971,116 @@ function ApprovalsTab({ pal, approvals }: { pal: Pal; approvals: readonly PalApp
             onCheckedChange={(checked) => { void palLifecycle(pal, checked ? 'pause' : 'resume') }}
           />
         </div>
-      </KokoCard>
+      </div>
+
+      <Hairline inset />
+
+      {/* Approvals Ledger */}
+      <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>
+        <SectionRowHeader title="Approvals log" count={approvals.length} />
+
+        {approvals.length === 0 ? (
+          <Label color={t.textSecondary} size={12} lineHeight={17} style={{ paddingTop: 2 }}>
+            {`Permission requests from ${pal.profile.name || 'this Pal'} appear here.`}
+          </Label>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {approvals.map((item, idx) => {
+              const isOpen = !!expanded[item.id]
+              const ago = formatRelativeAgo(item.at)
+              const dotColor =
+                item.tone === 'pending'
+                  ? amber
+                  : item.tone === 'denied'
+                    ? t.red
+                    : positive
+              return (
+                <div
+                  key={item.id}
+                  testId={`pal-detail-approval-${item.id}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={isOpen}
+                  onClick={() => toggleItem(item.id)}
+                  onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggleItem(item.id) }}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    paddingTop: 10,
+                    paddingBottom: 10,
+                    paddingLeft: 4,
+                    paddingRight: 4,
+                    borderTopWidth: idx === 0 ? 0 : 1,
+                    borderColor: ink(t, dark ? 0.065 : 0.06),
+                    borderRadius: 6,
+                    backgroundColor: item.pending ? withAlpha(amber, dark ? 0.08 : 0.06) : 'transparent',
+                    cursor: 'pointer',
+                    hover: { backgroundColor: t.hover },
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexGrow: 1 }}>
+                      <Label
+                        color={t.textTertiary}
+                        size={10}
+                        lineHeight={14}
+                        weight={600}
+                        style={{
+                          fontFamily: FONT_MONO,
+                          paddingLeft: 5,
+                          paddingRight: 5,
+                          paddingTop: 1,
+                          paddingBottom: 1,
+                          borderRadius: 4,
+                          backgroundColor: ink(t, dark ? 0.07 : 0.055),
+                          flexShrink: 0,
+                        }}
+                      >
+                        {approvalCategoryTag(item.category)}
+                      </Label>
+                      <Label color={t.text} size={13} lineHeight={17} weight={550} truncate>
+                        {item.title}
+                      </Label>
+                    </div>
+                    {ago && (
+                      <Label color={t.textTertiary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO, flexShrink: 0 }}>
+                        {ago}
+                      </Label>
+                    )}
+                  </div>
+                  <Label
+                    color={t.textSecondary}
+                    size={12}
+                    lineHeight={17}
+                    style={isOpen ? { whiteSpace: 'normal' } : { lineClamp: 2 }}
+                  >
+                    {item.description}
+                  </Label>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingTop: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <div style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: dotColor }} />
+                      <Label color={item.pending ? amber : t.textTertiary} size={11.5} lineHeight={15}>
+                        {item.outcomeLabel}
+                      </Label>
+                    </div>
+                    <Icon source={isOpen ? N.chevronDown : N.chevronRight} size={11} color={t.textTertiary} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 3 — Identity, Soul & Memory                                            */
+/* Tab 3: Mind (Editorial Voice Pull-Quote + Soul|Memory Ledger + Channels)   */
 /* -------------------------------------------------------------------------- */
 
-function IdentityTab({
+function MindTab({
   pal,
   memoryOpen,
   onToggleMemory,
@@ -1022,12 +1090,10 @@ function IdentityTab({
   onToggleMemory: () => void
 }) {
   const t = useTheme()
-  const g = useGlass()
   const dark = t.variant === 'dark'
   const allChannels = useChannels((s) => s.channels)
   const allPals = usePals((s) => s.pals)
   const memoryList = useMemoryEntries({ kind: 'pal', pal_id: pal.id })
-  const [editBtnHover, setEditBtnHover] = useState(false)
   const [soulHover, setSoulHover] = useState(false)
   const [memHover, setMemHover] = useState(false)
 
@@ -1035,259 +1101,198 @@ function IdentityTab({
   const teammates = useMemo(() => allPals.filter((p) => p.id !== pal.id && !p.hidden), [allPals, pal.id])
 
   const name = pal.profile.name || 'Untitled Pal'
-  const summary = pal.profile.description?.trim() || 'Your Koko companion'
-  const vibe =
+  const voiceText =
     pal.profile.soul?.trim() ||
     pal.profile.description?.trim() ||
-    'No vibe written yet. Add personality, tone, and working style in settings.'
+    'No instructions written yet. Define tone and working habits in settings.'
   const memoryOn = pal.profile.capabilities.memory
   const memoryCount = memoryList.entries.length
   const latestMemoryAt = memoryList.entries[0]?.updated_at ?? pal.updated_at
 
-  const roseInk = dark ? '#fda4af' : '#be123c'
-  const roseFill = dark
-    ? (soulHover ? '#4a1b28' : '#3a1520')
-    : (soulHover ? '#ffe4ea' : '#fff1f4')
-  const roseRim = dark ? 'rgba(251, 113, 133, 0.34)' : 'rgba(225, 29, 72, 0.22)'
-
-  const cobaltInk = dark ? '#93c5fd' : '#1d4ed8'
-  const cobaltFill = dark
-    ? (memHover || memoryOpen ? '#1c2d54' : '#162342')
-    : (memHover || memoryOpen ? '#dbeafe' : '#eff6ff')
-  const cobaltRim = dark
-    ? (memoryOpen ? withAlpha(t.link, 0.55) : 'rgba(129, 174, 255, 0.34)')
-    : (memoryOpen ? withAlpha(t.link, 0.55) : 'rgba(59, 130, 246, 0.22)')
-
   return (
-    <div testId="pal-detail-tab-panel-identity" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Vibe / Identity Card */}
-      <KokoCard testId="pal-detail-vibe-card" padding={14} gap={12}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
-            <Label color={t.text} size={14} lineHeight={19} weight={650} truncate>
-              {name}
-            </Label>
-            <Label color={t.textSecondary} size={12} lineHeight={16} truncate>
-              {summary}
-            </Label>
-          </div>
+    <div testId="pal-detail-tab-panel-identity" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Editorial Voice Pull-Quote */}
+      <div testId="pal-detail-vibe-card" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 8 }}>
+        <SectionRowHeader
+          title="Voice & instructions"
+          action={
+            <QuietAction
+              testId="pal-detail-edit-vibe"
+              icon={N.pencil}
+              label="Edit"
+              onClick={() => openPalSettings(pal.id, 'personality')}
+            />
+          }
+        />
+        <div
+          style={{
+            display: 'flex',
+            paddingLeft: 12,
+            paddingTop: 2,
+            paddingBottom: 2,
+            borderLeftWidth: 2,
+            borderColor: t.link,
+          }}
+        >
+          <Label color={t.text} size={13} lineHeight={20} style={{ whiteSpace: 'normal', lineClamp: 5 }}>
+            {voiceText}
+          </Label>
+        </div>
+      </div>
+
+      {/* Architectural 2-Column Soul | Memory Ledger (flat carbon/bone surface, hairline divider) */}
+      <div style={{ paddingLeft: 16, paddingRight: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: ink(t, dark ? 0.095 : 0.09),
+            backgroundColor: ink(t, dark ? 0.03 : 0.02),
+            overflow: 'hidden',
+          }}
+        >
+          {/* Soul cell */}
           <div
+            testId="pal-detail-soul-tile"
+            role="button"
+            tabIndex={0}
+            aria-label="Edit Soul instructions"
+            onMouseEnter={() => setSoulHover(true)}
+            onMouseLeave={() => setSoulHover(false)}
+            onClick={() => openPalSettings(pal.id, 'personality')}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'personality') }}
             style={{
-              width: 34,
-              height: 34,
-              borderRadius: 17,
-              flexShrink: 0,
               display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderWidth: 1,
-              borderColor: withAlpha(t.link, dark ? 0.35 : 0.3),
-              backgroundColor: withAlpha(t.link, dark ? 0.14 : 0.12),
+              flexDirection: 'column',
+              gap: 4,
+              flexGrow: 1,
+              flexBasis: 0,
+              minWidth: 0,
+              padding: 12,
+              cursor: 'pointer',
+              backgroundColor: soulHover ? t.hover : 'transparent',
             }}
           >
-            <Icon source={SPARKLES_GLYPH} size={15} color={dark ? t.link : t.text} />
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <Label color={t.textTertiary} size={10.5} lineHeight={14} weight={650}>
-            VIBE
-          </Label>
-          <Label color={t.text} size={12.5} lineHeight={18} style={{ whiteSpace: 'normal', lineClamp: 5 }}>
-            {vibe}
-          </Label>
-        </div>
-
-        <div
-          testId="pal-detail-edit-vibe"
-          role="button"
-          tabIndex={0}
-          onMouseEnter={() => setEditBtnHover(true)}
-          onMouseLeave={() => setEditBtnHover(false)}
-          onClick={() => openPalSettings(pal.id, 'personality')}
-          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'personality') }}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            height: 32,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: editBtnHover ? withAlpha(t.link, 0.45) : ink(t, dark ? 0.11 : 0.1),
-            backgroundColor: editBtnHover ? ink(t, dark ? 0.1 : 0.07) : ink(t, dark ? 0.065 : 0.045),
-            cursor: 'pointer',
-          }}
-        >
-          <Icon source={N.pencil} size={12.5} color={t.text} />
-          <Label color={t.text} size={12.5} lineHeight={16} weight={550}>
-            Edit
-          </Label>
-        </div>
-      </KokoCard>
-
-      {/* Signature Koko 2-Up Studio Cards: SOUL & MEMORY */}
-      <div style={{ display: 'flex', gap: 10, width: '100%' }}>
-        {/* SOUL card */}
-        <div
-          testId="pal-detail-soul-tile"
-          role="button"
-          tabIndex={0}
-          onMouseEnter={() => setSoulHover(true)}
-          onMouseLeave={() => setSoulHover(false)}
-          onClick={() => openPalSettings(pal.id, 'personality')}
-          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'personality') }}
-          style={{
-            position: 'relative',
-            flexGrow: 1,
-            flexBasis: 0,
-            minWidth: 0,
-            height: 118,
-            borderRadius: 16,
-            padding: 13,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            borderWidth: 1,
-            borderColor: roseRim,
-            backgroundColor: roseFill,
-            cursor: 'pointer',
-            overflow: 'hidden',
-          }}
-        >
-          {g.on && <GlassEdge radius={16} color={roseRim} />}
-          <div
-            style={{
-              position: 'absolute',
-              right: -24,
-              bottom: -28,
-              width: 96,
-              height: 96,
-              borderRadius: 48,
-              backgroundColor: dark ? 'rgba(244, 63, 94, 0.28)' : 'rgba(244, 63, 94, 0.12)',
-              pointerEvents: 'none',
-            }}
-          />
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Label color={dark ? '#ffffff' : '#881337'} size={13.5} lineHeight={17} weight={700}>
+            <Label color={t.textTertiary} size={10.5} lineHeight={14} weight={600} style={{ fontFamily: FONT_MONO }}>
               SOUL
             </Label>
-            <Label color={roseInk} size={9.5} lineHeight={13} weight={600} truncate>
-              VOICE &amp; CRAFT
+            <Label color={t.text} size={14} lineHeight={19} weight={600} style={{ fontFamily: FONT_MONO }}>
+              {`rev ${pal.version}`}
             </Label>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <Label color={roseInk} size={11} lineHeight={14} weight={500}>
+            <Label color={t.textSecondary} size={11.5} lineHeight={15} truncate>
               {formatStudioDate(pal.updated_at)}
             </Label>
-            <Icon source={HEART_GLYPH} size={14} color={roseInk} />
           </div>
-        </div>
 
-        {/* MEMORY card */}
-        <div
-          testId="pal-detail-memory-tile"
-          role="button"
-          tabIndex={0}
-          aria-expanded={memoryOpen}
-          onMouseEnter={() => setMemHover(true)}
-          onMouseLeave={() => setMemHover(false)}
-          onClick={onToggleMemory}
-          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onToggleMemory() }}
-          style={{
-            position: 'relative',
-            flexGrow: 1,
-            flexBasis: 0,
-            minWidth: 0,
-            height: 118,
-            borderRadius: 16,
-            padding: 13,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            borderWidth: 1,
-            borderColor: cobaltRim,
-            backgroundColor: cobaltFill,
-            cursor: 'pointer',
-            overflow: 'hidden',
-          }}
-        >
-          {g.on && <GlassEdge radius={16} color={cobaltRim} />}
+          <div style={{ width: 1, backgroundColor: ink(t, dark ? 0.09 : 0.085), flexShrink: 0 }} />
+
+          {/* Memory cell */}
           <div
+            testId="pal-detail-memory-tile"
+            role="button"
+            tabIndex={0}
+            aria-expanded={memoryOpen}
+            aria-label={memoryOpen ? 'Hide saved memories' : 'Inspect saved memories'}
+            onMouseEnter={() => setMemHover(true)}
+            onMouseLeave={() => setMemHover(false)}
+            onClick={onToggleMemory}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onToggleMemory() }}
             style={{
-              position: 'absolute',
-              right: -24,
-              bottom: -28,
-              width: 96,
-              height: 96,
-              borderRadius: 48,
-              backgroundColor: dark ? 'rgba(96, 165, 250, 0.26)' : 'rgba(59, 130, 246, 0.12)',
-              pointerEvents: 'none',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              flexGrow: 1,
+              flexBasis: 0,
+              minWidth: 0,
+              padding: 12,
+              cursor: 'pointer',
+              backgroundColor: memoryOpen
+                ? withAlpha(t.link, dark ? 0.1 : 0.08)
+                : memHover
+                  ? t.hover
+                  : 'transparent',
             }}
-          />
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Label color={dark ? '#ffffff' : '#1e3a8a'} size={13.5} lineHeight={17} weight={700}>
-              MEMORY
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <Label
+                color={memoryOpen ? (dark ? t.link : t.text) : t.textTertiary}
+                size={10.5}
+                lineHeight={14}
+                weight={600}
+                style={{ fontFamily: FONT_MONO }}
+              >
+                MEMORY
+              </Label>
+              <Icon source={memoryOpen ? N.chevronDown : N.chevronRight} size={11} color={t.textTertiary} />
+            </div>
+            <Label color={t.text} size={14} lineHeight={19} weight={600} style={{ fontFamily: FONT_MONO }}>
+              {memoryOn ? `${memoryCount} ${memoryCount === 1 ? 'item' : 'items'}` : 'Paused'}
             </Label>
-            <Label color={cobaltInk} size={9.5} lineHeight={13} weight={600} truncate>
-              {memoryOn ? `${memoryCount} SAVED` : 'PAUSED'}
+            <Label color={t.textSecondary} size={11.5} lineHeight={15} truncate>
+              {memoryOpen ? 'Showing below' : formatStudioDate(latestMemoryAt)}
             </Label>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <Label color={cobaltInk} size={11} lineHeight={14} weight={500}>
-              {formatStudioDate(latestMemoryAt)}
-            </Label>
-            <Icon source={BRAIN_GLYPH} size={14} color={cobaltInk} />
           </div>
         </div>
       </div>
 
-      {/* Expandable inline SavedMemories panel */}
+      {/* Expandable Inline SavedMemories Panel */}
       {memoryOpen && (
-        <KokoCard testId="pal-detail-memory-card" padding={12} gap={10}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <Label color={t.text} size={13} lineHeight={18} weight={600}>
-              Saved memories
-            </Label>
-            <Button
-              size="sm"
-              variant="ghost"
-              testId="pal-detail-memory-settings"
-              onClick={() => openPalSettings(pal.id, 'memory')}
-            >
-              Manage
-            </Button>
-          </div>
+        <div
+          testId="pal-detail-memory-card"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            marginLeft: 16,
+            marginRight: 16,
+            padding: 12,
+            gap: 10,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: ink(t, dark ? 0.1 : 0.09),
+            backgroundColor: dark ? '#1B1B1C' : '#FFFFFF',
+          }}
+        >
+          <SectionRowHeader
+            title="Saved memories"
+            count={memoryCount}
+            action={
+              <QuietAction
+                testId="pal-detail-memory-settings"
+                label="Manage"
+                onClick={() => openPalSettings(pal.id, 'memory')}
+              />
+            }
+          />
           <SavedMemories
             scope={{ kind: 'pal', pal_id: pal.id }}
-            emptyText={`Things ${name} remembers appear here.`}
+            emptyText={`Notes ${name} saves about you appear here.`}
             testId="pal-detail-memories"
           />
-        </KokoCard>
+        </div>
       )}
 
-      {/* Chat apps card */}
-      <KokoCard testId="pal-detail-channels-card" padding={12} gap={8}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <Label color={t.text} size={13} lineHeight={18} weight={600}>
-            Chat apps
-          </Label>
-          <Button
-            size="sm"
-            variant="ghost"
-            testId="pal-detail-connect-apps"
-            onClick={() => openPalSettings(pal.id, 'chat-apps')}
-          >
-            {channels.length > 0 ? 'Manage' : 'Connect'}
-          </Button>
-        </div>
+      <Hairline inset />
+
+      {/* Chat Apps (flat inspector rows) */}
+      <div testId="pal-detail-channels-card" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>
+        <SectionRowHeader
+          title="Chat apps"
+          action={
+            <QuietAction
+              testId="pal-detail-connect-apps"
+              label={channels.length > 0 ? 'Manage' : 'Connect'}
+              onClick={() => openPalSettings(pal.id, 'chat-apps')}
+            />
+          }
+        />
         {channels.length === 0 ? (
           <Label color={t.textSecondary} size={12} lineHeight={16}>
-            Reach this Pal on Telegram, Discord, or Slack.
+            Connect Telegram, Discord, or Slack in settings.
           </Label>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {channels.map((ch) => {
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {channels.map((ch, idx) => {
               const chip = statusChip(ch)
               return (
                 <div
@@ -1297,17 +1302,19 @@ function IdentityTab({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 8,
-                    paddingTop: 3,
-                    paddingBottom: 3,
+                    paddingTop: 7,
+                    paddingBottom: 7,
+                    borderTopWidth: idx === 0 ? 0 : 1,
+                    borderColor: ink(t, dark ? 0.065 : 0.06),
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                     <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: channelDotColor(t, chip.tone), flexShrink: 0 }} />
-                    <Label color={t.text} size={12.5} lineHeight={16} weight={500} truncate>
+                    <Label color={t.text} size={13} lineHeight={17} weight={500} truncate>
                       {PROVIDER_NAME[ch.provider]}
                     </Label>
                   </div>
-                  <Label color={t.textSecondary} size={11.5} lineHeight={15}>
+                  <Label color={t.textSecondary} size={11.5} lineHeight={15} style={{ fontFamily: FONT_MONO }}>
                     {chip.label}
                   </Label>
                 </div>
@@ -1315,18 +1322,18 @@ function IdentityTab({
             })}
           </div>
         )}
-      </KokoCard>
+      </div>
 
-      {/* Teammate Pals quick switcher */}
+      {/* Teammate Pals Quick Switcher */}
       {teammates.length > 0 && (
-        <KokoCard testId="pal-detail-teammates" padding={12} gap={8}>
-          <Label color={t.text} size={13} lineHeight={18} weight={600}>
-            Other Pals
-          </Label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {teammates.slice(0, 6).map((peer) => (
-              <Tip key={peer.id} label={`Open ${peer.profile.name || 'Pal'}`}>
+        <>
+          <Hairline inset />
+          <div testId="pal-detail-teammates" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 8 }}>
+            <SectionRowHeader title="Switch Pal" />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {teammates.slice(0, 6).map((peer) => (
                 <div
+                  key={peer.id}
                   testId={`pal-detail-peer-${peer.id}`}
                   role="button"
                   tabIndex={0}
@@ -1337,36 +1344,35 @@ function IdentityTab({
                     alignItems: 'center',
                     gap: 6,
                     paddingLeft: 4,
-                    paddingRight: 9,
-                    paddingTop: 3,
-                    paddingBottom: 3,
-                    borderRadius: 999,
+                    paddingRight: 8,
+                    height: 28,
+                    borderRadius: 8,
                     borderWidth: 1,
-                    borderColor: ink(t, dark ? 0.09 : 0.08),
-                    backgroundColor: ink(t, dark ? 0.045 : 0.03),
+                    borderColor: ink(t, dark ? 0.085 : 0.08),
+                    backgroundColor: ink(t, dark ? 0.03 : 0.02),
                     cursor: 'pointer',
                     hover: { backgroundColor: t.hover },
                   }}
                 >
-                  <PalAvatar pal={peer} size={20} />
-                  <Label color={t.text} size={12} lineHeight={16} weight={500} truncate style={{ maxWidth: 86 }}>
+                  <PalAvatar pal={peer} size={18} radius={5} />
+                  <Label color={t.text} size={12} lineHeight={16} weight={500} truncate style={{ maxWidth: 84 }}>
                     {peer.profile.name || 'Pal'}
                   </Label>
                 </div>
-              </Tip>
-            ))}
+              ))}
+            </div>
           </div>
-        </KokoCard>
+        </>
       )}
     </div>
   )
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 4 — Computer & Browser Use                                             */
+/* Tab 4: Device (Live Computer Use + Backlog Browser Use)                    */
 /* -------------------------------------------------------------------------- */
 
-function ComputerAndBrowserTab({ computerStatus }: { computerStatus: ComputerStatus | null }) {
+function DeviceTab({ computerStatus }: { computerStatus: ComputerStatus | null }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
   const { settings } = useSettings()
@@ -1377,8 +1383,8 @@ function ComputerAndBrowserTab({ computerStatus }: { computerStatus: ComputerSta
   const driver = activeDriver(computerStatus, os, computer?.driver)
   const foregroundLabel = (computer?.foreground ?? 'ask') === 'never' ? 'Never take cursor' : 'Ask before cursor'
 
-  const amber = dark ? '#e6b86a' : '#c97b00'
-  const positive = dark ? '#40c977' : '#16a34a'
+  const amber = dark ? '#DFBD7C' : '#856014'
+  const positive = dark ? '#40C977' : '#008A38'
 
   const updateComputer = (patch: Partial<NonNullable<typeof computer>>) => {
     void updateSettings({
@@ -1393,202 +1399,177 @@ function ComputerAndBrowserTab({ computerStatus }: { computerStatus: ComputerSta
 
   const ready = enabled && (computerStatus ? computerStatus.ready : true)
   const needsSetup = enabled && !!computerStatus && !computerStatus.ready
-  const statusLabel = !enabled ? 'Off' : ready ? 'Ready' : 'Needs setup'
-  const statusTint = !enabled ? ink(t, 0.45) : ready ? positive : amber
+  const statusLabel = !enabled ? 'OFF' : ready ? 'READY' : 'SETUP'
+  const statusTint = !enabled ? t.textTertiary : ready ? positive : amber
 
   return (
-    <div testId="pal-detail-tab-panel-computer" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Computer Use Card */}
-      <KokoCard testId="pal-detail-computer-card" padding={14} gap={12}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexGrow: 1 }}>
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 11,
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderWidth: 1,
-                borderColor: enabled ? withAlpha(statusTint, 0.35) : ink(t, dark ? 0.1 : 0.08),
-                backgroundColor: enabled ? withAlpha(statusTint, dark ? 0.14 : 0.1) : ink(t, dark ? 0.06 : 0.045),
-              }}
-            >
-              <Icon source={COMPUTER_GLYPH} size={17} color={enabled ? statusTint : t.textSecondary} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Label color={t.text} size={13.5} lineHeight={18} weight={650}>
-                  Computer use
-                </Label>
-                <div
-                  style={{
-                    paddingLeft: 6,
-                    paddingRight: 6,
-                    paddingTop: 1,
-                    paddingBottom: 1,
-                    borderRadius: 999,
-                    backgroundColor: withAlpha(statusTint, dark ? 0.16 : 0.12),
-                  }}
-                >
-                  <Label color={statusTint} size={10.5} lineHeight={14} weight={600}>
-                    {statusLabel}
-                  </Label>
-                </div>
-              </div>
-              <Label color={t.textTertiary} size={11.5} lineHeight={15} truncate>
-                {`${DRIVER_NAME[driver]} · ${foregroundLabel}`}
+    <div testId="pal-detail-tab-panel-computer" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 14 }}>
+      {/* Live Computer Use Module (surface step + top state bar) */}
+      <div
+        testId="pal-detail-computer-card"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          borderRadius: 11,
+          borderWidth: 1,
+          borderColor: ink(t, dark ? 0.1 : 0.095),
+          backgroundColor: dark ? '#1C1C1D' : '#FFFFFF',
+          overflow: 'hidden',
+        }}
+      >
+        <div style={{ height: 2, backgroundColor: enabled ? statusTint : ink(t, dark ? 0.08 : 0.06) }} />
+        <div style={{ display: 'flex', flexDirection: 'column', padding: 14, gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flexGrow: 1 }}>
+              <Icon source={COMPUTER_GLYPH} size={16} color={enabled ? statusTint : t.textSecondary} />
+              <Label color={t.text} size={14} lineHeight={18} weight={600}>
+                Computer use
+              </Label>
+              <Label
+                color={statusTint}
+                size={10}
+                lineHeight={14}
+                weight={600}
+                style={{ fontFamily: FONT_MONO }}
+              >
+                {statusLabel}
               </Label>
             </div>
+            <Switch
+              testId="pal-detail-computer-toggle"
+              aria-label="Enable computer use"
+              checked={enabled}
+              onCheckedChange={(checked) => updateComputer({ enabled: checked })}
+            />
           </div>
-          <Switch
-            testId="pal-detail-computer-toggle"
-            aria-label="Enable computer use"
-            checked={enabled}
-            onCheckedChange={(checked) => updateComputer({ enabled: checked })}
-          />
-        </div>
 
-        <Label color={t.textSecondary} size={12} lineHeight={17}>
-          Let Koko read app windows, click, and type on this computer. Each app asks your approval first.
-        </Label>
+          <Label color={t.textSecondary} size={12.5} lineHeight={18}>
+            Read app windows, click, and type on this machine. Each app asks your approval first.
+          </Label>
 
-        {needsSetup && (
+          {/* Driver & Cursor specs */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
+              justifyContent: 'space-between',
               gap: 8,
-              paddingLeft: 10,
-              paddingRight: 10,
-              paddingTop: 7,
-              paddingBottom: 7,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: withAlpha(amber, 0.35),
-              backgroundColor: withAlpha(amber, dark ? 0.12 : 0.09),
+              paddingTop: 8,
+              paddingBottom: 8,
+              borderTopWidth: 1,
+              borderBottomWidth: 1,
+              borderColor: ink(t, dark ? 0.075 : 0.07),
             }}
           >
-            <Icon source={N.alert} size={13} color={amber} />
-            <Label color={amber} size={11.5} lineHeight={16} style={{ flexGrow: 1 }}>
-              Finish driver setup in Computer settings to start.
+            <Label color={t.textTertiary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO }}>
+              {DRIVER_NAME[driver]}
+            </Label>
+            <Label color={t.textSecondary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO }}>
+              {foregroundLabel}
             </Label>
           </div>
-        )}
 
-        <div style={{ height: 1, backgroundColor: ink(t, dark ? 0.08 : 0.07) }} />
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Label color={t.textTertiary} size={10.5} lineHeight={14} weight={650}>
-            ALWAYS ALLOWED APPS
-          </Label>
-          {allowed.length === 0 ? (
-            <Label color={t.textSecondary} size={12} lineHeight={16}>
-              None yet. Choose “Always allow” when an agent asks to use an app.
-            </Label>
-          ) : (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {allowed.map((app) => (
-                <TokenChip
-                  key={app}
-                  testId={`pal-detail-allowed-app-${app}`}
-                  removeLabel={`Stop allowing ${app}`}
-                  onRemove={() => updateComputer({ always_allowed_apps: allowed.filter((item) => item !== app) })}
-                >
-                  {app}
-                </TokenChip>
-              ))}
+          {needsSetup && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Icon source={N.alert} size={13} color={amber} />
+              <Label color={amber} size={12} lineHeight={16} style={{ flexGrow: 1 }}>
+                Finish driver setup in Computer settings.
+              </Label>
             </div>
           )}
+
+          {/* Always Allowed Apps */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Label color={t.textTertiary} size={10.5} lineHeight={14} weight={600} style={{ fontFamily: FONT_MONO }}>
+              ALLOWED APPS
+            </Label>
+            {allowed.length === 0 ? (
+              <Label color={t.textSecondary} size={12} lineHeight={16}>
+                None yet. Choose “Always allow” when a Pal asks to use an app.
+              </Label>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {allowed.map((app) => (
+                  <TokenChip
+                    key={app}
+                    testId={`pal-detail-allowed-app-${app}`}
+                    removeLabel={`Stop allowing ${app}`}
+                    onRemove={() => updateComputer({ always_allowed_apps: allowed.filter((item) => item !== app) })}
+                  >
+                    {app}
+                  </TokenChip>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <Button
+            size="sm"
+            variant="secondary"
+            testId="pal-detail-open-computer-settings"
+            onClick={() => openSettingsTab('computer')}
+          >
+            Open Computer settings
+          </Button>
         </div>
+      </div>
 
-        <Button
-          size="sm"
-          variant="secondary"
-          testId="pal-detail-open-computer-settings"
-          onClick={() => openSettingsTab('computer')}
-        >
-          Computer settings…
-        </Button>
-      </KokoCard>
-
-      {/* Browser Use Card — Coming Soon */}
-      <KokoCard testId="pal-detail-browser-card" padding={14} gap={11}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexGrow: 1 }}>
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 11,
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderWidth: 1,
-                borderColor: withAlpha(t.link, dark ? 0.28 : 0.25),
-                backgroundColor: withAlpha(t.link, dark ? 0.1 : 0.08),
-              }}
-            >
-              <Icon source={BROWSER_GLYPH} size={17} color={dark ? t.link : t.text} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              <Label color={t.text} size={13.5} lineHeight={18} weight={650}>
-                Browser use
-              </Label>
-              <Label color={t.textTertiary} size={11.5} lineHeight={15} truncate>
-                Browser automation
-              </Label>
-            </div>
+      {/* Browser Use Backlog Module (deliberately quieter recessed surface; honest Coming soon per R-26/R-38) */}
+      {/* TODO: Wire Browser use controls once native Koko browser automation lands from backlog. */}
+      <div
+        testId="pal-detail-browser-card"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          padding: 14,
+          gap: 10,
+          borderRadius: 11,
+          borderWidth: 1,
+          borderColor: ink(t, dark ? 0.08 : 0.08),
+          backgroundColor: ink(t, dark ? 0.025 : 0.02),
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <Icon source={BROWSER_GLYPH} size={16} color={t.textSecondary} />
+            <Label color={t.text} size={13.5} lineHeight={18} weight={600}>
+              Browser use
+            </Label>
           </div>
           <div
             testId="pal-detail-browser-coming-soon"
             style={{
-              paddingLeft: 8,
-              paddingRight: 8,
-              paddingTop: 3,
-              paddingBottom: 3,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: withAlpha(t.link, dark ? 0.42 : 0.35),
+              paddingLeft: 7,
+              paddingRight: 7,
+              paddingTop: 2,
+              paddingBottom: 2,
+              borderRadius: 5,
               backgroundColor: withAlpha(t.link, dark ? 0.14 : 0.11),
               flexShrink: 0,
             }}
           >
-            <Label color={dark ? t.link : t.text} size={10.5} lineHeight={14} weight={650}>
+            <Label
+              color={dark ? t.link : t.text}
+              size={10.5}
+              lineHeight={14}
+              weight={600}
+              style={{ fontFamily: FONT_MONO }}
+            >
               Coming soon
             </Label>
           </div>
         </div>
 
         <Label color={t.textSecondary} size={12} lineHeight={17}>
-          Autonomous browsing, live tab inspection, and web workflows right from your Pal. On the roadmap.
+          Inspect open tabs, fill forms, and capture pages directly from your Pal. Currently on the Koko backlog.
         </Label>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {['Live tabs', 'Form fill', 'Page capture'].map((tag) => (
-            <div
-              key={tag}
-              style={{
-                paddingLeft: 8,
-                paddingRight: 8,
-                paddingTop: 3,
-                paddingBottom: 3,
-                borderRadius: 999,
-                borderWidth: 1,
-                borderColor: ink(t, dark ? 0.09 : 0.08),
-                backgroundColor: ink(t, dark ? 0.04 : 0.03),
-              }}
-            >
-              <Label color={t.textTertiary} size={11} lineHeight={14}>
-                {tag}
-              </Label>
-            </div>
-          ))}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 2 }}>
+          <Label color={t.textSecondary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO }}>
+            Tab reading · Form actions · Live capture
+          </Label>
         </div>
-      </KokoCard>
+      </div>
     </div>
   )
 }
