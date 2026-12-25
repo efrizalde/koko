@@ -20,7 +20,7 @@ import { agentImageSource, agentImageThumbnailSource, type RequestSource } from 
 import { readPreviewModel } from "../state/readPreview";
 import { AuthedImage } from "../ui/AuthedImage";
 import { signInRequestMessage, type LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
-import { toolLine, toolLineCounts, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
+import { toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import { runtimeTaskStatusWord } from "../../../../packages/koko-client/src/statusWords";
 import { launchCounts, launchGroupTitle, launchState, type ChildPhase } from "../../../../packages/koko-client/src/delegations";
 import { delegateTitle, orchestrationTool, parseDelegateResult, parseSendInput, parseSendResult, sendStateWord } from "../../../../packages/koko-client/src/orchestrationTools";
@@ -34,7 +34,7 @@ import { errorText, getState, rpc, selectThreads, useAppValue, useListedThread }
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
 import { Code, CodeBody } from "../ui/Markdown";
-import { toolDiff } from "./toolDiff";
+import { toolDiff, toolLineCounts } from "../../../../packages/koko-client/src/toolDiff";
 import { Button, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { ProviderMark } from "../ui/ProviderMark";
 import { StatusGlyph } from "../ui/TaskGlyphs";
@@ -167,7 +167,6 @@ export const ToolWorkRow = memo(function ToolWorkRow({
 }) {
   const { colors } = useTheme();
   const { activity, target, path } = workTarget(block.call, block.complete);
-  const counts = block.complete && (activity.kind === "edit" || activity.kind === "write") ? toolLineCounts(block.call) : null;
   const [input, setInput] = useState(false);
   const [raw, setRaw] = useState(false);
   const [full, setFull] = useState(false);
@@ -197,6 +196,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
     };
   }, [expanded, deferred, fetched, threadId, block.call.id]);
   const result = fetched ?? block;
+  const counts = block.complete && !block.isError ? toolLineCounts(block.call, block.output) : null;
   const ready = expanded && (!deferred || !!fetched);
   const diff = ready && block.complete && !block.isError
     ? toolDiff(activity.kind, block.call.input, result.output)
