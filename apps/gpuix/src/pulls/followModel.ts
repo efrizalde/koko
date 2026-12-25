@@ -17,6 +17,8 @@ export interface FollowSignature {
   comments: number | null
   conflict: boolean
   mergeState: string
+  /** The host is still calculating mergeability, so conflict and readiness are not known yet. */
+  mergeUnknown?: boolean
 }
 export interface FollowRecord extends FollowTarget {
   title: string
@@ -40,6 +42,8 @@ export function signatureOf(detail: PrDetailResult): FollowSignature {
     comments: detail.comment_count ?? null,
     conflict: pr.mergeable === 'CONFLICTING' || mergeState === 'DIRTY',
     mergeState,
+    mergeUnknown: pr.state.toUpperCase() === 'OPEN' &&
+      (mergeState === 'UNKNOWN' || ((pr.mergeable ?? '').toUpperCase() === 'UNKNOWN' && !mergeState)),
   }
 }
 
@@ -62,8 +66,8 @@ export function followEvents(previous: FollowSignature | null, next: FollowSigna
     const count = next.comments - previous.comments
     events.push({ kind: 'comments', text: count === 1 ? '1 new comment' : `${count} new comments` })
   }
-  if (next.conflict && !previous.conflict) events.push({ kind: 'conflict', text: 'Now has conflicts' })
-  if (!next.draft && !next.conflict && READY_STATES.includes(next.mergeState) && !READY_STATES.includes(previous.mergeState)) {
+  if (!mergeUnknown(next) && next.conflict && !previous.conflict) events.push({ kind: 'conflict', text: 'Now has conflicts' })
+  if (!mergeUnknown(next) && !next.draft && !next.conflict && READY_STATES.includes(next.mergeState) && !READY_STATES.includes(previous.mergeState)) {
     events.push({ kind: 'ready', text: 'Ready to merge' })
   }
   return events
@@ -72,12 +76,26 @@ export function followEvents(previous: FollowSignature | null, next: FollowSigna
 /** A followed pull request stops being followed once it merges or closes. */
 export const followEnded = (signature: FollowSignature) => signature.state === 'MERGED' || signature.state === 'CLOSED'
 
+export const mergeUnknown = (signature: FollowSignature) =>
+  signature.mergeUnknown === true || signature.mergeState === 'UNKNOWN'
+
+/**
+ * An unknown mergeability read carries the last known conflict and merge
+ * state, so it cannot hide a conflict or make the next known read announce
+ * the same conflict again. The unknown mark stays for the short recheck.
+ */
+export function withKnownMergeState(previous: FollowSignature | null, next: FollowSignature): FollowSignature {
+  if (!previous || !mergeUnknown(next)) return next
+  return { ...next, conflict: previous.conflict, mergeState: previous.mergeState, mergeUnknown: true }
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const isSignature = (value: unknown): value is FollowSignature =>
   isRecord(value) && typeof value.state === 'string' && typeof value.draft === 'boolean' && typeof value.head === 'string' &&
   Array.isArray(value.failing) && value.failing.every(name => typeof name === 'string') &&
   typeof value.review === 'string' && (value.comments === null || typeof value.comments === 'number') &&
-  typeof value.conflict === 'boolean' && typeof value.mergeState === 'string'
+  typeof value.conflict === 'boolean' && typeof value.mergeState === 'string' &&
+  (value.mergeUnknown === undefined || typeof value.mergeUnknown === 'boolean')
 
 /** The persisted follows, dropping anything malformed and capping the list. */
 export function readFollows(value: unknown, cap = 50): FollowRecord[] {

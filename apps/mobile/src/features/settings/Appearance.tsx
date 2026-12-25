@@ -64,8 +64,8 @@ function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
 }
 
 function coverageNote(pack: IconPack): string {
-  return pack.glyphCount < 215
-    ? ` · ${pack.glyphCount} of 215 glyphs, the rest Anime`
+  return pack.glyphCount < 216
+    ? ` · ${pack.glyphCount} of 216 glyphs, the rest Anime`
     : "";
 }
 

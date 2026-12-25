@@ -42,7 +42,7 @@ import {
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes.ts";
 import { accountLabel } from "../state/accountLabel";
 import { useMachineAccounts } from "../state/accounts";
-import { rememberArmedSwitch } from "../state/armedSwitch";
+import { rememberOwnArmedSwitch } from "../state/armedSwitch";
 import { setDraft, useDraft } from "../state/draft";
 import { useFavoriteModels } from "../state/favoriteModels";
 import { favoriteEntries, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
@@ -545,7 +545,7 @@ export function ModelPickerPanel({
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
       };
-      rememberArmedSwitch(
+      rememberOwnArmedSwitch(
         thread.id,
         await rpc("threads.target.set", {
           thread_id: thread.id,

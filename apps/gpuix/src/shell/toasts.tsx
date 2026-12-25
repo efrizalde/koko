@@ -1,4 +1,5 @@
 import { Button, glyphSource } from '../kit/Button.tsx'
+import { latestToastAnnouncement } from './toastAnnouncement.ts'
 import { NOTIFICATION_INSET } from './toastPlacement.ts'
 // Toasts (issue #108 §23): the desktop's sonner `Toaster` at the bottom right
 // (`components/ui/sonner.tsx`, `views/AppUpdate.tsx`), on GPUIX.
@@ -66,6 +67,8 @@ interface Item {
   id: string
   /** Unique per card: a toast that replaces another keeps its id, so layers and removal go by this. */
   key: string
+  /** How many times this card has been shown, for its spoken announcement. */
+  shows: number
   kind: ToastKind
   title: string
   description?: string
@@ -184,9 +187,11 @@ function show(kind: ToastKind, title: string, options: ToastOptions & { problemT
     existing.description = options.description
     existing.progress = options.progress
   } else if (existing && existing.kind === kind && existing.title === title && existing.description === options.description && existing.action?.label === options.action?.label && existing.secondary?.label === options.secondary?.label && existing.progress === options.progress) {
-    // The same toast again: the timer starts over and nothing changes on screen.
+    // The same toast again: the timer starts over and nothing changes on screen. The card
+    // keeps its key, so the show count is what makes the announcement speak again.
     clearTimeout(existing.timer)
     Object.assign(existing, fields, { startedAt: null })
+    existing.shows++
   } else {
     // A new toast, or one that replaces the toast with this id: the old card fades out where it
     // stood while the new one fades in over it.
@@ -200,7 +205,7 @@ function show(kind: ToastKind, title: string, options: ToastOptions & { problemT
       existing.leaving = true
       setTimeout(() => remove(existing.key), (REDUCED_MOTION ? FADE : EXIT) * 1000 + 40)
     }
-    items.splice(at, 0, { id, key: `${id}#${nextKey++}`, leaving: false, startedAt: null, height, ...fields })
+    items.splice(at, 0, { id, key: `${id}#${nextKey++}`, shows: 1, leaving: false, startedAt: null, height, ...fields })
   }
   commit()
   return id
@@ -243,10 +248,31 @@ const ICONS: Record<ToastKind, string | null> = {
 }
 const CLOSE = identityGlyph('cancel-01')
 
-/** Mount once, near the end of the window's tree. Renders nothing, and runs nothing, while no toast shows. */
+/**
+ * Mount once, near the end of the window's tree. The live region stays
+ * mounted while no toast shows, so a toast arriving is a change a screen
+ * reader speaks (`toastAnnouncement.ts`); it takes no room and never moves
+ * focus. Polite, so it queues behind spoken turn status instead of cutting
+ * it off. Clearing first makes the same line twice speak twice.
+ */
 export function Toaster() {
   const list = useSyncExternalStore(subscribe, () => snapshot)
-  return list.length > 0 ? <ToastStack list={list} /> : null
+  const announcement = latestToastAnnouncement(list)
+  const [spoken, setSpoken] = useState('')
+  const announcedKey = useRef<string | null>(null)
+  useEffect(() => {
+    if (!announcement || announcement.key === announcedKey.current) return
+    announcedKey.current = announcement.key
+    setSpoken('')
+    const timer = setTimeout(() => setSpoken(announcement.text), 50)
+    return () => clearTimeout(timer)
+  }, [announcement?.key, announcement?.text])
+  return (
+    <>
+      <div testId="toast-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      {list.length > 0 ? <ToastStack list={list} /> : null}
+    </>
+  )
 }
 
 function ToastStack({ list }: { list: readonly Item[] }) {

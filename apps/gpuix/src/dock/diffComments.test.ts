@@ -88,6 +88,58 @@ test('a vanished file and an ambiguous match both go stale', () => {
   expect(reanchorComment(comment(), twice).stale).toBe(true)
 })
 
+const RENAMED = `diff --git a/src/a.ts b/src/b.ts
+similarity index 90%
+rename from src/a.ts
+rename to src/b.ts
+--- a/src/a.ts
++++ b/src/b.ts
+@@ -1,4 +1,4 @@
+ const a = 1
+-const b = 2
++const b = 3
+ const c = 4
+ const d = 5
+`
+
+test('a renamed file keeps its comment on the quoted lines under the new path', () => {
+  const next = reanchorComment(comment(), RENAMED)
+  expect(next.path).toBe('src/b.ts')
+  expect(next.stale).toBe(false)
+  expect(next.startLine).toBe(2)
+  // A group thread prefixes the repository on the comment path.
+  const grouped = reanchorComment(comment({ path: 'api/src/a.ts' }), RENAMED)
+  expect(grouped.path).toBe('api/src/b.ts')
+  expect(grouped.stale).toBe(false)
+})
+
+test('a rename that also changed the quoted lines goes stale under the new path', () => {
+  const next = reanchorComment(comment(), RENAMED.replace('const b = 3', 'const b = 30'))
+  expect(next.path).toBe('src/b.ts')
+  expect(next.stale).toBe(true)
+  expect(next.startLine).toBe(2)
+})
+
+test('the queue revalidates a renamed file under its new path only', () => {
+  const { store } = queueStore()
+  store.queue('t1', comment())
+  store.queue('t1', comment({ id: 'c2', source: 'turn' }))
+  store.revalidate('t1', 'src/b.ts', 'thread', RENAMED)
+  const [thread, turn] = store.commentsFor('t1')
+  expect(thread!.path).toBe('src/b.ts')
+  expect(thread!.stale).toBe(false)
+  expect(turn!.path).toBe('src/a.ts')
+})
+
+test('a multi-file patch never quotes another file for a missing path', () => {
+  const other = PATCH.replaceAll('src/a.ts', 'src/other.ts')
+  expect(quoteRange(PATCH + other, 'src/missing.ts', 'new', 2, 3)).toEqual([])
+  expect(reanchorComment(comment({ path: 'src/missing.ts' }), PATCH + other).stale).toBe(true)
+  // A per-file patch still quotes when the header path differs, as a group
+  // thread repository prefix makes it differ.
+  expect(quoteRange(PATCH, 'api/src/a.ts', 'new', 2, 3)).toHaveLength(2)
+})
+
 test('composer insertion is one structured block per comment', () => {
   const text = serializeDiffComments([comment(), comment({ id: 'c2', side: 'old', startLine: 2, endLine: 2, quoted: quoteRange(PATCH, 'src/a.ts', 'old', 2, 2), text: 'this guard was right' })])
   expect(text).toContain('Review comment on `src/a.ts#L2-L3` (lines 2-3):')

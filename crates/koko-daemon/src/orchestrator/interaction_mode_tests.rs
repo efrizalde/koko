@@ -509,3 +509,26 @@ async fn plan_mode_refuses_koko_app_tool_mutations_and_names_them() {
     // Read-only inspection still works in the same Plan turn.
     fixture.tool(&thread, &live, "r1", "koko_tasks_list", serde_json::json!({})).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_thread_can_be_created_in_plan_so_its_first_turn_is_steered() {
+    let fixture = Fixture::new();
+    let thread_id = Uuid::now_v7();
+    let mut params = client_create(&fixture, thread_id, Some(Uuid::now_v7()), "plan this first");
+    params.interaction_mode = Some(InteractionMode::Plan);
+
+    let thread = fixture.orchestrator.create_thread(params).await.unwrap();
+
+    assert_eq!(thread.interaction_mode, InteractionMode::Plan, "the create carries the mode");
+    assert_eq!(
+        fixture.store.thread_get(thread_id).unwrap().unwrap().interaction_mode,
+        InteractionMode::Plan,
+        "persisted on the thread, not only the first turn"
+    );
+    let events = fixture.store.events_for_thread(thread_id).unwrap();
+    assert!(
+        events.iter().any(|event| matches!(&event.payload,
+            EventPayload::TurnStarted { interaction_mode, .. } if *interaction_mode == InteractionMode::Plan)),
+        "the first message in the same call already runs in Plan"
+    );
+}

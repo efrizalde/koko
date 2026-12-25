@@ -1248,6 +1248,16 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE turn_usage ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;
     COMMIT;
     ",
+    // Secret-like command history (#113) recorded before masked-only storage
+    // kept the raw text in `command` beside the masked display form. Scrub it
+    // in place so no secret-looking text stays in the store or reaches a
+    // history list; the masked row itself, with its exit status, survives.
+    "
+    BEGIN;
+    UPDATE terminal_command_history SET command = display_command
+      WHERE secret_like != 0 AND command != display_command;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

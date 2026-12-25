@@ -8,6 +8,7 @@ import { pageInTarget, type FindRowInfo } from '../find/jump.ts'
 import type { usePaneAccess } from '../state.ts'
 import { loadEarlier } from './store.ts'
 import { finishPinJump, pinRowIndex, type PinJump } from './pinJump.ts'
+import { toast } from '../shell/toasts.tsx'
 
 export function usePinJumpLanding({ jump, pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight }: {
   pane: ReturnType<typeof usePaneAccess>
@@ -37,7 +38,14 @@ export function usePinJumpLanding({ jump, pane, threadId, rows, lead, list, rend
       if (cancelled || !list.current) return
       const { rows: current, paneHeight: height } = live.current
       const index = pinRowIndex(current, jump.pin)
-      if (index < 0) return
+      if (index < 0) {
+        // Paged to the start and still absent: the source is gone (deleted or
+        // rewound away). Say so instead of leaving a dead click (#312).
+        landed.current = jump.generation
+        finishPinJump(pane.id, jump)
+        toast('Source gone. That message is no longer in this thread.')
+        return
+      }
       landed.current = jump.generation
       setAtTail(false)
       mountWindow.reveal(index)

@@ -35,6 +35,7 @@ import type { LoginRecipe } from "../../../../packages/koko-client/src/loginReci
 import { sendFollowUp } from "../state/followUp";
 import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
+import { savedMessageMarkdown } from "../state/notesModel";
 import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
@@ -514,8 +515,9 @@ function answerMenu(
       title: "Save to note",
       icon: "note.text.badge.plus",
       onPress: () => {
-        const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
-        void createNote({ projectId, body: text })
+        const thread = getState().threads.find((candidate) => candidate.id === threadId);
+        const body = savedMessageMarkdown(text, thread?.title ?? "", threadId, seq);
+        void createNote({ projectId: thread?.project_id ?? null, body })
           .then((note) =>
             showToast("Saved to a new note", {
               title: "Open",

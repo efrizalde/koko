@@ -7,6 +7,7 @@ import { osBadge } from '../native/badge.ts'
 import { notifications, type NotificationStatus } from '../native/notifications.ts'
 import { setOsBadgeEnabled, useOsBadgeEnabled } from '../shell/osBadge.ts'
 import { setSpokenStatusLevel, useSpokenStatusLevel, type SpokenStatusLevel } from '../shell/turnAnnounce.ts'
+import { setWindowTitleStatusEnabled, useWindowTitleStatusEnabled } from '../shell/windowTitle.ts'
 import { Segmented } from '../kit/Segmented.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { Row, Section, Select } from './controls.tsx'
@@ -34,6 +35,7 @@ export function Notifications() {
   const followEvents = useFollowEventPrefs()
   const quiet = useQuietHours()
   const spoken = useSpokenStatusLevel()
+  const titleStatus = useWindowTitleStatusEnabled()
   const [permission, setPermission] = useState<NotificationStatus>('not-determined')
   const [busy, setBusy] = useState(false)
   useEffect(() => { let active = true; void notifications.status().then(value => { if (active) setPermission(value) }).catch(() => { if (active) setPermission('unsupported') }); return () => { active = false } }, [])
@@ -61,6 +63,7 @@ export function Notifications() {
       <Row searchId="agent-notifications" title="Show agent notifications" description="When work finishes, fails, or needs your input." shared="notifications"><Switch aria-label="Show agent notifications" testId="settings-notifications" checked={settings?.notifications ?? false} onCheckedChange={(notifications) => void updateSettings({ notifications })} /></Row>
       <Row searchId="notifications-needs-you" title="Only when a thread needs you" description="Skip finished turns. Approvals, questions, and failures still alert." shared="notifications_needs_you_only" dimmed={!(settings?.notifications ?? false)}><Switch aria-label="Only when a thread needs you" testId="settings-notifications-needs-you" disabled={!(settings?.notifications ?? false)} checked={settings?.notifications_needs_you_only ?? false} onCheckedChange={(notifications_needs_you_only) => void updateSettings({ notifications_needs_you_only })} /></Row>
       <Row searchId="spoken-status" title="Spoken status" description={spokenDescription}><Segmented testId="settings-spoken-status" aria-label="Spoken status" options={[{ value: 'off', label: 'Off' }, { value: 'status', label: 'Status' }, { value: 'messages', label: 'Messages' }, { value: 'everything', label: 'Everything' }]} value={spoken} onChange={(value) => setSpokenStatusLevel(value as SpokenStatusLevel)} /></Row>
+      <Row searchId="window-title-status" title="Status in window title" description="Prefix the window title with Working, Needs approval, or Needs your input, plus the open thread and project. The title shows in taskbars and screen shares."><Switch aria-label="Status in window title" testId="settings-window-title-status" checked={titleStatus} onCheckedChange={setWindowTitleStatusEnabled} /></Row>
       <Row searchId="badge-count" title="Show badge count" description={badgeDescription}><Switch aria-label="Show badge count" testId="settings-badge" disabled={!osBadge.supported} checked={badge} onCheckedChange={setOsBadgeEnabled} /></Row>
     </Section>
     <Section id="terminal-activity" title="Terminal">

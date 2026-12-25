@@ -100,6 +100,7 @@ impl Group {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }
     }
 

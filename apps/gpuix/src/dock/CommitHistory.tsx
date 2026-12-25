@@ -19,8 +19,10 @@ import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, HISTORY_PAG
 
 type Scope = 'current' | 'all'
 
-export function CommitHistory({ threadId, selected, onSelect, refreshKey, height }: {
+export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey, height }: {
   threadId: string
+  /** One of the chat's additional Git folders (#997); absent reads the main checkout. */
+  rootId?: string | null
   selected: string
   onSelect: (commit: GitLogEntry) => void
   /** Bumped by the diff pane when the workspace changes under the history. */
@@ -58,6 +60,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     try {
       const result = await client.call('git.log', {
         thread_id: threadId,
+        ...(rootId ? { root_id: rootId } : {}),
         limit,
         offset,
         all_branches: state.current.scope === 'all',
@@ -90,7 +93,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     } finally {
       if (request.current === mine) setLoading(false)
     }
-  }, [threadId, onSelect])
+  }, [threadId, rootId, onSelect])
 
   // Scope and search restart the walk from the newest match. Clearing a
   // search restores the reader's place in the full graph.
@@ -111,7 +114,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
       scrollTo(index >= 0 ? index : restore.index)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, debounced, threadId])
+  }, [scope, debounced, threadId, rootId])
 
   // The workspace changed (a turn landed, a commit was made here):
   // reload as much as the reader had loaded and keep their place.
@@ -134,7 +137,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     const timer = setInterval(() => {
       const client = threadClientOrNull(threadId)
       if (!client || state.current.loading) return
-      void client.call('git.log', { thread_id: threadId, limit: 1, all_branches: state.current.scope === 'all' }).then((result) => {
+      void client.call('git.log', { thread_id: threadId, ...(rootId ? { root_id: rootId } : {}), limit: 1, all_branches: state.current.scope === 'all' }).then((result) => {
         const first = result.commits[0]
         const next = first ? `${first.hash}:${(first.refs ?? []).join(',')}:${first.is_head ? 'head' : ''}` : ''
         if (!next || next === signature.current) return
@@ -149,7 +152,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
       }, () => { /* the next probe retries */ })
     }, 5000)
     return () => clearInterval(timer)
-  }, [threadId, load, scrollTo])
+  }, [threadId, rootId, load, scrollTo])
 
   const onVisibleRange = useCallback((event: { startIndex?: number; endIndex?: number }) => {
     if (event.startIndex != null) anchor.current = event.startIndex

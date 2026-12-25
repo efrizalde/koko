@@ -152,6 +152,26 @@ export async function wakeThread(thread: Thread) {
   }, 5000);
 }
 
+/** Settle with a five-second Undo toast (#47); Undo reopens and restores the pin settling cleared. */
+export async function settleThread(thread: Thread) {
+  const updated = await mutate("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) });
+  // A computer too old to record a settle answers without it; say so instead of pretending.
+  if (!updated.older_at) throw Error("Update Koko on that computer to settle threads from your phone.");
+  showToast("Thread settled", {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) }).catch(() => {}),
+  }, 5000);
+}
+
+/** Reopen a settled thread, with Undo back to settled. */
+export async function reopenThread(thread: Thread) {
+  await mutate("threads.update", { thread_id: thread.id, move_out_of_older: true });
+  showToast("Thread reopened", {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, settle: true }).catch(() => {}),
+  }, 5000);
+}
+
 /** The Snooze / Wake menu items: presets and indefinite (custom times are desktop for now). */
 export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void): MenuItem[] {
   const items: MenuItem[] = [];
@@ -192,7 +212,7 @@ export function threadMenuItems(
   ];
   if (!archived) items.push(...snoozeMenuItems(thread, options.refresh, fail));
   if (!archived && thread.older_at)
-    items.push({ title: "Reopen thread", icon: "tray.and.arrow.up", onPress: () => update({ move_out_of_older: true }) });
+    items.push({ title: "Reopen thread", icon: "tray.and.arrow.up", onPress: () => void reopenThread(thread).then(options.refresh).catch(fail) });
   else if (
     !archived &&
     options.older &&
@@ -203,15 +223,7 @@ export function threadMenuItems(
     items.push({
       title: "Settle thread",
       icon: "moon.zzz",
-      onPress: () => {
-        void rpc("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) })
-          .then((updated) => {
-            // A computer too old to record a settle answers without it; say so instead of pretending.
-            if (!updated.older_at) throw Error("Update Koko on that computer to settle threads from your phone.");
-            options.refresh();
-          })
-          .catch(fail);
-      },
+      onPress: () => void settleThread(thread).then(options.refresh).catch(fail),
     });
   if (!archived && thread.keep_out_of_older)
     items.push({ title: "Allow auto-settling", icon: "clock.badge.checkmark", onPress: () => update({ keep_out_of_older: false }) });

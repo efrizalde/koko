@@ -152,11 +152,14 @@ test("mobile read previews reuse machine-scoped viewers and authorized file rout
   assert.match(tool, /openThreadFile\(threadId, preview\.path/);
   const previews = read("../src/features/ReadPreview.tsx");
   assert.match(previews, /AttachmentTextPreview/);
-  assert.match(previews, /Sharing.shareAsync/);
-  assert.match(previews, /assetSource\(assetId, \{ threadId \}\)/);
+  assert.match(previews, /PdfPreviewModal/);
   assert.match(previews, /machineSource/);
   assert.match(previews, /image\?path=/);
   assert.match(previews, /preview=true/);
   assert.match(previews, /rpc\("threads\.files\.resolve"[^\n]*threadMachine\(threadId\)\)/);
   assert.match(previews, /listedThread\(threadId\)\?\.project_id/);
+  const pdf = read("../src/features/PdfViewer.tsx");
+  assert.match(pdf, /Sharing\.shareAsync/);
+  assert.match(pdf, /openMachinePage/);
+  assert.match(pdf, /threads\.pdfs\.get/);
 });

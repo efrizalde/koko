@@ -1665,6 +1665,9 @@ pub enum RootProblemKind {
     AliasInvalid,
     /// A root id that is not one of the project's folders.
     UnknownRoot,
+    /// The folder is another project's main folder, and that project already reaches this one
+    /// through its own folders, so adding it would grant access through a cycle.
+    ProjectCycle,
 }
 
 /// Most additional folders a project may have; with the main folder that is 64 roots.
@@ -2246,6 +2249,11 @@ pub struct ThreadsCreateParams {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// The interaction mode the thread starts in (#111), persisted on the
+    /// thread so a first message in this same call already runs in it.
+    /// Absent starts in `default`, as every create did before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
     /// Create a git worktree for this thread. Defaults to the project override, then global off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,
@@ -3595,6 +3603,11 @@ pub struct ThreadsDiffParams {
     /// the path's leading member folder selects the member (`api/src/x.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, for the commit
+    /// source only: that folder's commit against its parent. Other sources refuse it.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 method!(ThreadsDiff, "threads.diff", Some(Scope::OrchestrationRead), ThreadsDiffParams, Diff);
 
@@ -3802,8 +3815,9 @@ method!(TerminalsActivitySet, "terminals.activity.set", Some(Scope::TerminalOper
 
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
-/// lists show when `secret_like` is set; `command` is the text as typed, for
-/// the local insert/run actions.
+/// lists show when `secret_like` is set, and `command` then holds that same
+/// masked form: secret-looking text is never stored or sent. Otherwise
+/// `command` is the text as typed, for the local insert/run actions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommandHistoryEntry {
     pub id: i64,
@@ -5472,6 +5486,11 @@ pub struct GitLogParams {
     /// their unfiltered context; only matching commits are returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, instead of its main
+    /// checkout. Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`]
+    /// answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {
@@ -5986,6 +6005,12 @@ pub struct PrDetailParams {
     /// request belongs to. Required for a group project; rejected for a single project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// A background lookup (a followed pull request being re-read), not a
+    /// person asking. Background reads stay out of the last slice of the
+    /// GitHub API quota, so a manual read still works when polling has
+    /// spent the rest. Absent means interactive and may use the reserve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCheck {
@@ -7256,6 +7281,36 @@ pub struct ThreadVideoResult {
     pub ticket: Option<String>,
 }
 method!(ThreadVideo, "threads.videos.get", Some(Scope::OrchestrationRead), ThreadVideoParams, ThreadVideoResult);
+
+/// A PDF document belonging to a thread: a workspace/project/outside file path or a stored asset/media hash.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfParams {
+    pub thread_id: ThreadId,
+    /// Workspace, project, absolute, `~/…` or `file://…` path to the PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Root for relative `path`: `"thread"` (default) or `"project"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Stored asset UUID or SHA-256 media hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// Also mint a ticket for `GET /pdf/{ticket}/`, the self-hosted viewer page a web view loads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfResult {
+    /// The file's display name.
+    pub name: String,
+    pub size: u64,
+    /// Always `application/pdf`.
+    pub mime: String,
+    /// With `open`: the ticket for `/pdf/{ticket}/` (the viewer) and `/pdf/{ticket}/media` (the bytes, by range).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+method!(ThreadPdf, "threads.pdfs.get", Some(Scope::OrchestrationRead), ThreadPdfParams, ThreadPdfResult);
 
 // ---- skills ----
 
@@ -9301,6 +9356,7 @@ registry!(
     ThreadFileWrite,
     ThreadFilesResolve,
     ThreadFileOutside,
+    ThreadPdf,
     ThreadVideo,
     SkillsList,
     SkillsRead,
