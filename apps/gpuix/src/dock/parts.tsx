@@ -11,7 +11,7 @@ import { ProblemLine, type ProblemLineProps } from '../problems/Line.tsx'
  * A dock panel's empty state. Like the kit's `Empty` it runs `.t-stagger` on mount: the icon, the title and the description rise
  * 12 px into place from a 3 px blur, 70 ms apart (`Rise kind="stagger"`, paint-only). Reduce Motion: no entrance, as the desktop.
  */
-export function DockEmpty({ icon, title, body, lineage = false, instant = false }: { icon: string; title: string; body?: string; lineage?: boolean; /** Opened from the keyboard: no entrance. */ instant?: boolean }) {
+export function DockEmpty({ icon, title, body, action, lineage = false, instant = false }: { icon: string; title: string; body?: string; /** One control grouped with the copy, centered directly under the body. */ action?: ReactNode; lineage?: boolean; /** Opened from the keyboard: no entrance. */ instant?: boolean }) {
   const t = useTheme()
   const play = !REDUCED_MOTION && !instant
   return <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: lineage ? 12 : 8, paddingLeft: 32, paddingRight: 32, paddingTop: lineage ? 0 : 32, paddingBottom: lineage ? 40 : 32 }}>
@@ -19,6 +19,7 @@ export function DockEmpty({ icon, title, body, lineage = false, instant = false 
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: lineage ? 4 : 8, maxWidth: 256 }}>
       <Rise kind="stagger" index={1} play={play} style={{ alignItems: 'center' }}><Label color={lineage ? ink(t, 0.85) : t.text} size={13} weight={500}>{title}</Label></Rise>
       {body && <Rise kind="stagger" index={2} play={play} style={{ alignItems: 'center' }}><Label color={lineage ? ink(t, 0.55) : muted(t, 0.65)} size={12} lineHeight={20} style={{ maxWidth: 256, textAlign: 'center' }}>{body}</Label></Rise>}
+      {action && <Rise kind="stagger" index={3} play={play} style={{ alignItems: 'center', marginTop: 8 }}>{action}</Rise>}
     </div>
   </div>
 }
