@@ -190,6 +190,32 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
   return base.stale && base === comment ? base : { ...base, stale: true }
 }
 
+/**
+ * Recheck a historical comment (anchored in one turn or commit) against the
+ * thread patch, which is cumulative since the thread started. A quote made
+ * only of added lines must still appear in that patch as one contiguous
+ * block; when it does not, a later turn changed or removed those lines, so
+ * the comment goes stale. A quote with context lines, or a removed-lines
+ * quote, can be absent from the cumulative patch without having changed
+ * (hunk context is trimmed, and removed lines may predate the thread), so
+ * those stay as they are rather than going stale on a guess. This never
+ * un-stales or moves a comment: the thread patch numbers lines as they are
+ * now, not as the anchored turn numbered them.
+ */
+export function staleAgainstThreadPatch(comment: DiffComment, patch: string): DiffComment {
+  if (comment.stale || comment.side !== 'new' || !comment.quoted.length) return comment
+  if (comment.quoted.some((line) => line.kind !== 'add')) return comment
+  const files = parseUnifiedDiff(patch)
+  if (files.length > 1 && !files.some((f) => comment.path === f.path || comment.path.endsWith(`/${f.path}`))) return comment
+  const lines = patchLines(patch, comment.path).filter((line) => line.newNo != null)
+  for (let i = 0; i + comment.quoted.length <= lines.length; i++) {
+    const window = lines.slice(i, i + comment.quoted.length)
+    const contiguous = window.every((line, j) => j === 0 || line.newNo === window[j - 1]!.newNo! + 1)
+    if (contiguous && window.every((line, j) => line.text === comment.quoted[j]!.text)) return comment
+  }
+  return { ...comment, stale: true }
+}
+
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
 export function diffCommentLabel(comment: Pick<DiffComment, 'path' | 'side' | 'startLine' | 'endLine'>): string {
   const range = comment.endLine > comment.startLine ? `${comment.startLine}-${comment.endLine}` : `${comment.startLine}`
