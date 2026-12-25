@@ -14,7 +14,7 @@ import { supportsProjectRoots } from "../../../packages/koko-client/src/projectR
 import { PROJECT_ROOTS_MAX } from "../../../packages/koko-client/src/types";
 import { FolderBrowser } from "../src/features/FolderBrowser";
 import { setDraft } from "../src/state/draft";
-import { addFoldersLabel, folderName, restFolders, toggleFolder } from "../src/state/folderSelection";
+import { folderName, newProjectPickLabel, restFolders, toggleFolder } from "../src/state/folderSelection";
 import { candidateDetail, toggleCandidate } from "../src/state/groups";
 import type { ProjectsBrowseResult, ProjectsScanReposResult } from "../src/state/protocol";
 import { errorText, machineHub, refresh, rpc, supportsGroupProjects } from "../src/state/runtime";
@@ -187,9 +187,10 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
                   subtitleEllipsize="middle"
                   leading={main === picked ? "circle.inset.filled" : "circle"}
                   selected={main === picked}
-                  label={`${folderName(picked)}, ${picked}${main === picked ? ", main folder" : ""}`}
-                  trailing={
-                    <IconButton name="minus.circle" label={`Remove ${folderName(picked)}`} onPress={() => removePicked(picked)} />
+                  radio
+                  label={`${folderName(picked)}, ${picked}`}
+                  trailingControl={
+                    <IconButton name="minus.circle" label={`Remove ${folderName(picked)}, ${picked}`} onPress={() => removePicked(picked)} />
                   }
                   onPress={() => setMain(picked)}
                 />
@@ -247,7 +248,7 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
                 }
               }}
             >
-              {addFoldersLabel(selected.length)}
+              {newProjectPickLabel(selected.length)}
             </Button>
           ) : (
             <Button role="prominent" busy={busy} disabled={!path.trim()} onPress={() => void add()}>

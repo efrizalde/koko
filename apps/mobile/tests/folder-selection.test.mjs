@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   addFoldersLabel,
   folderName,
+  newProjectPickLabel,
   parseInitialPaths,
   restFolders,
   toggleFolder,
@@ -23,6 +24,9 @@ test("folder names and batch labels read plainly", () => {
   assert.equal(folderName("/"), "/");
   assert.equal(addFoldersLabel(1), "Add 1 folder");
   assert.equal(addFoldersLabel(3), "Add 3 folders");
+  // One pick in New project only fills the path field; it does not add yet.
+  assert.equal(newProjectPickLabel(1), "Use this folder");
+  assert.equal(newProjectPickLabel(3), "Add 3 folders");
 });
 
 test("the rest of a batch is everything except Main", () => {

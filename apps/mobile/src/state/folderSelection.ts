@@ -16,6 +16,13 @@ export const folderName = (path: string): string =>
 export const addFoldersLabel = (count: number): string =>
   count === 1 ? "Add 1 folder" : `Add ${count} folders`;
 
+/**
+ * New project commit label. One pick only fills the path field, so it says
+ * so; several open the Main review under the batch label.
+ */
+export const newProjectPickLabel = (count: number): string =>
+  count === 1 ? "Use this folder" : addFoldersLabel(count);
+
 /** The picked folders other than Main, in pick order. */
 export const restFolders = (selected: readonly string[], main: string): string[] =>
   selected.filter((path) => path !== main);

@@ -23,12 +23,13 @@ export interface FolderSelection {
 }
 
 function FolderCheck({
-  name,
+  label,
   checked,
   disabled,
   onToggle,
 }: {
-  name: string;
+  /** Name and full path, so same-name folders stay apart by ear. */
+  label: string;
   checked: boolean;
   disabled?: boolean;
   onToggle: () => void;
@@ -36,7 +37,7 @@ function FolderCheck({
   return (
     <Pressable
       accessibilityRole="checkbox"
-      accessibilityLabel={name}
+      accessibilityLabel={label}
       accessibilityState={{ checked, disabled }}
       disabled={disabled}
       hitSlop={4}
@@ -80,7 +81,7 @@ export function FolderBrowser({
     const checked = already || selection.selected.includes(path);
     return (
       <FolderCheck
-        name={already ? `${name}, already added` : name}
+        label={`${name}, ${path}${already ? ", already added" : ""}`}
         checked={checked}
         disabled={already || (!!selection.full && !checked)}
         onToggle={() => selection.onToggle(path)}
@@ -97,7 +98,8 @@ export function FolderBrowser({
             title={folderName(browse.path)}
             subtitle={selection.already?.includes(browse.path) ? "Already added" : "This folder"}
             leading="folder"
-            trailing={check(browse.path, folderName(browse.path))}
+            label={`${folderName(browse.path)}, ${browse.path}, ${selection.already?.includes(browse.path) ? "already added" : "this folder"}`}
+            trailingControl={check(browse.path, folderName(browse.path))}
           />
         ) : null}
         {browse.parent && !atRoot ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => onOpen(browse.parent!)} /> : null}
@@ -108,11 +110,14 @@ export function FolderBrowser({
             subtitle={selection?.already?.includes(d.path) ? "Already added" : undefined}
             leading="folder"
             chevron={!selection}
-            trailing={
+            label={`Open ${d.name}, ${d.path}`}
+            trailingControl={
               selection ? (
                 <View style={{ flexDirection: "row", alignItems: "center" }}>
                   {check(d.path, d.name)}
-                  <Icon name="chevron.right" size={12} color={colors.muted} />
+                  <View accessible={false} importantForAccessibility="no-hide-descendants">
+                    <Icon name="chevron.right" size={12} color={colors.muted} />
+                  </View>
                 </View>
               ) : undefined
             }
