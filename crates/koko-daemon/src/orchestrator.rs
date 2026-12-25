@@ -8862,9 +8862,14 @@ impl Orchestrator {
             if let Some(internal) = turn.internal.as_mut() {
                 internal.finish(Err("The session exited before it wrote a handoff.".into()));
             } else if shutting_down {
-                self.interrupt_turn_for_shutdown(thread_id, turn.id).await;
+                // A turn waiting on a login refresh (or the shared
+                // network-edge retry) keeps its held input and retained
+                // accounting through the shutdown ending (`expired_login.rs`).
+                let (usage, cost_usd) = self.settle_retained_login_wait(thread_id, &mut turn);
+                self.interrupt_turn_for_shutdown(thread_id, turn.id, usage, cost_usd).await;
             } else if sigterm_exit {
-                self.interrupt_exited_turn(thread_id, &live, turn.id).await;
+                let (usage, cost_usd) = self.settle_retained_login_wait(thread_id, &mut turn);
+                self.interrupt_exited_turn(thread_id, &live, turn.id, usage, cost_usd).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
                 self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref(), unknown_tools)
                     .await;
@@ -8915,15 +8920,15 @@ impl Orchestrator {
     /// interrupted (never a guessed failure), its root tool calls close as
     /// failed, and its subagents are left for the next start to record as
     /// outcome unknown.
-    async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
+    async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId, usage: Usage, cost_usd: Option<f64>) {
         let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.", true);
         let _ = self.emit(
             thread_id,
             Some(turn_id),
             EventPayload::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
-                usage: Usage::default(),
-                cost_usd: None,
+                usage,
+                cost_usd,
                 duration_ms: 0,
                 terminal_message_id: None,
                 quiet: false,
@@ -8961,7 +8966,14 @@ impl Orchestrator {
     /// conversation kept, so the next message starts a clean session on
     /// the same conversation. The pump has already closed the turn's open
     /// tool calls and subagents as interrupted.
-    async fn interrupt_exited_turn(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId) {
+    async fn interrupt_exited_turn(
+        &self,
+        thread_id: ThreadId,
+        live: &Arc<LiveSession>,
+        turn_id: TurnId,
+        usage: Usage,
+        cost_usd: Option<f64>,
+    ) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
         let name = self
             .inner
@@ -8976,8 +8988,8 @@ impl Orchestrator {
             Some(turn_id),
             EventPayload::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
-                usage: Usage::default(),
-                cost_usd: None,
+                usage,
+                cost_usd,
                 duration_ms: 0,
                 terminal_message_id: None,
                 quiet: false,
