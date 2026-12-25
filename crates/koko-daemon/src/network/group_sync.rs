@@ -890,15 +890,17 @@ async fn unpack(bundle: &Path, dir: &Path, sent: &PeerGroupBundleResult, url: Op
     // Into a ref of its own first: a new repository is already "on" its default branch, which git won't fetch into.
     let incoming = "refs/koko/incoming/group-copy";
     let refspec = format!("{}:{incoming}", sent.ref_name);
-    for args in [
-        vec!["init", "-q"],
-        vec!["fetch", "-q", bundle_arg.as_str(), refspec.as_str()],
-        vec!["checkout", "-q", "-B", branch, incoming],
-        vec!["update-ref", "-d", incoming],
+    // Koko is assembling a fresh copy for its own bookkeeping, so the
+    // ref writes and checkout run no hooks (a template hook included).
+    for (command, args) in [
+        ("init", vec!["init", "-q"]),
+        ("fetch", vec!["-c", koko_git::NO_HOOKS_CONFIG, "fetch", "-q", bundle_arg.as_str(), refspec.as_str()]),
+        ("checkout", vec!["-c", koko_git::NO_HOOKS_CONFIG, "checkout", "-q", "-B", branch, incoming]),
+        ("update-ref", vec!["-c", koko_git::NO_HOOKS_CONFIG, "update-ref", "-d", incoming]),
     ] {
         let out = repo.output(&args).await.map_err(|e| format!("{e:#}"))?;
         if !out.success {
-            return Err(format!("git {}: {}", args[0], out.stderr.trim()));
+            return Err(format!("git {command}: {}", out.stderr.trim()));
         }
     }
     if let Some(url) = url {
