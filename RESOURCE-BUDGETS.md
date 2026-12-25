@@ -35,6 +35,26 @@ not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 | Stream flow control | Credit window per stream; one oversized message may overdraw once | Sender waits for credit; cancellation wakes it |
 | Stream chunk size | 16 KiB | Bodies are cut into chunks, never buffered whole |
 
+## HTTP (`crates/koko-daemon/src/http.rs`, `lib.rs`, `native_tools_mcp.rs`, `previews/proxy.rs`)
+
+| Surface | Budget | Past the budget |
+| :--- | :--- | :--- |
+| Any buffered request body, daemon wide | 64 MiB | Body extractor refuses it before the handler runs |
+| Pairing, pair claim, and thread snapshot JSON | 16 KiB | Refused before parsing or authentication |
+| Asset upload (`POST /assets`) | 50 MiB, buffered whole | Refused with 413; nothing is written |
+| Session exchange (`POST /session`) | No body is read; the bearer header is the whole input | A body is never buffered or parsed |
+| Native tools, askpass, and browser routes | 1 MiB request body | Body extractor refuses it |
+| Native tools answer | 2 MiB total, 256 KiB of text | Replaced with a too large error |
+| Native tool sessions | 1024 | New session refused until one is released |
+| Preview proxy request and answer | Streamed both ways, never buffered whole; no byte cap | Connect waits 2 s; a read idle for 30 s ends the stream |
+| Preview tickets | 64 held, 10 min sliding expiry, 2 h hard cap | Oldest ticket is evicted; expired tickets answer 404 |
+
+The small JSON routes carry their own budget because the daemon wide limit is sized for
+asset uploads, and a body extractor buffers the whole body before a handler can
+authenticate. The preview proxy is the one surface with no byte cap: it forwards a dev
+server page to a ticket holder, and buffering or capping it would break large pages and
+uploads to that dev server. Its cost is bandwidth and an open stream, not daemon memory.
+
 ## Verification
 
 - Deterministic mutation stress over the client-frame parsers runs in the daemon test suite
@@ -50,4 +70,6 @@ not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
   time; reconnect churn and cancelled sessions are covered by the existing connection
   tests, not by a soak run.
 - There is no global cap on simultaneous client connections; per-connection budgets bound
-  what each one costs, and connection count is tracked for the idle-exit decision.
+  what each one costs, and connection count is tracked for the idle-exit decision. The
+  same holds for HTTP requests, asset uploads, and preview proxy streams: each one is
+  bounded in memory, their count is not.
