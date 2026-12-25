@@ -22,7 +22,8 @@ import { DONE_GENERIC_BODY } from '../../../../packages/koko-client/src/notifica
 import { DoneQuotes } from './doneQuote.ts'
 import { openThread } from '../nav/history.ts'
 import { markNotificationOpen } from '../transcript/openAtLast.ts'
-import { onLiveEvent } from '../nav/live.ts'
+import { onLiveEvent, setSnoozeWakeNotifier } from '../nav/live.ts'
+import { snoozeWakeOsNotice } from '../nav/wake.ts'
 import { getNav, subscribeNav } from '../nav/store.ts'
 import { notifications } from '../native/notifications.ts'
 import { isWindowVisible } from '../native/visibility.ts'
@@ -132,6 +133,25 @@ export function startAgentToasts() {
     if (status === 'open') load()
   }))
   if (client.status === 'open') load()
+
+  // A snooze the user set ending is their own reminder, not agent noise, so
+  // the agent notification switches do not gate it: system permission and an
+  // unfocused window do, like the posts above. `noteSnoozeWake` already
+  // deduped this wake and showed the in-app toast.
+  stops.push(setSnoozeWakeNotifier((thread) => {
+    const notice = snoozeWakeOsNotice(thread, isWindowFocused())
+    if (!notice || getClient() !== client) return
+    targets.set(notice.id, { environment: environmentKey(), thread: thread.id })
+    if (targets.size > 256) targets.delete(targets.keys().next().value!)
+    void notifications.requestPermission().then(status => {
+      if (status === 'granted' && getClient() === client && !isWindowFocused()) {
+        return notifications.post(notice).then(posted => {
+          if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] posted', posted, notice.id, notice.title, notice.body)
+        })
+      }
+      if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] not posted', status)
+    }).catch(error => console.error('[notifications]', error))
+  }))
 
   // Koko's own compactions of idle threads: their notice row in the thread is all they say.
   const idleCompactions = new IdleCompactionTurns()

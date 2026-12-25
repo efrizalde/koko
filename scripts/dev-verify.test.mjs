@@ -1,6 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPlan, formatReceipt, scoreChanges } from './dev-verify.mjs'
+import { readdirSync } from 'node:fs'
+import { buildPlan, formatReceipt, KNOWN_SCRIPT_TESTS, scoreChanges } from './dev-verify.mjs'
+
+test('the full script test list covers every script test on disk', () => {
+  const onDisk = readdirSync(new URL('.', import.meta.url))
+    .filter(name => name.endsWith('.test.mjs'))
+    .map(name => `scripts/${name}`)
+    .sort()
+  assert.deepEqual([...KNOWN_SCRIPT_TESTS].sort(), onDisk)
+})
 
 test('docs-only changes resolve to T0 with zero commands', () => {
   const plan = buildPlan(['AGENTS.md', 'README.md', '.gitignore', '.agents/skills/koko-task/SKILL.md'])

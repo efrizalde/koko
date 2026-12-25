@@ -120,7 +120,7 @@ function GeneralBody() {
           onChange={(value) => set({ tell_agents_about_koko: value })}
         />
         <ListRow
-          title="Stop silent ACP agents"
+          title="Stop silent agents"
           subtitle={acpIdleLimitHint(acpIdleLimit(settings))}
           value={ACP_IDLE_LIMIT_CHOICES.find((choice) => choice.value === acpIdleLimit(settings))?.label}
           valueMenu={ACP_IDLE_LIMIT_CHOICES.map((choice) => ({

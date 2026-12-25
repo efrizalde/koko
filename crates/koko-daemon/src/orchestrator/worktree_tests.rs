@@ -41,6 +41,54 @@ async fn ordinary_cleanup_requires_confirmation_and_restores_dirty_source_on_its
 // Successful cleanup requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]
+async fn a_removal_cut_short_is_restored_whole_before_the_next_message() {
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let path = PathBuf::from(&thread.cwd);
+    std::fs::write(path.join("tracked.txt"), "source to recover\n").unwrap();
+    std::fs::write(path.join("deliverable.txt"), "untracked deliverable\n").unwrap();
+    // What a daemon stop mid-removal leaves: recovery refs saved, the marker
+    // written, and the folder half deleted with no finished record.
+    let repo = Repo::new(&path);
+    let head = repo.rev_parse("HEAD").await.unwrap();
+    let commit = repo.snapshot("Koko worktree cleanup recovery").await.unwrap();
+    let source = Repo::new(&fixture.project.path);
+    source.update_ref(&format!("refs/koko/worktree-recovery/{}/head", thread.id), &head).await.unwrap();
+    source.update_ref(&format!("refs/koko/worktree-recovery/{}/source", thread.id), &commit).await.unwrap();
+    fixture.store.meta_set(&format!("worktree_removal_started:{}", thread.id), &commit).unwrap();
+    std::fs::remove_file(path.join("tracked.txt")).unwrap();
+    std::fs::remove_file(path.join("deliverable.txt")).unwrap();
+    assert!(path.exists(), "the half-deleted folder is still there");
+
+    fixture.orchestrator.restore_worktree_if_cleaned(&thread).await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(path.join("tracked.txt")).unwrap(), "source to recover\n");
+    assert_eq!(std::fs::read_to_string(path.join("deliverable.txt")).unwrap(), "untracked deliverable\n");
+    assert_eq!(Repo::new(&path).current_branch().await, Some(thread.worktree.as_ref().unwrap().branch.clone()));
+    assert!(fixture.store.meta_get(&format!("worktree_removal_started:{}", thread.id)).unwrap().is_none(), "the marker is cleared");
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(events.iter().any(|e| matches!(e.payload, EventPayload::WorktreeCleaned { .. })), "the removal is recorded finished");
+    assert!(events.iter().any(|e| matches!(e.payload, EventPayload::WorktreeRestored { .. })));
+    assert!(
+        events.iter().any(|e| matches!(&e.payload, EventPayload::ProviderNotice { text, .. } if text.contains("cut short") && text.contains("restored"))),
+        "the user can tell the checkout was restored"
+    );
+
+    // A removal that finishes normally leaves no marker, and the next
+    // message restores exactly as before.
+    fixture
+        .orchestrator
+        .worktree_remove(methods::WorktreeRemoveParams { thread_id: thread.id, force: true, delete_branch: false })
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(fixture.store.meta_get(&format!("worktree_removal_started:{}", thread.id)).unwrap().is_none(), "no marker on a finished removal");
+    fixture.orchestrator.restore_worktree_if_cleaned(&thread).await.unwrap();
+    assert_eq!(std::fs::read_to_string(path.join("tracked.txt")).unwrap(), "source to recover\n");
+}
+
+// Successful cleanup requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
 async fn ordinary_cleanup_keeps_unmerged_branch_and_only_deletes_merged_branch() {
     let (fixture, thread) = ordinary_worktree_fixture().await;
     let path = PathBuf::from(&thread.cwd);

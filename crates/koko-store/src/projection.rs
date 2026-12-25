@@ -587,7 +587,7 @@ fn apply_transcript_event(
         // Output after a settled segment is a late report's own segment;
         // the settled summary keeps its terminal answer.
         match &ev.payload {
-            EventPayload::TurnStarted { message_id, message, .. } => {
+            EventPayload::TurnStarted { message_id, message, interaction_mode } => {
                 let Some(turn_id) = turn_id else { continue };
                 // A retried user message that was already written, written
                 // again under its own id: the new copy supersedes the old
@@ -611,7 +611,7 @@ fn apply_transcript_event(
                 last_turn_id_value = Some(turn_id);
                 unscoped_assistant_message_value = None;
                 turn_started_at.entry(turn_id).or_insert(ev.at);
-                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at });
+                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: *interaction_mode });
             }
             EventPayload::MessageSteered { message_id, message }
             | EventPayload::AsyncQuestionsAnswered { message_id, message, .. } => {
@@ -620,7 +620,7 @@ fn apply_transcript_event(
                 last_turn_id_value = Some(turn_id);
                 unscoped_assistant_message_value = None;
                 turn_started_at.entry(turn_id).or_insert(ev.at);
-                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at });
+                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: Default::default() });
             }
             EventPayload::SessionImported { .. } => {
                 out.push(TranscriptEntry::Notice { turn_id: last_turn_id_value.unwrap_or_default(), seq: ev.seq, at: ev.at, level: NoticeLevel::Info, text: "Session resumed. Earlier messages are shown above.".into(), data: None, problem: None });
@@ -822,7 +822,7 @@ fn apply_transcript_event(
                 if let (Some(message_id), Some(message), Some(turn_id)) = (message_id, message, turn_id.or(last_turn_id_value))
                     && !lookup.users.contains(message_id)
                 {
-                    out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at });
+                    out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: Default::default() });
                 }
             }
             EventPayload::BrowserOpenRequested { request } => {
@@ -1787,6 +1787,27 @@ mod tests {
         let Some(TranscriptEntry::OutsideRepoChanged { turn_id: row_turn, seq: 2, repos, .. }) = rows.last() else { panic!("{rows:?}") };
         assert_eq!(*row_turn, turn_id);
         assert_eq!(repos, &vec![change]);
+    }
+
+    #[test]
+    fn a_plan_turn_keeps_its_mode_in_the_projected_history() {
+        let events = [ThreadEvent {
+            seq: 1,
+            thread_id: Uuid::new_v4(),
+            turn_id: Some(Uuid::new_v4()),
+            at: Utc::now(),
+            payload: EventPayload::TurnStarted {
+                message_id: Uuid::new_v4(),
+                message: UserMessage::text("plan it"),
+                interaction_mode: InteractionMode::Plan,
+            },
+        }];
+        let rows = project_transcript(&events);
+        let Some(TranscriptEntry::User { interaction_mode, .. }) = rows.first() else { panic!("{rows:?}") };
+        assert_eq!(*interaction_mode, InteractionMode::Plan);
+        // The mode is on the wire for a non-default turn, like the event.
+        let value = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(value["interaction_mode"], "plan");
     }
 
     #[test]

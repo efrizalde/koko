@@ -90,11 +90,12 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
 }
 
 /** `SaveToNoteAction`: opens the shared "Save to note" picker (`notes/Overlays.tsx`) with this text. */
-export function SaveToNoteAction({ text, testId }: { text: string; testId?: string }) {
-  const threadId = useApp((s) => s.selectedId)
-  const title = useApp((s) => s.open.thread?.title ?? '')
+export function SaveToNoteAction({ text, testId, threadId: fromThreadId, seq }: { text: string; testId?: string; /** The message's own thread and seq, so the saved link jumps back to it (#312). */ threadId?: string; seq?: number }) {
+  const selectedId = useApp((s) => s.selectedId)
+  const threadId = fromThreadId ?? selectedId
+  const title = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread.title : s.threads.find((thread) => thread.id === threadId)?.title) ?? '')
   const enabled = !!text && !!threadId
-  return <MessageAction testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
+  return <MessageAction testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId!, seq })} />
 }
 
 /** An inline image part (older messages) or one stored outside the event log (#298). */
@@ -408,7 +409,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
               )}
               <CopyAction text={text || plainText} testId="user-copy" />
               <ShareImageAction markdown={plainText || text} plain testId="user-share-image" />
-              <SaveToNoteAction text={text || plainText} testId="user-save-note" />
+              <SaveToNoteAction text={text || plainText} testId="user-save-note" threadId={source?.threadId ?? threadId} seq={source?.seq} />
               {pinThreadId && id && !pending && <PinAction threadId={pinThreadId} messageId={id} testId="user-pin" />}
             </div>
             {/* Pinned at rest: one filled pin where the footer will appear, so the state

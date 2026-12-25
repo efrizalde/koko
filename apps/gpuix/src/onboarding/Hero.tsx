@@ -16,7 +16,7 @@ import { createPress } from './once.ts'
 import { SceneHeading } from './sceneKit.tsx'
 
 const HEADLINE = 'Run coding agents in parallel.'
-const SUBLINE = 'Claude Code, Codex, OpenCode, Cursor, Antigravity, and ACP agents in one quiet workbench.'
+const SUBLINE = 'Claude Code, Codex, OpenCode, Cursor, Antigravity, and ACP agents in one workbench.'
 const RUN_KEY = process.platform === 'darwin' ? 'Return' : 'Enter'
 
 export function Hero() {
@@ -53,6 +53,7 @@ export function Hero() {
 
   const compact = width < 1040 || height < 720
   const headSize = compact ? 36 : 46
+  const padBottom = compact ? 42 : Math.min(82, Math.max(56, Math.round(height * 0.065)))
   const dark = t.variant === 'dark'
   const brandColor = dark ? KOKO_COLORS.lime : '#526D28'
   const ctaBg = dark ? KOKO_COLORS.lime : KOKO_COLORS.carbon
@@ -60,8 +61,8 @@ export function Hero() {
   const kbdBg = dark ? '#1E2414' : '#2C2C2C'
   const kbdFg = dark ? KOKO_COLORS.lime : '#E5E5E5'
   const scrimColor = dark ? '#0B0B0C' : KOKO_COLORS.bone
-  const scrimW = Math.min(860, width - 32)
-  const scrimH = compact ? 340 : 390
+  const scrimW = Math.min(920, width - 32)
+  const scrimH = compact ? 340 : 410
   const scrimSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${scrimW} ${scrimH}"><defs><radialGradient id="g" cx="50%" cy="54%" r="50%"><stop offset="0%" stop-color="#000" stop-opacity="0.94"/><stop offset="56%" stop-color="#000" stop-opacity="0.72"/><stop offset="100%" stop-color="#000" stop-opacity="0"/></radialGradient></defs><rect width="${scrimW}" height="${scrimH}" fill="url(#g)"/></svg>`
 
   return (
@@ -78,7 +79,7 @@ export function Hero() {
         alignItems: 'center',
         justifyContent: 'flex-end',
         paddingTop: 24,
-        paddingBottom: compact ? 42 : 64,
+        paddingBottom: padBottom,
         paddingLeft: 32,
         paddingRight: 32,
       }}
@@ -89,7 +90,7 @@ export function Hero() {
         style={{
           position: 'absolute',
           left: Math.round((width - scrimW) / 2),
-          bottom: Math.max(0, (compact ? 42 : 64) - 42),
+          bottom: Math.max(0, padBottom - 44),
           width: scrimW,
           height: scrimH,
           color: scrimColor,
@@ -126,8 +127,8 @@ export function Hero() {
 
         <div style={{ height: 12 }} />
 
-        <In delay={0.14} y={8} style={{ alignItems: 'center', maxWidth: 600 }}>
-          <Label color={t.textSecondary} size={15.5} lineHeight={23} style={{ textAlign: 'center', width: Math.min(600, width - 64) }}>
+        <In delay={0.14} y={8} style={{ alignItems: 'center', maxWidth: 680 }}>
+          <Label color={t.textSecondary} size={15.5} lineHeight={23} style={{ textAlign: 'center', width: Math.min(680, width - 64) }}>
             {SUBLINE}
           </Label>
         </In>
@@ -181,22 +182,16 @@ export function Hero() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Button testId="onboarding-connect" variant="ghost" size="sm" onClick={() => showEnvironmentDialog({ kind: 'add' })}>
-              Connect to another machine
+          <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Button testId="onboarding-skip-hero" variant="ghost" size="md" onClick={() => finishFlow('later', null)}>
+              Skip to workspace
             </Button>
             <Label color={t.textTertiary} size={12} lineHeight={16}>·</Label>
-            <Button testId="onboarding-skip-hero" variant="ghost" size="sm" onClick={() => finishFlow('later', null)}>
-              Skip to workspace
+            <Button testId="onboarding-connect" variant="ghost" size="md" onClick={() => showEnvironmentDialog({ kind: 'add' })}>
+              Connect to another machine
             </Button>
           </div>
         </In>
-      </div>
-
-      <div style={{ position: 'absolute', right: 24, bottom: 18, pointerEvents: 'none' }}>
-        <Label color={t.textTertiary} size={11} lineHeight={15}>
-          {REDUCED_MOTION ? 'ASCII still · Reduce Motion active' : '12 fps B-roll ASCII · pauses on Reduce Motion'}
-        </Label>
       </div>
     </div>
   )

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cleanSelectionCopy, cleanedBoundaryCopy, quotedSelectionCopy } from './selectionCopy.ts'
+import { cleanSelectionCopy, cleanedBoundaryCopy, codeSelectionLanguage, quotedSelectionCopy } from './selectionCopy.ts'
 
 describe('selection copy at a block boundary', () => {
   test('a paragraph before a heading, callout, or details block copies alone', () => {
@@ -61,5 +61,27 @@ describe('copying from a quote or callout', () => {
 
   test('a partial line copies only its own words, marked', () => {
     expect(quotedSelectionCopy('Warm the', callout)).toBe('> [!WARNING]\n> Warm the')
+  })
+})
+
+describe('code selection language (#312)', () => {
+  const source = 'Try this:\n\n```rust\nlet warm = true;\nship(warm);\n```\n\nThen rest.'
+
+  test('a selection inside a fenced block names its language', () => {
+    expect(codeSelectionLanguage('let warm = true;\nship(warm);', source)).toBe('rust')
+    expect(codeSelectionLanguage('warm = true', source)).toBe('rust')
+    expect(codeSelectionLanguage('ship(warm);', source)).toBe('rust')
+  })
+
+  test('prose, spanning, and short selections are not code', () => {
+    expect(codeSelectionLanguage('Then rest.', source)).toBeNull()
+    expect(codeSelectionLanguage('ship(warm);\nThen rest.', source)).toBeNull()
+    expect(codeSelectionLanguage('let', source)).toBeNull()
+  })
+
+  test('an unnamed fence is code with no language; two languages stay plain', () => {
+    expect(codeSelectionLanguage('make build', '```\nmake build\n```')).toBe('')
+    const both = '```rust\nrun();\n```\n\n```go\nrun();\n```'
+    expect(codeSelectionLanguage('run();', both)).toBeNull()
   })
 })

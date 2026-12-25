@@ -3920,6 +3920,10 @@ pub enum TranscriptEntry {
         seq: EventSeq,
         message: UserMessage,
         at: DateTime<Utc>,
+        /// The interaction mode this turn ran in (#111); absent means
+        /// `default`, including turns recorded before modes existed.
+        #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+        interaction_mode: InteractionMode,
     },
     Assistant {
         id: MessageId,
@@ -4485,10 +4489,16 @@ pub const DEFAULT_BUILD_OUTPUT_FOLDERS: [&str; 11] =
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ThreadCleanupSettings {
+    /// This project's auto-settle time, overriding the global `older_after`. Absent: inherit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_after: Option<OlderAfter>,
     /// When an idle thread settles.
     pub settle_after: SettleAfter,
     /// Stop the processes and ports a thread started once it settles.
     pub stop_on_settle: bool,
+    /// Remove the build output of a thread's worktree once it settles. Only folders git ignores are removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_on_settle: bool,
     /// Remove the build output of a thread's worktree when the thread is archived.
     pub clean_on_archive: bool,
     /// Folder names "Clean build output" removes. Empty: [`DEFAULT_BUILD_OUTPUT_FOLDERS`]. Only folders git ignores
@@ -4512,6 +4522,11 @@ impl Settings {
     /// The cleanup settings of one project; all off when it has none.
     pub fn cleanup_for(&self, project_id: &str) -> ThreadCleanupSettings {
         self.thread_cleanup.get(project_id).cloned().unwrap_or_default()
+    }
+
+    /// The auto-settle time for one project: its own choice when it has one, else the global setting.
+    pub fn older_after_for(&self, project_id: &str) -> OlderAfter {
+        self.thread_cleanup.get(project_id).and_then(|cleanup| cleanup.older_after).unwrap_or(self.older_after)
     }
 }
 

@@ -68,6 +68,8 @@ import { gpuixCacheDir } from '../platform/os.ts'
 export interface DraftChoices {
   /** `null` follows `settings.default_permission_mode`. */
   mode: PermissionMode | null
+  /** Interaction mode the new chat starts in (#111); absent is `default`. */
+  interactionMode?: InteractionMode
   provider: (ProviderInstance & { pinAccount?: boolean }) | null
   models: Partial<Record<ProviderKind, { model?: string; effort?: string }>>
   /** `undefined` is the most recently active project; `null` is Free chat. */

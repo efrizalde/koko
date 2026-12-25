@@ -427,7 +427,14 @@ mod tests {
     use uuid::Uuid;
 
     fn user(seq: EventSeq, text: &str) -> TranscriptEntry {
-        TranscriptEntry::User { id: Uuid::now_v7(), turn_id: Uuid::now_v7(), seq, message: UserMessage::text(text), at: chrono::Utc::now() }
+        TranscriptEntry::User {
+            id: Uuid::now_v7(),
+            turn_id: Uuid::now_v7(),
+            seq,
+            message: UserMessage::text(text),
+            at: chrono::Utc::now(),
+            interaction_mode: Default::default(),
+        }
     }
 
     fn tool(seq: EventSeq, name: &str, input: serde_json::Value, output: Option<serde_json::Value>, is_error: bool) -> TranscriptEntry {

@@ -33,6 +33,7 @@ import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { SideChatBar } from "../../src/features/SideChatBar";
+import { CompareBar } from "../../src/features/CompareBar";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
@@ -800,6 +801,22 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   const capsule = agentsCapsuleLabel(agents) ?? (held.length ? "Waiting" : null);
   const subagent = isSubagentThread(thread);
   const subagentWorking = !!thread && subagent && subagentThreadPhase(thread) === "working";
+  // The spoken blocked reason stays separate from the visual placeholder:
+  // a working subagent placeholder invites a message, so it must not ride
+  // the input name as if it explained a block.
+  const composerBlockedReason =
+    thread?.read_only && !thread?.subagent
+      ? "This thread is read-only. It can no longer be continued."
+      : thread?.inbound
+        ? "This thread only records tool calls from another machine"
+        : thread?.moved
+          ? "This thread is moving or has moved to another machine"
+          : subagent && !subagentWorking
+            ? "This subagent has finished"
+            : undefined;
+  const composerPlaceholder =
+    composerBlockedReason ??
+    (subagentWorking ? "Message this subagent…" : undefined);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
@@ -1394,6 +1411,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               )}
               <ChildThreadBar thread={thread} />
               <SideChatBar thread={thread} />
+              <CompareBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
@@ -1434,19 +1452,8 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   !!thread?.read_only ||
                   (subagent && !subagentWorking)
                 }
-                placeholder={
-                  thread?.read_only && !thread?.subagent
-                    ? "This thread is read-only. It can no longer be continued."
-                    : thread?.inbound
-                    ? "This thread only records tool calls from another machine"
-                    : thread?.moved
-                    ? "This thread is moving or has moved to another machine"
-                    : subagent
-                    ? subagentWorking
-                      ? "Message this subagent…"
-                      : "This subagent has finished"
-                    : undefined
-                }
+                placeholder={composerPlaceholder}
+                blockedReason={composerBlockedReason}
                 onStop={subagent ? undefined : stop}
                 stopping={stopping}
                 onSend={send}
