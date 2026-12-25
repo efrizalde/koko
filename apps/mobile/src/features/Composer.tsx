@@ -59,6 +59,8 @@ import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { openSideChat } from "./sideChatActions";
+import { sideChatRefusal } from "../state/sideChatModel";
 import { Alert } from "../ui/Alert";
 import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
@@ -1927,6 +1929,9 @@ export const Composer = memo(function Composer({
       ? [
           { name: "new", description: "Start a new thread in this project" },
           { name: "fork", description: "Fork from the last reply" },
+          ...(sideChatRefusal(thread) === null
+            ? [{ name: "side", description: "Ask a side question beside this thread" }]
+            : []),
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1955,6 +1960,21 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "side") {
+      // Same entry as the thread menu: most recent side chat, or a new
+      // read-only one. The draft stays exactly as typed.
+      if (trigger) {
+        const next = replaceComposerTrigger(text, trigger);
+        setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+        setText(next.text);
+        moveCaret(next.caret);
+      }
+      if (thread)
+        void openSideChat(thread, listedThreads).catch((e) =>
+          setError(problemFor(e, "open a side chat", { params: { thread_id: thread.id } })),
+        );
+      return;
+    }
     if (name === "fork") {
       // Menu fork checks the draft like the typed command: attachments
       // (including uploads still landing) or quotes would be stranded in
