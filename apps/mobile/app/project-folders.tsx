@@ -130,13 +130,15 @@ function FoldersEditor({ project, projects, initialPaths }: { project: NonNullab
       }
       return;
     }
+    if (!locateKey) return;
+    const key = locateKey;
     setBusy("adding");
     setError("");
     try {
-      const others = draft.rows.filter((row) => row.key !== locateKey && !row.problem).map((row) => row.path);
+      const others = draft.rows.filter((row) => row.key !== key && !row.problem).map((row) => row.path);
       const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [path], draft: others }, target);
       if (ticket !== generation.current) return;
-      if (result.candidates[0]) setDraft((current) => relocateRoot(current, locateKey, result.candidates[0]));
+      if (result.candidates[0]) setDraft((current) => relocateRoot(current, key, result.candidates[0]));
       setLocateKey(null);
       setBrowse(null);
     } catch (e) {
