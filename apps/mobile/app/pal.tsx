@@ -41,7 +41,7 @@ export default function PalPanel() {
     return (
       <View style={{ flex: 1, backgroundColor: colors.grouped }}>
         <Stack.Screen options={{ title: "Pal" }} />
-        {loaded ? <Empty icon="person" title="This Pal is gone" detail="It was deleted or isn't on this computer." /> : null}
+        {loaded ? <Empty icon="sparkle" title="This Pal is gone" detail="It was deleted or isn't on this computer." /> : null}
       </View>
     );
 

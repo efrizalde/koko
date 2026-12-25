@@ -301,7 +301,7 @@ export default function Library() {
       inline: true,
       children: [
         { title: "Projects", icon: "folder", onPress: () => router.push("/projects") },
-        ...(palsSupported ? [{ title: "Pals", icon: "person" as const, onPress: () => router.push("/pals") }] : []),
+        ...(palsSupported ? [{ title: "Pals", icon: "sparkle" as const, onPress: () => router.push("/pals") }] : []),
         { title: "Pull requests", icon: "arrow.triangle.pull", onPress: () => router.push("/pulls") },
         { title: "Schedules", icon: "calendar", onPress: () => router.push("/schedules") },
         {

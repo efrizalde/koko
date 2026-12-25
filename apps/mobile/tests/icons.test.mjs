@@ -150,6 +150,7 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "puzzlepiece.extension", // Connectors and plugins …
   "qrcode.viewfinder", // Add by code / Pair another computer
   "quote.bubble", // Quote / Quote part: same verb, whole message or a selected part
+  "sparkle", // Pals / Agent CLI (bot glyph)
   "sparkles", // Skills and plugins / Skills, plugins and commands
   "square.and.arrow.up", // Share …
   "square.and.pencil", // New thread / New chat / Start a thread

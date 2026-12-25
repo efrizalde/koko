@@ -232,7 +232,7 @@ function ShelfHeader({ name, count }: { name: string; count: number }) {
   );
 }
 
-type NavIcon = "checklist" | "doc.text" | "folder" | "person" | "waveform.path" | "gearshape";
+type NavIcon = "checklist" | "doc.text" | "folder" | "sparkle" | "waveform.path" | "gearshape";
 
 /**
  * A destination row at iPadOS sidebar density: 40 pt at the default text size (it grows with Dynamic Type), the icon
@@ -392,7 +392,7 @@ export function Sidebar() {
 
   // Settings is not a place in the list: it sits in the sidebar's footer, below the threads.
   const nav: { title: string; icon: NavIcon; path: string; meta?: string }[] = [
-    ...(pals.supported ? [{ title: "Pals", icon: "person" as const, path: "/pals" }] : []),
+    ...(pals.supported ? [{ title: "Pals", icon: "sparkle" as const, path: "/pals" }] : []),
     { title: "Tasks", icon: "checklist", path: "/todo", meta: taskActivity || undefined },
     { title: "Notes", icon: "doc.text", path: "/notes" },
     { title: "Projects", icon: "folder", path: "/projects" },

@@ -86,10 +86,10 @@ export default function PalsScreen() {
           !state.loaded ? (
             <Working label="Loading Pals" />
           ) : state.supported === false ? (
-            <Empty icon="person" title="Pals need a newer Koko" detail="Update Koko on your computer to use Pals." />
+            <Empty icon="sparkle" title="Pals need a newer Koko" detail="Update Koko on your computer to use Pals." />
           ) : state.error ? null : (
             <Empty
-              icon="person"
+              icon="sparkle"
               title="No Pals yet"
               detail="A Pal is a named agent with its own personality, memory and one ongoing chat."
               action={<Button onPress={() => router.push("/pal-create")}>New Pal</Button>}

@@ -77,7 +77,7 @@ export default function PalEdit() {
     return (
       <View style={{ flex: 1, backgroundColor: colors.grouped }}>
         <Stack.Screen options={{ title: TITLES[page] }} />
-        <Empty icon="person" title="This Pal is gone" detail="It was deleted or isn't on this computer." />
+        <Empty icon="sparkle" title="This Pal is gone" detail="It was deleted or isn't on this computer." />
       </View>
     );
 
