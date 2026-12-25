@@ -1067,6 +1067,7 @@ mod tests {
         let timings = |pin| Timings {
             replay_idle: None,
             load_timeout: None,
+            load_stall: None,
             cancel_grace: CANCEL_GRACE,
             startup: None,
             inactivity: Some(DEFAULT_INACTIVITY),
