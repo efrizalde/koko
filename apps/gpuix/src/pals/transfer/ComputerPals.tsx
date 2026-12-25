@@ -25,7 +25,7 @@ import { openRemotePal, selectComputer } from './remote.ts'
 import { askExportPal, askMovePal, inspectPalPackageFile } from './store.ts'
 
 /** A Pal leaves as a package file, and moves to another computer: neither is a thread export or a fork. */
-const EXPORT_PAL = glyph('package')
+const EXPORT_PAL = glyph('file-zip')
 const MOVE_PAL = glyph('computer')
 
 /** The computer whose Pals the list shows, as a small menu beside the section title. */

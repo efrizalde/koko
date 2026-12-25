@@ -16,7 +16,7 @@ import {
   rebasePalForm,
   type PalForm,
 } from '../../../../packages/koko-client/src/pals.ts'
-import { Icon } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -65,15 +65,15 @@ const IN_SHEET = 7
 type PageDef = { id: PalSettingsPage; label: string; icon: string; group?: 'core' | 'system' }
 
 const PAGES: readonly PageDef[] = [
-  { id: 'profile', label: 'Profile', icon: N.home, group: 'core' },
+  { id: 'profile', label: 'Profile', icon: glyph('user'), group: 'core' },
   { id: 'personality', label: 'Personality', icon: N.pencil, group: 'core' },
   { id: 'about-you', label: 'About you', icon: N.note, group: 'core' },
-  { id: 'memory', label: 'Memory', icon: N.recap, group: 'core' },
-  { id: 'model', label: 'Model', icon: N.agentSettings, group: 'core' },
+  { id: 'memory', label: 'Memory', icon: glyph('ai-brain-01'), group: 'core' },
+  { id: 'model', label: 'Model', icon: glyph('cpu'), group: 'core' },
   { id: 'capabilities', label: 'Capabilities', icon: N.tasks, group: 'core' },
   { id: 'chat-apps', label: 'Chat apps', icon: N.mention, group: 'core' },
   { id: 'advanced', label: 'Advanced', icon: N.settings, group: 'system' },
-  { id: 'lifecycle', label: 'Lifecycle', icon: N.alert, group: 'system' },
+  { id: 'lifecycle', label: 'Lifecycle', icon: glyph('pause-circle'), group: 'system' },
 ]
 
 export function PalSettingsDrawer() {
