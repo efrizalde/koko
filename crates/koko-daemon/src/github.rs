@@ -1442,47 +1442,130 @@ pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> 
     status(cwd).await
 }
 
+/// Clear the read-only flag on `root` and, for a folder, everything inside
+/// it. Windows refuses to delete a read-only file, so clearing the flag is
+/// part of the confirmed deletion of a named untracked path, and it never
+/// reaches past that path: symlinks are left alone, so a link inside the
+/// folder cannot clear flags on its target outside it.
+fn clear_readonly_tree(root: &Path) -> std::io::Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            // On Unix, clearing read-only the plain way would make the
+            // file world writable. Add owner write instead, plus owner
+            // execute on folders so their contents can be removed.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = permissions.mode() | if metadata.is_dir() { 0o300 } else { 0o200 };
+                permissions = std::fs::Permissions::from_mode(mode);
+            }
+            #[cfg(not(unix))]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&path, permissions)?;
+        }
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                stack.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why a confirmed untracked deletion failed, in plain words. A file held
+/// open by another program, or refused by the system, is named as locked or
+/// refused, never as a path problem.
+fn delete_error(path: &str, error: &std::io::Error) -> anyhow::Error {
+    // Windows sharing and lock violations (32, 33) mean another program
+    // holds the file. The same numbers mean other things elsewhere.
+    let locked = error.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)));
+    if locked {
+        anyhow!("{path} could not be deleted. It may be open in another program, or the system refused. Close it there, then try again.")
+    } else {
+        anyhow!("delete {path}: {error}")
+    }
+}
+
+/// Delete one confirmed untracked path, file or folder.
+fn delete_untracked(full: &Path, path: &str) -> Result<()> {
+    let delete = || -> std::io::Result<()> {
+        clear_readonly_tree(full)?;
+        if full.is_dir() && !full.is_symlink() {
+            std::fs::remove_dir_all(full)
+        } else if full.exists() || full.is_symlink() {
+            std::fs::remove_file(full)
+        } else {
+            Ok(())
+        }
+    };
+    delete().map_err(|error| delete_error(path, &error))
+}
+
 /// Discard whole files. A tracked file returns to HEAD, staged and unstaged
 /// changes both; a file only staged (never committed) and an untracked file
 /// are deleted. A staged rename restores the original and removes the new
 /// name. The client has already confirmed, naming each file.
+///
+/// Paths are handled one by one and the first failure stops the rest, so a
+/// multi-file failure names what was discarded and what is still there. A
+/// path whose deletion only partly completed, such as a folder that fails
+/// midway, is listed as still there, never as discarded.
 pub async fn discard_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
     let paths = safe_paths(paths)?;
     if let Some(blocker) = staging_blocker(cwd, true).await {
         bail!(blocker);
     }
     let before = status(cwd).await?;
-    for path in &paths {
+    let mut discarded: Vec<&str> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
         let entry = before.files.iter().find(|f| &f.path == path);
-        match entry {
-            Some(entry) if entry.untracked => {
-                let full = cwd.join(path);
-                if full.is_dir() && !full.is_symlink() {
-                    std::fs::remove_dir_all(&full).with_context(|| format!("delete {path}"))?;
-                } else if full.exists() || full.is_symlink() {
-                    std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
-                }
+        if let Err(error) = discard_one(cwd, path, entry).await {
+            if paths.len() == 1 {
+                return Err(error);
             }
-            Some(entry) => {
-                if let Some(old) = &entry.old_path {
-                    // A staged rename: bring the original back, drop the new name.
-                    run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
-                    let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
-                    let full = cwd.join(path);
-                    if full.exists() || full.is_symlink() {
-                        std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
-                    }
-                } else if run(cwd, "git", &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
-                    run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(path)]).await?;
-                } else {
-                    // Staged but never committed: removing it is the discard.
-                    run(cwd, "git", &["rm", "-q", "-f", "--", &literal(path)]).await?;
-                }
-            }
-            None => bail!("{path} has no changes to discard."),
+            let message = error.to_string();
+            let message = message.trim_end();
+            let message = if message.ends_with(['.', '!', '?']) { message.to_string() } else { format!("{message}.") };
+            let done = if discarded.is_empty() { "none".to_string() } else { discarded.join(", ") };
+            bail!("{message} Discarded: {done}. Still there: {}.", paths[index..].join(", "));
         }
+        discarded.push(path);
     }
     status(cwd).await
+}
+
+async fn discard_one(cwd: &Path, path: &str, entry: Option<&GitFileStatus>) -> Result<()> {
+    match entry {
+        Some(entry) if entry.untracked => delete_untracked(&cwd.join(path), path),
+        Some(entry) => {
+            if let Some(old) = &entry.old_path {
+                // A staged rename: bring the original back, drop the new name.
+                run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
+                let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
+                let full = cwd.join(path);
+                if full.exists() || full.is_symlink() {
+                    std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
+                }
+                Ok(())
+            } else if run(cwd, "git", &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
+                run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(path)]).await.map(|_| ())
+            } else {
+                // Staged but never committed: removing it is the discard.
+                run(cwd, "git", &["rm", "-q", "-f", "--", &literal(path)]).await.map(|_| ())
+            }
+        }
+        None => bail!("{path} has no changes to discard."),
+    }
 }
 
 /// Stash the working tree (staged and unstaged), optionally with untracked
@@ -2418,6 +2501,66 @@ mod commit_push_tests {
         let error = discard_paths(&dir, &["a.txt".into()]).await.unwrap_err().to_string();
         assert!(error.contains("no changes to discard"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn discarding_readonly_untracked_files_and_folders_works() {
+        let dir = repo("discard-readonly");
+        let readonly = |path: &Path| {
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(path, permissions).unwrap();
+        };
+        // One read-only untracked file, and read-only files inside a folder.
+        // Windows refuses to delete these until the flag is cleared.
+        std::fs::write(dir.join("locked-flag.txt"), "scratch\n").unwrap();
+        readonly(&dir.join("locked-flag.txt"));
+        std::fs::create_dir_all(dir.join("folder/sub")).unwrap();
+        std::fs::write(dir.join("folder/one.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("folder/sub/two.txt"), "two\n").unwrap();
+        readonly(&dir.join("folder/one.txt"));
+        readonly(&dir.join("folder/sub/two.txt"));
+        discard_paths(&dir, &["locked-flag.txt".into(), "folder/one.txt".into(), "folder/sub/two.txt".into()]).await.unwrap();
+        assert!(!dir.join("locked-flag.txt").exists());
+        assert!(!dir.join("folder/one.txt").exists());
+        assert!(!dir.join("folder/sub/two.txt").exists());
+        // The folder itself, read-only files and all, deletes as one path.
+        std::fs::write(dir.join("folder/three.txt"), "three\n").unwrap();
+        readonly(&dir.join("folder/three.txt"));
+        delete_untracked(&dir.join("folder"), "folder").unwrap();
+        assert!(!dir.join("folder").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_multi_file_discard_failure_accounts_for_every_file() {
+        let dir = repo("discard-partial");
+        std::fs::write(dir.join("gone.txt"), "scratch\n").unwrap();
+        std::fs::write(dir.join("later.txt"), "scratch\n").unwrap();
+        // a.txt is clean, so it fails after gone.txt was discarded and
+        // before later.txt is touched. The error accounts for all three.
+        let error = discard_paths(&dir, &["gone.txt".into(), "a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("Discarded: gone.txt. Still there: a.txt, later.txt."), "{error}");
+        assert!(!dir.join("gone.txt").exists());
+        assert!(dir.join("later.txt").exists());
+        let status = status(&dir).await.unwrap();
+        assert!(!status.files.iter().any(|f| f.path == "gone.txt"), "refreshed status matches the report");
+        assert!(status.files.iter().any(|f| f.path == "later.txt"), "refreshed status matches the report");
+        // Failing on the first file still accounts for the rest.
+        let error = discard_paths(&dir, &["a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("Discarded: none. Still there: a.txt, later.txt."), "{error}");
+        assert!(dir.join("later.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_locked_file_is_named_as_locked_not_as_a_path_problem() {
+        let locked = delete_error("held.txt", &std::io::Error::from(std::io::ErrorKind::PermissionDenied)).to_string();
+        assert!(locked.contains("held.txt could not be deleted"), "{locked}");
+        assert!(locked.contains("open in another program"), "{locked}");
+        assert!(locked.contains("system refused"), "{locked}");
+        let other = delete_error("held.txt", &std::io::Error::from(std::io::ErrorKind::NotFound)).to_string();
+        assert!(other.starts_with("delete held.txt:"), "{other}");
     }
 
     #[tokio::test]
