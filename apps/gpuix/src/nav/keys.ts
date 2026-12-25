@@ -3,7 +3,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
-// parent, ⌘, Settings, ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// parent, ⌘, Settings (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
@@ -176,6 +176,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (switcherActive() || isSwitcherChord(event)) return false
   const tabDirection = tabCycleDirection(event)
   if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
+  const settings = commandChord('open-settings')
+  if (settings && isCustomized('open-settings') && chordMatches(settings, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -232,11 +234,20 @@ function shortcut(event: EventPayload): boolean {
       if (nav.settingsOpen || nav.page !== 'home') return false
       toggleDock(true)
       return true
-    case ',':
-      setNav({ settingsOpen: true, paletteOpen: false })
-      return true
   }
   return false
+}
+
+/** Open Settings (#35): mod+, by default, rebindable in Settings. It acts
+ *  exactly where the fixed chord did (any page, and it closes the palette),
+ *  surface handlers still run first so an editor keeps its own chord, and a
+ *  bare hand-edited chord does not steal typing. */
+function settingsShortcut(event: EventPayload): boolean {
+  const chord = commandChord('open-settings')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  setNav({ settingsOpen: true, paletteOpen: false })
+  return true
 }
 
 /** The assignable read/unread toggle (#50): unbound by default; a bound chord
@@ -270,7 +281,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (settingsShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
