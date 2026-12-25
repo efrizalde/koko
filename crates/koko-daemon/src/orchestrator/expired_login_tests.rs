@@ -317,6 +317,26 @@ async fn stop_during_the_wait_settles_the_retained_accounting() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn stop_during_the_wait_queues_held_input_paused_instead_of_losing_it() {
+    let setup = expired_login_fixture(true, "1").await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("also check the tests").await;
+    setup.fixture.orchestrator.interrupt_turn(setup.thread.id, "test stop").await.unwrap();
+    assert_eq!(setup.count("turn_completed"), 1, "Stop ended the turn");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "acknowledged input survives Stop");
+    // The stopped turn holds its queue, so the held input waits for resume
+    // instead of firing a new turn right after Stop.
+    let holds = setup.fixture.orchestrator.queue_holds(&setup.fixture.store.queue_list(Some(setup.thread.id)).unwrap()).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].reason, methods::QueueHoldReason::Stopped);
+    // The refresh finishing later continues nothing and queues nothing twice.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(setup.messages.lock().await.is_empty(), "no continuation after Stop");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "queued exactly once");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_continuation_that_cannot_be_sent_shows_no_recovery_notice_and_queues_held_input() {
     let setup = expired_login_fixture_failing_sends(true, "1", Some(0)).await;
     setup.fail_expired(10, 0.5).await;
