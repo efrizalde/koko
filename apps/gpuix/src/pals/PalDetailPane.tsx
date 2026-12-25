@@ -358,7 +358,7 @@ export function PalDetailPane({
             weight={500}
             style={{ fontFamily: FONT_MONO }}
           >
-            {`PAL · v${pal.version}`}
+            {"PAL · v0.1"}
           </Label>
         </div>
         <IconButton
