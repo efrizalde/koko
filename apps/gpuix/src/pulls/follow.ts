@@ -22,7 +22,7 @@ import { isWindowFocused } from '../shell/window.ts'
 import { focusPull } from './actions/store.ts'
 import { prCall } from './client.ts'
 import { getState, machineOfProjectId, subscribe } from '../state.ts'
-import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, githubRateLimitPauseMs, isFollowRefusal, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, followRefusalNotice, githubRateLimitPauseMs, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
 import { load, save } from './persist.ts'
 
 const KEY = 'pulls.following'
@@ -249,14 +249,15 @@ async function check(record: FollowRecord) {
       dueAt.set(key, rateLimitedUntil)
       return
     }
-    if (isFollowRefusal(error)) {
+    const refusal = followRefusalNotice(error, !!record.machine)
+    if (refusal) {
       // Explicit refusal: stop polling this machine until the connection
       // reopens, and say so once. A late refusal from the connection before
       // a reconnect must not silence the new one.
       if (epoch === connectionEpoch && !isRefused(record)) {
         refused.set(machineKey(record), epoch)
         failures.delete(key)
-        announce(record, 'error', `Can't check #${record.number}`, 'GitHub refused the read. Koko stops checking until it reconnects.')
+        announce(record, 'error', refusal.title, refusal.body)
       }
       return
     }
