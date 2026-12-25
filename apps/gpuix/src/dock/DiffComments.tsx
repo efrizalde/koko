@@ -8,6 +8,7 @@ import { seedComposerDraft } from '../composer/store.ts'
 import { callThread, onOpenEvent } from '../state.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { FONT_MONO, over } from '../theme.ts'
@@ -16,6 +17,7 @@ import { Label, useTheme } from '../ui.tsx'
 import {
   diffCommentLabel,
   diffCommentTruncated,
+  firstLineOnSide,
   MAX_QUOTED_LINES,
   quoteRange,
   serializeDiffComments,
@@ -79,8 +81,8 @@ const cardStyle = (t: ReturnType<typeof useTheme>) => ({
 })
 
 /**
- * The editor for one draft. The range fields are the keyboard path to a
- * range (and the precise one); clicking another line in the same file while
+ * The editor for one draft. The side switch and range fields are the
+ * keyboard path to any line; clicking another line in the same file while
  * the editor is open extends the end to that line. Queueing never sends.
  */
 export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'default', onDraft, onClose }: {
@@ -118,6 +120,14 @@ export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'd
     toast(`Comment queued on ${label}`)
     onClose()
   }
+  // Only offer the switch when both sides show lines. Switching lands on
+  // that side's first changed line, the same start the Comment button picks.
+  const bothSides = firstLineOnSide(patch, draft.path, 'new') != null && firstLineOnSide(patch, draft.path, 'old') != null
+  const pickSide = (side: string) => {
+    if (side !== 'new' && side !== 'old') return
+    const line = firstLineOnSide(patch, draft.path, side)
+    if (line != null) onDraft({ ...draft, side, startLine: line, endLine: line })
+  }
   const lineField = (name: 'startLine' | 'endLine', fieldLabel: string) => (
     <TextField
       label={fieldLabel}
@@ -136,6 +146,7 @@ export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'd
     <div testId="diff-comment-editor" style={cardStyle(t)}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{`Comment on ${label}`}</Label>
+        {bothSides && <Segmented testId="diff-comment-side" aria-label="Comment side" size="sm" value={draft.side} onChange={pickSide} options={[{ value: 'new', label: 'New' }, { value: 'old', label: 'Removed' }]} />}
         <Label color={t.textTertiary} size={11}>Lines</Label>
         {lineField('startLine', 'Start line')}
         <Label color={t.textTertiary} size={11}>to</Label>
