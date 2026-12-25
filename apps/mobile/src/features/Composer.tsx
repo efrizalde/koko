@@ -860,10 +860,19 @@ export const Composer = memo(function Composer({
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
-  const trigger = composerTrigger(text, selection);
-  const triggerKey = trigger
-    ? `${trigger.start}:${trigger.marker}:${trigger.query}`
-    : "";
+  // The `@` whose picker is open, so typing spaces in a multi-word name
+  // keeps it open. Cleared when the caret leaves that query or the picker
+  // is dismissed, so an old `@` in prose never reopens.
+  const [mentionContinuation, setMentionContinuation] = useState<
+    number | null
+  >(null);
+  const trigger = composerTrigger(text, selection, mentionContinuation);
+  const triggerKey = trigger ? `${trigger.start}:${trigger.marker}` : "";
+  const triggerMarker = trigger?.marker;
+  const triggerStart = trigger?.start;
+  useEffect(() => {
+    setMentionContinuation(triggerMarker === "@" ? (triggerStart ?? null) : null);
+  }, [triggerMarker, triggerStart]);
   const [adding, setAdding] = useState(false);
   // Draft attachments carry their stable `@image1` label with them (#244);
   // pre-uploads carry theirs in the queue manifest, across remounts.
@@ -2372,6 +2381,8 @@ export const Composer = memo(function Composer({
               selection,
               { type: "text", text: `@${label}` },
               true,
+              undefined,
+              mentionContinuation,
             );
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
@@ -2380,7 +2391,7 @@ export const Composer = memo(function Composer({
           }}
           onAction={runAction}
           onCatalog={setSkillCatalog}
-          onDismiss={() => setDismissed(triggerKey)}
+          onDismiss={() => { setMentionContinuation(null); setDismissed(triggerKey); }}
           onPick={(part) => {
             // An attachment picked from the menu counts against the same budget.
             if (part.type === "attachment" && partToken(part) === null) {
@@ -2395,7 +2406,7 @@ export const Composer = memo(function Composer({
               }
             }
             const literal = pickedToken(part, selectedParts) ?? undefined;
-            const next = insertComposerPart(text, selection, part, true, literal);
+            const next = insertComposerPart(text, selection, part, true, literal, mentionContinuation);
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);

@@ -58,7 +58,7 @@ const PREFIXES: Record<string, Exclude<MentionFilter, "all"> | "plugin"> = {
 function parseQuery(query: string) {
   const match = /^([a-z]+):/i.exec(query);
   const kind = match ? PREFIXES[match[1]!.toLowerCase()] : undefined;
-  return kind ? { kind, term: query.slice(match![0].length) } : { kind: null, term: query };
+  return kind ? { kind, term: query.slice(match![0].length).trim() } : { kind: null, term: query.trim() };
 }
 /** Under All, a few of each kind; a filter shows its kind's full list. */
 const PER_KIND = 3;
