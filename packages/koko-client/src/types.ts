@@ -4245,6 +4245,8 @@ export interface ThreadCleanupSettings {
   settle_after?: SettleAfter;
   /** Stop the processes and ports a thread started once it settles. */
   stop_on_settle?: boolean;
+  /** Remove a thread's worktree build output once it settles. Only git-ignored folders are removed. */
+  clean_on_settle?: boolean;
   /** Remove a thread's worktree build output when it is archived. */
   clean_on_archive?: boolean;
   /** Folder names to clean; empty or absent: `DEFAULT_BUILD_OUTPUT_FOLDERS`. Only git-ignored folders are removed. */

@@ -54,6 +54,9 @@ export function Projects() {
       <Row title="Stop what a thread started when it settles" description="Dev servers and other processes its agent or terminals left running.">
         <Switch aria-label="Stop what a thread started when it settles" testId="projects-stop-on-settle" checked={!!cleanup.stop_on_settle} onCheckedChange={(stop_on_settle) => change({ stop_on_settle })} />
       </Row>
+      <Row searchId="clean-on-settle" title="Clean build output when it settles" description="Removes the build folders below from the thread’s worktree. Source, tracked files and files in use stay.">
+        <Switch aria-label="Clean build output when it settles" testId="projects-clean-on-settle" checked={!!cleanup.clean_on_settle} onCheckedChange={(clean_on_settle) => change({ clean_on_settle })} />
+      </Row>
       <Row title="Clean build output when archiving" description="Removes the build folders below from the thread’s worktree. Source, tracked files and files in use stay.">
         <Switch aria-label="Clean build output when archiving" testId="projects-clean-on-archive" checked={!!cleanup.clean_on_archive} onCheckedChange={(clean_on_archive) => change({ clean_on_archive })} />
       </Row>
