@@ -20,7 +20,7 @@ import { useTranscriptRowLease } from './Window.tsx'
 // nodes. Code expansion contributes rows to the OUTER transcript virtual list.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type MarkdownProps, type PublicInstance } from '@gpuix/react'
-import { chatLink } from '../../../../packages/koko-client/src/chatLinks.ts'
+import { chatLink, kokoLinkRefusal } from '../../../../packages/koko-client/src/chatLinks.ts'
 import { bareAbsolutePathCandidates, fileRefCandidate, fileRefCandidates, linkifyBareAbsolutePaths, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
 import { absoluteFileLinks, unlinkFileLinks } from '../../../../packages/koko-client/src/outsideLinks.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
@@ -65,6 +65,7 @@ import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 import { A } from '../motion/actionGlyphs.ts'
 import { openPromptLink, openThreadPromptLink } from './promptLinkOpen.ts'
+import { toast } from '../shell/toasts.tsx'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -778,6 +779,7 @@ export async function openMarkdownHref(
     }
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
+    if (link.kind === 'unsupported' && link.host) { toast(kokoLinkRefusal(link.host)); return }
     if (link.kind === 'prompt') { openPromptLink(link); return }
     if (link.kind === 'thread') { openThreadPromptLink(link); return }
     if (link.kind === 'folder') {

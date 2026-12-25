@@ -126,3 +126,11 @@ test('a plain click never expands, even inside inline code', () => {
   expect(getQuoteSelection()?.text).toBe('status')
   clearQuoteSelection()
 })
+
+test('a selection inside a code block records its language for Save to note', () => {
+  const sourceText = '```ts\nconst warm = true\n```'
+  noteQuoteMouseUp(renderer('const warm = true'), { x: 1, y: 2, button: 0 },
+    { paneId: 'main', threadId: 't1' as never, seq: 3, role: 'assistant', sourceText })
+  expect(getQuoteSelection()?.codeLanguage).toBe('ts')
+  clearQuoteSelection()
+})

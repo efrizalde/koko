@@ -427,3 +427,35 @@ async fn group_worktree_cleanup_saves_each_member_and_restores_the_container() {
     assert!(events.iter().any(|e| matches!(e.payload, EventPayload::WorktreeRestored { .. })));
     let _ = std::fs::remove_dir_all(&group.fixture.root);
 }
+
+// Successful cleanup requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_group_removal_cut_short_is_restored_whole_before_the_next_message() {
+    let group = Group::new(false);
+    let thread = group.create(true, Some(&["api", "web"])).await;
+    let container = std::path::PathBuf::from(&thread.cwd);
+    std::fs::write(container.join("web/app.ts"), "edited\n").unwrap();
+    // What a daemon stop mid-removal leaves: each member's recovery refs
+    // saved, the marker written with the primary member's commit, and the
+    // container half deleted with no finished record.
+    group.fixture.orchestrator.save_container_recovery(&thread, &group.project).await.unwrap();
+    let api = group.folder.join("api");
+    let commit = group_git(&api, &["rev-parse", &format!("refs/koko/worktree-recovery/{}/source", thread.id)]);
+    group.fixture.store.meta_set(&format!("worktree_removal_started:{}", thread.id), &commit).unwrap();
+    std::fs::remove_file(container.join("web/app.ts")).unwrap();
+    std::fs::remove_file(container.join("api/lib.rs")).unwrap();
+    assert!(container.exists(), "the half-deleted container is still there");
+
+    group.fixture.orchestrator.restore_worktree_if_cleaned(&thread).await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(container.join("web/app.ts")).unwrap(), "edited\n");
+    assert!(container.join("api/lib.rs").exists());
+    assert!(group.fixture.store.meta_get(&format!("worktree_removal_started:{}", thread.id)).unwrap().is_none(), "the marker is cleared");
+    let events = group.fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(
+        events.iter().any(|e| matches!(&e.payload, EventPayload::ProviderNotice { text, .. } if text.contains("cut short") && text.contains("restored"))),
+        "the user can tell the checkout was restored"
+    );
+    let _ = std::fs::remove_dir_all(&group.fixture.root);
+}

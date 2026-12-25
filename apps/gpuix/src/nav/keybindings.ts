@@ -57,6 +57,11 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // focused terminal off macOS keeps the shipped chord for its shell; an
   // explicit binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'open-settings', label: 'Open Settings', defaultChord: 'mod+,', context: 'Everywhere' },
+  // The dock toggle (#35): mod+j ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. A focused
+  // terminal off macOS keeps the shipped chord for its shell; an explicit
+  // binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -88,7 +93,13 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
  *  unread, and settling or reopening it, ship unbound, so neither collides
  *  with a built-in chord (mark-unread, edit queued follow-up); the person's
  *  own binding is the only one. */
+/** Sidebar undo (#35): mod+z ships as the default, so a person whose
+ *  terminal or window manager owns it can move or unassign it. Outside text
+ *  editing it runs the newest sidebar action inside its five-second window
+ *  (`nav/undo.ts`); a focused terminal off macOS keeps the shipped chord for
+ *  its shell, and an explicit binding is the override (`nav/keys.ts`). */
 export const THREAD_COMMANDS: readonly BindableCommand[] = [
+  { id: 'undo-sidebar-action', label: 'Undo sidebar action', defaultChord: 'mod+z', context: 'Sidebar' },
   { id: 'rename-thread', label: 'Rename', defaultChord: 'f2', context: 'Thread list' },
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
   { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
@@ -195,12 +206,10 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+n', label: 'New chat' },
   { chord: 'mod+b', label: 'Thread panel' },
   { chord: 'mod+k', label: 'Search' },
-  { chord: 'mod+j', label: 'Dock' },
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+t', label: 'Reopen tab' },
   { chord: 'mod+shift+u', label: 'Mark unread' },
-  { chord: 'mod+z', label: 'Undo' },
   { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },

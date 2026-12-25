@@ -2,6 +2,7 @@
 // (unread finished turns, dismissed attention, waiting requests) and the delegated
 // and subagent children nested under their parents. Rules are the desktop's,
 // shared through `threadAttention.ts`, `subagents.ts` and `threadRows.ts`.
+import { router } from "expo-router";
 import {
   canMarkUnread,
   manualUnreadRecord,
@@ -25,6 +26,8 @@ import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { THREADS_UNREAD_CHANGED_NOTIFICATION, type ManualUnreadMark, type Thread, type ThreadActivitySummary, type ThreadsUnreadChangedNotification } from "./protocol";
 import { EMPTY_PREFS, readPrefs, writePrefs, type ListPrefs } from "./prefs";
+import { planSnoozeWakes } from "./snoozeWakeModel";
+import { showToast } from "../ui/Toast";
 import {
   activeEnvironment,
   currentClient,
@@ -72,13 +75,14 @@ function publish(patch: Partial<ListState>) {
     next.unread = mergeUnread(next.automaticUnread ?? state.automaticUnread, next.manualUnread ?? state.manualUnread);
   state = { ...state, ...next };
   listeners.forEach((fn) => fn());
-  if (environmentId && ("automaticUnread" in patch || "attentionDismissals" in patch || "projectOrder" in patch || "olderOpen" in patch || "mentionReminders" in patch))
+  if (environmentId && ("automaticUnread" in patch || "attentionDismissals" in patch || "projectOrder" in patch || "olderOpen" in patch || "mentionReminders" in patch || "snoozeWokeSeen" in patch))
     writePrefs(environmentId, {
       unread: state.automaticUnread,
       attentionDismissals: state.attentionDismissals,
       projectOrder: state.projectOrder,
       olderOpen: state.olderOpen,
       mentionReminders: state.mentionReminders,
+      snoozeWokeSeen: state.snoozeWokeSeen,
     });
 }
 function subscribe(fn: () => void) {
@@ -109,7 +113,30 @@ function hydrate() {
     unread: mergeUnread(prefs.unread, []),
   };
   listeners.forEach((fn) => fn());
+  noteSnoozeWakes(getState().threads);
   void loadManualUnread();
+}
+
+// ---- snooze deadline wakes: resurface as unread, one toast per snooze (#47) ----
+
+/** Scan the listed threads for deadline wakes this phone has not reminded about. */
+function noteSnoozeWakes(threads: readonly Thread[]) {
+  // Before hydrate the seen markers are not loaded: reminding now would
+  // repeat a wake a restart already showed, and the marker would be lost.
+  if (!environmentId) return;
+  const plan = planSnoozeWakes(threads, state.snoozeWokeSeen, isThreadOpen);
+  if (!plan) return;
+  const automaticUnread = { ...state.automaticUnread };
+  for (const wake of plan.wakes) if (!wake.open) automaticUnread[wake.thread.id] = true;
+  publish({ snoozeWokeSeen: plan.seen, automaticUnread });
+  for (const wake of plan.wakes) {
+    if (wake.open) continue;
+    const id = wake.thread.id;
+    showToast(`Snooze ended: ${wake.thread.title || "Untitled"}`, {
+      title: "Open",
+      onPress: () => router.push({ pathname: "/thread/[id]", params: { id } }),
+    }, 8000);
+  }
 }
 
 onEnvironmentReset(() => {
@@ -326,6 +353,7 @@ subscribeApp(() => {
   if (threads === lastThreads) return;
   lastThreads = threads;
   armAttentionExpiry();
+  noteSnoozeWakes(threads);
 });
 subscribe(armAttentionExpiry);
 // Timers sleep in the background; coming back re-judges expiry at once.

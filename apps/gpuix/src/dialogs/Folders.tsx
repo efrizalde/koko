@@ -69,18 +69,18 @@ const ACCESS_OPTIONS = [
 /** Case is folded when comparing picks on the platforms whose volumes usually ignore it. */
 const FOLD_CASE = process.platform === 'win32' || process.platform === 'darwin'
 
-export function Folders({ projectId, close }: { projectId: string; close: () => void }) {
+export function Folders({ projectId, initialPaths, close }: { projectId: string; initialPaths?: string[]; close: () => void }) {
   const project = useApp((s) => s.projects.find((p) => p.id === projectId))
   useEffect(() => { if (!project) close() }, [project])
   if (!project) return null
   return (
     <Dialog onClose={close} width={600} testId="folders">
-      <FoldersBody project={project} close={close} />
+      <FoldersBody project={project} initialPaths={initialPaths} close={close} />
     </Dialog>
   )
 }
 
-function FoldersBody({ project, close }: { project: Project; close: () => void }) {
+function FoldersBody({ project, initialPaths, close }: { project: Project; initialPaths?: string[]; close: () => void }) {
   const t = useTheme()
   const window = useWindowSize({ intervalMs: 250 })
   const local = activeEnvironment().local
@@ -173,6 +173,8 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
       (result) => { if (ticket === generation.current) setMainMissing(!!result.main_missing) },
       () => {},
     )
+    // Folders picked with the new project land in the draft for review; Save is still the only write.
+    if (initialPaths?.length && supported) void preview(initialPaths)
     // Once, when the dialog opens; later previews carry their own answers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

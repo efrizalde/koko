@@ -1407,6 +1407,17 @@ test("a plan-approved mode change leaves Plan only from a Plan composer", () => 
   assert.equal(fold([thread("plan")]).thread.interaction_mode, "plan", "no flip without the daemon's reason")
 })
 
+test("a hydrated user row keeps the interaction mode its turn ran in", () => {
+  const state = seedFromGet({
+    thread: { id: "t", last_seq: 1 },
+    transcript: [
+      { role: "user", id: "u1", turn_id: T, seq: 1, message: { parts: [{ type: "text", text: "plan it" }] }, at: AT, interaction_mode: "plan" },
+    ],
+    pending_approvals: [],
+  })
+  assert.equal(state.blocks[0].interactionMode, "plan")
+})
+
 test("a thread goal folds into state, never a transcript row, and clears", () => {
   const goal = { text: "Ship it", revision: 1, updated_at: "2026-12-17T00:00:00Z" }
   const set = fold([{ kind: "thread_goal_updated", goal }])

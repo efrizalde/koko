@@ -157,6 +157,33 @@ describe('splitMath nested in blockquotes and lists', () => {
     expect(kinds('> - $$\n>   x\n>   $$')).toEqual(['math:\nx\n'])
     expect(kinds('- [ ] $$\n  x\n  $$')).toEqual(['math:\nx\n'])
   })
+  test('a bare TeX environment in a blockquote typesets whole; quoted prose stays quoted', () => {
+    const env = '\\begin{aligned}\nx &= y + z \\\\\n&= w\n\\end{aligned}'
+    const quoted = env.split('\n').map(line => `> ${line}`).join('\n')
+    expect(splitMath(`> intro\n>\n${quoted}\n> after`)).toEqual([
+      { kind: 'markdown', text: '> intro\n>' },
+      { kind: 'math', tex: env, source: env, fence: false },
+      { kind: 'markdown', text: '> after' },
+    ])
+    expect(kinds('>> \\begin{cases} a & x > 0 \\end{cases} done')).toEqual([
+      'math:\\begin{cases} a & x > 0 \\end{cases}',
+      'md:> > done',
+    ])
+    expect(kinds('- \\begin{aligned}\n  x &= y\n  \\end{aligned}\n- next')).toEqual([
+      'math:\\begin{aligned}\nx &= y\n\\end{aligned}',
+      'md:- next',
+    ])
+  })
+  test('a quoted text environment, mention, alert, or unclosed environment stays prose', () => {
+    for (const source of [
+      '> \\begin{itemize}\n> \\item x\n> \\end{itemize}',
+      '> Use \\begin{aligned} for alignment and \\end{aligned} to close it.',
+      '> [!NOTE]\n> \\begin{aligned}\n> x\n> \\end{aligned}',
+      '> \\begin{aligned}\n> x &= y',
+      '> \\begin{aligned}\\end{aligned}',
+      '>     \\begin{aligned}\n>     x\n>     \\end{aligned}',
+    ]) expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+  })
   test('a nested math fence typesets its body; Copy reads the body', () => {
     expect(splitMath('> ```math\n> x^2\n> ```')).toEqual([{ kind: 'math', tex: 'x^2', source: 'x^2', fence: true }])
     expect(splitMath('- ```latex\n  x\n  ```')).toEqual([{ kind: 'math', tex: 'x', source: 'x', fence: true }])

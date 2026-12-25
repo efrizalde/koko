@@ -200,7 +200,13 @@ export function useCompletion({
   attachmentViews?: ReadonlyMap<string, AttachmentView>
   commands: SlashCommand[]
 }) {
-  const mention = useMemo(() => mentionAtCaret(text, caret), [text, caret])
+  // The `@` whose picker is open, so typing spaces in a multi-word name keeps
+  // it open. Cleared the moment the caret leaves that query, so an old `@`
+  // in prose never reopens; Escape clears it too.
+  const [mentionContinuation, setMentionContinuation] = useState<number | null>(null)
+  const mention = useMemo(() => mentionAtCaret(text, caret, mentionContinuation), [text, caret, mentionContinuation])
+  const mentionStart = mention?.start
+  useEffect(() => { setMentionContinuation(mentionStart ?? null) }, [mentionStart])
   const ownThread = useApp((s) => (currentThreadId ? s.threads.find((t) => t.id === currentThreadId) : undefined))
   const threads = useApp((s) => (mention ? s.threads : EMPTY_THREADS))
   const projects = useApp((s) => (mention ? s.projects : EMPTY_PROJECTS))
@@ -741,6 +747,7 @@ export function useCompletion({
     const emacs = ctrl && isMacKeys()
     const key = emacs && raw === 'n' ? 'down' : emacs && raw === 'p' ? 'up' : raw
     if (key === 'escape') {
+      setMentionContinuation(null)
       setDismissed(menuKey)
       setInstantClose(true)
       return true
