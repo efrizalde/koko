@@ -5,17 +5,16 @@ import { pendingBadge } from '../../../../packages/koko-client/src/threadAttenti
 import { palMark, palThreads, PAL_MARK_LABEL, type PalMark } from '../../../../packages/koko-client/src/pals.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { WorkingGlyph } from '../kit/Working.tsx'
-import { muted } from '../nav/overlay.tsx'
+import { muted, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useNav } from '../nav/store.ts'
 import { useApp } from '../state.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { useTheme } from '../ui.tsx'
 
 const PAUSED = glyph('pause')
 
-/** The mark a Pal's row shows now. */
-export function usePalMark(pal: Pal): PalMark {
-  const ids = palThreads(pal)
+/** Whether any of these threads waits, works or sits unread, read live from the thread and nav stores. */
+function useThreadFlags(ids: readonly string[]) {
   const key = ids.join(',')
   const threadState = useApp((s) => {
     let waiting = false
@@ -38,101 +37,32 @@ export function usePalMark(pal: Pal): PalMark {
     }
     return (waiting ? 4 : 0) | (working ? 2 : 0) | (unread ? 1 : 0)
   })
-  return palMark({
-    status: pal.status,
-    attention: pal.attention,
+  return {
     waiting: (threadState & 2) !== 0 || (navState & 4) !== 0,
     working: (threadState & 1) !== 0 || (navState & 2) !== 0,
     unread: (navState & 1) !== 0,
-  })
+  }
+}
+
+/** The mark a Pal's row shows now. */
+export function usePalMark(pal: Pal): PalMark {
+  const flags = useThreadFlags(palThreads(pal))
+  return palMark({ status: pal.status, attention: pal.attention, ...flags })
 }
 
 /**
- * The marks of several Pals at once, in the order given. Pass an empty list while the section is open:
- * the selectors then read nothing, so an open section pays no aggregate cost.
+ * The one mark a folded Pals section shows for every Pal inside it: the same priority a row uses, so waiting beats a
+ * problem, work and unread. Paused stays out. It is a choice the reader made, not something asking for them.
  */
-export function usePalMarks(pals: readonly Pal[]): PalMark[] {
-  const threadKey = useApp((s) => {
-    if (!pals.length) return ''
-    const statusById = new Map(s.threads.map((thread) => [thread.id, thread.status]))
-    return pals.map((pal) => {
-      let flags = 0
-      for (const id of palThreads(pal)) {
-        if (statusById.get(id) === 'awaiting-approval') flags |= 2
-        if (statusById.get(id) === 'running') flags |= 1
-      }
-      return flags
-    }).join(',')
+export function usePalsMark(pals: readonly Pal[]): PalMark {
+  const flags = useThreadFlags(pals.flatMap((pal) => palThreads(pal)))
+  const attention = pals.find((pal) => pal.attention?.reason === 'blocked')?.attention ?? pals.find((pal) => pal.attention)?.attention
+  const mark = palMark({
+    status: pals.some((pal) => pal.status === 'error') ? 'error' : 'active',
+    attention,
+    ...flags,
   })
-  const navKey = useNav((s) => {
-    if (!pals.length) return ''
-    return pals.map((pal) => {
-      let flags = 0
-      for (const id of palThreads(pal)) {
-        if (pendingBadge('idle', s.pending[id])) flags |= 4
-        if (s.activity[id] === 'working') flags |= 2
-        if (s.unread[id]) flags |= 1
-      }
-      return flags
-    }).join(',')
-  })
-  const threadFlags = threadKey ? threadKey.split(',').map(Number) : []
-  const navFlags = navKey ? navKey.split(',').map(Number) : []
-  return pals.map((pal, i) => palMark({
-    status: pal.status,
-    attention: pal.attention,
-    waiting: ((threadFlags[i] ?? 0) & 2) !== 0 || ((navFlags[i] ?? 0) & 4) !== 0,
-    working: ((threadFlags[i] ?? 0) & 1) !== 0 || ((navFlags[i] ?? 0) & 2) !== 0,
-    unread: ((navFlags[i] ?? 0) & 1) !== 0,
-  }))
-}
-
-/** One hidden state and how many Pals carry it, for a folded section header. */
-export interface PalMarkSummary {
-  mark: Exclude<PalMark, 'paused' | 'none'>
-  count: number
-}
-
-const SUMMARY_ORDER: PalMarkSummary['mark'][] = ['waiting', 'error', 'working', 'unread']
-
-/**
- * Fold many Pal marks into the header summary, in the same priority a single row uses.
- * Paused stays out: it is a state the reader set, not work claiming attention, and a folded
- * header that always shows it would train the reader to ignore the marks that do claim it.
- */
-export function summarizePalMarks(marks: readonly PalMark[]): PalMarkSummary[] {
-  return SUMMARY_ORDER
-    .map((mark) => ({ mark, count: marks.filter((each) => each === mark).length }))
-    .filter((entry) => entry.count > 0)
-}
-
-/** The summary in words, for the folded toggle's accessible name: "1 waiting for you, 2 unread". */
-export function palMarkSummaryLabel(summary: readonly PalMarkSummary[]): string {
-  return summary.map(({ mark, count }) => {
-    if (mark === 'waiting') return `${count} waiting for you`
-    if (mark === 'error') return count === 1 ? '1 needs attention' : `${count} need attention`
-    if (mark === 'working') return `${count} working`
-    return `${count} unread`
-  }).join(', ')
-}
-
-/**
- * The folded header's marks: each hidden state's own glyph, with its count beside it past one.
- * Passive, inside the section toggle, so the fold keeps one control and the glyphs add no second action.
- */
-export function PalMarkSummaryRow({ summary }: { summary: readonly PalMarkSummary[] }) {
-  const t = useTheme()
-  if (!summary.length) return null
-  return (
-    <div testId="pals-section-summary" style={{ display: 'flex', alignItems: 'center', gap: 2, marginLeft: 2, pointerEvents: 'none' }}>
-      {summary.map(({ mark, count }) => (
-        <div key={mark} style={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <PalMarkGlyph mark={mark} />
-          {count > 1 ? <Label color={muted(t, 0.72)} size={11} weight={600} style={{ pointerEvents: 'none' }}>{String(count)}</Label> : null}
-        </div>
-      ))}
-    </div>
-  )
+  return mark === 'paused' ? 'none' : mark
 }
 
 /** amber-600 / dark:amber-300/90, as a waiting thread row. */
@@ -149,4 +79,16 @@ export function PalMarkGlyph({ mark }: { mark: PalMark }) {
     : mark === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : <Icon source={PAUSED} size={12} color={muted(t, 0.6)} />
   return <div aria-label={PAL_MARK_LABEL[mark]} style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>
+}
+
+/** The folded section's summary glyph. Never icon-only: its words ride a tooltip, as a thread row's status glyph does. */
+export function PalSectionMark({ mark }: { mark: PalMark }) {
+  if (mark === 'none') return null
+  return (
+    <Tip label={PAL_MARK_LABEL[mark]} side="bottom" size={15}>
+      <div testId="pals-collapsed-mark" aria-label={PAL_MARK_LABEL[mark]} style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <PalMarkGlyph mark={mark} />
+      </div>
+    </Tip>
+  )
 }

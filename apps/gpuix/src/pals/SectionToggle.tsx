@@ -1,6 +1,5 @@
 // The clickable title of the sidebar's Pals and Groups sections. What the reader folds stays folded across restarts.
-// A folded section keeps its hidden state on this same control, so waiting or unread work never disappears with the fold.
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { focusVisibleOutline } from '../kit/focusOutline.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { muted } from '../nav/overlay.tsx'
@@ -15,18 +14,15 @@ export function usePalSectionOpen(section: PalSection): boolean {
 }
 
 /**
- * One control for the fold: the title, its chevron, and, while folded, a passive summary of what the fold hides.
- * `summaryLabel` names that hidden state for assistive tech, since the summary glyphs alone would be icon only.
- * The hit area is the full 28px header height and extends 6px left of the title without moving the title itself,
- * so both section titles stay aligned with the rows under them.
+ * One control for the fold: the title and its chevron. The hit area is the full 28px header height and
+ * extends 6px left of the title without moving the title itself, so both section titles stay aligned
+ * with the rows under them, and hover and press fills show the title is clickable.
  */
-export function SectionToggle({ section, label, color, size, summary, summaryLabel }: {
+export function SectionToggle({ section, label, color, size }: {
   section: PalSection
   label: string
   color: string
   size?: number
-  summary?: ReactNode
-  summaryLabel?: string
 }) {
   const t = useTheme()
   const open = usePalSectionOpen(section)
@@ -39,7 +35,7 @@ export function SectionToggle({ section, label, color, size, summary, summaryLab
       role="button"
       tabIndex={0}
       aria-expanded={open}
-      aria-label={!open && summaryLabel ? `Expand ${label}, ${summaryLabel}` : `${open ? 'Collapse' : 'Expand'} ${label}`}
+      aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
       onClick={toggle}
       onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle() }}
       onMouseEnter={() => setHover(true)}
@@ -55,7 +51,6 @@ export function SectionToggle({ section, label, color, size, summary, summaryLab
     >
       <Label color={color} size={size} style={{ pointerEvents: 'none' }}>{label}</Label>
       <Chevron open={open} size={12} color={hover ? t.text : muted(t, 0.65)} />
-      {!open && summary ? summary : null}
     </div>
   )
 }
