@@ -845,6 +845,9 @@ async fn worktree_merge_previews_fast_forwards_and_refuses_dirty_diverged_and_st
     use methods::{WorktreeMergeParams, WorktreeMergePreviewParams, WorktreeMergeVerdict};
     let (fixture, thread) = ordinary_worktree_fixture().await;
     let path = PathBuf::from(&thread.cwd);
+    // The fixture root is also the daemon data folder. Exclude its files
+    // locally so the project checkout reads clean, as a real checkout does.
+    std::fs::write(fixture.root.join(".git/info/exclude"), "*\n").unwrap();
     let project_branch = Repo::new(&fixture.root).current_branch().await.unwrap();
     std::fs::write(path.join("tracked.txt"), "committed work\n").unwrap();
     run_git(&path, &["add", "."]);
