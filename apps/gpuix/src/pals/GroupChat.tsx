@@ -128,6 +128,8 @@ function GroupFloatingHeader({ group, pals }: { group: PalGroup; pals: Map<PalId
   const t = useTheme()
   const g = useGlass()
   const dark = t.variant === 'dark'
+  const dockKey = groupDockKey(group.id)
+  const dock = useDock(dockKey)
   const [hover, setHover] = useState(false)
   const speaking = (group.round?.speaking ?? []).map((id) => pals.get(id)?.profile.name).filter((name): name is string => !!name)
   const planner = group.planning ? pals.get(group.planning)?.profile.name ?? 'The organizer' : null
@@ -163,12 +165,12 @@ function GroupFloatingHeader({ group, pals }: { group: PalGroup; pals: Map<PalId
       <div
         role="button"
         tabIndex={0}
-        aria-label={status ? `${group.name} · ${status} — group settings` : `${group.name} settings`}
+        aria-label={status ? `${group.name}, ${status}. Open details` : `${group.name} details`}
         testId="group-floating-cluster"
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        onClick={() => openGroupSettings(group.id)}
-        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openGroupSettings(group.id) }}
+        onClick={() => setDock(dockKey, { open: !dock.open })}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setDock(dockKey, { open: !dock.open }) }}
         style={{
           display: 'flex',
           flexDirection: 'column',

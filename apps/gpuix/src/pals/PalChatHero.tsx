@@ -7,6 +7,7 @@
 //   warm proactive welcome with clickable starter prompts and unlocks the chat-only composer.
 import { useEffect, useState } from 'react'
 import type { Pal, PalModel } from '../../../../packages/koko-client/src/types.ts'
+import { toggleDock } from '../dock/store.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -16,7 +17,7 @@ import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { frostBackdrop, frostFill, frostHoverFill, raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { toastProblem } from '../problems/toast.ts'
-import { requireThreadClient, useApp } from '../state.ts'
+import { focusPane, requireThreadClient, useApp, usePaneAccess } from '../state.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { pickPalActivityPhrase, resolvePalActivityCategory } from './activityPhrases.ts'
 import { usePalMark } from './marks.tsx'
@@ -73,11 +74,12 @@ function useSmartStatus(pal: Pal): { ring: ReturnType<typeof usePalMark> | 'idle
  * Floating top-center Pal overlay for an active chat:
  * - Bigger floating circular avatar (52px) with subtle state ring and soft elevation
  * - Frosted pill chip right below holding name + optional quiet status (hidden when idle)
- * Click opens Pal Settings; right-click opens the Pal menu.
+ * Click toggles the Pal detail right sidebar; right-click opens the Pal menu.
  */
 export function PalFloatingHeader({ pal }: { pal: Pal }) {
   const t = useTheme()
   const g = useGlass()
+  const pane = usePaneAccess()
   const dark = t.variant === 'dark'
   const { ring, status } = useSmartStatus(pal)
   const [hover, setHover] = useState(false)
@@ -91,6 +93,10 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
   const chipBg = hover
     ? frostHoverFill(g, 'menus', chipSolidHover)
     : frostFill(g, 'menus', chipSolid, 'frostMenu')
+  const openSidebar = () => {
+    focusPane(pane.id)
+    toggleDock()
+  }
 
   return (
     <div
@@ -108,15 +114,15 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
       <div
         role="button"
         tabIndex={0}
-        aria-label={status ? `${name} · ${status} — open settings` : `${name} settings`}
+        aria-label={status ? `${name}, ${status}. Open details` : `${name} details`}
         testId="pal-floating-avatar"
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        onClick={() => openPalSettings(pal.id)}
+        onClick={openSidebar}
         onAuxClick={(e: { isRightClick?: boolean; button?: number; x?: number; y?: number }) => {
           if (e.isRightClick || e.button === 2) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 })
         }}
-        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id) }}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openSidebar() }}
         style={{
           display: 'flex',
           flexDirection: 'column',
@@ -224,6 +230,7 @@ function proactiveWelcomeCopy(pal: Pal, modelLabel: string): string {
 export function PalEmptyHero({ pal }: { pal: Pal }) {
   const t = useTheme()
   const g = useGlass()
+  const pane = usePaneAccess()
   const dark = t.variant === 'dark'
   const threadId = useApp((s) => s.selectedId)
   const machineId = useApp((s) => s.selectedMachineId)
@@ -289,10 +296,18 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
       <div
         role="button"
         tabIndex={0}
-        aria-label={`${name} settings`}
+        aria-label={`${name} details`}
         testId="pal-empty-avatar"
-        onClick={() => openPalSettings(pal.id)}
-        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id) }}
+        onClick={() => {
+          focusPane(pane.id)
+          toggleDock()
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'enter' || e.key === 'space') {
+            focusPane(pane.id)
+            toggleDock()
+          }
+        }}
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
       >
         <PalAvatar pal={pal} size={76} ring={!modelReady ? 'waiting' : justConfiguredModel ? 'working' : ring} />
