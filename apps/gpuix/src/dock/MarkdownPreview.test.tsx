@@ -9,7 +9,8 @@ const { ThemeProvider } = await import('../ui.tsx')
 const { armedPreviewCopy } = await import('./previewCopy.ts')
 const { onWindowKeyDown } = await import('../nav/keys.ts')
 const { setKeyPlatform } = await import('../platform/keys.ts')
-const { noteWindowSelectionChange } = await import('../transcript/quoteSelection.ts')
+const { hasWindowSelection, noteWindowSelectionChange } = await import('../transcript/quoteSelection.ts')
+const { getNav, setNav } = await import('../nav/store.ts')
 
 const filler = (word: string, count = 40) => Array.from({ length: count }, (_, i) => `${word} paragraph ${i}.\n`).join('\n')
 type Harness = ReturnType<typeof harness>
@@ -110,6 +111,8 @@ test('the outline is one tab stop, arrows move focus, and a folded entry counts 
 
 test('a press outside ends the Select All claim, and a drag entering claims it again', async () => {
   const restore = setKeyPlatform('darwin')
+  const selectionBefore = hasWindowSelection()
+  const keyboardNavBefore = getNav().keyboardNav
   const h = harness()
   const selectAll = () => onWindowKeyDown({ key: 'a', modifiers: { cmd: true } } as never)
   const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
@@ -143,5 +146,5 @@ test('a press outside ends the Select All claim, and a drag entering claims it a
     h.fire(root, { eventType: 'mouseMove', pressedButton: 0 })
     selectAll()
     expect(armedPreviewCopy('First')).toBe(SOURCE.trimEnd())
-  } finally { noteWindowSelectionChange(false); h.close(); restore() }
+  } finally { noteWindowSelectionChange(selectionBefore); setNav({ keyboardNav: keyboardNavBefore }); h.close(); restore() }
 })
