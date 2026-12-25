@@ -855,7 +855,7 @@ async fn add_one(
                 }
                 if n == 1 && indistinguishable(&member.repo, &identity, &ties) {
                     let hint = if member.repo.remote.is_some() && identity.remote.is_none() {
-                        "A folder with its name is already in this group folder, and Koko can't tell if it is this repository. If it is, set that folder's origin remote to this repository's remote, then try again. If it is not, move that folder away, then try again."
+                        "A folder with its name is already here, and Koko can't tell if it is this repository. If it is, set that folder's origin remote to this repository's remote, then try again. If it is not, move it away, then try again."
                     } else {
                         "A folder with its name is already in this group folder, and Koko can't tell if it is this repository. If it is, add it in Repositories. If it is not, move that folder away, then try again."
                     };

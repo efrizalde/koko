@@ -482,6 +482,8 @@ async fn a_taken_folder_that_cannot_be_told_apart_shows_a_problem_and_no_clone()
     rounds_until(&t.p, "fedora shows a problem for docs", || problem().is_some()).await;
     let hint = problem().unwrap().hint.unwrap_or_default();
     assert!(hint.contains("origin"), "the problem says what to do: {hint}");
+    // The client only shows hints up to 240 characters, so a longer one would be replaced.
+    assert!(hint.len() <= 240, "the hint reaches the person: {} characters", hint.len());
     assert!(!member_paths(&t.p.b, t.on_b).contains(&"docs".to_string()));
     assert!(!t.fedora.join("docs-2").exists(), "no clone beside the folder it cannot tell apart");
     assert_eq!(std::fs::read_to_string(t.fedora.join("docs/n.md")).unwrap(), "n", "the folder there is left alone");
