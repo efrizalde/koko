@@ -30,7 +30,7 @@ A running turn does not lock the composer.
 | You want to | Do this |
 | :--- | :--- |
 | Send something for later | **Queue follow-up**. It goes when the current work finishes. You can edit a queued message in place. |
-| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
+| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Grok Build, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
 | Ask without interrupting | `/btw` asks a side question, answered from the transcript so far. The running agent never sees it. |
 | Stop | **Stop generation**, or `/stop`. |
 | Keep it on one objective | Set a thread goal. It is sent with every turn until you pause or clear it. |
@@ -175,7 +175,7 @@ koko watch
 
 Use **Resume session**, `/resume`, `/sessions`, the project menu, or the command palette. Filter saved sessions by harness and project, then search by title, directory, or native ID. Choosing an already imported session reopens its Koko thread, including archived ones. The import reads existing messages and tool history up to 64 MB. It keeps the original working directory and does not rerun tools, reconstruct old checkpoints, or attribute historical costs to Koko.
 
-Claude Code, Codex, OpenCode, Pi, Oh My Pi, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
+Claude Code, Codex, OpenCode, Pi, Oh My Pi, Grok Build, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
 
 ```sh
 koko sessions --provider codex --query "session picker"
@@ -222,9 +222,19 @@ Koko supports OpenCode 1.10+ in the 1.x line and 2.2+ in the 2.x line. OpenCode 
 
 OpenCode 2 accepts session instruction entries and in-place mode changes. Its forms use the standard question UI. Neither branch offers Koko effort controls.
 
+<a id="grok-build"></a>
+
+### Grok Build, and moving from Cursor
+
+Cursor's agent is Grok Build now, so Koko lists them as one harness. Install the `grok` CLI on the daemon host, version 2.0 or later for the Cursor models, then sign in under **Settings → Accounts → Add account → Grok Build**. Each account keeps its own login, so you can add several.
+
+The model picker shows Grok's own names, reasoning efforts, speed and context sizes. All four permission modes, Plan, questions, steering and subagents work.
+
+Chats you started on Cursor keep running on Cursor's SDK with their sign-in. New chats, schedules and delegated agents that still ask for Cursor run on Grok Build with the same model. They stay on Cursor while the host has no signed-in Grok Build that lists that model.
+
 <a id="cursor-sdk"></a>
 
-### Authenticate Cursor’s SDK
+### Keep older Cursor chats signed in
 
 Install Node.js 22.13+ and npm on the daemon host. **Settings → Agent providers → Cursor** installs and signs in the local SDK. The browser opens on the client machine. The process uses the official SDK login independent from Cursor app or CLI sign-in, or the configured `CURSOR_API_KEY`, which takes precedence.
 
