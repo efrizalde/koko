@@ -86,10 +86,9 @@ Daemon menjalankan agent dan menyimpan riwayat sesi. Ponsel, terminal, dan deskt
 | Claude Code | CLI native, termasuk [melanjutkan sesi](GUIDE.md#resume-a-conversation-started-elsewhere) |
 | Codex | App Server |
 | OpenCode | [Server API](GUIDE.md#opencode-versions) |
-| Cursor | [SDK lokal](GUIDE.md#cursor-sdk) |
 | Pi dan Oh My Pi | [RPC lewat standard I/O](GUIDE.md#pi-and-oh-my-pi) |
 | Antigravity | [CLI agy](GUIDE.md#antigravity), dengan ACP pada versi yang mendukung |
-| Grok Build | ACP lewat standard I/O |
+| Grok Build (dulu Cursor) | [ACP lewat standard I/O](GUIDE.md#grok-build) |
 | Agent ACP lain | Agent Client Protocol, lewat **More agents** di Settings |
 
 Model, metode login, dan pilihan persetujuan mengikuti harness yang terpasang.

@@ -85,7 +85,7 @@ export const SETTINGS_SECTIONS = [
   section('plugins-sources', 'plugins', 'Plugins and sources', 'plugins packages marketplaces extensions sources install'),
   section('plugins-copies', 'plugins', 'Recent copies', 'copied plugins jobs history'),
   // Projects
-  section('project-settle', 'projects', 'When a thread settles', 'settle idle archive stop dev server port process clean build output target node_modules folders'),
+  section('project-settle', 'projects', 'When a thread settles', 'settle auto-settle inactive idle archive stop dev server port process clean build output target node_modules folders'),
   section('project-worktrees', 'projects', 'Worktrees', 'worktree disk space size clean remove'),
   // Computer use
   section('computer-access', 'computer', 'Access', 'cursor keyboard agent cursor ask first apps allowed without asking permission'),
@@ -158,9 +158,12 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('archived-worktree-cleanup', 'general', 'general-worktrees', 'Remove eligible archived worktrees', 'cleanup clean merged archive automatic'),
   control('generate-titles', 'general', 'general-threads', 'Generate thread titles', 'names first message rename'),
   control('title-agent', 'general', 'general-threads', 'Title agent', 'thread agent recaps summaries'),
+  control('auto-settle', 'general', 'general-threads', 'Auto-settle inactive threads', 'settled group older inactive idle automatic'),
+  control('archive-settled', 'general', 'general-threads', 'Archive settled threads', 'archive settled automatic cleanup old threads'),
   control('tell-agents', 'general', 'general-threads', 'Tell agents about Koko', 'guide sessions images notes tasks'),
   control('ask-before-closing', 'general', 'general-threads', 'Ask before closing while threads work', 'quit confirmation close window stop agents'),
   control('wrap-lines', 'general', 'files', 'Wrap lines', 'file tabs editor sideways scroll soft wrap'),
+  control('project-auto-settle', 'projects', 'project-settle', 'Auto-settle inactive threads', 'project settle inactive idle older general setting override'),
   control('interface-size', 'appearance', 'size', 'Interface size', 'zoom scale text bigger smaller actual size'),
   control('panel-animation', 'appearance', 'motion', 'Panel animation', 'duration sidebar dock sheets instant reduce motion'),
   control('translucent-composer', 'appearance', 'composer-style', 'Translucent composer', 'blur messages scroll behind input controls glass'),
@@ -202,6 +205,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
   control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
   control('setup-again', 'about', 'about-app', 'Setup Again', 'onboarding welcome walkthrough restart setup first run'),
+  control('clean-on-settle', 'projects', 'project-settle', 'Clean build output when it settles', 'clean build output settle settled target node_modules folders disk space'),
   control('prewarm-new-chats', 'background', 'background', 'Prewarm new chats', 'prewarm first turn draft warm start session composing faster send'),
 ]
 

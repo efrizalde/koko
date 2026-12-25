@@ -18,6 +18,7 @@ import { useTasks } from "../state/tasks";
 import { usePals } from "../state/pals";
 import { activitySummary } from "../state/tasksModel";
 import {
+  comparisonLabels,
   DEFAULT_FILTER,
   emptyText,
   filterThreads,
@@ -336,17 +337,19 @@ export function Sidebar() {
   const filtering = filteringNow;
   const signals = useMemo(() => attentionSignals(list), [list]);
 
+  const compareLabels = useMemo(() => comparisonLabels(lists.threads), [lists.threads]);
   const ctx = useMemo<ThreadRowContext>(
     () => ({
       variant: "sidebar",
       query: filter.query,
       activeId,
       projectName: (thread) => lists.projectLabelOf(thread),
+      compareLabel: (thread) => compareLabels.get(thread.id),
       machine: lists.machineOfThread,
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
     }),
-    [activeId, lists, filter.query],
+    [activeId, lists, filter.query, compareLabels],
   );
 
   // Shelf and flat rows sit outside a project group, so their subtitle names the project.

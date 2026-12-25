@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   activityLine,
   bucketWord,
+  comparisonLabels,
   DEFAULT_FILTER,
   emptyText,
   filterThreads,
@@ -340,4 +341,20 @@ test("shelves: an unseen mention leads Needs you and wakes its group from Snooze
   assert.deepEqual(shelves.snoozed.map((t) => t.id), ["snoozed"]);
   assert.deepEqual(shelves.recent.map((t) => t.id), ["plain"]);
   assert.equal(shelves.counts.needsYou, 3);
+});
+
+test("comparisonLabels numbers live runs oldest first and drops archived or lone runs", () => {
+  const threads = [
+    thread("third", { comparison_group_id: "g1", created_at: at(30) }),
+    thread("first", { comparison_group_id: "g1", created_at: at(50) }),
+    thread("second", { comparison_group_id: "g1", created_at: at(40) }),
+    thread("archived", { comparison_group_id: "g1", status: "archived", created_at: at(60) }),
+    thread("lone", { comparison_group_id: "g2", created_at: at(50) }),
+    thread("plain", { created_at: at(50) }),
+  ];
+  assert.deepEqual([...comparisonLabels(threads)], [
+    ["first", "Compare 1 of 3"],
+    ["second", "Compare 2 of 3"],
+    ["third", "Compare 3 of 3"],
+  ]);
 });

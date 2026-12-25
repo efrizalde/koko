@@ -180,6 +180,15 @@ The setup executable bundles Microsoft’s app-local VC runtime DLLs, including 
 
 Koko’s Windows WebView library statically links the Microsoft WebView2 loader from SDK 1.0.3650.58 through `webview2-com-sys`. The `webview2-com` and `windows` crates carry MIT or Apache-2.0 terms. For the Microsoft SDK, consult LICENSE.txt in the NuGet package. Setup contains Microsoft’s Evergreen bootstrapper, which installs the runtime only if absent. Microsoft maintains the runtime and provides the [WebView2 distribution terms](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution). Koko’s project license does not cover the Microsoft binaries.
 
+## Embedded PDF.js viewer assets
+
+The daemon embeds the PDF.js module and worker from `pdfjs-dist@4.10.38` under `crates/koko-daemon/src/pdf_assets/`, gzip compressed, with the Apache License 2.0 text beside them in `LICENSE`. The hashes below cover the checked-in `.gz` files. A daemon test refuses drift from this record, so replacing an asset means reviewing the new version and updating the version and hashes together.
+
+| File | SHA-256 |
+| :--- | :--- |
+| `pdf.min.mjs.gz` | `305391c36155f32ebf852d1a04ccdf9807bbd6d0eb049940c5612fd840ab349e` |
+| `pdf.worker.min.mjs.gz` | `afbe1604882671c499934bcc89c88c37127779f960828acd62cb69687b2a79b4` |
+
 ## Fonts that ship in the apps
 
 | Family | Origin and use |

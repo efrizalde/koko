@@ -11,6 +11,7 @@ import { handOff } from './actions.ts'
 import { N } from './glyphs.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 /** The target row's trailing slot: the arrow fades in with a 4px slide on hover and out over 100 ms (`t-reveal`); the loader swaps in for it when the hand-off starts (`IconSwap`). */
 export function HandoffTrailing({ busy, hover }: { busy: boolean; hover: boolean }) {
@@ -41,7 +42,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
   const [hover, setHover] = useState<string | null>(null)
   const listed = useApp((s) => s.threads.find((x) => x.id === threadId))
   const kind = (thread ?? listed)?.provider.kind
-  const choices = providers.filter((p) => p.available && p.kind !== kind)
+  const choices = selectableProviders(providers).filter((p) => p.available && p.kind !== kind)
   const close = () => setNav({ handoff: null })
   return (
     <Dialog onClose={close} width={448} testId="handoff-dialog">

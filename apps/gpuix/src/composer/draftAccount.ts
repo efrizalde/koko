@@ -3,6 +3,7 @@
 // load it directly.
 import { CLI_INSTANCE } from '../shared/lib/accounts.ts'
 import type { AccountSummary, ProviderInstance, ProviderKind, ProviderStatus, Settings } from '../../../../packages/koko-client/src/types.ts'
+import { savedProvider } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export type DraftProvider = ProviderInstance & { pinAccount?: boolean }
 
@@ -51,7 +52,7 @@ export function draftProvider({ stored, available, accounts, settings, projectPa
     if ((stored.pinAccount || stored.instance !== CLI_INSTANCE) && known(stored.kind, stored.instance)) return { kind: stored.kind, instance: stored.instance }
     return { kind: stored.kind, instance: instanceFor(stored.kind) }
   }
-  const pick = available.find((p) => p.kind === settings?.default_provider) ?? available[0]
+  const pick = savedProvider(available, stored?.kind) ?? savedProvider(available, settings?.default_provider) ?? available[0]
   return pick ? { kind: pick.kind, instance: instanceFor(pick.kind) } : null
 }
 

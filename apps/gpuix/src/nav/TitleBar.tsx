@@ -54,6 +54,7 @@ import { goBack, goForward, newThread, openThread, useNavigationAvailability } f
 import { Menu, MenuItem, MenuSeparator, MenuSub, muted, Tip } from './overlay.tsx'
 import { eventHint, requestRowJump, useThreadEvents } from '../transcript/eventLines.ts'
 import { getNav, setNav, useNav } from './store.ts'
+import { chordCaps, useCommandChord } from './keybindings.ts'
 import { parentMachineOf } from './remoteChildren.ts'
 import { providerLabel } from '../sidebar/model.ts'
 import { useSidebarDragging, useSidebarWidth } from '../shell/layout.ts'
@@ -65,6 +66,7 @@ import { usePalForThread } from '../pals/store.ts'
 import { PalTitleActions } from '../pals/PalTitleActions.tsx'
 import { GroupTitleActions } from '../pals/GroupChat.tsx'
 import { useGroup as usePalGroup, useGroupsUi } from '../pals/groups.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export const TITLEBAR = 46
 export const RAIL = 52
@@ -134,6 +136,7 @@ export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: bo
   const settingsOpen = useNav((s) => s.settingsOpen)
   const { canBack, canForward } = useNavigationAvailability()
   const sidebarWidth = useSidebarWidth()
+  const panelChord = useCommandChord('toggle-thread-panel')
   const resizing = useSidebarDragging()
   const { leading, trailing } = useWindowControlsLayout()
   // The title column rides the panel slide, so it follows the slide's start (a frame after the panel's
@@ -153,7 +156,7 @@ export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: bo
     <div {...ISLAND} windowDrag testId="titlebar-drag" style={{ display: 'flex', width: '100%', height: TITLEBAR, flexShrink: 0, position: 'relative' }}>
       <div style={{ position: 'absolute', left: leading, top: 0, height: TITLEBAR, display: 'flex', alignItems: 'center' }}>
         {showNavigation && (
-          <ChromeIcon icon={N.layoutSidebar} motion="toggleSidebar" label="Toggle thread sidebar" tooltip="Toggle sidebar (⌘B)" onClick={toggle} testId="sidebar-toggle" />
+          <ChromeIcon icon={N.layoutSidebar} motion="toggleSidebar" label="Toggle thread sidebar" tooltip={`Toggle sidebar${panelChord ? ` (${chordCaps(panelChord).join('')})` : ''}`} onClick={toggle} testId="sidebar-toggle" />
         )}
         <AppMenu />
         {showDivider && (
@@ -241,6 +244,7 @@ function AppMenu() {
   const [check, setCheck] = useState<AgentCheck>({ state: 'idle' })
   const [open, setOpen] = useState(false)
   const addProject = useAddProject()
+  const settingsChord = useCommandChord('open-settings')
   const reloadAgents = async () => {
     if (check.state === 'checking') return
     setCheck({ state: 'checking' })
@@ -270,7 +274,7 @@ function AppMenu() {
       )}
     >
       <MenuItem id="add" icon={N.folderAdd} motion="folderAdd" label="Add project" onSelect={() => void addProject()} />
-      <MenuItem id="settings" icon={N.settings} motion="settings" label="Settings" shortcut="⌘," onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuItem id="settings" icon={N.settings} motion="settings" label="Settings" shortcut={settingsChord ? chordCaps(settingsChord).join('') : undefined} onSelect={() => setNav({ settingsOpen: true })} />
       <MenuItem id="commands" icon={N.command} motion="commands" label="Commands and shortcuts" shortcut="⌘K" onSelect={() => setNav({ paletteOpen: true })} />
       {/* macOS has these in the View menu of the menu bar (`ui_zoom.rs`). */}
       {!isMacKeys() && <ZoomMenuItems />}
@@ -478,7 +482,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   }
   const ancestors = ancestorsOf(thread)
   const mainThread = thread.subagent ? undefined : ancestors[0]
-  const others = providers.filter((p) => p.available && p.kind !== thread.provider.kind)
+  const others = selectableProviders(providers).filter((p) => p.available && p.kind !== thread.provider.kind)
   const compactHandoff = inSplit || narrow
   const box = size === 'md' ? 28 : 24
   const strip = group.threadId === thread.id && !thread.subagent
@@ -683,10 +687,11 @@ function PanelToggles() {
   const pane = usePaneAccess()
   const threadId = useApp((s) => s.selectedId)
   const dock = useDock(threadId)
+  const dockChord = useCommandChord('toggle-dock')
   return (
     <>
       {threadId && <EnvironmentTrigger key={threadId} threadId={threadId} />}
-      <ChromeIcon icon={N.panelRight} motion="toggleDock" label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar (⌘J)`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
+      <ChromeIcon icon={N.panelRight} motion="toggleDock" label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar${dockChord ? ` (${chordCaps(dockChord).join('')})` : ''}`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
     </>
   )
 }

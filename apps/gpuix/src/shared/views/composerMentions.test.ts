@@ -26,6 +26,24 @@ describe('mentionAtCaret', () => {
   })
 })
 
+describe('mentionAtCaret with spaces', () => {
+  test('an open picker stays open across spaces, an old @ never reopens', () => {
+    const text = 'see @Release notes draft'
+    const at = text.indexOf('@')
+    expect(mentionAtCaret(text, text.length, at)).toEqual({ start: at, query: 'Release notes draft' })
+    expect(mentionAtCaret('see @Release ', 13, at)).toEqual({ start: at, query: 'Release ' })
+    // No continuation, or a different one: prose stays prose.
+    expect(mentionAtCaret(text, text.length)).toBeNull()
+    expect(mentionAtCaret(text, text.length, 0)).toBeNull()
+    // A new line, a double space, or a leading space ends it.
+    for (const closed of ['@Release\nnotes', '@Release  notes', '@ Release', '@Release\tnotes'])
+      expect(mentionAtCaret(closed, closed.length, 0)).toBeNull()
+    // An email never opens, continuation or not.
+    expect(mentionAtCaret('mail@company.com', 16, 4)).toBeNull()
+    expect(mentionAtCaret('mail me at a@b.co please', 24, 11)).toBeNull()
+  })
+})
+
 describe('hashAtCaret', () => {
   test('opens at a token start and stays closed mid-word', () => {
     expect(hashAtCaret('#4', 2)).toEqual({ start: 0, query: '4' })
@@ -104,5 +122,6 @@ describe('parseMentionQuery', () => {
     expect(parseMentionQuery('folder:src')).toEqual({ kind: 'folder', prefixLength: 7, term: 'src' })
     expect(parseMentionQuery('folders:')).toEqual({ kind: 'folder', prefixLength: 8, term: '' })
     expect(parseMentionQuery('src')).toEqual({ kind: null, prefixLength: 0, term: 'src' })
+    expect(parseMentionQuery('note:Release notes ')).toEqual({ kind: 'note', prefixLength: 5, term: 'Release notes' })
   })
 })

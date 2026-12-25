@@ -192,11 +192,15 @@ impl Orchestrator {
         };
 
         // The fork carries the source's current provider, model and effort.
-        // Its permission mode is the caller's when named (a side chat asks
-        // for supervised, so nothing mutates without approval until the
-        // person promotes it) and the source's otherwise.
+        // Its permission mode is the caller's when named and the source's
+        // otherwise, except a side chat: read-only by default (#51), so an
+        // unnamed mode starts supervised instead of inheriting a parent
+        // that may mutate without approval. Naming a mode stays the
+        // explicit opt-in, like promoting the chat later.
         let target = self.thread_target(source.id)?.target;
-        let permission_mode = params.permission_mode.unwrap_or(source.permission_mode);
+        let permission_mode = params
+            .permission_mode
+            .unwrap_or_else(|| if params.side_chat == Some(true) { PermissionMode::Supervised } else { source.permission_mode });
         self.validate_mode(&target.provider, None, permission_mode)?;
         let title = params.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{} (fork)", source.title));
 

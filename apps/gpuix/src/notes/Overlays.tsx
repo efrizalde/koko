@@ -105,7 +105,7 @@ function SaveToNote({ capture }: { capture: Capture }) {
   const choose = async (id: string | null) => {
     if (guard.current) return
     guard.current = true; setBusy(true)
-    const body = savedMessageMarkdown(capture.text, capture.threadTitle, capture.threadId, capture.seq)
+    const body = savedMessageMarkdown(capture.text, capture.threadTitle, capture.threadId, capture.seq, capture.excerpt)
     try {
       let note
       if (!id) {

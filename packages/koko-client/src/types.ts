@@ -1551,6 +1551,8 @@ export type TranscriptEntry =
       seq: EventSeq;
       message: UserMessage;
       at: DateTime;
+      /** The interaction mode this turn ran in (#111); absent is `default`. */
+      interaction_mode?: InteractionMode;
     }
   | {
       role: "assistant";
@@ -3944,7 +3946,7 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
-  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  /** Absent inherits the source's mode, except a side chat defaults to `supervised`. */
   permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
@@ -4242,9 +4244,13 @@ export const DEFAULT_BUILD_OUTPUT_FOLDERS = ["target", "node_modules", ".next", 
 
 /** A project's cleanup when its threads settle (`Settings.thread_cleanup`). Everything is off by default. */
 export interface ThreadCleanupSettings {
+  /** This project's auto-settle time, overriding `Settings.older_after`. Absent: inherit it. */
+  older_after?: OlderAfter;
   settle_after?: SettleAfter;
   /** Stop the processes and ports a thread started once it settles. */
   stop_on_settle?: boolean;
+  /** Remove a thread's worktree build output once it settles. Only git-ignored folders are removed. */
+  clean_on_settle?: boolean;
   /** Remove a thread's worktree build output when it is archived. */
   clean_on_archive?: boolean;
   /** Folder names to clean; empty or absent: `DEFAULT_BUILD_OUTPUT_FOLDERS`. Only git-ignored folders are removed. */
@@ -4362,6 +4368,8 @@ export interface Settings {
   compaction?: CompactionSettings;
   /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
+  /** "Archive settled threads". Absent: never, settled threads stay settled. */
+  archive_settled_after?: ArchiveSettledAfter;
   /** How long an ACP agent may go without turn progress before its turn fails as stopped
    * responding. Absent: each agent's own default bound. Applies to new turns only. */
   acp_idle_limit?: AcpIdleLimit;
@@ -4410,6 +4418,9 @@ export interface UsageSettings {
 
 /** How long a top-level thread goes without a turn before it auto-settles. */
 export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
+
+/** How long a settled thread stays settled before it archives on its own. */
+export type ArchiveSettledAfter = "never" | "seven_days" | "thirty_days" | "ninety_days";
 
 /** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
  * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
@@ -5318,6 +5329,8 @@ export interface GitCommitParams {
 
 export interface GitCommitDraftParams {
   thread_id: ThreadId;
+  /** Omit or true: all changes. False: staged only, matching the commit. */
+  include_unstaged?: boolean;
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
 }
@@ -5779,6 +5792,7 @@ export interface WorkflowJob {
   allow_failure?: boolean
   trigger?: boolean
   downstream_url?: string
+  external_url?: string
 }
 /** `attempt`: an earlier attempt instead of the latest. */
 export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number; head_sha?: string }

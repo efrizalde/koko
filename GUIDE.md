@@ -18,9 +18,11 @@ Start with [installation and a first session](README.md#start-a-session). Return
 
 ## Keep the thread list short
 
-Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread. It stops what the thread started only when the project asks for that under **Settings, Projects, When a thread settles**.
+Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread. It stops what the thread started, and cleans its worktree's build output, only when the project asks for that under **Settings, Projects, When a thread settles**.
 
-**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A project can use its own time instead under **Settings, Projects, When a thread settles**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+
+**Settings → General → Archive settled threads** is off by default. Pick 7, 30 or 90 days and a thread that stays settled that long archives on its own, with its finished children, like archiving it by hand. Snoozed and failed threads stay settled, and so does a thread an enabled scheduled task keeps. Archived threads can be brought back from the Archived list.
 
 <a id="while-it-works"></a>
 
@@ -31,7 +33,7 @@ A running turn does not lock the composer.
 | You want to | Do this |
 | :--- | :--- |
 | Send something for later | **Queue follow-up**. It goes when the current work finishes. You can edit a queued message in place. |
-| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
+| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Grok Build, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
 | Ask without interrupting | `/btw` asks a side question, answered from the transcript so far. The running agent never sees it. |
 | Stop | **Stop generation**, or `/stop`. |
 | Keep it on one objective | Set a thread goal. It is sent with every turn until you pause or clear it. |
@@ -133,6 +135,7 @@ koko projects folders access <project> specs read-write
 koko projects folders locate <project> specs ~/docs/specs
 koko projects folders locate-main <project> ~/src/web
 koko projects folders remove <project> specs
+koko projects folders import-workspace <project> ~/src/checkout.code-workspace
 koko new -p <project> --folder api --folder specs:ro "Update the checkout flow and its spec."
 koko new -p <project> --no-folders "Only the main folder this time."
 koko git <thread> --folder api
@@ -141,6 +144,8 @@ koko pr create <thread> --folder api
 ```
 
 `--folder` takes a folder's alias or id. Add `:ro` for read only. Older daemons without folder support reject these commands with a message, and nothing is changed.
+
+`import-workspace` reads only the folder entries of a `.code-workspace` file, resolving relative paths against the file. It previews each folder with its access and asks before saving, unless `--yes` is given. The main folder and folders already in the project are skipped. Settings, tasks and extension lists in the file are ignored and never run.
 
 **Mixed versions.** Each part works only where the daemon advertises it: `projects.roots.v1` for the folder list and new-chat choices, `projects.roots.files.v1` for files, search and terminals, and `projects.roots.git.v1` for folder worktrees and Git. An app connected to an older daemon hides these controls. An older app connected to a newer daemon gives new chats the project's default folders, and doesn't show the folder views. Removing a folder from a project never deletes its files.
 
@@ -157,6 +162,7 @@ koko new -p . --worktree "Trace how the first screen opens."
 koko new -p . --interaction plan "Plan the export change before touching code."
 koko threads
 koko send <thread-id> "Summarize the changes and their checks."
+koko send --interaction debug <thread-id> "Reproduce the failure before fixing it."
 koko ls <project-id> src
 koko terminal run <thread-id> "git status"
 koko watch
@@ -176,7 +182,7 @@ koko watch
 
 Use **Resume session**, `/resume`, `/sessions`, the project menu, or the command palette. Filter saved sessions by harness and project, then search by title, directory, or native ID. Choosing an already imported session reopens its Koko thread, including archived ones. The import reads existing messages and tool history up to 64 MB. It keeps the original working directory and does not rerun tools, reconstruct old checkpoints, or attribute historical costs to Koko.
 
-Claude Code, Codex, OpenCode, Pi, Oh My Pi, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
+Claude Code, Codex, OpenCode, Pi, Oh My Pi, Grok Build, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
 
 ```sh
 koko sessions --provider codex --query "session picker"
@@ -223,9 +229,19 @@ Koko supports OpenCode 1.10+ in the 1.x line and 2.2+ in the 2.x line. OpenCode 
 
 OpenCode 2 accepts session instruction entries and in-place mode changes. Its forms use the standard question UI. Neither branch offers Koko effort controls.
 
+<a id="grok-build"></a>
+
+### Grok Build, and moving from Cursor
+
+Cursor's agent is Grok Build now, so Koko lists them as one harness. Install the `grok` CLI on the daemon host, version 2.0 or later for the Cursor models, then sign in under **Settings → Accounts → Add account → Grok Build**. Each account keeps its own login, so you can add several.
+
+The model picker shows Grok's own names, reasoning efforts, speed and context sizes. All four permission modes, Plan, questions, steering and subagents work.
+
+Chats you started on Cursor keep running on Cursor's SDK with their sign-in. New chats, schedules and delegated agents that still ask for Cursor run on Grok Build with the same model. They stay on Cursor while the host has no signed-in Grok Build that lists that model.
+
 <a id="cursor-sdk"></a>
 
-### Authenticate Cursor’s SDK
+### Keep older Cursor chats signed in
 
 Install Node.js 22.13+ and npm on the daemon host. **Settings → Agent providers → Cursor** installs and signs in the local SDK. The browser opens on the client machine. The process uses the official SDK login independent from Cursor app or CLI sign-in, or the configured `CURSOR_API_KEY`, which takes precedence.
 
@@ -356,7 +372,7 @@ The borrowing host keeps active credentials in memory and can supply them to the
 
 ## Review changes and rich output
 
-Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host.
+Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host. If the instance serves HTTPS on a nonstandard port, register `host:port` instead. SSH remotes then use that port for the web and API address, since an SSH remote cannot name it.
 
 ```sh
 git config --global --add koko.gitLabHost gitlab.example.com

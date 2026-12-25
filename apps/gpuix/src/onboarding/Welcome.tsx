@@ -4,7 +4,6 @@
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useRef, useState } from 'react'
 import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
-import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { EASE } from '../motion/tokens.ts'
 import { Presence, type Exit } from '../motion/Presence.tsx'
@@ -24,7 +23,6 @@ import {
   SCENE_ORDER,
   SCENE_TITLE,
   STEP_SCENES,
-  finishFlow,
   flow,
   go,
   noteReturningUser,
@@ -133,10 +131,7 @@ function Welcome() {
   const t = useTheme()
   const scene = useFlow((s) => s.scene)
   const isHero = scene === 'hero'
-  const isCosmic = scene === 'hero' || scene === 'agents'
-  const bg = isCosmic
-    ? (t.variant === 'dark' ? '#0B0B0C' : KOKO_COLORS.bone)
-    : (t.variant === 'dark' ? '#151515' : KOKO_COLORS.bone)
+  const bg = t.variant === 'dark' ? '#0B0B0C' : KOKO_COLORS.bone
   const backdropMode = scene === 'hero' ? 'hero' : scene === 'agents' ? 'agents' : 'hidden'
 
   return (
@@ -168,8 +163,8 @@ function StepTopBar() {
   const scene = useFlow((s) => s.scene)
   const visited = useFlow((s) => s.visited)
   const { leading, trailing } = useWindowControlsLayout()
-  const barBg = t.variant === 'dark' ? '#111113' : '#E7E6E0'
-  const activeBg = t.variant === 'dark' ? '#232B19' : '#E7F1FC'
+  const barBg = t.variant === 'dark' ? '#0F0F11' : '#E7E6E0'
+  const activeBg = t.variant === 'dark' ? '#1E2616' : '#E7F1FC'
   const activeBorder = t.variant === 'dark' ? '#46582D' : '#A8CEF5'
   const activeInk = t.variant === 'dark' ? KOKO_COLORS.lime : '#0169CC'
 
@@ -266,9 +261,7 @@ function StepTopBar() {
 
       <div style={{ flexGrow: 1 }} />
 
-      <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, marginRight: Math.max(12, trailing + 10) }}>
-        <Button testId="onboarding-skip" variant="ghost" size="sm" onClick={() => finishFlow('later', null)}>Skip setup</Button>
-      </div>
+      <div style={{ width: Math.max(84, trailing + 10), flexShrink: 0 }} />
       <WindowControls side="right" />
     </div>
   )

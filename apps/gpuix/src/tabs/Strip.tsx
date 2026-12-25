@@ -34,6 +34,7 @@ import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { terminalTooltip } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { beginTabsDrag, endTabsPress, releaseStrip, stripRegistry, trackTabsPress, unregisterTab, useTabsDrop } from './drag.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 const ICONS = { browser: glyph('browser'), diagram: glyph('flowchart'), image: glyph('image-01') }
 const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
@@ -157,7 +158,7 @@ function AddMenu({ leafId, threadId, size }: { leafId: string; threadId: string;
       openTab(threadId, { kind: 'terminal', id: info.id, title: cli ? providers.find((p) => p.kind === cli)?.display_name : undefined, ...(cli ? { cli } : {}) }, { leaf: leafId })
     } catch (error) { toastProblem(error, { action: 'open a terminal', retry: () => void terminal(command, cli), projectId: thread?.project_id }) }
   }
-  const clis = providers.filter((p) => p.available && p.binary_path)
+  const clis = selectableProviders(providers).filter((p) => p.available && p.binary_path)
   if (thread?.subagent) return null
   return (
     <>

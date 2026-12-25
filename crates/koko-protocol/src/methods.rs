@@ -5682,6 +5682,11 @@ method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitPar
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftParams {
     pub thread_id: ThreadId,
+    /// The commit this draft prefills: omit or `true` for all changes, `false`
+    /// when only the staged set will be committed, so the message describes
+    /// exactly that set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unstaged: Option<bool>,
     /// One of the thread's additional folders (#997) to act on instead of its main checkout.
     /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6670,6 +6675,10 @@ pub struct WorkflowJob {
     pub trigger: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downstream_url: Option<String>,
+    /// A GitLab external job's details page on the system that ran it. The job has no
+    /// trace or retry here; its logs live at this URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunParams {

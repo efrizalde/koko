@@ -4,7 +4,8 @@
 // chat holds the chip in the new-chat composer and records the source on
 // the draft so the created thread carries it (`Thread.quoted_from`), and
 // Quote part opens a sheet where a selection inside the message becomes
-// the chip instead. Nothing sends until the person sends it.
+// the chip instead, in this thread, a new chat, or a side chat seeded with
+// it. Nothing sends until the person sends it.
 import { router } from "expo-router";
 import { isFreeChatProject } from "../../../../packages/koko-client/src/types";
 import { showToast } from "../ui/Toast";
@@ -64,6 +65,15 @@ export function openQuotePart(text: string, source: QuoteSource) {
 /** Quote the selected part into this thread's composer as a chip, unsent. */
 export function quotePart(selected: string, source: QuoteSource) {
   holdQuote(source.threadId, selected, source);
+}
+
+/**
+ * Seed another thread's composer with the selected part as a chip, unsent:
+ * a side chat started from the selection opens with the quote held above
+ * its composer, still naming the message it came from (#39).
+ */
+export function quoteIntoThread(threadId: string, selected: string, source: QuoteSource) {
+  holdQuote(threadId, selected, source);
 }
 
 /** Start a new chat from the selected part: same project, chip held, source recorded. */

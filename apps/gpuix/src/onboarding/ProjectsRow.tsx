@@ -19,12 +19,16 @@ export const RIGHT_W = 136
 const BADGE_MAX = 4
 const LINEAR = [0, 0, 1, 1] as const
 
-/** A badge's width: padding 7 + mark 12 + gap 4 + digits (11.5 px, about 6.3 each, rounded up) + padding 7. */
-export const badgeWidth = (sessions: number) => 30 + Math.ceil(String(sessions).length * 6.4)
+/** A badge's reserved width: padding 7 + mark 12 + gap 4 + digits (11.5 px, about 7 each, rounded up) + padding 7, plus slack so a badge never spills into the count column. */
+export const badgeWidth = (sessions: number) => 34 + Math.ceil(String(sessions).length * 7)
 export function badgesFor(row: Row, rowWidth: number) {
   if (rowWidth < 540) return { shown: [] as Row['providers'], width: 0 }
   const shown = [...row.providers].filter((p) => p.sessions > 0).sort((a, b) => b.sessions - a.sessions).slice(0, BADGE_MAX)
-  return { shown, width: shown.reduce((n, p) => n + badgeWidth(p.sessions), 0) + Math.max(0, shown.length - 1) * 4 }
+  // Keep room for the name column and the count column: drop the smallest badges first rather than overlap either.
+  const budget = rowWidth - 104 - RIGHT_W - 140
+  const widthOf = (list: typeof shown) => list.reduce((n, p) => n + badgeWidth(p.sessions), 0) + Math.max(0, list.length - 1) * 4
+  while (shown.length > 0 && widthOf(shown) > budget) shown.pop()
+  return { shown, width: widthOf(shown) }
 }
 
 const tileShadow = (variant: 'light' | 'dark') => ({ offsetX: 0, offsetY: 5, blurRadius: 14, spreadRadius: -6, color: variant === 'dark' ? 'rgba(0, 0, 0, 0.55)' : 'rgba(13, 13, 13, 0.26)' })
@@ -103,7 +107,7 @@ export const ProjectRow = memo(function ProjectRow({ row, rank, rowWidth, arriva
           {badges.shown.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', gap: 4, width: badges.width, flexShrink: 0, pointerEvents: 'none' }}>
               {badges.shown.map((p) => (
-                <div key={p.provider} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 4, height: 22, paddingLeft: 7, paddingRight: 7, borderRadius: 11, backgroundColor: ink(t, 0.06), flexShrink: 0 }}>
+                <div key={p.provider} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, width: badgeWidth(p.sessions), height: 22, paddingLeft: 7, paddingRight: 7, borderRadius: 11, backgroundColor: ink(t, 0.06), flexShrink: 0, overflow: 'hidden' }}>
                   <ProviderMark kind={p.provider} size={12} />
                   <Label color={t.textSecondary} size={11.5} lineHeight={16} weight={500} style={{ whiteSpace: 'nowrap' }}>{String(p.sessions)}</Label>
                 </div>
@@ -133,21 +137,15 @@ function CountLine({ active, text, color, delay }: { active: string; text: strin
   const s = state.current
   if (s.active !== active) state.current = { active, text, color, gen: s.gen + 1, prev: { text: s.text, color: s.color } }
   else { s.text = text; s.color = color }
-  const { gen, prev } = state.current
+  const { gen } = state.current
   const motion = PATCHED_NATIVE && gen > 0
   const enter = !motion ? undefined : REDUCED_MOTION
     ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.15, ease: bez(EASE.out) } }
     : { initial: { opacity: 0, translateY: DISTANCE.micro }, animate: { opacity: 1, translateY: 0 }, transition: { duration: DURATION.fast, delay, ease: bez(EASE.smoothOut) } }
-  const leave = REDUCED_MOTION
-    ? { initial: false as const, animate: { opacity: 0 }, transition: { duration: 0 } }
-    : { initial: { opacity: 1, translateY: 0 }, animate: { opacity: 0, translateY: -DISTANCE.micro }, transition: { duration: DURATION.quick, delay, ease: bez(EASE.inOut) } }
-  const label = (value: string, tint: string) => <Label color={tint} size={12} lineHeight={16} style={{ whiteSpace: 'nowrap' }}>{value}</Label>
+  const label = (value: string, tint: string) => <Label color={tint} size={12} lineHeight={16} truncate style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>{value}</Label>
   return (
-    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', width: '100%' }}>
-      <div key={gen} paintTransform={enter} style={{ display: 'flex', justifyContent: 'flex-end' }}>{label(state.current.text, state.current.color)}</div>
-      {prev && PATCHED_NATIVE && (
-        <div key={`out-${gen}`} paintTransform={leave} style={{ position: 'absolute', right: 0, top: 0, display: 'flex', justifyContent: 'flex-end', pointerEvents: 'none' }}>{label(prev.text, prev.color)}</div>
-      )}
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', width: '100%', overflow: 'hidden' }}>
+      <div key={gen} paintTransform={enter} style={{ display: 'flex', justifyContent: 'flex-end', maxWidth: '100%', minWidth: 0 }}>{label(state.current.text, state.current.color)}</div>
     </div>
   )
 }

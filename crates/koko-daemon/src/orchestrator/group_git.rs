@@ -1082,7 +1082,7 @@ pub(super) struct SavedMember {
     source: PathBuf,
     tree: PathBuf,
     folder: bool,
-    commit: String,
+    pub(super) commit: String,
 }
 
 /// Members with a worktree in the container, in project order (the group folder's first).

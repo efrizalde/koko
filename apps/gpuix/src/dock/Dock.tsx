@@ -22,6 +22,7 @@ import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { useNav } from '../nav/store.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from '../nav/focusRegions.ts'
 import { IconButton } from '../sidebar/rows.tsx'
 import { IconButton as KitIconButton } from '../kit/IconButton.tsx'
@@ -265,6 +266,7 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
   useDirtyKeys()
   const activity = parseFileTabActivities(useFileTabActivities())
   const keyboard = useNav((s) => s.keyboardNav)
+  const dockChord = useCommandChord('toggle-dock')
   const { renderer } = useGpuix()
   const nodes = useRef(new Map<string, PublicInstance>())
   const strip = useRef<PublicInstance | null>(null)
@@ -339,7 +341,7 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
       </>}
     </Menu>
     {threadId && menu && <DockTabMenu key={menu.tab} id={threadId} menu={menu} dismiss={() => setMenu(null)} />}
-    <Tip label="Collapse panel (⌘J)" side="top" size={28}><KitIconButton icon={N.panelRight} motion="collapsePanel" label="Collapse panel" onClick={() => setDock(threadId, { open: false, instant: false })} testId="dock-collapse" /></Tip>
+    <Tip label={`Collapse panel${dockChord ? ` (${chordCaps(dockChord).join('')})` : ''}`} side="top" size={28}><KitIconButton icon={N.panelRight} motion="collapsePanel" label="Collapse panel" onClick={() => setDock(threadId, { open: false, instant: false })} testId="dock-collapse" /></Tip>
   </div>
 }
 

@@ -285,10 +285,19 @@ fn login_service_log(login_service: bool, root: &std::path::Path) -> Option<std:
 
 pub fn run() -> Result<()> {
     // A provider account's terminal command re-enters this binary to resolve
-    // its secrets at run time (#295); that is not a daemon start.
+    // its secrets at run time (#295); that is not a daemon start. Neither is
+    // the guard that stops a provider server when this process is gone.
     let mut args = std::env::args_os();
     let _program = args.next();
-    if args.next().is_some_and(|arg| arg == "account-exec") {
+    let first = args.next();
+    if first.as_deref().is_some_and(|arg| arg == "provider-guard") {
+        let pid = args.next().and_then(|arg| arg.to_str().and_then(|text| text.parse::<u32>().ok()));
+        match pid {
+            Some(pid) => std::process::exit(koko_drivers::process_tree::run_provider_guard(pid)),
+            None => std::process::exit(2),
+        }
+    }
+    if first.is_some_and(|arg| arg == "account-exec") {
         let rest: Vec<std::ffi::OsString> = args.collect();
         widen_path();
         if let Err(error) = account_commands::exec_from_args(&rest) {

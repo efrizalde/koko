@@ -53,6 +53,7 @@ import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machin
 import { draftFor, draftZone, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
+import { savedProvider, selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -119,14 +120,14 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const loading = useComposer((s) => s.providersLoading)
   const machines = useMachines()
   // ACP agents are accounts of one machine, which a schedule's harness picker (instance `default`) can't name.
-  const available = useMemo(() => providers.filter((p) => p.available && p.kind !== 'acp'), [providers])
+  const available = useMemo(() => selectableProviders(providers).filter((p) => p.available && p.kind !== 'acp'), [providers])
   useEffect(() => {
     if (connection === 'open') ensureLoaded()
   }, [connection])
 
   const initial = (): ScheduleDraft => {
     if (schedule) return draftOf(schedule)
-    const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]
+    const fallback = savedProvider(available, settings?.default_provider) ?? available[0]
     const timing: ScheduleTiming = creating?.timing ?? { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' }
     const projectId = creating?.projectId ?? projects[0]?.id ?? ''
     return {
@@ -171,7 +172,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   // The first provider list may arrive after a new form opened: take its default agent.
   useEffect(() => {
     if (schedule || target || !available.length || available.some((p) => p.kind === draft.provider.kind)) return
-    const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]!
+    const fallback = savedProvider(available, settings?.default_provider) ?? available[0]!
     setDraft((d) => ({ ...d, provider: { kind: fallback.kind, instance: 'default' } }))
   }, [available.length])
   // A shared schedule (#300) follows its entry in the repository's file: the form shows it, and changes go through the file.

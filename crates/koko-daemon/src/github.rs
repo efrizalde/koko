@@ -1437,7 +1437,9 @@ pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
 /// one side for an added file. Exactly one hunk, and the body is bounded by the `@@`
 /// header counts rather than prefix sniffing, so a deleted line whose text
 /// starts with `--` cannot pose as a header. Rename, copy, mode and binary
-/// patches fall back to whole-file staging.
+/// patches fall back to whole-file staging, and a new file may only arrive
+/// as a regular file: a hunk never stages a symlink or a gitlink in place
+/// of the file it names.
 /// One path as git quotes it in a patch header when it holds non-ASCII or
 /// control bytes: C-style escapes inside double quotes, UTF-8 bytes as octal.
 fn quoted_git_path(path: &str) -> String {
@@ -1514,7 +1516,22 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
                 bail!("That hunk header is not readable. Refresh the changes and try again.");
             }
             break;
-        } else if line.starts_with("index ") || line.starts_with("new file mode ") {
+        } else if let Some(mode) = line.strip_prefix("new file mode ") {
+            // Only a regular file stages by hunk. A symlink (120000) or
+            // gitlink (160000) mode would put a different kind of entry in
+            // the index than the file the hunk names, so it stages whole.
+            if mode != "100644" && mode != "100755" {
+                bail!("That change cannot be staged by hunk. Stage the whole file instead.");
+            }
+            continue;
+        } else if let Some(rest) = line.strip_prefix("index ") {
+            // `index <old>..<new>` with an optional regular file mode.
+            let mut parts = rest.split_whitespace();
+            let hashes = parts.next().unwrap_or_default();
+            let mode = parts.next();
+            if !hashes.contains("..") || parts.next().is_some() || mode.is_some_and(|mode| mode != "100644" && mode != "100755") {
+                bail!("That change cannot be staged by hunk. Stage the whole file instead.");
+            }
             continue;
         } else {
             bail!("That change cannot be staged by hunk. Stage the whole file instead.");
@@ -1689,6 +1706,22 @@ async fn discard_one(cwd: &Path, path: &str, entry: Option<&GitFileStatus>) -> R
         Some(entry) if entry.untracked => delete_untracked(&cwd.join(path), path),
         Some(entry) => {
             if let Some(old) = &entry.old_path {
+                // The original name may be back in the working tree as a new
+                // untracked or ignored file. Restoring the rename over it
+                // would overwrite a file the confirmation never named, so
+                // refuse whole. A case-only rename names the same file on a
+                // case-insensitive filesystem and stays discardable, and an
+                // original still in the index is not a recreated file.
+                if !old.eq_ignore_ascii_case(path) && std::fs::symlink_metadata(cwd.join(old)).is_ok() {
+                    let in_index = run(cwd, "git", &["ls-files", "-z", "--error-unmatch", "--", &literal(old)])
+                        .await
+                        .is_ok_and(|out| out.split('\0').any(|name| name == old));
+                    if !in_index {
+                        bail!(
+                            "{old} is back in the working tree. Discarding {path} would overwrite it, so nothing was discarded. Move {old} first, then discard {path}."
+                        );
+                    }
+                }
                 // A staged rename: bring the original back, drop the new name.
                 run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
                 let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
@@ -2722,6 +2755,31 @@ mod commit_push_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn discarding_a_staged_rename_never_overwrites_a_recreated_original() {
+        let dir = repo("discard-rename-recreated");
+        std::fs::rename(dir.join("a.txt"), dir.join("b.txt")).unwrap();
+        git(&dir, &["add", "-A"]);
+        // A new file takes the original name after the rename is staged.
+        // Discarding the rename names b.txt only, so it must not restore
+        // a.txt over the new file.
+        std::fs::write(dir.join("a.txt"), "scratch\n").unwrap();
+        let error = discard_paths(&dir, &["b.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("a.txt is back in the working tree"), "{error}");
+        assert!(error.contains("Move a.txt first"), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "scratch\n");
+        assert!(dir.join("b.txt").exists());
+        assert!(git(&dir, &["diff", "--cached", "--name-status"]).starts_with('R'), "rename still staged");
+        // With the recreated file moved away, the same discard restores the
+        // original and drops the new name.
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        let status = discard_paths(&dir, &["b.txt".into()]).await.unwrap();
+        assert_eq!(status.dirty_files, 0);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert!(!dir.join("b.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_locked_file_is_named_as_locked_not_as_a_path_problem() {
         let locked = delete_error("held.txt", &std::io::Error::from(std::io::ErrorKind::PermissionDenied)).to_string();
@@ -2805,6 +2863,30 @@ mod commit_push_tests {
         let error = stage_patch(&dir, "a.txt", &repeated, false).await.unwrap_err().to_string();
         assert!(error.contains("more than one change"), "{error}");
         assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn hunk_staging_refuses_a_symlink_or_gitlink_mode() {
+        let dir = repo("hunk-modes");
+        std::fs::write(dir.join("new.txt"), "plain\n").unwrap();
+        // A crafted added-file hunk must not put a symlink or a gitlink in
+        // the index under the named file. Nothing stages either way.
+        for (mode, body) in [("120000", "/etc/passwd"), ("160000", "Subproject commit 0000000000000000000000000000000000000000")] {
+            let patch =
+                format!("diff --git a/new.txt b/new.txt\nnew file mode {mode}\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+{body}\n");
+            let error = stage_patch(&dir, "new.txt", &patch, false).await.unwrap_err().to_string();
+            assert!(error.contains("Stage the whole file instead"), "{mode}: {error}");
+            assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).is_empty(), "{mode}: nothing staged");
+        }
+        // The same file as a regular added file still stages by hunk, and
+        // unstages in reverse.
+        let patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..b9bca01\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+plain\n";
+        let status = stage_patch(&dir, "new.txt", patch, false).await.unwrap();
+        assert!(status.files.iter().find(|f| f.path == "new.txt").unwrap().staged, "{status:?}");
+        assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).starts_with("100644"));
+        stage_patch(&dir, "new.txt", patch, true).await.unwrap();
+        assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -566,7 +566,7 @@ export const TurnFooter = memo(function TurnFooter({
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
               {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}
-              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
+              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" threadId={threadId} seq={group.answer?.seq} />}
               {answerText.trim() && group.answer && <PinAction threadId={threadId} messageId={group.answer.messageId} testId="answer-pin" />}
               {group.end?.at && (
                 <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>

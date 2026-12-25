@@ -426,7 +426,7 @@ impl Store {
             let mut stored: Option<Value> = None;
             let mut stored_origin: Option<Origin> = None;
             match row {
-                TranscriptEntry::User { id, turn_id, seq, message, at } if in_range(*at) => {
+                TranscriptEntry::User { id, turn_id, seq, message, at, .. } if in_range(*at) => {
                     let origin = Origin {
                         seq: *seq,
                         turn_id: *turn_id,

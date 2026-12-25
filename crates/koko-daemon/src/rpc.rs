@@ -2751,7 +2751,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             }
             let message = match message {
                 Some(m) => m,
-                None => state.orchestrator.generate_commit_message(&t).await.map_err(provider_err)?,
+                None => state.orchestrator.generate_commit_message(&t, include_unstaged).await.map_err(provider_err)?,
             };
             let commit = crate::github::commit_changes(&cwd, &message, include_unstaged, &[]).await.map_err(bad)?;
             let ahead = crate::github::unpushed_count(&cwd).await;
@@ -2765,7 +2765,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if !t.members.is_empty() {
                 return ok(GitCommitDraftResult { message: String::new() });
             }
-            let message = state.orchestrator.generate_commit_message(&t).await.map_err(provider_err)?;
+            let message = state.orchestrator.generate_commit_message(&t, p.include_unstaged.unwrap_or(true)).await.map_err(provider_err)?;
             ok(GitCommitDraftResult { message })
         }
         GitPush::NAME => {
@@ -2880,7 +2880,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 return Err(gh_missing());
             }
             if p.commit_first && crate::github::has_changes(&cwd).await {
-                let message = state.orchestrator.generate_commit_message(&t).await.map_err(provider_err)?;
+                let message = state.orchestrator.generate_commit_message(&t, true).await.map_err(provider_err)?;
                 crate::github::commit_all(&cwd, &message).await.map_err(bad)?;
             }
             let base = match p.base {

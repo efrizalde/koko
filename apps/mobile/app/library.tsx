@@ -18,6 +18,7 @@ import { useMachineMenuItems } from "../src/features/MachineFilter";
 import { currentSpaceId, useSpaces } from "../src/state/spaces";
 import { usePals } from "../src/state/pals";
 import {
+  comparisonLabels,
   DEFAULT_FILTER,
   emptyText,
   filterThreads,
@@ -219,17 +220,19 @@ export default function Library() {
   const tags = useMemo(() => allThreadTags(spaceThreads), [spaceThreads]);
   const agentName = filter.agent ? (providerDisplayName(filter.agent) ?? filter.agent) : undefined;
 
+  const compareLabels = useMemo(() => comparisonLabels(lists.threads), [lists.threads]);
   const ctx = useMemo<ThreadRowContext>(
     () => ({
       variant: "list",
       query: filter.query,
       projectName: (thread) => lists.projectLabelOf(thread),
+      compareLabel: (thread) => compareLabels.get(thread.id),
       machine: lists.machineOfThread,
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
       onError: setError,
     }),
-    [lists, filter.query],
+    [lists, filter.query, compareLabels],
   );
 
   const offset = useSharedValue(0);
