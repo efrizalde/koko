@@ -5318,6 +5318,8 @@ export interface GitCommitParams {
 
 export interface GitCommitDraftParams {
   thread_id: ThreadId;
+  /** Omit or true: all changes. False: staged only, matching the commit. */
+  include_unstaged?: boolean;
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
 }

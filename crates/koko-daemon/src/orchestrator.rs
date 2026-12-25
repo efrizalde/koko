@@ -161,6 +161,18 @@ impl std::fmt::Display for ThreadBusy {
 
 impl std::error::Error for ThreadBusy {}
 
+const COMMIT_MESSAGE_DIFF_LIMIT: usize = 20_000;
+
+/// A generated-message diff cut to the prompt budget, with the cut named in
+/// the prompt instead of silent (#109).
+fn commit_message_prompt_diff(diff: &str, truncated: bool) -> String {
+    let mut shown: String = diff.chars().take(COMMIT_MESSAGE_DIFF_LIMIT).collect();
+    if truncated || shown.chars().count() < diff.chars().count() {
+        shown.push_str("\n\n[Diff truncated: only the first part is shown. Describe only what is shown.]");
+    }
+    shown
+}
+
 impl Orchestrator {
     pub(crate) fn provider_catalog_cache(&self) -> Arc<crate::state::ProviderCatalogCache> {
         self.inner.provider_catalogs.clone()
@@ -7194,11 +7206,41 @@ impl Orchestrator {
         .await
     }
 
-    pub async fn generate_commit_message(&self, thread: &Thread) -> Result<String> {
+    /// The diff a generated commit message may describe (#109): staged only
+    /// when the commit will be staged only, so unstaged work never leaks
+    /// into the message. The staged state rides along so a change during
+    /// generation discards the text instead of describing the wrong set.
+    pub(super) async fn commit_message_diff(
+        repo: &Repo,
+        exclude: &[String],
+        include_unstaged: bool,
+    ) -> Result<(String, Option<(String, String)>)> {
+        if include_unstaged {
+            let snapshot = repo.snapshot_excluding("koko commit message", exclude).await?;
+            let head = repo.head().await.unwrap_or_default();
+            if head.is_empty() {
+                return Ok((String::new(), None));
+            }
+            let diff = repo.diff(&head, &snapshot).await?;
+            return Ok((commit_message_prompt_diff(&diff.patch, diff.patch_truncated), None));
+        }
+        let staged = (repo.head().await.unwrap_or_default(), repo.index_tree().await?);
+        let diff = repo.diff_uncommitted(true, None, COMMIT_MESSAGE_DIFF_LIMIT).await?;
+        Ok((commit_message_prompt_diff(&diff.patch, diff.patch_truncated), Some(staged)))
+    }
+
+    pub(super) async fn ensure_staged_unchanged(repo: &Repo, staged: Option<&(String, String)>) -> Result<()> {
+        let Some(staged) = staged else { return Ok(()) };
+        let now = (repo.head().await.unwrap_or_default(), repo.index_tree().await?);
+        if now != *staged {
+            return Err(anyhow!("Staged files changed during generation. Retry"));
+        }
+        Ok(())
+    }
+
+    pub async fn generate_commit_message(&self, thread: &Thread, include_unstaged: bool) -> Result<String> {
         let repo = Repo::new(&thread.cwd);
-        let snapshot = repo.snapshot("koko commit message").await?;
-        let head = repo.head().await.unwrap_or_default();
-        let diff = if head.is_empty() { String::new() } else { repo.diff(&head, &snapshot).await?.patch };
+        let (diff, staged) = Self::commit_message_diff(&repo, &[], include_unstaged).await?;
         let style = writing_style::instruction(
             &self.inner.settings.get().source_control,
             std::path::Path::new(&thread.cwd),
@@ -7207,9 +7249,10 @@ impl Orchestrator {
         .await;
         let prompt = format!(
             "Write a git commit message for the diff below. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\nWriting style (wording only; the format above still applies):\n{style}\n\nDiff:\n{}",
-            diff.chars().take(20000).collect::<String>()
+            diff
         );
         let text = self.one_shot_any(thread, methods::HelperTextFeature::CommitMessages, &prompt).await?;
+        Self::ensure_staged_unchanged(&repo, staged.as_ref()).await?;
         Ok(text.trim().trim_matches('`').trim().to_string())
     }
 
