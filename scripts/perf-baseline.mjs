@@ -66,12 +66,14 @@ const THRESHOLD_CHECKS = [
   ['max_max', 'max'],
 ]
 
-// A typo'd key, a string limit, or a non-object file must fail loudly. Any of
-// those otherwise reads as "no violations" and the gate passes on nothing.
+// A typo'd key, a string limit, an empty file, or a non-object file must fail
+// loudly. Any of those otherwise reads as "no violations" and the gate passes
+// on nothing.
 export function validateThresholds(thresholds) {
   if (thresholds == null || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
     throw new Error('thresholds must be an object mapping workload names to limits')
   }
+  if (Object.keys(thresholds).length === 0) throw new Error('thresholds set no limits')
   for (const [name, limits] of Object.entries(thresholds)) {
     if (limits == null || typeof limits !== 'object' || Array.isArray(limits)) {
       throw new Error(`thresholds for ${name} must be an object of limits`)
@@ -91,9 +93,12 @@ export function validateThresholds(thresholds) {
 }
 
 export function evaluateThresholds(workloads, thresholds) {
-  validateThresholds(thresholds ?? {})
+  // No thresholds at all is a plain report run. An explicitly empty set is a
+  // gate that checks nothing, so validateThresholds rejects it.
+  if (thresholds == null) return []
+  validateThresholds(thresholds)
   const violations = []
-  for (const [name, limits] of Object.entries(thresholds ?? {})) {
+  for (const [name, limits] of Object.entries(thresholds)) {
     const summary = workloads?.[name]?.summary
     if (!summary) {
       violations.push({ workload: name, check: 'present', limit: null, actual: null })

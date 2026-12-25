@@ -99,9 +99,10 @@ Thresholds are calibrated per environment from repeated reports on that
 environment, never copied between machines. The file maps a workload to
 `median_max`, `p95_max`, or `max_max`; a named workload missing from the
 report fails the check, so a measurement that stops running cannot pass
-silently. Unknown keys, empty limit sets, and non-numeric limits are
-rejected before the run starts, and an ingest file with no samples fails
-instead of publishing an empty workload. Exit code 2 means a violation.
+silently. An empty file, unknown keys, empty limit sets, and non-numeric
+limits are rejected before the run starts, and an ingest file with no
+samples fails instead of publishing an empty workload. Exit code 2 means
+a violation.
 
 ```sh
 node scripts/perf-baseline.mjs --label ci --condition ci --runs 5 \
