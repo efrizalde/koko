@@ -126,6 +126,10 @@ test("#770: an agent proposal waiting for approval is marked and cannot run or p
   const revised = scheduleRow(schedule({ proposal: { ...proposal, revision: 2, approved_hash: "old" } }), "fedora", "Asia/Jakarta");
   assert.equal(revised.line.text, "Needs your approval");
   assert.deepEqual([revised.canPause, revised.canResume, revised.canRun], [false, false, false]);
+  // A proposal with no content hash is still unapproved, never runnable.
+  const hashless = scheduleRow(schedule({ proposal: { ...proposal, content_hash: "" } }), "fedora", "Asia/Jakarta");
+  assert.equal(hashless.line.text, "Needs your approval");
+  assert.deepEqual([hashless.canPause, hashless.canResume, hashless.canRun], [false, false, false]);
   // Approved for exactly this content: a normal row again.
   const approved = scheduleRow(schedule({ proposal: { ...proposal, approved_hash: "c" } }), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
   assert.equal(approved.line.text, `Weekdays at ${at9}`);
@@ -215,7 +219,9 @@ test("#732: validation, approval hash, past runs and the always-on move offer", 
   const waiting = schedule({ proposal: { thread_id: "t", proposed_at: "x", revision: 2, content_hash: "new", approved_hash: null } });
   assert.equal(editor.proposalChangedSinceReview("new", waiting), false);
   assert.equal(editor.proposalChangedSinceReview("old", waiting), true);
-  assert.equal(editor.proposalChangedSinceReview("", waiting), false, "nothing reviewed yet is not a change");
+  assert.equal(editor.proposalChangedSinceReview("", waiting), true, "nothing reviewed yet is unreviewed, never approvable unseen");
+  assert.equal(editor.proposalChangedSinceReview("", schedule({ proposal: { ...waiting.proposal, content_hash: "" } })), false, "a hashless proposal has nothing to approve yet");
+  assert.equal(editor.proposalChangedSinceReview("", schedule({ proposal: { ...waiting.proposal, approved_hash: "new" } })), false, "approved content needs no review");
   assert.equal(editor.proposalChangedSinceReview("old", schedule()), false);
   assert.equal(editor.runOutcomeLabel({ outcome: "failed", thread_id: null }), "Didn’t start");
   assert.equal(editor.runOutcomeLabel({ outcome: "succeeded", thread_id: "t1" }), "Ran");
@@ -416,4 +422,10 @@ test("#732: a link draft is sanitized field by field and can never arm itself", 
   assert.match(screen, /draft: linkDraftRaw/, "the editor reads the link draft param");
   assert.match(screen, /linkDraft\(linkDraftRaw, initial\(\)\)/, "it opens over the blank draft");
   assert.match(screen, /useState<ScheduleDraft>\(initial\);/, "the baseline stays blank, so a link draft starts dirty and unsaved");
+});
+
+test("#1546: a failed past runs reload clears the hidden runs note", () => {
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  assert.match(screen, /\.catch\(\(\) => \{\s*if \(live\) \{ setRuns\(\[\]\); setOlderRunsExist\(false\); \}/, "the empty state never keeps a stale hidden count");
+  assert.match(screen, /<SectionFooter>\{`Showing the \$\{runs\.length\} most recent runs\.`\}<\/SectionFooter>/, "the note uses the shared footer, aligned with the section header");
 });

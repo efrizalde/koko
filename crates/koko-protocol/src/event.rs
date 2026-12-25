@@ -241,6 +241,13 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stream_recoverable: bool,
         is_error: bool,
+        /// No result was ever recorded for this call: the agent exited, the
+        /// daemon stopped or restarted, or the turn ended before the tool
+        /// returned, so whether it ran is unknown. `output` says which.
+        /// A real result recorded later replaces this mark. Absent on
+        /// ordinary results and on events from before it existed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result_unknown: bool,
     },
     /// A provider-owned subagent, process, or monitor became visible.
     RuntimeTaskStarted {
@@ -748,6 +755,7 @@ mod kind_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
             EventPayload::AssistantTextDelta { message_id: MessageId::nil(), origin: Default::default(), delta: "é".into() },
             EventPayload::AssistantThinkingDelta { message_id: MessageId::nil(), origin: Default::default(), delta: String::new() },

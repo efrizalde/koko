@@ -51,6 +51,14 @@ pub enum FoldersCmd {
         /// The folder's new home (relative paths are resolved against this directory).
         path: PathBuf,
     },
+    /// Point the project's main folder at its new home, when it is missing. The project, its
+    /// chats and its additional folders stay as they are.
+    LocateMain {
+        /// A project id, name or path.
+        project: String,
+        /// The main folder's new home (relative paths are resolved against this directory).
+        path: PathBuf,
+    },
     /// Remove a folder from the project. Its files are not touched.
     Remove {
         /// A project id, name or path.
@@ -142,6 +150,19 @@ pub async fn run(client: &Client, project_id: ProjectId, cmd: FoldersCmd, json: 
                 }
             }
             apply(client, project_id, preview.revision, drafts).await?
+        }
+        FoldersCmd::LocateMain { path, .. } => {
+            require_feature(client, features::PROJECT_ROOTS_LOCATE_MAIN_V1).await?;
+            let here = std::env::current_dir()?;
+            let saved = client
+                .call::<ProjectsLocateMain>(ProjectsLocateMainParams { project_id, path: absolute(&here, &path), draft: None })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&saved)?);
+            } else {
+                println!("{} main folder: {}", saved.name, saved.path);
+            }
+            return Ok(());
         }
         FoldersCmd::Remove { folder, .. } => {
             let id = find(&project.roots, &folder)?.id;
@@ -249,10 +270,11 @@ pub fn create_roots(project: &Project, folders: &[String], none: bool) -> Result
         .map(Some)
 }
 
-/// The `root_id` of a thread's folder for `koko git --folder` and `koko commit --folder`.
-pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&str>) -> Result<Option<ProjectRootId>> {
+/// The `root_id` of a thread's folder for `koko git --folder`, `koko commit --folder` and
+/// `koko pr create --folder`, each gated on the feature that makes the daemon honor it.
+pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&str>, feature: &str) -> Result<Option<ProjectRootId>> {
     let Some(key) = key else { return Ok(None) };
-    require_feature(client, features::PROJECT_ROOTS_GIT_V1).await?;
+    require_feature(client, feature).await?;
     let thread = client.call::<ThreadsGet>(ThreadsGetParams { thread_id, transcript_limit: Some(0), ..Default::default() }).await?.thread;
     Ok(Some(find(&thread.roots, key)?.root_id))
 }

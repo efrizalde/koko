@@ -1,3 +1,4 @@
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toastProblem } from '../problems/toast.ts'
 import { noteMatchesQuery, noteTitle, savedMessageMarkdown, titleFromText } from '@/state/notesModel'
@@ -7,6 +8,7 @@ import { getNav, setNav } from '../nav/store.ts'
 import { Dialog, Menu, MenuItem } from '../nav/overlay.tsx'
 import { NOTES_META, ProjectDot, notesTokens } from './kit.tsx'
 import { Button } from '../kit/Button.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { getClient, getState, useApp } from '../state.ts'
@@ -56,6 +58,9 @@ function QuickNote() {
   }
   const k = notesTokens(t)
   const body = useRef<RichEditorHandle>(null)
+  const { renderer } = useGpuix()
+  const titleInput = useRef<PublicInstance | null>(null)
+  const titleEditMenu = useEditMenu({ value: draft.title, disabled: busy, testId: 'quick-note-title', elementId: () => titleInput.current?.id ?? null, focus: () => { if (titleInput.current) renderer?.focusElement?.(titleInput.current.id) } })
   const [initialBody] = useState(draft.body)
   const quickImages = useMemo<ImageHome>(() => ({ client: () => getClient() }), [])
   const scope = everyProject.find((p) => p.id === draft.project)?.name ?? 'Global'
@@ -69,7 +74,10 @@ function QuickNote() {
           {[{ id: '', name: 'Global' }, ...projects.filter((p) => !isFreeChatProject(p.id))].map((p) => <MenuItem key={p.id} id={p.id || 'global'} label={p.name} checked={draft.project === p.id} onSelect={() => update({ project: p.id })} />)}
         </Menu>
       </div>
-      <input testId="quick-note-title" aria-label="Title" autoFocus placeholder="Untitled" value={draft.title} onChange={(e) => update({ title: (e.value ?? '').replace(/\s*\n\s*/g, ' ').slice(0, 300) })} onSubmit={() => body.current?.focus('start')} interceptKeys={['down']} onKeyDown={(e) => { if (e.key === 'down' && !e.modifiers?.shift) { e.preventDefault(); body.current?.focus('start') } }} style={{ height: 23.8, fontSize: 18.31, fontWeight: 650, color: t.text, backgroundColor: 'transparent', borderWidth: 0 }} />
+      <div onAuxClick={titleEditMenu.onAuxClick} style={{ display: 'flex' }}>
+      <input ref={titleInput} testId="quick-note-title" aria-label="Title" autoFocus placeholder="Untitled" value={draft.title} onChange={(e) => update({ title: (e.value ?? '').replace(/\s*\n\s*/g, ' ').slice(0, 300) })} onSubmit={() => body.current?.focus('start')} interceptKeys={['down']} onKeyDown={(e) => { if (e.key === 'down' && !e.modifiers?.shift) { e.preventDefault(); body.current?.focus('start') } }} style={{ flexGrow: 1, minWidth: 0, height: 23.8, fontSize: 18.31, fontWeight: 650, color: t.text, backgroundColor: 'transparent', borderWidth: 0 }} />
+      </div>
+      {titleEditMenu.menu}
       <div style={{ marginTop: 6, minHeight: 96 }}>
         <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 310, overflow: 'scroll' }}>
           <RichEditor ref={body} testId="quick-note-body" aria-label="Note" placeholder="Write something. Type / for formatting" value={initialBody} epoch={0} variant="compact" size={16.1538} lineHeight={25.846} minHeight={77.5} images={quickImages}
@@ -97,7 +105,7 @@ function SaveToNote({ capture }: { capture: Capture }) {
   const choose = async (id: string | null) => {
     if (guard.current) return
     guard.current = true; setBusy(true)
-    const body = savedMessageMarkdown(capture.text, capture.threadTitle, capture.threadId)
+    const body = savedMessageMarkdown(capture.text, capture.threadTitle, capture.threadId, capture.seq)
     try {
       let note
       if (!id) {

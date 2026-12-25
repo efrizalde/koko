@@ -439,6 +439,9 @@ enum Cmd {
         effort: Option<String>,
         #[arg(long, value_parser = parse_mode)]
         mode: Option<PermissionMode>,
+        /// Interaction mode the thread starts in: plan inspects without changing anything, debug works evidence first.
+        #[arg(long, value_parser = parse_interaction)]
+        interaction: Option<InteractionMode>,
         #[arg(long)]
         worktree: bool,
         /// Branch to start from: the worktree forks from it, or the checkout switches to it.
@@ -1360,7 +1363,7 @@ async fn pr_simple_action(
     admin: bool,
 ) -> Result<()> {
     let project_id = resolve_project(client, project, false).await?;
-    let detail = client.call::<PrDetail>(PrDetailParams { project_id, number, repo: repo.clone() }).await?;
+    let detail = client.call::<PrDetail>(PrDetailParams { project_id, number, repo: repo.clone(), background: false }).await?;
     client
         .call::<PrAction>(PrActionParams {
             project_id,
@@ -1585,6 +1588,9 @@ enum PrCmd {
     /// Create a pull request from a thread's branch (commits and pushes first).
     Create {
         thread: String,
+        /// One of the thread's additional Git folders (alias or id) instead of its main checkout.
+        #[arg(long)]
+        folder: Option<String>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -1916,6 +1922,11 @@ async fn cursor_setup(cmd: &CursorCmd) -> Result<()> {
 fn parse_mode(s: &str) -> Result<PermissionMode, String> {
     serde_json::from_value(serde_json::Value::String(s.to_string()))
         .map_err(|_| format!("unknown mode {s}; use supervised|accept-edits|auto|full-access"))
+}
+
+fn parse_interaction(s: &str) -> Result<InteractionMode, String> {
+    serde_json::from_value(serde_json::Value::String(s.to_string()))
+        .map_err(|_| format!("unknown interaction mode {s}; use default|plan|debug"))
 }
 
 /// Run the CLI with the process arguments. `koko` is a thin wrapper around this.
@@ -2327,6 +2338,7 @@ pub async fn run() -> Result<()> {
                     | folders::FoldersCmd::Add { project, .. }
                     | folders::FoldersCmd::Access { project, .. }
                     | folders::FoldersCmd::Locate { project, .. }
+                    | folders::FoldersCmd::LocateMain { project, .. }
                     | folders::FoldersCmd::Remove { project, .. } => project.clone(),
                 };
                 let project_id = resolve_project(&client, &key, false).await?;
@@ -2419,7 +2431,21 @@ pub async fn run() -> Result<()> {
                 .await?;
             if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::threads(&r.threads) }
         }
-        Cmd::New { project, provider, account, model, effort, mode, worktree, branch, folders, no_folders, detach, prompt } => {
+        Cmd::New {
+            project,
+            provider,
+            account,
+            model,
+            effort,
+            mode,
+            interaction,
+            worktree,
+            branch,
+            folders,
+            no_folders,
+            detach,
+            prompt,
+        } => {
             let project_id = resolve_project(&client, &project, true).await?;
             let roots = if folders.is_empty() && !no_folders {
                 None
@@ -2466,6 +2492,7 @@ pub async fn run() -> Result<()> {
                     quoted_from: None,
                     comparison_group_id: None,
                     fresh_base: true,
+                    interaction_mode: interaction,
                 })
                 .await?;
             eprintln!("thread {}", thread.id);
@@ -2844,6 +2871,7 @@ pub async fn run() -> Result<()> {
                     source: None,
                     include_patch: !stat,
                     path: None,
+                    root_id: None,
                 })
                 .await?;
             if json {
@@ -3298,13 +3326,23 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Git { thread, folder } => {
             let thread_id = thread.parse()?;
-            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let root_id =
+                folders::thread_folder(&client, thread_id, folder.as_deref(), koko_protocol::features::PROJECT_ROOTS_GIT_V1).await?;
             let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id, root_id }).await?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Branches { project } => {
             let project_id = resolve_project(&client, &project, false).await?;
-            let r = client.call::<GitBranches>(GitBranchesParams { project_id, repo: None, fetch: false, include_remote: false }).await?;
+            let r = client
+                .call::<GitBranches>(GitBranchesParams {
+                    project_id,
+                    thread_id: None,
+                    root_id: None,
+                    repo: None,
+                    fetch: false,
+                    include_remote: false,
+                })
+                .await?;
             for b in r.branches {
                 let upstream = b.upstream.map(|u| format!("  -> {u}")).unwrap_or_default();
                 println!("{} {}{upstream}", if b.is_current { "*" } else { " " }, b.name);
@@ -3312,7 +3350,8 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Commit { thread, message, folder } => {
             let thread_id = thread.parse()?;
-            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let root_id =
+                folders::thread_folder(&client, thread_id, folder.as_deref(), koko_protocol::features::PROJECT_ROOTS_GIT_V1).await?;
             let r = client.call::<GitCommit>(GitCommitParams { thread_id, message, include_unstaged: None, root_id }).await?;
             println!("{}  {}", &r.commit[..10], r.message.lines().next().unwrap_or(""));
         }
@@ -3455,7 +3494,7 @@ pub async fn run() -> Result<()> {
         Cmd::Pr { cmd } => match cmd {
             PrCmd::View { project, number, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
-                let result = client.call::<PrDetail>(PrDetailParams { project_id, number, repo }).await?;
+                let result = client.call::<PrDetail>(PrDetailParams { project_id, number, repo, background: false }).await?;
                 println!("{}", serde_json::to_string_pretty(&result)?);
             }
             PrCmd::Page { project, number, kind, page, repo, cursor } => {
@@ -3490,10 +3529,13 @@ pub async fn run() -> Result<()> {
                 };
                 client.call::<PrAction>(serde_json::from_str(&source)?).await?;
             }
-            PrCmd::Create { thread, title, body, base, draft } => {
-                let r = client
-                    .call::<PrCreate>(PrCreateParams { thread_id: thread.parse()?, title, body, base, draft, commit_first: true })
-                    .await?;
+            PrCmd::Create { thread, folder, title, body, base, draft } => {
+                let thread_id: ThreadId = thread.parse()?;
+                let root_id =
+                    folders::thread_folder(&client, thread_id, folder.as_deref(), koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1)
+                        .await?;
+                let r =
+                    client.call::<PrCreate>(PrCreateParams { thread_id, root_id, title, body, base, draft, commit_first: true }).await?;
                 println!("#{}  {}\n{}", r.number, r.title, r.url);
             }
             PrCmd::List { project, state } => {

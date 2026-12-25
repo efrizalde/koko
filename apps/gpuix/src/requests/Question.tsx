@@ -12,7 +12,9 @@ import { basename } from 'node:path'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { array, normalizedResponse, questionResponse, questionsFor, record, string, type QuestionOption } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalRequest, AsyncQuestionRequest, QuestionDeadline, ThreadId, UserInputAttachment } from '../../../../packages/koko-client/src/types.ts'
-import { defaultOption, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
+import { defaultOption, questionDeadline, replyInChatMessage } from '../../../../packages/koko-client/src/requestCards.ts'
+import { draftRestoreAttachments, draftRestoreLines } from '../../../../packages/koko-client/src/questionDrafts.ts'
+import { restoreAnswersToComposer } from '../composer/store.ts'
 import { answerQuestions, respondApproval } from '../transcript/store.ts'
 import { T } from '../transcript/glyphs.ts'
 import { Button } from '../kit/Button.tsx'
@@ -20,6 +22,7 @@ import { Checkbox } from '../kit/Checkbox.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { FieldShell, TextField } from '../kit/Field.tsx'
 import { isSecretElicitationField } from '../../../../packages/koko-client/src/elicitationSecrets.ts'
 import { Label, proseDirectionStyle } from '../ui.tsx'
@@ -41,7 +44,7 @@ import { focusCard } from './ui.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { DeadlineHint, usePauseController } from './Deadline.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
-import { clearQuestionDraft, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
+import { clearQuestionDraft, markQuestionDraftRestorePending, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -233,7 +236,6 @@ function PreviewWell({ option, own, layout, expanded, onToggle, questionKey }: {
 /** Attach: an image file, a window capture or a file, the "Point for me" kinds. Uploads happen here; the card holds the result. */
 function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boolean; /** Six held already. */ full: boolean; onAdd: (item: UserInputAttachment) => void; onError: (message: string) => void; onTouch: () => void }) {
   const renderer = useGpuixRequired()
-  const k = useCardTokens()
   const [busy, setBusy] = useState(false)
   const child = useRef<ChildProcess | null>(null)
   useEffect(() => () => { child.current?.kill() }, [])
@@ -275,7 +277,7 @@ function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boo
   const button = (open: boolean) => (
     <Tip label={label} side="top" size={28} disabled={open}>
       <IconButton icon={G.paperclip} glyph={15} label={label} active={open} disabled={off} tabIndex={-1} testId="question-attach">
-        {busy ? <Spinner size={14} color={k.t.textSecondary} /> : undefined}
+        {busy ? <Spinner size={14} /> : undefined}
       </IconButton>
     </Tip>
   )
@@ -301,7 +303,6 @@ const HINT = { move: 100, choose: 116, toggle: 106, send: 76, back: 196, newline
 /** One step per question, then a review with several. Rows are picked with digits, ↑ ↓ or a click; Return runs the primary. */
 function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onHide?: () => void; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
   const k = useCardTokens()
-  const [attached, setAttached] = useState<Record<string, Held[]>>({})
   const [attachError, setAttachError] = useState('')
   const defaults = (q: Spec) => defaultOption(deadline?.deadline ?? null, q)
   const hasField = (q: Spec) => q.custom && !q.secret
@@ -310,6 +311,10 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   // A kept draft reopens where the user left it: their picks and typing, at the first question still open.
   const [saved] = useState(() => (draftKey ? questionDraft(draftKey) : undefined))
   const savedAnswer = (q: Spec) => saved?.answers.find((a) => a.id === q.id)
+  const [attached, setAttached] = useState<Record<string, Held[]>>(() => Object.fromEntries(specs.flatMap((q) => {
+    const kept = q.secret ? [] : savedAnswer(q)?.attachments ?? []
+    return kept.length ? [[q.id, kept.map((item) => ({ ...item, key: crypto.randomUUID() }))]] : []
+  })))
   const [selected, setSelected] = useState<Record<string, string[]>>(() => Object.fromEntries(specs.flatMap((q, i) => {
     const kept = savedAnswer(q)
     if (kept?.touched) return [[q.id, kept.selected]]
@@ -333,7 +338,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     if (!saved) return 0
     const open = specs.findIndex((q) => {
       const kept = savedAnswer(q)
-      return !kept?.touched || (!kept.selected.length && !kept.custom.trim())
+      return !kept?.touched || (!kept.selected.length && !kept.custom.trim() && !(kept.attachments?.length))
     })
     return open < 0 ? specs.length : open
   })
@@ -349,10 +354,11 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
         title: q.title,
         selected: selected[q.id] ?? [],
         custom: custom[q.id] ?? '',
+        attachments: (attached[q.id] ?? []).map(({ key: _key, ...item }) => item),
         touched: !!touched[q.id],
       })),
     })
-  }, [draftKey, threadId, selected, custom, touched])
+  }, [draftKey, threadId, selected, custom, touched, attached])
   const [cursor, setCursor] = useState(() => {
     const s = specs[step]
     if (!s) return 0
@@ -463,6 +469,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   }
   const attach = (s: Spec) => (item: UserInputAttachment) => {
     pause.touch()
+    setTouched((current) => (current[s.id] ? current : { ...current, [s.id]: true }))
     setAttached((current) => ({ ...current, [s.id]: [...(current[s.id] ?? []), { ...item, key: crypto.randomUUID() }].slice(0, MAX_ATTACHMENTS) }))
   }
   const detach = (s: Spec, key: string) => setAttached((current) => ({ ...current, [s.id]: (current[s.id] ?? []).filter((item) => item.key !== key) }))
@@ -646,12 +653,34 @@ export function elicitationContent(fieldEntries: [string, unknown][], required: 
   return content
 }
 
+/** One masked form secret, with the same edit menu as the other secret fields. */
+function FormSecretField({ fieldKey, label, shown, busy, value, onToggle, onChange }: { fieldKey: string; label: string; shown: boolean; busy: boolean; value: () => string; onToggle: () => void; onChange: (value: string) => void }) {
+  const k = useCardTokens()
+  const renderer = useGpuixRequired()
+  const input = useRef<PublicInstance | null>(null)
+  const editMenu = useEditMenu({ value, disabled: busy, secure: !shown, testId: `form-secret-${fieldKey}`, elementId: () => input.current?.id ?? null, focus: () => { if (input.current) renderer.focusElement?.(input.current.id) } })
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>
+      <FieldShell style={{ paddingRight: 4 }} trailing={
+        <Button variant="ghost" size="sm" testId={`form-secret-reveal-${fieldKey}`} label={shown ? 'Hide value' : 'Show value'} onClick={onToggle}>{shown ? 'Hide' : 'Show'}</Button>
+      }>
+        <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
+          <input ref={input} {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} testId={`form-secret-${fieldKey}`} aria-label={label} readOnly={busy} onChange={e => onChange(e.value ?? '')} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+        </div>
+      </FieldShell>
+      {editMenu.menu}
+    </div>
+  )
+}
+
 /** A blocking request from the harness: questions, a form, or a confirmation. */
 export function UserInputPanel({ approval, count }: { approval: ApprovalRequest; count: number }) {
   const k = useCardTokens()
   const input = record(approval.input)
   const questions = questionsFor(approval)
   const [value, setValue] = useState(string(input.prefill ?? input.value))
+  const [valueTouched, setValueTouched] = useState(false)
   const [fields, setFields] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -673,9 +702,27 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
     if (busy) return
     setBusy(true)
     setError('')
+    // Declining returns what was typed or attached to the composer as an unsent
+    // draft, the same words an expired question offers back. Secret answers are
+    // never in the saved draft, so they never return.
+    const declined = response === undefined ? questionDraft(approval.id) : undefined
+    const formLine = response === undefined && valueTouched && value.trim() && (approval.tool_name === 'ui_input' || approval.tool_name === 'ui_editor')
+      ? [replyInChatMessage(approval.summary || 'Question', value.trim())]
+      : []
     try {
       await respondApproval(approval.id, response === undefined ? { decision: 'deny' } : { decision: 'submit', response })
-      clearQuestionDraft(approval.id)
+      if (response === undefined) {
+        const lines = [...(declined ? draftRestoreLines(declined) : []), ...formLine]
+        const returned = declined ? draftRestoreAttachments(declined) : []
+        if (lines.length || returned.length) {
+          if (restoreAnswersToComposer(`thread:${approval.thread_id}`, lines, returned)) clearQuestionDraft(approval.id)
+          else if (declined) markQuestionDraftRestorePending(approval.id)
+          else if (formLine.length) saveQuestionDraft({
+            key: approval.id, threadId: approval.thread_id, updatedAt: Date.now(), restorePending: true,
+            answers: [{ id: 'form', title: approval.summary || 'Question', selected: [], custom: value.trim(), touched: true }],
+          })
+        } else clearQuestionDraft(approval.id)
+      } else clearQuestionDraft(approval.id)
       clearSecrets()
     } catch (e) {
       setError(sendFailed(e))
@@ -731,8 +778,8 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
       {(approval.tool_name === 'ui_input' || approval.tool_name === 'ui_editor') && (
         <div style={{ display: 'flex', flexDirection: 'column', marginTop: 10 }}>
           {approval.tool_name === 'ui_editor'
-            ? <TextArea label="Answer" testId="form-answer" value={value} onChange={setValue} minRows={6} maxRows={10} />
-            : <TextField label="Answer" testId="form-answer" value={value} onChange={setValue} onSubmit={send} />}
+            ? <TextArea label="Answer" testId="form-answer" value={value} onChange={(v) => { setValueTouched(true); setValue(v) }} minRows={6} maxRows={10} />
+            : <TextField label="Answer" testId="form-answer" value={value} onChange={(v) => { setValueTouched(true); setValue(v) }} onSubmit={send} />}
         </div>
       )}
       {elicitation && !isUrl && fieldEntries.length > 0 && (
@@ -743,16 +790,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
             const label = `${string(spec.title) || key}${required ? ' *' : ' (optional)'}`
             if (isSecretElicitationField(key, spec)) {
               const shown = !!revealed[key]
-              return (
-                <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>
-                  <FieldShell style={{ paddingRight: 4 }} trailing={
-                    <Button variant="ghost" size="sm" testId={`form-secret-reveal-${key}`} label={shown ? 'Hide value' : 'Show value'} onClick={() => setRevealed({ ...revealed, [key]: !shown })}>{shown ? 'Hide' : 'Show'}</Button>
-                  }>
-                    <input {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} testId={`form-secret-${key}`} aria-label={label} readOnly={busy} onChange={e => { secretValues.current[key] = e.value ?? '' }} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
-                  </FieldShell>
-                </div>
-              )
+              return <FormSecretField key={key} fieldKey={key} label={label} shown={shown} busy={busy} value={() => secretValues.current[key] ?? ''} onToggle={() => setRevealed({ ...revealed, [key]: !shown })} onChange={v => { secretValues.current[key] = v }} />
             }
             return (
               <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

@@ -182,7 +182,7 @@ const SpaceRow = memo(function SpaceRow({ space, index, count, active, switching
         {ring && (
           <div style={{ position: 'absolute', left: 8, top: 2, width: 36, height: 36, borderRadius: 11, borderWidth: target ? 2 : 1, borderColor: target ? t.link : ink(t, 0.18), pointerEvents: 'none' }} />
         )}
-        {switching && <div style={{ position: 'absolute', right: 2, top: 2, pointerEvents: 'none' }}><Spinner size={12} color={t.textSecondary} label="Switching project" testId={`rail-space-switching-${space.id}`} /></div>}
+        {switching && <div style={{ position: 'absolute', right: 2, top: 2, pointerEvents: 'none' }}><Spinner size={12} label="Switching project" testId={`rail-space-switching-${space.id}`} /></div>}
         {dot && !switching && <div testId={`rail-space-dot-${space.id}`} style={{ position: 'absolute', right: 7, top: 1, width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot === 'done' ? t.text : t.taskReview, borderWidth: 2, borderColor: over(fills.frame, t.variant === 'light' ? '#ffffff' : '#000000'), pointerEvents: 'none' }} />}
       </div>
     </Tip>

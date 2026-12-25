@@ -1603,6 +1603,15 @@ pub struct ProjectsMembersCancelParams {
     pub path: String,
 }
 method!(ProjectsMembersCancel, "projects.members.cancel", Some(Scope::OrchestrationOperate), ProjectsMembersCancelParams, Empty);
+/// Dismiss one pending repository's clone failure on this machine: the failure stops showing and is not
+/// tried again by itself. The repository stays listed as pending, and `projects.members.retry` brings it back.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsMembersDismissParams {
+    pub project_id: ProjectId,
+    /// The pending member's path inside the group folder.
+    pub path: String,
+}
+method!(ProjectsMembersDismiss, "projects.members.dismiss", Some(Scope::OrchestrationOperate), ProjectsMembersDismissParams, Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectsRemoveParams {
@@ -1656,6 +1665,9 @@ pub enum RootProblemKind {
     AliasInvalid,
     /// A root id that is not one of the project's folders.
     UnknownRoot,
+    /// The folder is another project's main folder, and that project already reaches this one
+    /// through its own folders, so adding it would grant access through a cycle.
+    ProjectCycle,
 }
 
 /// Most additional folders a project may have; with the main folder that is 64 roots.
@@ -1704,6 +1716,10 @@ pub struct ProjectsRootsPreviewResult {
     pub candidates: Vec<RootCandidate>,
     /// The project's current `roots_revision`, to send back with `projects.roots.apply`.
     pub revision: u64,
+    /// The main folder is gone from this machine, so the editor offers Locate for it
+    /// (`projects.locate_main`). Absent from an older daemon means unknown, not present.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_missing: bool,
 }
 method!(
     ProjectsRootsPreview,
@@ -1744,6 +1760,26 @@ pub struct ProjectsRootsApplyParams {
     pub roots: Vec<RootDraft>,
 }
 method!(ProjectsRootsApply, "projects.roots.apply", Some(Scope::OrchestrationOperate), ProjectsRootsApplyParams, Project);
+
+/// Point a project whose main folder is gone at that folder's new home, keeping the project id,
+/// name, icon, chats, settings and additional folders. Only a missing main folder can move this
+/// way: a main folder that is still there is the project's identity and never rebinds. The new
+/// home passes the same checks as an additional folder, against the saved folders and the
+/// editor's unsaved `draft`, and must not already be another project's main folder. Needs
+/// [`crate::network::features::PROJECT_ROOTS_LOCATE_MAIN_V1`]; an older daemon answers method not
+/// found before anything is written. Chats that already started keep the old path; new chats get
+/// the new home.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsLocateMainParams {
+    pub project_id: ProjectId,
+    /// Absolute folder on the daemon host: the main folder's new home.
+    pub path: String,
+    /// The additional folders already in the editor's draft, so a new main that would overlap
+    /// an unsaved folder is refused now instead of at Save. Absent means the saved folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Vec<String>>,
+}
+method!(ProjectsLocateMain, "projects.locate_main", Some(Scope::OrchestrationOperate), ProjectsLocateMainParams, Project);
 
 /// One entry of a rejected `projects.roots.apply`'s `data.problems`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1880,6 +1916,9 @@ pub struct PendingMember {
     /// Live clone progress while it is being added, as git last reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<CloneProgress>,
+    /// The person dismissed its clone failure: no problem shows, and it is not tried again until they ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 /// One git progress report from a background clone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2234,6 +2273,11 @@ pub struct ThreadsCreateParams {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// The interaction mode the thread starts in (#111), persisted on the
+    /// thread so a first message in this same call already runs in it.
+    /// Absent starts in `default`, as every create did before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
     /// Create a git worktree for this thread. Defaults to the project override, then global off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,
@@ -3583,6 +3627,11 @@ pub struct ThreadsDiffParams {
     /// the path's leading member folder selects the member (`api/src/x.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, for the commit
+    /// source only: that folder's commit against its parent. Other sources refuse it.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 method!(ThreadsDiff, "threads.diff", Some(Scope::OrchestrationRead), ThreadsDiffParams, Diff);
 
@@ -3790,8 +3839,9 @@ method!(TerminalsActivitySet, "terminals.activity.set", Some(Scope::TerminalOper
 
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
-/// lists show when `secret_like` is set; `command` is the text as typed, for
-/// the local insert/run actions.
+/// lists show when `secret_like` is set, and `command` then holds that same
+/// masked form: secret-looking text is never stored or sent. Otherwise
+/// `command` is the text as typed, for the local insert/run actions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommandHistoryEntry {
     pub id: i64,
@@ -5460,6 +5510,11 @@ pub struct GitLogParams {
     /// their unfiltered context; only matching commits are returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, instead of its main
+    /// checkout. Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`]
+    /// answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {
@@ -5512,6 +5567,13 @@ method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogR
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitBranchesParams {
     pub project_id: ProjectId,
+    /// With `root_id`, the thread whose additional folder to list branches for (#997).
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// One of the thread's additional folders, a Git checkout, instead of the project folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Group projects: the member whose branches to list. Defaults to the primary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -5559,6 +5621,11 @@ method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranches
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitSwitchBranchParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to switch instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it; the
+    /// folder must be a read-write Git checkout without its own worktree for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create: bool,
@@ -5706,6 +5773,10 @@ method!(GitDiscard, "git.discard", Some(Scope::OrchestrationOperate), GitPathsPa
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashCreateParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to stash instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5716,6 +5787,10 @@ method!(GitStashCreate, "git.stash_create", Some(Scope::OrchestrationOperate), G
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashListParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) whose stashes to list.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 /// One stash entry, newest first in the list.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -5735,6 +5810,10 @@ method!(GitStashList, "git.stash_list", Some(Scope::OrchestrationRead), GitStash
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashActionParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub index: u32,
 }
 // Apply keeps the stash entry; pop applies and drops it (only when it
@@ -5844,6 +5923,10 @@ pub struct PrChecksSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCreateParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_PULL_REQUEST_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Omit either to generate from the thread's diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -5946,6 +6029,12 @@ pub struct PrDetailParams {
     /// request belongs to. Required for a group project; rejected for a single project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// A background lookup (a followed pull request being re-read), not a
+    /// person asking. Background reads stay out of the last slice of the
+    /// GitHub API quota, so a manual read still works when polling has
+    /// spent the rest. Absent means interactive and may use the reserve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCheck {
@@ -7216,6 +7305,36 @@ pub struct ThreadVideoResult {
     pub ticket: Option<String>,
 }
 method!(ThreadVideo, "threads.videos.get", Some(Scope::OrchestrationRead), ThreadVideoParams, ThreadVideoResult);
+
+/// A PDF document belonging to a thread: a workspace/project/outside file path or a stored asset/media hash.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfParams {
+    pub thread_id: ThreadId,
+    /// Workspace, project, absolute, `~/…` or `file://…` path to the PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Root for relative `path`: `"thread"` (default) or `"project"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Stored asset UUID or SHA-256 media hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// Also mint a ticket for `GET /pdf/{ticket}/`, the self-hosted viewer page a web view loads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfResult {
+    /// The file's display name.
+    pub name: String,
+    pub size: u64,
+    /// Always `application/pdf`.
+    pub mime: String,
+    /// With `open`: the ticket for `/pdf/{ticket}/` (the viewer) and `/pdf/{ticket}/media` (the bytes, by range).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+method!(ThreadPdf, "threads.pdfs.get", Some(Scope::OrchestrationRead), ThreadPdfParams, ThreadPdfResult);
 
 // ---- skills ----
 
@@ -9061,6 +9180,7 @@ registry!(
     ProjectsUpdate,
     ProjectsMembersRetry,
     ProjectsMembersCancel,
+    ProjectsMembersDismiss,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,
@@ -9068,6 +9188,7 @@ registry!(
     ProjectsInstructionsCreate,
     ProjectsRootsPreview,
     ProjectsRootsApply,
+    ProjectsLocateMain,
     SpacesList,
     SpacesCreate,
     SpacesUpdate,
@@ -9260,6 +9381,7 @@ registry!(
     ThreadFileWrite,
     ThreadFilesResolve,
     ThreadFileOutside,
+    ThreadPdf,
     ThreadVideo,
     SkillsList,
     SkillsRead,

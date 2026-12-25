@@ -44,6 +44,10 @@ pub fn routes() -> Router<AppState> {
         .route("/preview-proxy/{ticket}/{*path}", any(crate::previews::proxy::serve))
         .route("/video/{ticket}", get(crate::thread_video::serve_player))
         .route("/video/{ticket}/media", get(crate::thread_video::serve_media))
+        .route("/pdf/{ticket}", get(crate::thread_pdf::serve_viewer))
+        .route("/pdf/{ticket}/", get(crate::thread_pdf::serve_viewer))
+        .route("/pdf/{ticket}/media", get(crate::thread_pdf::serve_media).options(crate::thread_pdf::serve_preflight))
+        .route("/pdf/{ticket}/assets/{file}", get(crate::thread_pdf::serve_asset).options(crate::thread_pdf::serve_asset_preflight))
         .route("/pair", budgeted(post(pair).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/pair/claim", budgeted(post(pair_claim).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/session", post(session).options(asset_preflight))
@@ -247,7 +251,7 @@ async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Uuid, 
 }
 
 /// Whether `Accept-Encoding` lists gzip (or `*`) without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(',')).any(|item| {
         let mut parts = item.split(';').map(str::trim);
         let coding = parts.next().unwrap_or_default();
@@ -1025,12 +1029,20 @@ async fn get_thread_image(
         });
         // Finding and reading the file blocks, and a hung network mount can block it for good: it runs on the blocking
         // pool, and the request gets an answer after IMAGE_READ_TIMEOUT whatever the thread is stuck on.
+        let data_root = state.paths.root.clone();
         let read = tokio::task::spawn_blocking(move || {
             // Relative references resolve against the thread's folder; one that is gone (a removed worktree) still
             // serves absolute and `~/` references.
             let cwd = std::path::PathBuf::from(&thread.cwd);
             let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref())
+            // The live file wins while it exists, so an updated picture shows its new version. Only a gone file
+            // falls back to the copy kept when the reply completed; a file the route refuses stays refused.
+            match crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref()) {
+                Err(ImageError::NotFound) => {
+                    crate::kept_images::load_kept(&data_root, id, &reference, MAX_ASSET_BYTES, known.as_deref()).ok_or(ImageError::NotFound)
+                }
+                live => live,
+            }
         });
         let image = match tokio::time::timeout(IMAGE_READ_TIMEOUT, read).await {
             Ok(Ok(Ok(Loaded::Fresh(image)))) => image,

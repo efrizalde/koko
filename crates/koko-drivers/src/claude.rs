@@ -1185,6 +1185,7 @@ struct TurnState {
     last_assistant_uuid: Option<String>,
     /// Our uuid for the current turn's user message.
     current_user_uuid: Option<String>,
+    steered: bool,
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
@@ -2812,10 +2813,18 @@ impl ClaudeSession {
             st.thinking.clear();
             st.current_message = None;
             st.thinking_block = None;
-            if subtype == "success"
-                && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
-                && st.current_user_uuid.is_some()
-            {
+            // Claude can end a tool response with this diagnostic before it
+            // answers queued input. Never swallow an abort or a real error.
+            let notification = subtype == "success" && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
+            let steer_boundary = st.steered
+                && subtype == "error_during_execution"
+                && !matches!(v.get("terminal_reason").and_then(Value::as_str), Some("aborted" | "aborted_streaming"))
+                && matches!(v.get("errors").and_then(Value::as_array).map(Vec::as_slice), Some([error])
+                    if error.as_str().is_some_and(|error| error.starts_with("[ede_diagnostic] result_type=user") && error.contains("stop_reason=tool_use")));
+            if steer_boundary || (notification && (st.current_user_uuid.is_some() || st.steered)) {
+                if steer_boundary {
+                    st.steered = false;
+                }
                 st.queued_usage.add(&usage);
                 st.queued_partial |= partial;
                 match delta {
@@ -2838,6 +2847,7 @@ impl ClaudeSession {
                 (Some(delta), None) if !queued_unknown => Some(delta),
                 _ => None,
             };
+            st.steered = false;
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
             (usage, cost, anchors, partial)
         };
@@ -3288,6 +3298,22 @@ fn claude_block(part: &ContentPart) -> Option<Value> {
     }
 }
 
+impl SessionHandle {
+    async fn write_user_message(&self, message_id: &str, message: &UserMessage) -> Result<()> {
+        let session_id = self.0.session_id.lock().await.clone();
+        self.0
+            .child
+            .write(&json!({
+                "type": "user",
+                "uuid": message_id,
+                "session_id": session_id,
+                "message": { "role": "user", "content": content_blocks(message) },
+                "parent_tool_use_id": null,
+            }))
+            .await
+    }
+}
+
 #[async_trait]
 impl AgentSession for SessionHandle {
     fn background_compaction(&self) -> crate::BackgroundCompaction {
@@ -3340,26 +3366,20 @@ impl AgentSession for SessionHandle {
     }
 
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> Result<()> {
-        let session_id = self.0.session_id.lock().await.clone();
         self.0.state.lock().await.current_user_uuid = Some(message_id.to_string());
-        self.0
-            .child
-            .write(&json!({
-                "type": "user",
-                "uuid": message_id,
-                "session_id": session_id,
-                "message": { "role": "user", "content": content_blocks(message) },
-                "parent_tool_use_id": null,
-            }))
-            .await
+        self.write_user_message(message_id, message).await
     }
 
     async fn steer(&self, message_id: &str, message: &UserMessage) -> Result<()> {
         // Claude's stream-json input remains writable while native background
         // work is active. A task-notification result may arrive before Claude
-        // consumes this prompt; handle_result keeps that notification as a
-        // response boundary and leaves current_user_uuid attached to this input.
-        self.send_message(message_id, message).await
+        // consumes this prompt. The latest steer is the anchor for the resulting response.
+        {
+            let mut state = self.0.state.lock().await;
+            state.current_user_uuid = Some(message_id.to_string());
+            state.steered = true;
+        }
+        self.write_user_message(message_id, message).await
     }
 
     async fn interrupt(&self) -> Result<()> {
@@ -5444,6 +5464,29 @@ pub(crate) mod harness_gap_tests {
     #[cfg(unix)]
     async fn next_event(rx: &mut mpsc::Receiver<DriverEvent>) -> DriverEvent {
         tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.expect("an event").expect("the stream is open")
+    }
+
+    #[tokio::test]
+    async fn interrupted_tool_before_steered_reply_is_a_response_boundary() {
+        let (session, child, mut rx) = echo_session();
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("compact-base", &UserMessage::text("test")).await.unwrap();
+        handle.compact().await.unwrap();
+        assert!(!session.state.lock().await.steered, "compaction is not a user steer");
+        let diagnostic = json!({"type":"result","subtype":"error_during_execution","duration_ms":10,
+            "errors":["[ede_diagnostic] result_type=user stop_reason=tool_use"]});
+        handle.send_message("prompt", &UserMessage::text("test")).await.unwrap();
+        handle.steer("one", &UserMessage::text("stop")).await.unwrap();
+        handle.steer("two", &UserMessage::text("report")).await.unwrap();
+        session.handle_frame(diagnostic.clone()).await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::ResponseBoundary)));
+        session.handle_frame(json!({"type":"result","subtype":"success","duration_ms":20})).await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { anchors, duration_ms: 30, .. })
+            if anchors.turn_id.as_deref() == Some("two")));
+        handle.send_message("next", &UserMessage::text("test")).await.unwrap();
+        session.handle_frame(diagnostic).await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::TurnFailed { .. })));
+        child.kill().await;
     }
 
     /// A Claude Code that never answers `initialize` (an MCP server or gateway that hangs) fails its

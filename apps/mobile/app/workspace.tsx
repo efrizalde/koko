@@ -15,7 +15,7 @@ import { Files } from "../src/features/Files";
 import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
-import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, useThreadMachineItems, wakeThread } from "../src/features/threadActions";
+import { archiveThread, promptCustomSnooze, snoozeThread, togglePinThread, unarchiveThread, useThreadMachineItems, wakeThread } from "../src/features/threadActions";
 import { archiveConfirmMessage } from "../src/state/archiveConfirm";
 import { restoredSortTime } from "../src/state/restoredPlace";
 import { isSnoozed, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel } from "../../../packages/koko-client/src/snooze";
@@ -45,6 +45,8 @@ export default function Workspace() {
     login,
     tab: initialTab,
     reveal,
+    diffTurnId,
+    diffPath,
   } = useLocalSearchParams<{
     threadId?: string;
     projectId?: string;
@@ -53,6 +55,9 @@ export default function Workspace() {
     tab?: string;
     /** A folder Files opens expanded (the outside-change row's repository). */
     reveal?: string;
+    /** A chat file link's Open diff: that turn's changes, landed on this file. */
+    diffTurnId?: string;
+    diffPath?: string;
   }>();
   const app = useApp();
   const snapshot = useThread(threadId ?? "");
@@ -134,7 +139,7 @@ export default function Workspace() {
           contentContainerStyle={{ paddingTop: space.sm, paddingBottom: insets.bottom + space["2xl"], width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignSelf: "center" }}
           keyboardShouldPersistTaps="handled"
         >
-          <Changes threadId={threadId} />
+          <Changes threadId={threadId} turnId={diffTurnId} initialPath={diffPath} />
         </ScrollView>
       ) : tab === "Terminal" && threadId ? (
         <View style={{ flex: 1 }}>
@@ -199,6 +204,22 @@ export default function Workspace() {
                       />
                     ))
                   : null}
+                {thread.status !== "archived" ? (
+                  <ListRow
+                    title="Snooze custom time…"
+                    leading="moon"
+                    onPress={() =>
+                      promptCustomSnooze(
+                        thread,
+                        async () => {
+                          await refresh(threadMachine(threadId));
+                          if (threadId) await loadThread(threadId);
+                        },
+                        (e) => setError(errorText(e, "snooze the thread")),
+                      )
+                    }
+                  />
+                ) : null}
                 <ListRow
                   title="Agent, model and permissions"
                   leading="slider.horizontal.3"

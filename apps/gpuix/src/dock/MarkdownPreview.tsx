@@ -9,7 +9,7 @@ import { absoluteThreadFile } from '../transcript/threadFiles.ts'
 import { imageSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { FrontMatterProperties } from './FrontMatterProperties.tsx'
 import { applyEntryEdit, splitFrontMatter, type FmEdit } from './frontMatter.ts'
-import { collapsibleHeadings, footnoteDefinitionLabels, headingHasChildren, splitMarkdownSections, visibleHeadings, type OutlineHeading } from './markdownOutline.ts'
+import { collapsibleHeadings, footnoteDefinitionLabels, headingHasChildren, hiddenHeadingCount, outlineMoveTarget, splitMarkdownSections, visibleHeadings, type OutlineHeading } from './markdownOutline.ts'
 import { setOutlinePrefs, useOutlinePrefs } from './filePrefs.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { glyph, Icon } from '../icons.tsx'
@@ -123,6 +123,13 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
 
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set())
   const [active, setActive] = useState(-1)
+  // The outline is one tab stop: it rests on the current heading while focus is
+  // outside the list, and arrows move it entry to entry while focus is inside.
+  const [roving, setRoving] = useState<number | null>(null)
+  const outlineList = useRef<PublicInstance | null>(null)
+  const outlineNodes = useRef(new Map<number, PublicInstance>())
+  const outlineFocused = useRef<number | null>(null)
+  const pendingOutlineFocus = useRef<number | null>(null)
   const [width, setWidth] = useState(0)
   const root = useRef<PublicInstance | null>(null)
   const list = useRef<PublicInstance | null>(null)
@@ -177,6 +184,55 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   const showStrip = hasOutline && !narrow && prefs.hidden
   const visible = useMemo(() => visibleHeadings(headings, prefs.depth, collapsed), [headings, prefs.depth, collapsed])
   const minimumLevel = useMemo(() => headings.length ? Math.min(...headings.map((h) => h.level)) : 1, [headings])
+  const tabStop = visible.some((h) => h.index === roving) ? roving
+    : visible.some((h) => h.index === active) ? active
+    : visible[0]?.index
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const focusOutlineEntry = useCallback((index: number) => {
+    outlineFocused.current = index
+    setRoving(index)
+    const node = outlineNodes.current.get(index)
+    if (node) {
+      pendingOutlineFocus.current = null
+      renderer?.focusElement?.(node.id)
+      renderer?.scrollIntoView?.(node.id)
+      return
+    }
+    // Not mounted in the virtualized rail: scroll it into the window, then the
+    // entry's ref (or this fallback) focuses it once it mounts.
+    pendingOutlineFocus.current = index
+    const at = visibleRef.current.findIndex((h) => h.index === index)
+    if (outlineList.current && at >= 0) renderer?.scrollToItem?.(outlineList.current.id, at)
+    setTimeout(() => {
+      if (pendingOutlineFocus.current !== index) return
+      const mounted = outlineNodes.current.get(index)
+      pendingOutlineFocus.current = null
+      if (mounted) renderer?.focusElement?.(mounted.id)
+    }, 90)
+  }, [renderer])
+  const outlineEntryRef = useCallback((index: number, node: PublicInstance | null) => {
+    if (node) {
+      outlineNodes.current.set(index, node)
+      if (pendingOutlineFocus.current === index) {
+        pendingOutlineFocus.current = null
+        renderer?.focusElement?.(node.id)
+      }
+    } else outlineNodes.current.delete(index)
+  }, [renderer])
+  // A focused entry folded away under an ancestor (or cut by depth) hands focus
+  // to the nearest visible ancestor instead of dropping it.
+  useEffect(() => {
+    if (roving === null || visible.some((h) => h.index === roving)) return
+    if (outlineFocused.current !== roving) { setRoving(null); return }
+    const level = headings[roving]?.level ?? Infinity
+    let fallback = visible[0]
+    for (let i = Math.min(roving, headings.length) - 1; i >= 0; i--) {
+      if (headings[i]!.level < level && visible.some((h) => h.index === i)) { fallback = headings[i]; break }
+    }
+    if (fallback) focusOutlineEntry(fallback.index)
+    else { outlineFocused.current = null; setRoving(null) }
+  }, [visible, roving, headings, focusOutlineEntry])
 
   // The preview's own width decides the narrow behavior; the dock and a file tab size it differently.
   useEffect(() => {
@@ -254,11 +310,22 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     return next
   })
   // Stable handlers for the memoized rows and rail entries, reading this render's closures.
-  const latest = useRef({ toggleTaskItem, scrollToHeading, toggleCollapsed })
-  latest.current = { toggleTaskItem, scrollToHeading, toggleCollapsed }
+  const moveOutline = (from: number, key: string) => {
+    const target = outlineMoveTarget(visible, from, key)
+    if (target !== null && target !== from) focusOutlineEntry(target)
+  }
+  const latest = useRef({ toggleTaskItem, scrollToHeading, toggleCollapsed, moveOutline })
+  latest.current = { toggleTaskItem, scrollToHeading, toggleCollapsed, moveOutline }
   const onToggleTask = useCallback((ordinal: number, expected: boolean) => latest.current.toggleTaskItem(ordinal, expected), [])
   const onJump = useCallback((heading: OutlineHeading) => latest.current.scrollToHeading(heading), [])
   const onFold = useCallback((index: number) => latest.current.toggleCollapsed(index), [])
+  const onMove = useCallback((from: number, key: string) => latest.current.moveOutline(from, key), [])
+  const onEntryFocus = useCallback((index: number) => { outlineFocused.current = index; setRoving(index) }, [])
+  const onEntryBlur = useCallback((index: number) => {
+    if (outlineFocused.current !== index) return
+    outlineFocused.current = null
+    setRoving((old) => old === index ? null : old)
+  }, [])
 
   const total = lead + rows.length
   const edge = (index: number) => ({ paddingLeft: PADDING, paddingRight: PADDING, paddingTop: index === 0 ? PADDING : GAP, paddingBottom: index === total - 1 ? PADDING : 0 })
@@ -272,7 +339,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
       focusVisible: { outlineWidth: 2, outlineOffset: -2, outlineColor: t.v('--ring') } }}>
     <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} estimatedItemHeight={ROW_ESTIMATE}
       overdraw={selecting ? SELECTION_OVERDRAW : SCROLL_OVERDRAW} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
-      {doc && <div key="front-matter" style={edge(0)}><FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} /></div>}
+      {doc && <div key="front-matter" style={edge(0)}><FrontMatterProperties key={file} doc={doc} editable={editable && !!onChange} onApply={apply} /></div>}
       {taskError && <div key="task-error" testId="md-task-error" style={edge(doc ? 1 : 0)}><Label color={t.warning} size={12}>{taskError}</Label></div>}
       {rows.map((row, i) => <PreviewRowView key={row.key} row={row} rowRef={rowRef(row.key)} first={lead + i === 0} last={lead + i === total - 1}
         threadId={threadId} definitions={definitionText} base={base} interactive={tasksInteractive} onToggleTask={onToggleTask} />)}
@@ -302,35 +369,51 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
       </div>
       {visible.length === 0
         ? <div style={{ paddingLeft: 10, paddingTop: 4 }}><Label color={t.textTertiary} size={11}>No headings at this depth</Label></div>
-        : <virtual-list testId="md-outline-list" {...SCROLL_LAYOUT} estimatedItemHeight={OUTLINE_ROW_HEIGHT} overdraw={OUTLINE_ROW_HEIGHT * 10}
+        : <virtual-list ref={outlineList} testId="md-outline-list" {...SCROLL_LAYOUT} estimatedItemHeight={OUTLINE_ROW_HEIGHT} overdraw={OUTLINE_ROW_HEIGHT * 10}
             style={{ flexGrow: 1, minHeight: 0, paddingLeft: 4, paddingRight: 4, paddingBottom: 8 }}>
             {visible.map((heading) => <OutlineEntry key={heading.index} heading={heading}
               parent={headingHasChildren(headings, heading.index)} folded={collapsed.has(heading.index)} current={heading.index === active}
-              minimumLevel={minimumLevel} onJump={onJump} onFold={onFold} />)}
+              tabStop={heading.index === tabStop}
+              hidden={collapsed.has(heading.index) ? hiddenHeadingCount(headings, heading.index, prefs.depth, collapsed) : null}
+              minimumLevel={minimumLevel} onJump={onJump} onFold={onFold} onMove={onMove}
+              onEntryFocus={onEntryFocus} onEntryBlur={onEntryBlur} entryRef={outlineEntryRef} />)}
           </virtual-list>}
     </div>}
   </div>
 }
 
 /** One heading in the outline rail. Scrolling moves the current mark, which re-renders two entries, not the rail. */
-const OutlineEntry = memo(function OutlineEntry({ heading, parent, folded, current, minimumLevel, onJump, onFold }: {
+const OutlineEntry = memo(function OutlineEntry({ heading, parent, folded, current, tabStop, hidden, minimumLevel, onJump, onFold, onMove, onEntryFocus, onEntryBlur, entryRef }: {
   heading: OutlineHeading
   /** The heading has subheadings to fold. */
   parent: boolean
   folded: boolean
   current: boolean
+  /** This entry carries the outline's one tab stop. */
+  tabStop: boolean
+  /** Headings unfolding would reveal, while folded; null when not folded. */
+  hidden: number | null
   minimumLevel: number
   onJump: (heading: OutlineHeading) => void
   onFold: (index: number) => void
+  onMove: (from: number, key: string) => void
+  onEntryFocus: (index: number) => void
+  onEntryBlur: (index: number) => void
+  entryRef: (index: number, node: PublicInstance | null) => void
 }) {
   const t = useTheme()
-  return <div role="button" tabIndex={0} testId={`md-outline-entry-${heading.index}`}
-    aria-label={`${heading.text || 'Untitled heading'}, heading ${heading.level}`}
+  return <div ref={(node: PublicInstance | null) => entryRef(heading.index, node)}
+    role="button" tabIndex={tabStop ? 0 : -1} testId={`md-outline-entry-${heading.index}`}
+    aria-label={`${heading.text || 'Untitled heading'}, heading ${heading.level}${hidden === null ? '' : `, ${hidden} hidden heading${hidden === 1 ? '' : 's'}`}`}
     aria-expanded={parent ? !folded : undefined} aria-current={current || undefined}
+    onFocus={() => onEntryFocus(heading.index)}
+    onBlur={() => onEntryBlur(heading.index)}
     onKeyDown={(e) => {
-      if (e.key === 'enter' || e.key === 'space') onJump(heading)
+      if (e.modifiers?.cmd || e.modifiers?.ctrl || e.modifiers?.alt) return
+      if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); onJump(heading) }
       else if (e.key === 'left' && parent && !folded) onFold(heading.index)
       else if (e.key === 'right' && parent && folded) onFold(heading.index)
+      else if (e.key === 'up' || e.key === 'down' || e.key === 'home' || e.key === 'end') { e.preventDefault?.(); onMove(heading.index, e.key) }
     }}
     style={{ display: 'flex', alignItems: 'center', height: OUTLINE_ROW_HEIGHT, flexShrink: 0, borderRadius: 6, cursor: 'pointer',
       paddingLeft: 2 + Math.min(4, heading.level - minimumLevel) * 10, paddingRight: 6,
@@ -345,6 +428,7 @@ const OutlineEntry = memo(function OutlineEntry({ heading, parent, folded, curre
     <div onClick={() => onJump(heading)} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, minWidth: 0, height: 24 }}>
       <Label color={current ? t.text : t.textSecondary} size={12} weight={current ? 600 : 400} truncate style={{ pointerEvents: 'none' }}>{heading.text || 'Untitled'}</Label>
     </div>
+    {hidden !== null && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0, marginLeft: 6, pointerEvents: 'none' }}>{String(hidden)}</Label>}
   </div>
 })
 

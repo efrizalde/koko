@@ -155,7 +155,7 @@ export const MATERIAL_CAPTION: Record<MaterialOption, string> = {
 
 /**
  * The values each option writes for the active variant (SPEC §5). Translucent sidebar is the shipped default itself
- * (`DEFAULT_VARIANT_MATERIAL`: 90 / 100, Elements at its recipe default, the platform's default blur), so choosing it on a
+ * (`DEFAULT_VARIANT_MATERIAL`: 80 / 100, Elements at its recipe default, the platform's default blur), so choosing it on a
  * fresh install changes nothing. Full translucency is 85 / 85 / 60 with blur 100 % = `BLUR_MAX`; on Windows that is Acrylic,
  * where the sidebar alone keeps Mica (null).
  */

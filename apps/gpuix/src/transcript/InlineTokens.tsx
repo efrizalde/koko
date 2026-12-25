@@ -16,7 +16,7 @@ import { partToken } from '../../../../packages/koko-client/src/composerTokens.t
 import { createComposerThreadReference } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { parseKokoMention } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
-import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { isPdfAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { trailingAttachmentLabel } from '../composer/attached.ts'
 import { tokenText } from '../composer/token-text.ts'
 import { pasteInk, tokenIcon } from '../composer/token-icons.ts'
@@ -44,7 +44,7 @@ function openReview(url: string, event?: Press) {
   void knownPullTarget(url).then(target => target ? openPullTab(target) : openUrl(url)).catch(() => openUrl(url))
 }
 
-type AttachmentPreview = { assetId: string; name: string; size: number }
+type AttachmentPreview = { assetId: string; name: string; size: number; pdf?: boolean }
 type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; filePart?: Extract<ContentPart, { type: 'attachment' }>; imagePart?: ContentPart; attachment?: AttachmentPreview }
 /** Each referenced upload gets one square in first-use order, even if its chip repeats. */
 export function inlinePreviews(segments: readonly Segment[] | null) {
@@ -100,11 +100,17 @@ export function tokenSegments(parts: readonly ContentPart[], openImage?: (part: 
       if (label) {
         const token = '@' + label
         const prefix = label.replace(/\d+$/, '')
-        const image = part.type !== 'attachment' || part.media_type.startsWith('image/')
+        const image = part.type === 'image'
+          || (part.type === 'media' && part.media.mime.startsWith('image/'))
+          || (part.type === 'attachment' && part.media_type.startsWith('image/'))
         if (image !== (prefix === 'image')) continue
-        const attachment = part.type === 'attachment' && isTextAttachment(part.name, part.media_type)
-          ? { assetId: part.asset_id, name: part.name, size: part.size }
-          : undefined
+        const pdf = (part.type === 'attachment' && isPdfAttachment(part.name, part.media_type))
+          || (part.type === 'media' && isPdfAttachment('', part.media.mime))
+        const attachment = part.type === 'attachment' && (isTextAttachment(part.name, part.media_type) || pdf)
+          ? { assetId: part.asset_id, name: part.name, size: part.size, ...(pdf ? { pdf: true } : {}) }
+          : part.type === 'media' && pdf
+            ? { assetId: part.media.hash, name: 'Document.pdf', size: 0, pdf: true }
+            : undefined
         if (prefix === 'pasted' && !attachment) continue
         text = text.slice(0, -token.length)
         flush()

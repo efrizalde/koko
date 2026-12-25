@@ -75,9 +75,19 @@ repo=https://github.com/efrizalde/gpuix.git
 # into the page's compositor (`Window::set_composition_root`), so both appear together (Windows; a no-op elsewhere). A
 # cached island no longer reports the last box of an element that left it (every platform). No shader change. Built and
 # checked on Windows; not yet merged into `koko`.
-commit=4138fba0de96796ce64aa4e25636446e0297e373
+# `scroll-frames`: both forks' `scroll-frames` branches, one commit each on 4138fba / 7e21dd4: a smooth wheel step and a
+# scroll bar drag render only the view they belong to (no window.refresh()), a motion asks only its own virtual row for
+# another frame, and unchanged paintTransform/paintTranslate sources are not parsed or solved again. No shader change.
+# Built and tested on Windows, then fast-forwarded into both forks' `koko` (gpuix 40483e4, zed cce15e4, 2026-12-23).
+# `nested-columns-cache`: both forks' `nested-columns-cache` branches, one commit each on
+# 40483e4 / cce15e4: taffy 0.13.0 vendored in the zed fork (vendor/taffy) with two
+# measurement cache entries per slot, so deeply nested flex columns stop re-measuring
+# their subtree at every level and freezing the window. No shader change. The nested
+# columns count check runs in update.sh next to the Markdown parity test. Not yet
+# fast-forwarded into `koko`.
+commit=a84c94aeb43beae5a035f792c4bc20e3ba1038c9
 # The zed submodule commit `commit` records; update.sh refuses a checkout that differs.
-zed=7e21dd48f4e73d42597ed7d97802949e7bc23835
+zed=56e89201d4b1f1fb7b27149b097125035ff483b4
 # The upstream tag `commit` is based on. It must be `@gpuix/native@<VERSION>`.
 upstream=@gpuix/native@0.11.0
 

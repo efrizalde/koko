@@ -61,6 +61,7 @@ import {
   quoteChipPreview,
   quoteChipsFor,
   removeQuoteChip,
+  selectedQuoteText,
   restoreQuoteChips,
   serializeQuoteChips,
   setQuoteChipComment,
@@ -106,10 +107,33 @@ test("a capped chip says truncated on its face and when sent", () => {
   ));
 });
 
+test("a selection picks its part, clamped and trimmed", () => {
+  const text = "the cache is warm\nso this is fast";
+  assert.equal(selectedQuoteText(text, { start: 4, end: 9 }), "cache");
+  assert.equal(selectedQuoteText(text, { start: 9, end: 4 }), "cache");
+  assert.equal(selectedQuoteText(text, { start: -5, end: 999 }), text);
+  assert.equal(selectedQuoteText(text, { start: 3, end: 4 }), "");
+  assert.equal(selectedQuoteText(text, { start: 5, end: 5 }), "");
+});
+
+test("different parts of one message are separate chips, the same part is one", () => {
+  const key = "thread-parts-test";
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("the cache is warm", source(1))), "added");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("this is fast", source(1))), "added");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("the cache is warm", source(1))), "duplicate");
+  // A chip saved before part quoting named only the message in its id;
+  // quoting its text again still reads as the same quote.
+  const legacy = { ...makeQuoteChip("legacy part", source(2)), id: "thread-1:msg-2" };
+  assert.equal(addQuoteToDraft(key, legacy), "added");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("legacy part", source(2))), "duplicate");
+  assert.equal(quoteChipsFor(key).length, 3);
+  takeQuoteChips(key);
+});
+
 test("the draft store holds chips across takes, restores, and the cap", () => {
   const key = "thread-store-test";
   assert.equal(addQuoteToDraft(key, makeQuoteChip("one", source(1))), "added");
-  assert.equal(addQuoteToDraft(key, makeQuoteChip("one again", source(1))), "duplicate");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("one", source(1))), "duplicate");
   setQuoteChipComment(key, quoteChipsFor(key)[0].id, "note");
   const taken = takeQuoteChips(key);
   assert.equal(quoteChipsFor(key).length, 0);
@@ -272,4 +296,62 @@ test("a chip whose source is gone still sends attributed with its comment; only 
     serializeQuoteChips([chip]),
     "Quoting the assistant's earlier reply:\n> the cache is warm\n\nstill counts",
   );
+});
+
+test("the cap never cuts a character in half in shared quote text", () => {
+  const straddle = serializeQuoteText("x".repeat(MAX_QUOTE_CHARS - 1) + "\u{1F600}tail", "assistant");
+  assert.equal(
+    straddle,
+    "Quoting part of the assistant's earlier reply (selection truncated):\n> " + "x".repeat(MAX_QUOTE_CHARS - 1),
+  );
+  const exact = serializeQuoteText("x".repeat(MAX_QUOTE_CHARS - 2) + "\u{1F600}tail", "assistant");
+  assert.equal(
+    exact,
+    "Quoting part of the assistant's earlier reply (selection truncated):\n> " +
+      "x".repeat(MAX_QUOTE_CHARS - 2) + "\u{1F600}",
+  );
+  const atCap = serializeQuoteText("x".repeat(MAX_QUOTE_CHARS - 2) + "\u{1F600}", "assistant");
+  assert.equal(atCap, "Quoting the assistant's earlier reply:\n> " + "x".repeat(MAX_QUOTE_CHARS - 2) + "\u{1F600}");
+  assert.equal(
+    serializeQuoteText("warm \u{1F600} cache", "assistant"),
+    "Quoting the assistant's earlier reply:\n> warm \u{1F600} cache",
+  );
+});
+
+test("the cap never cuts a character in half in a mobile chip or file quote", () => {
+  const straddle = makeQuoteChip("x".repeat(MAX_QUOTE_CHARS - 1) + "\u{1F600}tail", source(11));
+  assert.equal(straddle.text.length, MAX_QUOTE_CHARS - 1);
+  assert.equal(straddle.truncated, true);
+  const exact = makeQuoteChip("x".repeat(MAX_QUOTE_CHARS - 2) + "\u{1F600}tail", source(12));
+  assert.equal(exact.text.length, MAX_QUOTE_CHARS);
+  assert.ok(exact.text.endsWith("\u{1F600}"));
+  assert.equal(exact.truncated, true);
+  const file = capFileQuoteText("x".repeat(MAX_QUOTE_CHARS - 1) + "\u{1F600}tail", 1, 1);
+  assert.equal(file.text.length, MAX_QUOTE_CHARS - 1);
+  assert.equal(file.truncated, true);
+});
+
+test("restoring a stored chip never brings back half a character", () => {
+  const overCap = {
+    ...makeQuoteChip("y".repeat(10), source(21)),
+    text: "y".repeat(MAX_QUOTE_CHARS - 1) + "\u{1F600}tail",
+    truncated: false,
+  };
+  const legacy = {
+    ...makeQuoteChip("y".repeat(10), source(22)),
+    text: "y".repeat(MAX_QUOTE_CHARS - 1) + "\uD83D",
+    truncated: true,
+  };
+  const read = parseQuoteChipsStore(JSON.stringify({ version: 1, drafts: { "thread-1": [overCap, legacy] } }));
+  assert.equal(read.drafts["thread-1"][0].text.length, MAX_QUOTE_CHARS - 1);
+  assert.equal(read.drafts["thread-1"][0].truncated, true);
+  assert.equal(read.drafts["thread-1"][1].text.length, MAX_QUOTE_CHARS - 1);
+  assert.equal(read.drafts["thread-1"][1].truncated, true);
+});
+
+test("the cap still splits between whole characters, combining marks included", () => {
+  const chip = makeQuoteChip("x".repeat(MAX_QUOTE_CHARS - 1) + "e\u0301tail", source(13));
+  assert.equal(chip.text.length, MAX_QUOTE_CHARS);
+  assert.ok(chip.text.endsWith("e"));
+  assert.equal(chip.truncated, true);
 });

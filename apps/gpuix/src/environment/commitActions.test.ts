@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
-import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardBatchWarning, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, batchVerbLabel, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 
 const git = (over: Partial<GitStatus> = {}): GitStatus => ({ is_git: true, branch: 'feat', dirty_files: 1, ahead: 0, behind: 0, ...over })
 
@@ -110,5 +110,46 @@ describe('git write holds', () => {
     expect(stagingBlocker(git({ operation: 'rebase' }), 'idle', false)).toBeNull()
     expect(stagingBlocker(git({ operation: 'rebase' }), 'idle', true)).toContain('rebase is in progress')
     expect(stagingBlocker(git({ conflicted_files: 1, branch: null }), 'idle', true)).toBeNull()
+  })
+})
+
+describe('file selection', () => {
+  const order = ['a.txt', 'b.txt', 'c.txt', 'd.txt']
+  test('plain replaces, toggle flips, range spans from the anchor either way', () => {
+    const plain = nextFileSelection(order, new Set(['a.txt', 'b.txt']), 'a.txt', 'c.txt', 'plain')
+    expect([...plain.selected]).toEqual(['c.txt'])
+    expect(plain.anchor).toBe('c.txt')
+    const toggled = nextFileSelection(order, plain.selected, plain.anchor, 'a.txt', 'toggle')
+    expect([...toggled.selected].sort()).toEqual(['a.txt', 'c.txt'])
+    expect([...nextFileSelection(order, toggled.selected, toggled.anchor, 'a.txt', 'toggle').selected]).toEqual(['c.txt'])
+    const range = nextFileSelection(order, new Set(['c.txt']), 'c.txt', 'a.txt', 'range')
+    expect([...range.selected]).toEqual(['a.txt', 'b.txt', 'c.txt'])
+    expect(range.anchor).toBe('c.txt')
+    expect([...nextFileSelection(order, new Set(), null, 'b.txt', 'range').selected]).toEqual(['b.txt'])
+  })
+  test('prune drops vanished paths and the batch warning names the count', () => {
+    expect([...pruneFileSelection(new Set(['a.txt', 'gone.txt']), order)]).toEqual(['a.txt'])
+    expect(discardBatchWarning([{ path: 'a.txt', unstaged: true }, { path: 'b.txt', staged: true }])).toContain('Discard 2 files?')
+    expect(discardBatchWarning([{ path: 'a.txt', unstaged: true }, { path: 'b.txt', untracked: true }])).toContain('1 untracked file will be deleted')
+    expect(discardBatchWarning([{ path: 'a.txt', untracked: true }, { path: 'b.txt', untracked: true }])).toContain('Delete 2 untracked files?')
+  })
+})
+
+describe('batch subsets and blocker scope', () => {
+  const mixed = [{ path: 'a.txt', unstaged: true }, { path: 'b.txt', staged: true }, { path: 'c.txt', staged: true, unstaged: true }, undefined]
+  test('stage and unstage act on their subset, discard on every known status', () => {
+    expect(selectedBatchPaths(mixed, 'stage')).toEqual(['a.txt', 'c.txt'])
+    expect(selectedBatchPaths(mixed, 'unstage')).toEqual(['b.txt', 'c.txt'])
+    expect(selectedBatchPaths(mixed, 'discard')).toEqual(['a.txt', 'b.txt', 'c.txt'])
+    expect(batchVerbLabel('Stage', 2, 3)).toBe('Stage 2')
+    expect(batchVerbLabel('Stage', 3, 3)).toBe('Stage')
+  })
+  test('the blocker line scopes to discard and never repeats the Commit row', () => {
+    const operation = 'A git merge is in progress. Finish or abort it first.'
+    expect(selectionBlockerLine(null, operation, operation)).toBeNull()
+    expect(selectionBlockerLine(null, operation, '2 files have merge conflicts. Resolve them first.')).toBe(`Discard pauses. ${operation}`)
+    expect(selectionBlockerLine('This thread is read only.', null, null)).toBe('This thread is read only.')
+    expect(selectionBlockerLine('An agent run is in progress. Staging pauses until it finishes.', null, 'An agent run is in progress. Commit and push pause until it finishes.')).toBeNull()
+    expect(selectionBlockerLine(null, null, operation)).toBeNull()
   })
 })

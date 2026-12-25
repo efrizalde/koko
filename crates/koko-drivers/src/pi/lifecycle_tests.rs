@@ -155,6 +155,42 @@ async fn automatic_manual_and_failed_compaction_read_differently_and_a_retry_fol
     ));
 }
 
+#[test]
+fn a_retry_notice_shows_the_attempt_and_the_wait_or_stays_plain() {
+    let frame = json!({ "type": "auto_retry_start", "attempt": 2, "maxAttempts": 5, "delayMs": 12_400, "errorMessage": "529 overloaded" });
+    let (text, data) = retry_notice(&frame, "529 overloaded");
+    assert_eq!(text, "Retrying in 13 s (attempt 2 of 5): 529 overloaded");
+    assert_eq!(data["kind"], "provider_retry");
+    assert_eq!(data["key"], "529 overloaded");
+    assert_eq!(data["retry"], json!({ "attempt": 2, "max_retries": 5, "retry_delay_ms": 12_400 }));
+
+    // A long multiline provider error stays on one clipped line, after the wait.
+    let long = format!("{}\nsecond line", "overloaded ".repeat(40));
+    let (text, _) = retry_notice(&frame, &long);
+    assert!(!text.contains('\n'), "{text}");
+    assert!(text.starts_with("Retrying in 13 s (attempt 2 of 5): overloaded"), "{text}");
+    assert!(text.chars().count() <= 160, "{text}");
+
+    // No maximum reported: the attempt stands alone, nothing is invented.
+    let (text, data) = retry_notice(&json!({ "attempt": 1, "delayMs": 500 }), "rate limited");
+    assert_eq!(text, "Retrying in under a second (attempt 1): rate limited");
+    assert_eq!(data["retry"], json!({ "attempt": 1, "retry_delay_ms": 500 }));
+
+    // Missing attempt or timing keeps the plain notice exactly, with no retry data.
+    for frame in [json!({ "delayMs": 2_000 }), json!({ "attempt": 2 }), json!({ "attempt": 0, "delayMs": 2_000 }), json!({})] {
+        let (text, data) = retry_notice(&frame, "rate limited");
+        assert_eq!(text, "retrying (rate limited)");
+        assert!(data.get("retry").is_none(), "{data}");
+    }
+
+    // An empty or whitespace error still names a reason, never "retrying ()".
+    for reason in ["", "  \n "] {
+        let (text, data) = retry_notice(&json!({}), reason);
+        assert_eq!(text, "retrying (provider error)");
+        assert_eq!(data["key"], "provider error");
+    }
+}
+
 #[tokio::test]
 async fn late_compaction_invalidates_the_first_idle_probe_after_agent_settled() {
     let mut harness = Harness::new(Flavor::Pi);

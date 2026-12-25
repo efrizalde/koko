@@ -5,7 +5,7 @@
 // network: those with a checkout can be chosen, online or not (an offline one queues the send), and those without one are
 // offered setup on desktop before they can become the send target. A free chat has no project, so every machine counts as having it.
 
-import { balancedChoice, type BalanceInput } from "./machineBalance.ts";
+import { balancedChoice, type BalanceInput, type Eligibility } from "./machineBalance.ts";
 import { completeProvisionProject } from "./provision.ts";
 import type { LogicalProject, ProjectInstance } from "./machineMerge.ts";
 import type { MachineSummary } from "./machines.ts";
@@ -124,21 +124,45 @@ export interface TargetResolution {
 /**
  * Resolve the machine a draft sends to, with balancing: a manual pick for this draft always wins;
  * otherwise balancing (when on) picks by weight, eligibility and load; otherwise the ordinary
- * default. `manual` is the pick made in the picker for this draft, `remembered` the last machine
- * the project ran on.
+ * default, unless that machine is known to have no usable account for the chosen model and
+ * another checkout is not known to lack one. A default whose accounts are still being read
+ * (`unknown`) keeps the thread, so the pick does not jump while lists load. `manual` is the pick
+ * made in the picker for this draft, `remembered` the last machine the project ran on.
  */
 export function resolveTarget(
   choices: readonly MachineChoice[],
-  input: { manual?: MachineId | null; remembered?: MachineId | null; balance?: BalanceInput },
+  input: {
+    manual?: MachineId | null;
+    remembered?: MachineId | null;
+    balance?: BalanceInput;
+    /** Per machine: can it run the chosen model? Absent means unknown. Read with balancing off too. */
+    eligibility?: ReadonlyMap<MachineId, Eligibility>;
+  },
 ): TargetResolution {
   const manual = input.manual && choices.find((choice) => choice.machineId === input.manual && choice.selectable);
   if (manual) return { choice: manual, auto: false };
-  if (input.balance) {
+  if (input.balance?.prefs.enabled) {
     const pick = balancedChoice(choices, { ...input.balance, lastUsed: input.balance.lastUsed ?? input.remembered });
     const choice = pick && choices.find((candidate) => candidate.machineId === pick.machineId);
     if (pick && choice) return { choice, auto: true, reason: pick.reason };
+    return { choice: resolveMachine(choices, null, input.remembered), auto: false };
   }
-  return { choice: resolveMachine(choices, null, input.remembered), auto: false };
+  const fallback = resolveMachine(choices, null, input.remembered);
+  const eligibility = input.eligibility ?? input.balance?.eligibility;
+  if (!fallback || eligibility?.get(fallback.machineId) !== "no") return { choice: fallback, auto: false };
+  // Unknown counts as usable, as in balancing: the phone never knows a yes for another machine,
+  // and a slow account read must not strand the thread on a machine known to be a dead end.
+  // Online first, then known to work, then picker order.
+  const alternatives = choices
+    .map((choice, index) => ({ choice, index }))
+    .filter(({ choice }) => choice.selectable && eligibility.get(choice.machineId) !== "no")
+    .sort(
+      (a, b) =>
+        Number(b.choice.state === "online") - Number(a.choice.state === "online") ||
+        Number(eligibility.get(b.choice.machineId) === "yes") - Number(eligibility.get(a.choice.machineId) === "yes") ||
+        a.index - b.index,
+    );
+  return { choice: alternatives[0]?.choice ?? fallback, auto: false };
 }
 
 /** The outbox operation for a new thread an away machine will make: the composer's `threads.create` parameters, with ids fixed now. */

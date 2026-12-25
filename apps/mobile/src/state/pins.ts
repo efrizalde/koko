@@ -8,11 +8,14 @@ import { rpc } from "./runtime";
 export { isMessagePinned };
 export {
   clearPinJump,
+  jumpFallbackRowIndex,
+  jumpTurnId,
   pendingPinJump,
   pinNeedsExpand,
   pinRowIndex,
   requestPinJump,
   subscribePinJump,
+  type JumpTarget,
   type PinJumpRequest,
 } from "./pinsModel";
 

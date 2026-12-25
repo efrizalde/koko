@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { claimEditClick, editReplacement, editRows, selectedText } from './editMenuModel.ts'
+import { claimEditClick, editReplacement, editRows, editValue, selectedText } from './editMenuModel.ts'
 
 const rows = (s: Parameters<typeof editRows>[0]) => Object.fromEntries(editRows(s).map(r => [r.action, r.disabled]))
 
@@ -27,6 +27,14 @@ describe('edit menu', () => {
     expect(stopped).toBe(2)
     expect(claimEditClick({ button: 0, stopPropagation })).toBe(false)
     expect(stopped).toBe(2)
+  })
+  test('a ref-held value is read fresh, a plain value as itself', () => {
+    let current = 'first'
+    const read = () => editValue(() => current)
+    expect(read()).toBe('first')
+    current = 'typed since render'
+    expect(read()).toBe('typed since render')
+    expect(editValue('plain')).toBe('plain')
   })
   test('cut and paste replace exactly the selection', () => {
     const state = { value: 'hello world', start: 6, end: 11 }

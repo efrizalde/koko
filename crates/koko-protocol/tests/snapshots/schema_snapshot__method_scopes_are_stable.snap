@@ -136,6 +136,8 @@ expression: scopes
   - "orchestration:operate"
 - - projects.members.cancel
   - "orchestration:operate"
+- - projects.members.dismiss
+  - "orchestration:operate"
 - - projects.remove
   - "orchestration:operate"
 - - projects.scan_repos
@@ -149,6 +151,8 @@ expression: scopes
 - - projects.roots.preview
   - "orchestration:read"
 - - projects.roots.apply
+  - "orchestration:operate"
+- - projects.locate_main
   - "orchestration:operate"
 - - spaces.list
   - "orchestration:read"
@@ -533,6 +537,8 @@ expression: scopes
 - - threads.files.resolve
   - "orchestration:read"
 - - threads.files.outside
+  - "orchestration:read"
+- - threads.pdfs.get
   - "orchestration:read"
 - - threads.videos.get
   - "orchestration:read"

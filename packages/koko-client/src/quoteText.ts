@@ -9,11 +9,25 @@ export type QuoteRole = "user" | "assistant";
 /** The same cap the desktop citation chip applies. */
 export const MAX_QUOTE_CHARS = 4000;
 
+/**
+ * Text cut at the cap, whole characters only: a character stored as a
+ * surrogate pair that straddles the cap is left out whole instead of
+ * keeping its first half. Text at or under the cap returns untouched.
+ */
+export function capQuoteChars(text: string): string {
+  if (text.length <= MAX_QUOTE_CHARS) return text;
+  let end = MAX_QUOTE_CHARS;
+  const last = text.charCodeAt(end - 1);
+  const next = text.charCodeAt(end);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+  return text.slice(0, end).trimEnd();
+}
+
 /** The quote as it lands in the composer: attributed, blockquoted, capped. */
 export function serializeQuoteText(selected: string, role: QuoteRole): string {
   const trimmed = selected.trim();
   const truncated = trimmed.length > MAX_QUOTE_CHARS;
-  const text = truncated ? trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd() : trimmed;
+  const text = capQuoteChars(trimmed);
   const whose = role === "user" ? "my own earlier message" : "the assistant's earlier reply";
   const head = truncated ? `Quoting part of ${whose} (selection truncated):` : `Quoting ${whose}:`;
   const body = text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
@@ -75,7 +89,7 @@ export function capFileQuoteText(
   }
   let text = kept.join("\n");
   if (text.length > MAX_QUOTE_CHARS) {
-    text = text.slice(0, MAX_QUOTE_CHARS).trimEnd();
+    text = capQuoteChars(text);
     truncated = true;
   }
   return { text, truncated, endLine: keptEnd };
@@ -175,4 +189,48 @@ export function splitFileQuotes(text: string): FileQuoteSegment[] {
   }
   flush();
   return segments.length ? segments : [{ kind: "text", text }];
+}
+
+// ---- terminal explain (#104) ----
+
+/** Where a terminal selection ran, for the explain ask. */
+export interface TerminalExplainSource {
+  cwd: string;
+  /** The last recorded command in that terminal (masked display form), when history has one. */
+  command?: string;
+  exitCode?: number | null;
+}
+
+/**
+ * A terminal selection as an explain ask for the composer: the same shape the
+ * desktop chip sends (context lines, blockquoted output, the ask last), capped
+ * at `MAX_QUOTE_CHARS` with the omitted count stated. `totalChars` is the
+ * trimmed selection length before any bridge-side cap, so the omitted count
+ * stays honest when the caller only carried part of a huge selection. Null
+ * when there is nothing to explain. Nothing sends until the person sends it.
+ */
+export function serializeTerminalExplain(
+  source: TerminalExplainSource,
+  selected: string,
+  totalChars = selected.trim().length,
+): { text: string; omittedChars: number } | null {
+  const trimmed = selected.trim();
+  if (!trimmed) return null;
+  const capped = capQuoteChars(trimmed);
+  const omittedChars = Math.max(0, totalChars - capped.length);
+  const context = [
+    `Working directory: ${source.cwd}`,
+    ...(source.command ? [`Last recorded command in that terminal: ${source.command}`] : []),
+    ...(source.exitCode != null ? [`Exit code: ${source.exitCode}`] : []),
+    ...(omittedChars > 0 ? [`Selection truncated: ${omittedChars} characters omitted.`] : []),
+  ];
+  const parts = [
+    "Terminal output I selected:",
+    ...context,
+    "",
+    ...capped.split("\n").map((line) => `> ${line}`),
+    "",
+    "Explain this terminal output: what happened, and what I should do next.",
+  ];
+  return { text: parts.join("\n"), omittedChars };
 }

@@ -5,6 +5,7 @@ import { createContext, memo, useContext, useMemo, useState, type ReactNode } fr
 import { router } from "expo-router";
 import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
+import { FindText } from "./FindHighlight";
 import { Alert, confirm } from "./Alert";
 import { isMultiLineCommand } from "../../../../packages/koko-client/src/shellCode";
 import { errorText } from "../state/runtime";
@@ -53,12 +54,28 @@ import {
   wikiKey,
   type AlertKind,
 } from "../../../../packages/koko-client/src/mdDialects";
+import { requestPinJump, threadLinkSeq } from "../state/pinsModel";
 import { useNotes } from "../state/notes";
 import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
 import { seedComposerText, setDraft } from "../state/draft";
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../../packages/koko-client/src/types";
 import { failedToast } from "./failedToast";
+import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
+import { findFileLinkDiff } from "../features/fileLinkDiff";
+import { haptics } from "./haptics";
+
+/**
+ * A block of prose follows most of its own words: mostly Arabic or Hebrew
+ * prose reads right to left inside its own box, even when it opens with an
+ * English term. Left-to-right and undecided prose gets no style, so it
+ * renders exactly as before. The box around it never flips.
+ */
+function proseDirection(text: string) {
+  return majorityDirection(text) === "rtl"
+    ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+    : null;
+}
 
 export function openLink(url: string) {
   if (/^(https?:|mailto:)/i.test(url))
@@ -77,14 +94,14 @@ function RefChip({ reference, label, checklist }: { reference: KokoRef; label: s
 }
 /** Plain text, with any bare `koko://note|task/<id>` in it drawn as a reference. */
 function RefText({ text, checklist }: { text: string; checklist?: boolean }) {
-  if (!(text.includes("koko://") || text.includes("koko://"))) return <>{text}</>;
+  if (!(text.includes("koko://") || text.includes("koko://"))) return <FindText text={text} />;
   return (
     <>
       {splitKokoRefs(text).map((part, i): ReactNode =>
         "ref" in part ? (
           <RefChip key={i} reference={part.ref} label={part.text} checklist={checklist} />
         ) : (
-          part.text
+          <FindText key={i} text={part.text} />
         ),
       )}
     </>
@@ -134,9 +151,10 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                   fontSize: scaleFont(15, textScale),
                   backgroundColor: colors.code,
                   color: colors.ink,
+                  writingDirection: "ltr",
                 }}
               >
-                {`\u2009${part.slice(1, -1)}\u2009`}
+                {"\u2009"}<FindText text={part.slice(1, -1)} />{"\u2009"}
               </Text>
             );
           const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
@@ -151,11 +169,36 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                 checklist={checklist}
               />
             );
+          const linkTarget = link ? chatLink(link[2]!, fileContext?.basePath) : null;
           if (link)
             return (
               <Text
                 key={i}
                 accessibilityRole="link"
+                accessibilityHint={fileContext && linkTarget?.kind === "file" ? "Long-press for more actions" : undefined}
+                onLongPress={fileContext && linkTarget?.kind === "file" ? () => {
+                  const target = linkTarget;
+                  haptics.menu();
+                  const openFile = () => router.push({
+                    pathname: "/file",
+                    params: { threadId: fileContext.threadId, projectId: fileContext.projectId, path: target.path, scope: fileContext.scope ?? "thread", ...(target.line ? { line: String(target.line) } : {}) },
+                  });
+                  // Open diff joins the menu only when a turn changed this
+                  // file; an unchanged file keeps the plain open it has today.
+                  void findFileLinkDiff(fileContext.threadId, target.path).then((diff) => {
+                    Alert.alert(link[1]!, target.path, [
+                      ...(diff ? [{
+                        text: "Open diff",
+                        onPress: () => router.push({
+                          pathname: "/workspace",
+                          params: { threadId: fileContext.threadId, projectId: fileContext.projectId, tab: "Changes", diffTurnId: diff.turnId, diffPath: diff.path },
+                        }),
+                      }] : []),
+                      { text: "Open file", onPress: openFile },
+                      { text: "Cancel", style: "cancel" as const },
+                    ]);
+                  });
+                } : undefined}
                 onPress={() => {
                   const target = chatLink(link[2]!, fileContext?.basePath);
                   if (target.kind === "external") openLink(target.url);
@@ -175,6 +218,10 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                     // Seeding prepends, so words already drafted there stay. Nothing sends.
                     if (target.text) seedComposerText(target.threadId, target.text);
                     if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
+                    // A saved excerpt's From link names its message: land on it,
+                    // paging older history in the same way a pin jump does (#312).
+                    const seq = threadLinkSeq(link[2]!);
+                    if (seq) requestPinJump(target.threadId, { seq });
                     router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   }
                   else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");
@@ -184,13 +231,13 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                   color: colors.accent,
                 }}
               >
-                <ReplyLinkIcon key={link[2]} href={link[2]!} />{String.fromCharCode(0x2009)}{link[1]}
+                <ReplyLinkIcon key={link[2]} href={link[2]!} />{String.fromCharCode(0x2009)}<FindText text={link[1]!} />
               </Text>
             );
           if (part.startsWith("*") && part.endsWith("*"))
             return (
               <Text key={i} style={{ fontStyle: "italic" }}>
-                {part.slice(1, -1)}
+                <FindText text={part.slice(1, -1)} />
               </Text>
             );
           return <RefText key={i} text={part} checklist={checklist} />;
@@ -271,7 +318,7 @@ function DiffLines({ text }: { text: string }) {
                 color: ink[run.kind],
               }}
             >
-              {run.text || " "}
+              {run.text ? <FindText text={run.text} /> : " "}
             </Text>
           </View>
         ) : null,
@@ -309,7 +356,7 @@ export function CodeBody({ text, diff = false, embedded = false }: { text: strin
           <DiffLines text={text} />
         ) : (
           <Text selectable style={codeStyle}>
-            {text}
+            <FindText text={text} />
           </Text>
         )}
       </ScrollContent>
@@ -603,7 +650,7 @@ function MarkdownBody({
             : renderMarkdown(segment.text, `md:${i}`, settled || i < segments.length - 1),
         )}
         {!!tail.held && (
-          <T key="held" variant="prose" selectable>
+          <T key="held" variant="prose" selectable style={proseDirection(tail.held)}>
             {tail.held}
           </T>
         )}
@@ -859,6 +906,7 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
         tone={level >= 4 ? "secondary" : "ink"}
         style={[
           { marginTop: 12 },
+          proseDirection(para.replace(/^#{1,6}\s/, "")),
           level === 2 ? { fontSize: 19, lineHeight: 24 } : null,
           level >= 4 ? { fontWeight: "600" } : null,
         ]}
@@ -877,20 +925,24 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
         }}
       />
     );
-  if (/^>/.test(para))
+  if (/^>/.test(para)) {
+    const quoted = para.replace(/^> ?/gm, "");
+    const rtl = proseDirection(quoted);
     return (
       <View
         style={{
-          borderStartWidth: 2,
           borderColor: colors.line,
-          paddingStart: 16,
+          ...(rtl
+            ? { borderEndWidth: 2, paddingEnd: 16 }
+            : { borderStartWidth: 2, paddingStart: 16 }),
         }}
       >
-        <T variant="prose" tone="secondary" selectable>
-          <Inline text={para.replace(/^> ?/gm, "")} />
+        <T variant="prose" tone="secondary" selectable style={rtl}>
+          <Inline text={quoted} />
         </T>
       </View>
     );
+  }
   if (/^(?:[-*+] |\d+\. )/m.test(para))
     return (
       <View style={{ gap: 8 }}>
@@ -899,12 +951,15 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
           // Checklist items (`- [ ] item`) show a checkbox instead of a bullet.
           const task = match ? /^\[( |x|X)\]\s+(.*)$/.exec(match[3]!) : null;
           const checked = task ? task[1] !== " " : false;
+          const itemText = task ? task[2]! : (match?.[3] ?? line);
+          const rtl = proseDirection(itemText);
+          const indent = match ? Math.min(match[1]!.length * 4, 32) : 0;
           return (
             <View
               key={i}
               style={{
-                flexDirection: "row",
-                paddingStart: match ? Math.min(match[1]!.length * 4, 32) : 0,
+                flexDirection: rtl ? "row-reverse" : "row",
+                ...(rtl ? { paddingEnd: indent } : { paddingStart: indent }),
                 gap: 10,
               }}
             >
@@ -932,12 +987,15 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
                 variant="prose"
                 selectable
                 tone={checked ? "secondary" : "ink"}
-                style={{
-                  flex: 1,
-                  textDecorationLine: checked ? "line-through" : "none",
-                }}
+                style={[
+                  {
+                    flex: 1,
+                    textDecorationLine: checked ? "line-through" : "none",
+                  },
+                  rtl,
+                ]}
               >
-                <Inline text={task ? task[2]! : (match?.[3] ?? line)} checklist={!!task} />
+                <Inline text={itemText} checklist={!!task} />
               </T>
             </View>
           );
@@ -945,7 +1003,7 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
       </View>
     );
   return (
-    <T variant="prose" selectable>
+    <T variant="prose" selectable style={proseDirection(para)}>
       <Inline text={para} />
     </T>
   );

@@ -1,6 +1,7 @@
 // The pull request's Changes tab: a file tree (or flat list) and the selected file's diff. The list fills the
 // pane; pages of files load in the background (`useFiles.ts`), and closed folders persist per pull request
 // (`model.ts`, `folders.ts`).
+import { Working } from '../../kit/Working.tsx'
 import { glyph, Icon } from '../../icons.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Tip } from '../../nav/overlay.tsx'
@@ -8,6 +9,7 @@ import { alpha } from '../../transcript/kit.tsx'
 import { NativeDiffHeader } from '../../native/DiffView.tsx'
 import { desktopDiffTheme } from '../../native/diff.ts'
 import { diffFileIcons } from '../../native/diff-file-icons.ts'
+import { fileIconColors } from '../../native/file-icon-colors.ts'
 import { parseUnifiedDiff } from '../../shared/lib/diff.ts'
 import { getFileIconName } from '../../shared/lib/kit/fileIcons.ts'
 import { Button } from '../../kit/Button.tsx'
@@ -126,7 +128,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
               : <FileRow key={`f:${r.key}`} index={fileIndex.get(r.key) ?? 0} row={r} hideEmptyStats={gitlab} tree={mode === 'tree'} selected={selected?.path === r.file.path} draft={review.draft.inline.some(c => c.path === r.file.path)} onSelect={select} />)}
             {!list.loaded && <div key="loading" style={{ padding: 8 }}><PrLoading label="Loading files…" rows={6} /></div>}
             {list.loaded && !rows.length && <div key="empty" style={{ padding: 8 }}><Label color={t.textSecondary} size={13}>{filtering ? 'No files match this filter.' : 'No changed files.'}</Label></div>}
-            {list.loaded && !list.done && !list.paused && !list.error && <div key="more" style={{ ...row, height: ROW_HEIGHT, paddingLeft: 8 }}><Label color={t.textTertiary} size={12} style={num()}>{`Loading more files… ${fmt(files.length)} of ${fmt(total)}`}</Label></div>}
+            {list.loaded && !list.done && !list.paused && !list.error && <div key="more" style={{ ...row, height: ROW_HEIGHT, paddingLeft: 8 }}><Working size={12} label={`Loading more files, ${fmt(files.length)} of ${fmt(total)}`} /></div>}
             {(list.paused || (list.error && files.length > 0)) && <div key="resume" style={{ ...column, gap: 6, padding: 8 }}>
               {list.error && <Label color={t.warning} size={12}>{`Could not load more files. ${list.error.message}`}</Label>}
               <Button testId="pr-files-more" size="sm" onClick={list.more}>{list.error ? 'Try again' : `Load more files (${fmt(files.length)} of ${fmt(total)})`}</Button>
@@ -184,7 +186,7 @@ const FileRow = memo(function FileRow({ hideEmptyStats, row: r, index, tree, sel
   return <Tip label={f.path} side="top" size={ROW_HEIGHT}>
     <div testId={`pr-file-${index}`} style={{ ...rowStyle, gap: 0, backgroundColor: selected ? ink(t, .07) : 'transparent', hover: { backgroundColor: selected ? ink(t, .07) : t.hover } }}>
       <div role="button" aria-label={f.path} tabIndex={0} onClick={choose} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') choose() }} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0, height: ROW_HEIGHT, paddingLeft: tree ? 6 + r.depth * INDENT + 18 : 8 }}>
-        <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']!} size={14} color={kind === 'react' ? '#61dafb' : t.textSecondary} />
+        <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']!} size={14} color={fileIconColors[kind] ?? t.text} />
         <Label color={t.text} size={12.5} lineHeight={16} truncate style={{ flexShrink: 1 }}>{r.name}</Label>
         {r.dir && <Label color={t.textTertiary} size={11.5} lineHeight={16} truncate style={{ flexShrink: 6, maxWidth: 96 }}>{r.dir}</Label>}
         {f.generated && <Label color={t.textSecondary} size={10} lineHeight={14} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}

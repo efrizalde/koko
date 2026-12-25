@@ -191,7 +191,7 @@ export function StatusRow({ tone = 'wait', label, trailing, testId }: { tone?: '
   return (
     <div testId={testId} role="status" aria-label={label} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} color={k.t.textSecondary} />}
+        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} />}
       </div>
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{label}</Label>
       {trailing}
@@ -588,9 +588,9 @@ export function Hints({ left, right, error, actions = false }: { left: ReactNode
   )
 }
 
-/** A line of hint text with key chips between its words. */
-export function HintText({ children }: { children: string }) {
+/** A line of hint text with key chips between its words. `wrap` lets a sentence hint fold at narrow widths instead of clipping behind the actions. */
+export function HintText({ children, wrap = false }: { children: string; wrap?: boolean }) {
   const k = useCardTokens()
-  return <Label color={k.t.textTertiary} size={12} lineHeight={16}>{children}</Label>
+  return <Label color={k.t.textTertiary} size={12} lineHeight={16} style={wrap ? { flexShrink: 1, minWidth: 0 } : undefined}>{children}</Label>
 }
 export { Kbd }

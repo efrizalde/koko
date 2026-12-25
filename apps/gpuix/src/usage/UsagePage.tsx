@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { PROVIDER_DISPLAY_NAME, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { useSettings, updateSettings } from '../settings/store.ts'
 import { N } from '../nav/glyphs.ts'
@@ -15,7 +16,7 @@ import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from '.
 import { ForecastSection } from './Forecast.tsx'
 import { ActiveHours } from './ActiveHours.tsx'
 import { ActivityChart, dollars, providerColor, providerName } from './ActivityChart.tsx'
-import { amount, cached, combine, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
+import { amount, combine, inputTokens, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
 import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
 import { unreadableTurnsLine } from '../../../../packages/koko-client/src/usageUnreadable.ts'
@@ -45,9 +46,8 @@ const GROUPS = [{ value: 'provider', label: 'Agent' }, { value: 'model', label: 
 const COLUMNS = ['Turns', 'Input', 'Output', 'Cached', 'Tokens', 'Cost']
 
 function UsageLoading({ limits = false }: { limits?: boolean }) {
-  const t = useTheme()
   return <div role="status" testId="usage-loading" style={{ ...column, gap: 18 }}>
-    <Label color={t.textSecondary} size={12}>{limits ? 'Reading account limits…' : 'Loading usage…'}</Label>
+    <Working size={12} label={limits ? 'Reading account limits' : 'Loading usage'} />
     <div style={{ ...row, gap: 28, flexWrap: 'wrap' }}>
       <div style={{ ...column, width: 288, gap: 20 }}>
         <Skeleton width={164} height={36} />
@@ -248,12 +248,12 @@ export function UsagePage() {
               <div style={{ width: `${amount(r, metric) / max * 100}%`, height: 3, backgroundColor: group === 'provider' || provider ? providerColor(provider || r.key, t.variant === 'light') : t.link, borderRadius: 2 }} />
             </div>}
           </div>
-          {[r.turns.toLocaleString(), tokens(r.usage.input_tokens), tokens(r.usage.output_tokens), tokens(cached(r)), tokens(amount(r, 'tokens'))].map((value, i) =>
+          {[r.turns.toLocaleString(), tokens(inputTokens(r)), tokens(r.usage.output_tokens), tokens(r.usage.cache_read_tokens), tokens(amount(r, 'tokens'))].map((value, i) =>
             <Label key={COLUMNS[i]} color={noTokens && i ? t.textSecondary : t.text} size={13} style={{ width: '11%', textAlign: 'right' }}>{noTokens && i ? '—' : value}</Label>)}
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })

@@ -807,11 +807,14 @@ export async function openMarkdownHref(
       if (outside === 'cancelled') return
       resolved = outside ?? link.path
     }
-    if (/\.(?:pdf|mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(resolved)) { void actOnThreadFile(threadId, resolved, 'open'); return }
-    const header = await client.call('threads.files.read', { thread_id: threadId, path: resolved, max_bytes: 512 })
-    if (header.binary) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    if (/\.(?:mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(resolved)) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    const isPdf = /\.pdf$/i.test(resolved)
+    if (!isPdf) {
+      const header = await client.call('threads.files.read', { thread_id: threadId, path: resolved, max_bytes: 512 })
+      if (header.binary) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    }
     if (!paneId || !openTabFromPane(paneId, { kind: 'file', path: resolved, root: 'thread', ...(link.line ? { line: link.line } : {}) })) {
-      if (opts?.onPreview) {
+      if (!isPdf && opts?.onPreview) {
         const file = await client.call('threads.files.read', { thread_id: threadId, path: resolved })
         opts.onPreview({ title: link.line ? `${resolved}:${link.line}` : resolved, text: file.content, code: true, line: link.line, markdown: MARKDOWN_FILE.test(resolved) })
       } else {
@@ -885,6 +888,7 @@ function useChatLinkHandler() {
           onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
         <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
         <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
+        <MenuItem id="copy-file" testId="reply-file-copy-file" label="Copy file" icon={A.copyFile} motion="copyFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'copy')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}

@@ -2,7 +2,7 @@ import { LoadingPlaceholder } from "../src/ui/MagicLoading";
 import { useDockInset } from "../src/ui/useDockInset";
 // Resume a session another coding agent saved on the computer.
 import { router, Stack } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { Section } from "../src/features/settings/common";
 import { type ProviderKind, type SavedSession } from "../src/state/protocol";
@@ -11,6 +11,13 @@ import { errorText, refresh, rpc } from "../src/state/runtime";
 import { choiceMenu, choiceTarget, useMachineChoice } from "../src/state/machineChoice";
 import { useProviders } from "../src/state/machineProviders";
 import { machineClient } from "../src/state/machineRequests";
+import {
+  appendSavedSessionsPage,
+  savedSessionsCursor,
+  savedSessionsShowsEmpty,
+  visibleSavedSessions,
+  type SavedSessionsList,
+} from "../src/state/savedSessionsModel";
 import { relativeTime } from "../src/state/threadList";
 import { ListRow } from "../src/ui/List";
 import { Button, Empty, ErrorBanner, Page } from "../src/ui/primitives";
@@ -29,17 +36,30 @@ export default function Sessions() {
     () => providers.find((p) => p.available)?.kind ?? "claude-code",
   );
   const [query, setQuery] = useState("");
-  const [sessions, setSessions] = useState<SavedSession[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  // Rows carry the scope that loaded them, so a machine or agent switch hides
+  // the previous rows in the same render instead of after the next load.
+  const scope = `${choice?.machineId ?? ""}:${provider}`;
+  const [list, setList] = useState<SavedSessionsList<SavedSession>>({
+    scope: "",
+    query: "",
+    sessions: [],
+    cursor: null,
+  });
+  const [error, setError] = useState<{ scope: string; message: string } | null>(null);
   const [busy, setBusy] = useState(true);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const loadRef = useRef(0);
+  const sessions = visibleSavedSessions(list, scope);
+  const cursor = savedSessionsCursor(list, scope, query);
+  const scopedError = error?.scope === scope ? error.message : "";
   const agent = providers.find((p) => p.kind === provider);
   const unavailable = agent && !agent.available;
   useEffect(() => {
+    loadRef.current += 1;
     if (unavailable) {
       setBusy(false);
-      setSessions([]);
-      setCursor(null);
+      setList({ scope, query, sessions: [], cursor: null });
       return;
     }
     let alive = true;
@@ -48,40 +68,61 @@ export default function Sessions() {
       rpc("sessions.list", { provider, query: query || undefined }, target)
         .then((r) => {
           if (!alive) return;
-          setSessions(r.sessions);
-          setCursor(r.next_cursor);
-          setError("");
+          setList({ scope, query, sessions: r.sessions, cursor: r.next_cursor });
+          setError(null);
         })
-        .catch((e) => alive && setError(errorText(e, "load your sessions")))
+        .catch((e) => {
+          if (!alive) return;
+          // A failed scope change leaves no rows behind. A failed search in
+          // the same scope keeps the rows already on screen.
+          setList((current) =>
+            current.scope === scope ? current : { scope, query, sessions: [], cursor: null },
+          );
+          setError({ scope, message: errorText(e, "load your sessions") });
+        })
         .finally(() => alive && setBusy(false));
     }, 200);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [provider, query, unavailable, target]);
+  }, [provider, query, unavailable, target, scope]);
   async function resume(session: SavedSession) {
+    const resumeScope = scope;
     setBusy(true);
     try {
       const t = await rpc("sessions.resume", { provider: session.provider, session_id: session.id }, target);
+      if (scopeRef.current !== resumeScope) return;
       await refresh(target);
+      if (scopeRef.current !== resumeScope) return;
       router.replace({ pathname: "/thread/[id]", params: { id: t.id } });
     } catch (e) {
-      setError(errorText(e, "resume that session"));
+      if (scopeRef.current === resumeScope)
+        setError({ scope: resumeScope, message: errorText(e, "resume that session") });
     } finally {
-      setBusy(false);
+      if (scopeRef.current === resumeScope) setBusy(false);
     }
   }
   const more = () => {
     if (!cursor) return;
+    const load = loadRef.current;
+    const pageScope = scope;
+    const pageQuery = query;
     setBusy(true);
     rpc("sessions.list", { provider, query: query || undefined, cursor }, target)
       .then((r) => {
-        setSessions((s) => [...s, ...r.sessions]);
-        setCursor(r.next_cursor);
+        if (loadRef.current !== load) return;
+        setList((current) =>
+          appendSavedSessionsPage(current, pageScope, pageQuery, r.sessions, r.next_cursor),
+        );
       })
-      .catch((e) => setError(errorText(e, "load more sessions")))
-      .finally(() => setBusy(false));
+      .catch((e) => {
+        if (loadRef.current === load)
+          setError({ scope: pageScope, message: errorText(e, "load more sessions") });
+      })
+      .finally(() => {
+        if (loadRef.current === load) setBusy(false);
+      });
   };
   return (
     <Page grouped bottomClearance={dockInset}>
@@ -109,14 +150,14 @@ export default function Sessions() {
           }))}
         />
       </Section>
-      <ErrorBanner error={error} />
+      <ErrorBanner error={scopedError} />
       {unavailable ? (
         <Empty
           icon="exclamationmark.circle"
           title={`${agent.display_name} isn't set up`}
           detail={agent.unavailable_reason ?? `Install ${agent.display_name} on your computer to resume its sessions.`}
         />
-      ) : busy && !sessions.length ? (
+      ) : (busy || list.scope !== scope) && !sessions.length ? (
         <Section title="Sessions">
           <LoadingPlaceholder label="Loading sessions">
             {[0, 1, 2].map((key) => (
@@ -127,13 +168,13 @@ export default function Sessions() {
             ))}
           </LoadingPlaceholder>
         </Section>
-      ) : !sessions.length ? (
+      ) : savedSessionsShowsEmpty(sessions.length, scopedError) ? (
         <Empty
           icon="clock"
           title={query ? `No sessions match “${query}”` : "No sessions yet"}
           detail={query ? "Try another title or project." : `Sessions ${agent?.display_name ?? "this agent"} saves on your computer show up here.`}
         />
-      ) : (
+      ) : !sessions.length ? null : (
         <Section title="Sessions">
           {sessions.map((s) => (
             <ListRow

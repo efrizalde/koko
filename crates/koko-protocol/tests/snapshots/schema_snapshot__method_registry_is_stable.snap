@@ -69,6 +69,7 @@ expression: names
 - projects.update
 - projects.members.retry
 - projects.members.cancel
+- projects.members.dismiss
 - projects.remove
 - projects.scan_repos
 - projects.members.status
@@ -76,6 +77,7 @@ expression: names
 - projects.instructions.create
 - projects.roots.preview
 - projects.roots.apply
+- projects.locate_main
 - spaces.list
 - spaces.create
 - spaces.update
@@ -268,6 +270,7 @@ expression: names
 - threads.files.write
 - threads.files.resolve
 - threads.files.outside
+- threads.pdfs.get
 - threads.videos.get
 - skills.list
 - skills.read

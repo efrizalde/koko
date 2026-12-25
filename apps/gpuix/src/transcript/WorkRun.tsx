@@ -187,6 +187,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
+  const resultImage = view.activity.kind === 'read' && !block.isError && view.screenshots.length === 1 ? view.screenshots[0] : undefined
   const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call, block.output) : null, [block.call, block.output, block.isError, view.activity.kind])
   const children = ctx.childrenByParent.get(block.call.id) ?? []
   const canExpand = children.length > 0 || view.hasOutput
@@ -400,3 +401,4 @@ const ThoughtRow = memo(function ThoughtRow({ block, live }: { block: Extract<Bl
     </div>
   )
 })
+

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { FREE_CHAT_PROJECT_ID, type ProviderKind, type SavedSession, type SessionsListResult } from '../../../../packages/koko-client/src/types.ts'
-import { LatestSessionRequests, SessionPager, SessionProjectIndex, selectedSessionIndex } from './sessionPickerModel.ts'
+import { collidingSessionLabels, LatestSessionRequests, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionRow } from './sessionPickerModel.ts'
 
 function session(provider: ProviderKind, id: string, time: number | string, cwd = '/unknown'): SavedSession {
   return { provider, id, title: id, cwd, updated_at: typeof time === 'number' ? new Date(time).toISOString() : time }
@@ -167,4 +167,33 @@ test('stops a repeated cursor without dropping the other providers', async () =>
   expect(pager.page(0)?.map((row) => row.key)).toEqual(['acp:same', 'pi:other'])
   expect(pager.errors.get('acp')).toBeInstanceOf(Error)
   expect(pager.hasMore).toBe(false)
+})
+
+test('names the agent only for titles colliding in the shown rows', () => {
+  const row = (provider: ProviderKind, id: string, title: string, folder = 'koko', thread_id?: string): SessionRow => ({
+    key: `${provider}:${id}`,
+    session: { provider, id, title, cwd: `/work/${folder}`, updated_at: new Date(1).toISOString(), thread_id },
+    folder,
+  })
+  const claude = row('claude-code', 'a', 'Fix the picker', 'koko', 'thread-1')
+  const codex = row('codex', 'b', 'fix the picker')
+  const unique = row('pi', 'c', 'Write release notes')
+  const labels = collidingSessionLabels([claude, codex, unique])
+  expect(labels.get(claude.key)).toEqual({ agent: 'Claude Code', label: 'Fix the picker, Claude Code, koko, In Koko' })
+  expect(labels.get(codex.key)).toEqual({ agent: 'Codex', label: 'fix the picker, Codex, koko' })
+  expect(labels.has(unique.key)).toBe(false)
+  // A search or filter leaving one shown row drops the label, clearing restores it.
+  expect(collidingSessionLabels([claude]).size).toBe(0)
+  expect(collidingSessionLabels([claude, codex]).size).toBe(2)
+})
+
+test('does not repeat an agent name that is already the title', () => {
+  const row = (provider: ProviderKind, id: string): SessionRow => ({
+    key: `${provider}:${id}`,
+    session: { provider, id, title: 'Codex', cwd: '/work/koko', updated_at: new Date(1).toISOString() },
+    folder: 'koko',
+  })
+  const labels = collidingSessionLabels([row('codex', 'a'), row('claude-code', 'b')])
+  expect(labels.get('codex:a')).toEqual({ agent: undefined, label: 'Codex, koko' })
+  expect(labels.get('claude-code:b')).toEqual({ agent: 'Claude Code', label: 'Codex, Claude Code, koko' })
 })

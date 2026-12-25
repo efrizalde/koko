@@ -1,6 +1,8 @@
-import { useTranslucentComposer, setTranslucentComposer, setComposerShape } from '../composer/surface.ts'
+import { setComposerShape } from '../composer/surface.ts'
 import { ComposerStyle } from './ComposerStyle.tsx'
 import { IconSetPicker } from './IconPacks.tsx'
+import { ThemePicker } from './ThemePicker.tsx'
+import { BackgroundSettings } from './BackgroundSettings.tsx'
 // Settings › Appearance (desktop `SettingsScreen.tsx` `Appearance`): the three theme cards, then the window
 // material of each theme variant (`platform/translucency.ts`): Solid or Translucent, Sidebar only, and an Advanced
 // section with Contrast, Sidebar opacity, Content opacity, Surface opacity and Blur. The variant in use comes first. Everything
@@ -10,12 +12,15 @@ import { problemSentence } from '../problems/sentence.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { glyph, Icon } from '../icons.tsx'
+import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { enterTransform } from '../motion/kit.tsx'
 import { PageBlock, Row, Section, SectionHeading } from './controls.tsx'
+import type { AppearancePage } from './appearancePages.ts'
 import { customizedProp } from './customized.ts'
+import { mixHexColors } from '../theme/catalog.ts'
+import { getResolvedBackground, getResolvedThemeDef, useThemeStudio } from '../theme/store.ts'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -58,10 +63,16 @@ const PREVIEW_MS = 100
 const advancedOpen: Partial<Record<ThemeVariant, boolean>> = {}
 
 /** A slider's live value and its throttled preview: the label follows every move, the theme at most ten times a second. */
-function useLiveValue(preview: (value: number) => void, commit: (value: number) => void) {
+function useLiveValue(preview: (value: number) => void, commit: (value: number) => void, resetKey?: string) {
   const [live, setLive] = useState<number | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pending = useRef<number | null>(null)
+  useEffect(() => {
+    clearTimeout(timer.current)
+    timer.current = undefined
+    pending.current = null
+    setLive(null)
+  }, [resetKey])
   useEffect(() => () => clearTimeout(timer.current), [])
   return {
     live,
@@ -109,23 +120,29 @@ function AdvancedRow({ open, summary, label, testId, onToggle }: { open: boolean
   </div>
 }
 
-function VariantSection({ variant, active, save }: { variant: ThemeVariant; active: boolean; save: (apply: () => void) => void }) {
+function WindowMaterialSection({ save }: { save: (apply: () => void) => void }) {
   const t = useTheme()
   const prefs = useAppearance()
+  useThemeStudio()
   const a11y = useAccessibilityDisplay()
   const unavailable = useBlurUnavailable()
+  const [variant, setVariant] = useState<ThemeVariant>(t.variant)
+  useEffect(() => { setVariant(t.variant) }, [t.variant])
+  const active = variant === t.variant
   const m = prefs.window[variant]
+  const bg = getResolvedBackground(variant)
   const [disclose, setDisclose] = useState(false)
-  const [open, setOpen] = useState(() => advancedOpen[variant] ?? false)
+  const [openByVariant, setOpenByVariant] = useState<Partial<Record<ThemeVariant, boolean>>>(() => ({ ...advancedOpen }))
+  const open = openByVariant[variant] ?? advancedOpen[variant] ?? false
   const Name = variant === 'dark' ? 'Dark' : 'Light'
   const lower = variant
   const patch = (next: Parameters<typeof setWindowMaterial>[1]) => save(() => setWindowMaterial(variant, next))
-  const boost = useLiveValue((contrastBoost) => previewWindowMaterial(variant, { contrastBoost }), (contrastBoost) => patch({ contrastBoost }))
+  const boost = useLiveValue((contrastBoost) => previewWindowMaterial(variant, { contrastBoost }), (contrastBoost) => patch({ contrastBoost }), variant)
   const shownBoost = boost.live ?? m.contrastBoost
-  const sidebar = useLiveValue((value) => previewWindowMaterial(variant, { sidebarOpacity: value }), (value) => patch({ sidebarOpacity: value }))
-  const content = useLiveValue((value) => previewWindowMaterial(variant, { contentOpacity: value }), (value) => patch({ contentOpacity: value }))
-  const surface = useLiveValue((value) => previewWindowMaterial(variant, { surfaceOpacity: value }), (value) => patch({ surfaceOpacity: value }))
-  const blur = useLiveValue((value) => previewWindowMaterial(variant, { blur: value }), (value) => patch({ blur: value }))
+  const sidebar = useLiveValue((value) => previewWindowMaterial(variant, { sidebarOpacity: value }), (value) => patch({ sidebarOpacity: value }), variant)
+  const content = useLiveValue((value) => previewWindowMaterial(variant, { contentOpacity: value }), (value) => patch({ contentOpacity: value }), variant)
+  const surface = useLiveValue((value) => previewWindowMaterial(variant, { surfaceOpacity: value }), (value) => patch({ surfaceOpacity: value }), variant)
+  const blur = useLiveValue((value) => previewWindowMaterial(variant, { blur: value }), (value) => patch({ blur: value }), variant)
   const sidebarValue = sidebar.live ?? m.sidebarOpacity
   const contentValue = content.live ?? m.contentOpacity
   const surfaceValue = surface.live ?? m.surfaceOpacity ?? SURFACE_DEFAULT[variant]
@@ -134,13 +151,31 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
   const sidebarOnly = isSidebarOnly({ contentOpacity: contentValue })
   const rise = disclose ? discloseTransform() : undefined
   const translucent = m.material === 'translucent'
-  const toggleAdvanced = () => { advancedOpen[variant] = !open; setOpen(!open) }
+  const toggleAdvanced = () => {
+    const next = !open
+    advancedOpen[variant] = next
+    setOpenByVariant((prev) => ({ ...prev, [variant]: next }))
+  }
   const advanced = open ? discloseTransform() : undefined
 
-  const status = active ? solidReason(a11y) : undefined
-  const inactive = prefs.theme === 'system' ? `Used when your system switches to ${variant}` : variant === 'dark' ? 'Used when you choose Dark or System' : 'Used when you choose Light or System'
-  const accessory = active ? <Label color={t.textSecondary} size={13} lineHeight={18}>In use now</Label>
-    : <><Label color={t.textSecondary} size={13} lineHeight={18}>{inactive}</Label><Button variant="secondary" size="sm" testId={`settings-use-${variant}`} onClick={() => save(() => setAppearance({ theme: variant }))}>{`Use ${variant} theme`}</Button></>
+  const osReason = active ? solidReason(a11y) : undefined
+  const bgNote = !osReason && bg.kind !== 'none' && bg.scope === 'window' && !a11y.reduceTransparency && !a11y.increaseContrast
+    ? 'Your active window background handles the backdrop while enabled.'
+    : undefined
+  const status = osReason ?? bgNote
+  const titleAccessory = (
+    <Segmented
+      size="sm"
+      testId="settings-window-variant"
+      aria-label="Window material theme variant"
+      options={[{ value: 'dark', label: 'Dark theme' }, { value: 'light', label: 'Light theme' }]}
+      value={variant}
+      onChange={(v) => { setDisclose(false); setVariant(v as ThemeVariant) }}
+    />
+  )
+  const accessory = active
+    ? <Label color={t.textSecondary} size={12} lineHeight={18}>In use now</Label>
+    : <Button variant="secondary" size="sm" testId={`settings-use-${variant}`} onClick={() => save(() => setAppearance({ theme: variant }))}>{`Use ${variant} theme`}</Button>
   const dwm = m.clearBackdrop ? 'clear' : m.blur === null ? 'mica' : 'acrylic'
   const backdrop = DESKTOP_MATERIAL === 'dwm' ? DWM_OPTIONS.find((option) => option.value === dwm)!.label : `Blur ${m.blur === null ? 'Auto' : m.blur}`
   const summary = [`Contrast ${shownBoost}%`]
@@ -150,7 +185,7 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
     if (DESKTOP_MATERIAL === 'vibrancy' || DESKTOP_MATERIAL === 'dwm') summary.push(backdrop)
   }
 
-  return <Section id={variant === 'dark' ? 'dark-theme' : 'light-theme'} title={`${Name} theme`} accessory={accessory}>
+  return <Section id="window-material" title="Window material" hideTitle titleAccessory={titleAccessory} accessory={accessory}>
     <Row title="Window" description={WINDOW_MATERIAL_DESCRIPTION} status={status}>
       <Segmented testId={`settings-window-${variant}`} aria-label={`${Name} theme window material`} options={WINDOW_OPTIONS} value={m.material} onChange={(material) => { setDisclose(true); patch({ material: material as typeof m.material }) }} />
     </Row>
@@ -255,13 +290,9 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 
 /** Transcript density (`transcript/density.ts`): how much tool activity a transcript shows, on this device. */
 function TranscriptDensitySetting() {
-  const translucent = useTranslucentComposer()
   const density = useTranscriptDensity()
   const eventDensity = useEventDensity()
   return <Section id="transcript" title="Transcript">
-    <Row title="Translucent composer" description="Blur messages as they scroll behind the input and controls. Follows your system accessibility settings.">
-      <Switch aria-label="Translucent composer" testId="settings-composer-translucent" checked={translucent} onCheckedChange={setTranslucentComposer} />
-    </Row>
     <Row searchId="tool-calls-density" title="Tool calls" testId="settings-transcript-density-row" customized={customizedProp(density, 'all' as TranscriptDensity, setTranscriptDensity)} description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
@@ -282,15 +313,15 @@ function PrivacySection() {
   </Section>
 }
 
-/** Math typesetting (#75): display formulas in replies and Markdown previews render as math; off keeps the plain text. */
+/** Reading preferences: message column width, math typesetting, and initial scroll position. */
 function MathSection() {
   const mathOn = useMathEnabled()
   const openAtLast = useOpenAtLastMessage()
   return <Section id="reading" title="Reading">
+    <MessageColumnRows />
     <Row searchId="typeset-math" title="Typeset math" testId="settings-math-row" customized={customizedProp(mathOn, true, setMathEnabled)} description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
       <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
     </Row>
-    <MessageColumnRows />
     <Row searchId="open-last-message" title="Open at your last message" testId="settings-open-at-last-row" customized={customizedProp(openAtLast, false, setOpenAtLastMessage)} description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
       <Switch aria-label="Open at your last message" testId="settings-open-at-last" checked={openAtLast} onCheckedChange={setOpenAtLastMessage} />
     </Row>
@@ -354,7 +385,7 @@ function EditorSection() {
     <Row searchId="autosave" title="Autosave" testId="settings-autosave-row" customized={customizedProp(on, false, setAutosaveEnabled)} description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
       <Switch aria-label="Autosave" testId="settings-autosave" checked={on} onCheckedChange={setAutosaveEnabled} />
     </Row>
-    <Row searchId="autosave-delay" title="Delay" testId="settings-autosave-delay-row" customized={customizedProp(ms, AUTOSAVE_DEFAULT_MS, setAutosaveDelayMs)} description="How long typing must pause before autosave writes.">
+    <Row searchId="autosave-delay" title="Delay" testId="settings-autosave-delay-row" dimmed={!on} customized={customizedProp(ms, AUTOSAVE_DEFAULT_MS, setAutosaveDelayMs)} description="How long typing must pause before autosave writes.">
       <Slider testId="settings-autosave-delay" aria-label="Autosave delay" ariaValueText={`${seconds(shown)} seconds`} value={ms} min={AUTOSAVE_MIN_MS} max={AUTOSAVE_MAX_MS}
         valueLabel={`${seconds(shown)} s`} disabled={!on} onChange={live.onChange} onCommit={live.onCommit} />
     </Row>
@@ -371,46 +402,85 @@ function DiffSection() {
   </Section>
 }
 
-export function Appearance() {
+export function Appearance({ page = 'theme' }: { page?: AppearancePage } = {}) {
   const t = useTheme()
   const c = useControls()
   const prefs = useAppearance()
+  useThemeStudio()
   const [error, setError] = useState('')
   // `apply` is a `setAppearance` / `setWindowMaterial` call; both throw when the file cannot be written.
   const run = (apply: () => void) => { try { apply(); setError('') } catch (e) { setError(problemSentence(e, { action: 'save the appearance' })) } }
   const save = (patch: Parameters<typeof setAppearance>[0]) => run(() => setAppearance(patch))
-  const order: ThemeVariant[] = t.variant === 'dark' ? ['dark', 'light'] : ['light', 'dark']
-  return <>
-    <SectionHeading id="theme" title="Theme" />
-    <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30 }}>
-      <div style={{ display: 'flex', gap: 14 }}>{(['light', 'dark', 'system'] as const).map((value) => {
-        const preview = { frame: value === 'dark' ? '#202023' : '#f7f7f8', text: value === 'system' ? '#929299' : value === 'dark' ? '#ededf0' : '#27272a' }
-        return <div key={value} testId={`settings-theme-${value}`} tabIndex={0} aria-label={`${value} theme`} aria-pressed={prefs.theme === value} onClick={() => save({ theme: value })} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') save({ theme: value }) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, cursor: 'pointer' }}>
-          <div style={{ display: 'flex', pointerEvents: 'none', height: 112, borderWidth: 1, borderColor: prefs.theme === value ? c.accent : t.border, ...(prefs.theme === value ? { boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 2, color: c.acc(0.3) } } : {}), borderRadius: 10, padding: 10, ...(value === 'system' ? { background: { type: 'linear-gradient' as const, angle: 110, stops: [{ color: '#f7f7f8', position: 0.499 }, { color: '#202023', position: 0.501 }] } } : { backgroundColor: preview.frame }) }}>
-            <div style={{ display: 'flex', flexDirection: 'column', pointerEvents: 'none', width: '28%', paddingTop: 14, paddingRight: 7, gap: 9, borderRightWidth: 1, borderColor: preview.text, opacity: 0.25 }}>{[0, 1, 2].map((i) => <div key={i} style={{ pointerEvents: 'none', height: 4, borderRadius: 3, backgroundColor: preview.text }} />)}</div>
-            <div style={{ display: 'flex', flexDirection: 'column', pointerEvents: 'none', flexGrow: 1, paddingTop: 16, paddingLeft: 12 }}>
-              <div style={{ width: '48%', height: 4, borderRadius: 2, backgroundColor: preview.text, opacity: 0.6, marginBottom: 7 }} />
-              <div style={{ width: '76%', height: 4, borderRadius: 2, backgroundColor: preview.text, opacity: 0.25, marginBottom: 7 }} />
-              <div style={{ height: 24, borderWidth: 1, borderColor: preview.text, borderRadius: 4, opacity: 0.15, marginTop: 5, marginBottom: 12 }} />
-              <div style={{ width: '76%', height: 4, borderRadius: 2, backgroundColor: preview.text, opacity: 0.25 }} />
-            </div>
-          </div><div style={{ display: 'flex', pointerEvents: 'none', gap: 7, paddingTop: 13, alignItems: 'center' }}><Icon source={value === 'system' ? N.laptop : value === 'dark' ? N.moon : N.sun} size={16} color={prefs.theme === value ? c.accentFg : t.text} /><Label color={prefs.theme === value ? c.accentFg : t.text} size={13} weight={prefs.theme === value ? 600 : undefined}>{value[0].toUpperCase() + value.slice(1)}</Label></div>
-        </div>
-      })}</div>
-      <Label color={t.textSecondary} size={12} lineHeight={19.2}>System follows your device’s light and dark appearance.</Label>
-    </div></PageBlock>
-    {/* Keep both theme sections together directly below the theme selector. */}
-    {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
-    {error && <Label color={t.red}>{error}</Label>}
+
+  const errorLine = error && <PageBlock><Label color={t.red}>{error}</Label></PageBlock>
+  const interfacePage = <>
     <IconSetPicker />
     <InterfaceSize />
     <PanelMotionSetting />
+    <PrivacySection />
+  </>
+  const workspacePage = <>
     <ComposerStyle onSelect={value => run(() => setComposerShape(value))} />
     <TranscriptDensitySetting />
-    <PrivacySection />
     <MathSection />
+    <PanelsSection />
     <EditorSection />
     <DiffSection />
-    <PanelsSection />
+  </>
+
+  if (page === 'background') return <BackgroundSettings />
+  if (page === 'interface') return interfacePage
+  if (page === 'workspace') return <>{workspacePage}{errorLine}</>
+
+  const lightSeed = getResolvedThemeDef('light').seed
+  const darkSeed = getResolvedThemeDef('dark').seed
+  const lightSidebar = mixHexColors(lightSeed.surface, '#000000', 0.06)
+  const darkSidebar = mixHexColors(darkSeed.surface, '#ffffff', 0.06)
+
+  const themePage = <>
+    <SectionHeading id="theme" title="Theme" />
+    <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 22 }}>
+      <div style={{ display: 'flex', gap: 12 }}>{(['light', 'dark', 'system'] as const).map((value) => {
+        const selected = prefs.theme === value
+        const seed = value === 'dark' ? darkSeed : lightSeed
+        const sidebarBg = value === 'dark' ? darkSidebar : lightSidebar
+        const barInk = value === 'system' ? darkSeed.ink : seed.ink
+        return <div key={value} testId={`settings-theme-${value}`} role="button" tabIndex={0} aria-label={`${value} theme`} aria-pressed={selected} onClick={() => save({ theme: value })} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') save({ theme: value }) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, cursor: 'pointer' }}>
+          <div style={{ display: 'flex', pointerEvents: 'none', height: 64, overflow: 'hidden', borderWidth: selected ? 1.5 : 1, borderColor: selected ? c.accent : t.border, ...(selected ? { boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 2, color: c.acc(0.28) } } : {}), borderRadius: 10, ...(value === 'system' ? { background: { type: 'linear-gradient' as const, angle: 102, stops: [{ color: lightSeed.surface, position: 0.282 }, { color: darkSeed.surface, position: 0.285 }] } } : { backgroundColor: seed.surface }) }}>
+            <div style={{ display: 'flex', flexDirection: 'column', pointerEvents: 'none', width: '28%', padding: 8, gap: 6, backgroundColor: value === 'system' ? 'transparent' : sidebarBg, ...(value === 'system' ? {} : { borderRightWidth: 1, borderColor: mixHexColors(seed.surface, seed.ink, 0.14) }) }}>
+              <div style={{ pointerEvents: 'none', width: '68%', height: 4, borderRadius: 2, backgroundColor: seed.accent }} />
+              <div style={{ pointerEvents: 'none', width: '85%', height: 3, borderRadius: 2, backgroundColor: value === 'system' ? lightSeed.ink : seed.ink, opacity: 0.3 }} />
+              <div style={{ pointerEvents: 'none', width: '62%', height: 3, borderRadius: 2, backgroundColor: value === 'system' ? lightSeed.ink : seed.ink, opacity: 0.2 }} />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', pointerEvents: 'none', flexGrow: 1, padding: 8, paddingLeft: value === 'system' ? 14 : 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ width: '54%', height: 4, borderRadius: 2, backgroundColor: barInk, opacity: 0.65 }} />
+                <div style={{ width: '80%', height: 3, borderRadius: 2, backgroundColor: barInk, opacity: 0.28 }} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <div style={{ flexGrow: 1, height: 14, borderWidth: 1, borderColor: barInk, borderRadius: 4, opacity: 0.16 }} />
+                <div style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: value === 'system' ? darkSeed.accent : seed.accent, flexShrink: 0 }} />
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', pointerEvents: 'none', gap: 6, paddingTop: 8, alignItems: 'center' }}>
+            <Icon source={value === 'system' ? N.laptop : value === 'dark' ? N.moon : N.sun} size={14} color={selected ? c.accentFg : t.text} />
+            <Label color={selected ? c.accentFg : t.text} size={12} weight={selected ? 600 : 500}>{value[0].toUpperCase() + value.slice(1)}</Label>
+          </div>
+        </div>
+      })}</div>
+      <Label color={t.textSecondary} size={12} lineHeight={18}>System follows your device’s light and dark appearance.</Label>
+    </div></PageBlock>
+    <WindowMaterialSection save={run} />
+    {errorLine}
+    <ThemePicker />
+  </>
+
+  if (page !== 'all') return themePage
+  return <>
+    {themePage}
+    <BackgroundSettings />
+    {interfacePage}
+    {workspacePage}
   </>
 }

@@ -145,8 +145,8 @@ async fn discard_tree(checkout: &Path, dir: &Path, branch: &str, source: Option<
     if dir.exists() {
         let _ = repo.worktree_remove(dir, true).await;
         let _ = std::fs::remove_dir_all(dir);
-        let _ = repo.worktree_prune().await;
     }
+    let _ = repo.worktree_forget_missing(dir).await;
     if let Some(source) = source {
         repo.delete_created_branch(branch, source, Some(dir)).await;
     }

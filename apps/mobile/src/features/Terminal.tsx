@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { router } from "expo-router";
 import { Keyboard, Linking, ScrollView, TextInput, View } from "react-native";
 import { connectorLoginOutput } from "../../../../packages/koko-client/src/connectorLogin";
+import { serializeTerminalExplain } from "../../../../packages/koko-client/src/quoteText";
+import { findSecret } from "../../../../packages/koko-client/src/secretCatcher";
+import { seedComposerText } from "../state/draft";
+import { showToast } from "../ui/Toast";
 import { Alert } from "../ui/Alert";
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -213,6 +218,45 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
     finally { setBusy(false); }
   }
 
+
+  // Explain this output (#104): the bridge answers with the selection, or the
+  // visible screen when nothing is selected. The ask lands in this thread's
+  // draft for review; nothing sends and nothing runs. A selection that looks
+  // like it holds a secret is held first, like the desktop.
+  async function stageExplain(text: string, total: number) {
+    const terminal = terminals.find((item) => item.id === selected);
+    let command: string | undefined, exitCode: number | null | undefined, cwd = terminal?.cwd ?? "";
+    try {
+      const history = await rpc("terminals.history.list", { thread_id: threadId, failures_only: false, limit: 100 });
+      const latest = history.entries.find((entry) => entry.terminal_id === selected);
+      if (latest) { command = latest.display_command; exitCode = latest.exit_code; cwd = latest.cwd || cwd; }
+    } catch { /* history is context, not a requirement */ }
+    const ask = serializeTerminalExplain({ cwd, command, exitCode }, text, total);
+    if (!ask) { showToast("Nothing to explain yet"); return; }
+    seedComposerText(threadId, ask.text);
+    showToast(ask.omittedChars > 0
+      ? `Explain added to the draft, truncated, ${ask.omittedChars} characters omitted`
+      : "Explain added to the draft, review and send when ready");
+    if (!embedded) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
+  }
+  function explain(text: string, total: number) {
+    if (!text.trim()) { showToast("Nothing to explain yet"); return; }
+    const secret = findSecret(text);
+    if (secret) {
+      const held = secret.provider === "a key" || secret.provider === "a private key" || secret.provider === "a JWT" || secret.provider === "a service URL"
+        ? secret.provider : `a ${secret.provider} key`;
+      Alert.alert(
+        `This looks like it contains ${held}`,
+        "It has not been added to the draft or sent anywhere.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Add to draft anyway", onPress: () => void stageExplain(text, total) },
+        ],
+      );
+      return;
+    }
+    void stageExplain(text, total);
+  }
   function close() {
     Alert.alert(
       "Close this terminal?",
@@ -369,6 +413,8 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
                   if (message.type === "search")
                     setHit({ index: Number(message.index) || 0, total: Number(message.total) || 0 });
                   if (message.type === "focus") input.current?.focus();
+                  if (message.type === "explain" && typeof message.data === "string")
+                    explain(message.data, Number(message.total) || message.data.trim().length);
                   if (
                     message.type === "input" &&
                     typeof message.data === "string"
@@ -490,6 +536,17 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
                 ))}
               </View>
             </ScrollView>
+            <View style={{ backgroundColor: colors.raised, borderRadius: radius.full }}>
+              <Tap
+                label="Explain this terminal output"
+                hint="Adds the selection, or the visible screen, to the draft for review"
+                disabled={!ready}
+                onPress={() => web.current?.injectJavaScript("window.requestExplain(); true;")}
+                style={{ paddingHorizontal: 14 }}
+              >
+                <T variant="label">Explain</T>
+              </Tap>
+            </View>
             <View style={{ backgroundColor: colors.raised, borderRadius: radius.full }}>
               <TextInput
                 underlineColorAndroid="transparent"

@@ -1,9 +1,9 @@
+import { PixelRefresh } from '../kit/PixelRefresh.tsx'
 import { openPullTab } from './openTab.ts'
 import { targetOf, type PrTarget } from './tabTargets.ts'
 import { PR_SCROLL_LAYOUT } from './scroll-layout.ts'
 import { Icon } from '../icons.tsx'
 import { ResizeHandle, useResize } from '../kit/Resize.tsx'
-import { SpinIcon } from '../kit/Spin.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
@@ -175,7 +175,7 @@ function PullRequestsList() {
   const failure = !data?.rows.length && data?.errors.length === 1 && targets.length === 1 && !isGroup(targets[0]!) ? data.errors[0] : undefined
   return <div {...PR_SCROLL_LAYOUT} testId="page-pulls" onMouseMove={measure} style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     {(wide || !selection) && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
-      <PullsHeader><ProjectFilter projects={projects.filter(hasPullRequests)} scope={scope} remembered={remembered} counts={counts} onChange={changeScope} compact={wide && list.width < HEADER_COMPACT_PULLS} /><IconButton testId="pr-refresh" icon={A.refreshPulls} motion="refreshPulls" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon testId="pr-refresh-spinner" source={N.refresh} size={16} color={t.iconSecondary}/> : <Icon source={N.refresh} size={16} color={t.iconSecondary}/>}</SwapOnChange></IconButton></PullsHeader>
+      <PullsHeader><ProjectFilter projects={projects.filter(hasPullRequests)} scope={scope} remembered={remembered} counts={counts} onChange={changeScope} compact={wide && list.width < HEADER_COMPACT_PULLS} /><IconButton testId="pr-refresh" icon={A.refreshPulls} motion="refreshPulls" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh testId="pr-refresh-spinner" /> : <Icon source={N.refresh} size={16} color={t.iconSecondary}/>}</SwapOnChange></IconButton></PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         {scopeProject && isGroup(scopeProject) && <RepoChips project={scopeProject} scope={scope} onChange={changeScope} />}
         <div style={{ ...row, gap: 6 }}>

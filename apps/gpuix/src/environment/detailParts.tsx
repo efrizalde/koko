@@ -1,8 +1,8 @@
+import { Spinner } from '../kit/Spinner.tsx'
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
 import { sections, type Hidden, type Section } from './detailLayout.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { load, save } from '../shell/persist.ts'
@@ -50,7 +50,7 @@ export function DetailRow({ label, icon, mark, testId, onClick, onHoverChange, t
     style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', flexShrink: 0, borderRadius: 6, pointerEvents: decorative && !iconBadge ? 'none' : undefined,
       ...((action || decorative) && { cursor: 'pointer', hover: { backgroundColor: c.ghost.hover }, active: { backgroundColor: c.ghost.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus } }) }}>
     <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 28, gap: 8, paddingLeft: 8, paddingRight: 6 }}>
-      {spinning ? <MatrixLoader variant="orbit" /> : mark ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 }}><ProviderMark kind={mark} size={12} /></div> : icon && (iconBadge
+      {spinning ? <Spinner size={14} /> : mark ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 }}><ProviderMark kind={mark} size={12} /></div> : icon && (iconBadge
         ? <Tip side="left" size={22} label={iconBadge.label}><div testId={iconBadge.testId} style={{ position: 'relative', display: 'flex', flexShrink: 0, width: 14, height: 14 }}>
             <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />
             <div style={{ position: 'absolute', right: -5, bottom: -5, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 11, height: 11, borderRadius: 6, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>

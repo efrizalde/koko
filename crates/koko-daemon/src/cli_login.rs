@@ -163,7 +163,7 @@ pub fn spawn_pty(
     env: &BTreeMap<String, String>,
 ) -> Result<PtyRun> {
     let (cols, rows) = if thread_id.is_some() { (100, 30) } else { (400, 30) };
-    let terminal = terminals.create_with_env(None, thread_id, cwd.to_string_lossy().into_owned(), cols, rows, Some(command), env)?;
+    let terminal = terminals.create_sign_in_with_env(thread_id, cwd.to_string_lossy().into_owned(), cols, rows, command, env)?;
     let (events, receiver) = mpsc::channel(256);
     let (mut output, replay) = terminal.subscribe_output(true);
     let watched = terminal.clone();

@@ -1286,7 +1286,11 @@ impl GitRepos {
         for target in &targets {
             let repo = koko_git::Repo::new(&target.dir);
             let since_arg = format!("--since={since}");
-            let Ok(out) = repo.output(&["log", &since_arg, "--diff-filter=DR", "--name-status", "-M", "--format="]).await else { continue };
+            let Ok(out) =
+                repo.output(&["log", "--no-show-signature", &since_arg, "--diff-filter=DR", "--name-status", "-M", "--format="]).await
+            else {
+                continue;
+            };
             for line in out.stdout.lines() {
                 let mut fields = line.split('\t');
                 let (Some(_status), Some(old)) = (fields.next(), fields.next()) else { continue };

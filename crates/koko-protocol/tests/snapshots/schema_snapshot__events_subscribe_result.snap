@@ -962,6 +962,12 @@ expression: schema_for!(EventsSubscribeResult)
           "minimum": 0,
           "default": 0
         },
+        "cache_write_1h_tokens": {
+          "description": "The part of `cache_write_tokens` written with a one-hour cache\nlifetime, which prices above short-term writes. A subset, never an\naddition. Absent on usage recorded before the split was kept.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "reasoning_tokens": {
           "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
           "type": "integer",
@@ -2081,6 +2087,10 @@ expression: schema_for!(EventsSubscribeResult)
               "type": "boolean"
             },
             "is_error": {
+              "type": "boolean"
+            },
+            "result_unknown": {
+              "description": "The call never returned a result (see the completion event), so\nwhether it ran is unknown. Clients label the row result unknown\ninstead of failed.",
               "type": "boolean"
             },
             "complete": {

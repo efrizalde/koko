@@ -9,6 +9,7 @@ import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { promptText, replacePromptText } from "../../../../packages/koko-client/src/prompts";
+import { queuedPreview, queuedRowTitle } from "../../../../packages/koko-client/src/composerTray";
 import type { QueueEditReceipt } from "../../../../packages/koko-client/src/queueEditLock";
 import { isQueueMoveRefusal, queueMoveAnchor, type QueueMoveDirection } from "../../../../packages/koko-client/src/queueMove";
 import { canCancelQueued, canMergeQueued, isQueueMergeRefusal, mergeConfirmation, previousQueuedId } from "../../../../packages/koko-client/src/queueMerge";
@@ -155,7 +156,12 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
       <InsetGroup>
         {items.map((item, index) => {
           const relayed = orchestrationLabel(item.message);
-          const text = promptText(item.message) || relayed || "Attached context";
+          // Same preview as the desktop tray: the words, then the labels of the mentions
+          // the prompt carries, so the row names its model, skill or file. The subtitle
+          // stays for pause state, so the labels ride in the three-line title, with long
+          // words capped so the labels land inside the clip.
+          const preview = queuedPreview(item.message);
+          const text = relayed ?? queuedRowTitle(preview);
           const steerable = live && turn && !hold && !editing && !relayed && canSteerQueued(thread, item);
           const canUp = queueMoveAnchor(items, item.id, "up") !== null;
           const canDown = queueMoveAnchor(items, item.id, "down") !== null;

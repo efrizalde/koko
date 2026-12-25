@@ -1,6 +1,7 @@
 // Settings › Paired devices: phones and other devices that can see and drive every machine from one pairing. The page
 // explains pairing and lists the devices already paired; pairing a new one happens in the "Pair a device" dialog
 // (`environments/Dialogs.tsx`), which shows the same list.
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Exposure, TokenInfo } from '../../../../packages/koko-client/src/types.ts'
 import { getClient, useApp } from '../state.ts'
@@ -133,7 +134,7 @@ function DeviceList({ client }: { client: Client }) {
       ? active.map(device => <Row key={device.id} testId={`paired-device-${device.id}`} lead={<IconTile icon={PHONE} />} title={device.label} description={caption(device)}>
           <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} onClick={() => revoke(device)}>Revoke</Button>
         </Row>)
-      : <Row key="empty" testId="paired-devices-empty" lead={<IconTile icon={PHONE} />} title={devices ? 'No devices yet' : 'Loading…'} description={devices ? 'Devices you pair show up here.' : undefined} />}
+      : <Row key="empty" testId="paired-devices-empty" lead={<IconTile icon={PHONE} />} title={devices ? 'No devices yet' : ''} description={devices ? 'Devices you pair show up here.' : <Working size={14} label="Loading devices" />} />}
     {revoked.length > 0 && <Block key="revoked" gap={6}>
       <Disclosure testId="paired-devices-revoked" label={`${revoked.length} revoked`} open={showRevoked} toggle={() => setShowRevoked(!showRevoked)} />
       {showRevoked && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16 }}>{revoked.map(device => <Label key={device.id} color={t.textTertiary} size={13} lineHeight={19}>{`${device.label}${device.role ? ` · ${ROLE_LABELS[device.role] ?? device.role}` : ''}`}</Label>)}</div>}

@@ -24,8 +24,9 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::{
     CHILD_RULES_TIMEOUT, DisconnectNotice, FIRST_SUBSCRIBE_TIMEOUT, MAX_LISTED_CHILDREN, OPENCODE_READ_ONLY_TOOLS, RECONCILE_CALL_TIMEOUT,
-    RULE_WRITE_TRIES, SILENT_STREAM_TIMEOUT, SUBSCRIBE_TIMEOUT, StartFailure, StderrTail, StreamEnd, is_database_locked, mcp_config,
-    model_window, net, read_frames, retry_locked_start, split_model, unruled_child_notice,
+    RULE_WRITE_TRIES, SILENT_STREAM_TIMEOUT, SUBSCRIBE_TIMEOUT, StartFailure, StderrTail, StreamEnd, compacted_notice, compaction_trigger,
+    is_database_locked, mcp_config, model_window, net, now_ms, read_frames, retry_detail, retry_locked_start, retry_notice, split_model,
+    unruled_child_notice,
 };
 use crate::{
     AgentSession, DriverError, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, NativeToolBridge, Result, SessionConfig,
@@ -1213,12 +1214,15 @@ impl OpencodeSession {
                 }
             }
             "session.retry.scheduled" => {
-                let text = data.pointer("/error/message").or_else(|| data.get("message")).and_then(Value::as_str).unwrap_or("retrying");
-                let notice_data = Some(crate::retry_notice_data(text));
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: text.to_string(), data: notice_data }).await;
+                let reason = data.pointer("/error/message").or_else(|| data.get("message")).and_then(Value::as_str).unwrap_or("retrying");
+                let attempt = data.get("attempt").and_then(Value::as_u64);
+                let at = data.get("at").and_then(Value::as_u64);
+                let (text, notice_data) = retry_notice(attempt, at, reason, now_ms());
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(notice_data) }).await;
             }
             "session.compaction.ended" => {
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "context compacted".into(), data: None }).await
+                let (text, data) = compacted_notice(compaction_trigger(data.get("reason").and_then(Value::as_str)));
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text, data }).await
             }
             "session.compaction.failed" => {
                 // Name the failure, not just its error.
@@ -1558,8 +1562,10 @@ impl OpencodeSession {
                 self.update_child(session_id, Some(RuntimeTaskStatus::Running), None, None, Some(stats), false).await;
             }
             "session.retry.scheduled" => {
-                let detail = data.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
-                self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), detail, None, None, false).await;
+                let reason = data.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
+                let attempt = data.get("attempt").and_then(Value::as_u64);
+                let detail = retry_detail(attempt, reason);
+                self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), Some(detail), None, None, false).await;
             }
             "session.execution.succeeded" | "session.execution.interrupted" | "session.execution.failed" => {
                 let stop_requested = self.state.lock().await.children.get(session_id).is_some_and(|child| child.stop_requested);

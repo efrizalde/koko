@@ -908,11 +908,37 @@ pub(crate) async fn issue_list(cwd: &Path, p: &IssueListParams) -> Result<IssueL
     Ok(IssueListResult { issues, has_more: false, labels: Vec::new(), repos: Vec::new() })
 }
 
+/// One merge request that will close an issue when it merges, in the shared linked
+/// shape. GitLab states map onto the shared words; anything else stays as reported.
+fn parse_closing_mr(value: &Value) -> Option<IssueLinkedPull> {
+    Some(IssueLinkedPull {
+        number: value.get("iid")?.as_u64()?,
+        title: text(value, "title"),
+        url: text(value, "web_url"),
+        state: match value.get("state").and_then(Value::as_str) {
+            Some("opened") => "OPEN".into(),
+            Some(state) => state.to_ascii_uppercase(),
+            None => String::new(),
+        },
+    })
+}
+
 pub(crate) async fn issue_detail(cwd: &Path, number: u64) -> Result<IssueDetailResult> {
     ensure!(number > 0, "Choose an issue number greater than zero.");
     let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
     let value = client.json(Method::GET, client.project_endpoint(&format!("issues/{number}")), None).await?;
-    let issue = parse_issue(&client.remote, &value).context("GitLab returned an invalid issue")?;
+    let mut issue = parse_issue(&client.remote, &value).context("GitLab returned an invalid issue")?;
+    // The merge requests that close this issue, capped like the GitHub read. Best
+    // effort: an instance that cannot answer still shows the issue and its notes.
+    let mut pull_requests: Vec<IssueLinkedPull> = Vec::new();
+    if let Ok(page) = client.page(client.project_endpoint(&format!("issues/{number}/closed_by")), 1, 10).await {
+        for mr in page.rows.iter().filter_map(parse_closing_mr) {
+            if !pull_requests.iter().any(|known| known.number == mr.number) {
+                pull_requests.push(mr);
+            }
+        }
+    }
+    issue.linked_pull_requests = pull_requests.iter().map(|mr| mr.number).collect();
     let mut notes_url = client.project_endpoint(&format!("issues/{number}/notes"));
     notes_url.query_pairs_mut().append_pair("per_page", "100").append_pair("sort", "asc");
     let notes = client.json(Method::GET, notes_url, None).await?;
@@ -939,7 +965,7 @@ pub(crate) async fn issue_detail(cwd: &Path, number: u64) -> Result<IssueDetailR
         body: bounded(&text(&value, "description"), MAX_TEXT_BYTES),
         comment_count: comments.len() as u32,
         comments,
-        pull_requests: Vec::new(),
+        pull_requests,
     })
 }
 
@@ -1668,6 +1694,20 @@ mod tests {
         assert_eq!(blocking_failures, 1);
         let optional_failures = checks.iter().filter(|check| check.allow_failure).count();
         assert_eq!(optional_failures, 2);
+    }
+
+    #[test]
+    fn closing_merge_requests_map_to_the_shared_linked_shape() {
+        for (raw, state) in [("opened", "OPEN"), ("merged", "MERGED"), ("closed", "CLOSED")] {
+            let mr = parse_closing_mr(&serde_json::json!({
+                "iid": 7, "title": "Fix it", "state": raw,
+                "web_url": "https://gitlab.example.com/a/b/-/merge_requests/7"
+            }))
+            .unwrap();
+            assert_eq!((mr.number, mr.title.as_str(), mr.state.as_str()), (7, "Fix it", state));
+            assert_eq!(mr.url, "https://gitlab.example.com/a/b/-/merge_requests/7");
+        }
+        assert!(parse_closing_mr(&serde_json::json!({"title": "No number"})).is_none());
     }
 
     #[test]

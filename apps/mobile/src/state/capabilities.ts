@@ -6,6 +6,7 @@ import {
   isSkillTriggerQuery,
   partToken,
 } from "../../../../packages/koko-client/src/composerTokens.ts";
+import { foldSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 import type { ContentPart, SkillInfo } from "./protocol";
 /** Preserve the provider's native skill/plugin distinction on the wire. */
 export function capabilityPart(skill: SkillInfo): ContentPart {
@@ -20,6 +21,59 @@ export function capabilityPart(skill: SkillInfo): ContentPart {
 }
 export function commandText(name: string) {
   return `/${name.replace(/^\/+/, "")} `;
+}
+
+/** Lower is better; null is no match. Exact, prefix, word start, substring, then in-order letters, as on the desktop. */
+function skillNameScore(value: string, needle: string): number | null {
+  const haystack = foldSearchText(value);
+  if (haystack === needle) return 0;
+  if (haystack.startsWith(needle)) return 1;
+  const boundary = haystack.search(
+    new RegExp(`(?:^|[\\s:_-])${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+  );
+  if (boundary >= 0) return 2 + boundary / 100;
+  const included = haystack.indexOf(needle);
+  if (included >= 0) return 4 + included / 100;
+  let at = 0;
+  for (const character of needle) {
+    at = haystack.indexOf(character, at);
+    if (at < 0) return null;
+    at += 1;
+  }
+  return 10 + (haystack.length - needle.length) / 100;
+}
+
+/**
+ * Skills matching `query`, best first. Names and display names match by
+ * in-order letters, so an abbreviation finds its skill; a description only
+ * matches as plain text, a step lower, so letters strewn through a long
+ * description never rank a row. An empty query keeps the catalog order.
+ */
+export function rankSkillMatches<T extends Pick<SkillInfo, "name" | "display_name" | "description">>(
+  skills: readonly T[],
+  query: string,
+): T[] {
+  const needle = foldSearchText(query.trim());
+  if (!needle) return [...skills];
+  const scored: { skill: T; score: number }[] = [];
+  for (const skill of skills) {
+    const scores = [
+      skillNameScore(skill.name, needle),
+      skill.display_name ? skillNameScore(skill.display_name, needle) : null,
+      // A description match ranks a step below the same match on a name,
+      // and scattered letters in a description do not count.
+      skill.description
+        ? (() => {
+            const score = skillNameScore(skill.description, needle);
+            return score != null && score < 10 ? score + 1 : null;
+          })()
+        : null,
+    ].filter((score): score is number => score != null);
+    if (scores.length) scored.push({ skill, score: Math.min(...scores) });
+  }
+  return scored
+    .sort((a, b) => a.score - b.score || a.skill.name.localeCompare(b.skill.name))
+    .map(({ skill }) => skill);
 }
 
 export interface ComposerTrigger {

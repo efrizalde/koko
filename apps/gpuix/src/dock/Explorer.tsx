@@ -1,12 +1,15 @@
 import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.ts'
+import { isPdfFile } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { PdfPreview } from './PdfPreview.tsx'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
-import { previewKind } from './previewFiles.ts'
+import { binaryFileNote, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
+import { contentSearchSpoken } from './contentSearchStatus.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { FileQuoteBar, type FileLineSelection } from './FileQuoteBar.tsx'
@@ -124,6 +127,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
   const [content, setContent] = useState<{ matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number } | null>(null)
+  const [contentFailed, setContentFailed] = useState(false)
   const contentRun = useRef(0)
   const selectionRequest = useExplorerSelection(), threadId = useApp(s => s.selectedId)
   const reveal = useRef<string | null>(null)
@@ -264,7 +268,8 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   // A new query, toggle, or mode supersedes the run; its late batches drop.
   useEffect(() => {
     const run = ++contentRun.current
-    if (!textMode || !query.trim()) { setContent(null); return }
+    if (!textMode || !query.trim()) { setContent(null); setContentFailed(false); return }
+    setContentFailed(false)
     setContent({ matches: [], done: false, capped: false, skippedBinary: 0, skippedLarge: 0 })
     const timer = setTimeout(() => {
       void (async () => {
@@ -288,7 +293,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
             if (!cursor || capped) return
           }
         } catch (e) {
-          if (contentRun.current === run) { setContent((previous) => previous ? { ...previous, done: true } : previous); setError(asError(e)) }
+          if (contentRun.current === run) { setContent((previous) => previous ? { ...previous, done: true } : previous); setContentFailed(true); setError(asError(e)) }
         }
       })()
     }, 300)
@@ -377,6 +382,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
       <ErrorLine error={error} action="read the project files" retry={() => { setError(null); load('', true) }} projectId={ownProjectId(thread)} />
       {textMode && query.trim() ? <ContentResults
         content={content}
+        failed={contentFailed}
         onStop={() => { contentRun.current++; setContent((previous) => previous ? { ...previous, done: true } : previous) }}
         onOpen={(match) => { if (threadId) openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, match.path), line: match.line } : { kind: 'file', root: rootKind, path: match.path, line: match.line }) }}
       /> : null}
@@ -414,6 +420,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
         {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, menu.row.path) } : { kind: 'file', root: rootKind, path: menu.row.path })} />}
         {/* `files.send` reads the project's checkout, so a worktree's or another folder's row would send the main checkout's file of that name. */}
         <SendToMenu thread={rootKind === 'project' && !folder ? thread : undefined} path={menu.row.path} />
+        {menu.row.kind === 'file' && threadId && <MenuItem id="copy-file" testId="dock-file-copy-file" label="Copy file" onSelect={() => void actOnThreadFile(threadId, (folder ? absoluteThreadFile(threadId, folderFile(folder, menu.row.path)) : absoluteThreadFile(threadId, menu.row.path, rootKind)) ?? menu.row.path, 'copy')} />}
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(menu.row.path)} />
       </ContextMenu>}
     </div>
@@ -433,6 +440,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   // Decided when the viewer mounts: the loaded file enters as `t-pane` unless it was opened from the keyboard or is cached.
   const [play] = useState(() => !instant && !cachedRead(owner, path))
   const kind = previewKind(path)
+  const isPdf = isPdfFile(path)
   const project = useApp((s) => s.projects.find((p) => p.id === projectId))
   const thread = useApp((s) => threadId ? s.threads.find((th) => th.id === threadId) : undefined)
   const absolutePath = threadId ? absoluteThreadFile(threadId, path, projectId ? 'project' : 'thread') : project ? `${project.path}/${path}` : null
@@ -448,12 +456,15 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const [preview, setPreview] = useState(() => !!kind)
   useEffect(() => { setPreview(!!previewKind(path)) }, [path])
   const [reload, setReload] = useState(0)
+  const [pdfReload, setPdfReload] = useState(0)
   // An explicit reload reads the file again: the tab's close slot spins until the read lands.
   const reloadFile = useCallback(() => { if (key) noteFileReloading(key, true); setReload((n) => n + 1) }, [key])
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
   const buffer = useBufferState(key)
   // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
   const [confirmReload, setConfirmReload] = useState(false)
+  // The held file whose outside open is in flight (a remote file downloads first).
+  const [openingOutside, setOpeningOutside] = useState<string | null>(null)
   useEffect(() => { if (!buffer?.conflict && !buffer?.gone) setConfirmReload(false) }, [buffer?.conflict, buffer?.gone])
   const editor = useRef<FileEditorHandle | null>(null)
   const wrap = useWrapLines()
@@ -464,7 +475,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   }, [path, projectId])
   useEffect(() => { setLineSelection(null) }, [path])
   useEffect(() => {
-    if (!root || !key) return
+    if (isPdf || !root || !key) return
     let current = true
     setError(null)
     void readFile(root, path).then((result) => {
@@ -485,7 +496,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       setError(asError(e))
     }).finally(() => { if (key) noteFileReloading(key, false) })
     return () => { current = false }
-  }, [owner, root, key, path, reload])
+  }, [isPdf, owner, root, key, path, reload])
   // Changes on disk (an agent edited the file, or the checkout moved, #591): a cheap version check
   // every 2 s while this tab shows and the window is visible, for read-only and binary files too.
   // A clean buffer follows the disk, a dirty one keeps its edits and shows the conflict, and a file
@@ -494,7 +505,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const fileRef = useRef(file)
   fileRef.current = file
   useEffect(() => {
-    if (!root || !key) return
+    if (isPdf || !root || !key) return
     let current = true, busy = false
     const timer = setInterval(() => {
       const known = getBuffer(key), shownFile = fileRef.current
@@ -528,7 +539,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       }).finally(() => { busy = false })
     }, DISK_POLL_MS)
     return () => { current = false; clearInterval(timer) }
-  }, [root, key, path, owner])
+  }, [isPdf, root, key, path, owner])
   // A clean buffer goes with its tab; unsaved edits stay until saved or discarded. Leaving the file view (another
   // tab, thread, or project) flushes a pending autosave now instead of waiting out its delay (#336). While the
   // view is mounted its error line is the autosave failure notice, so the toast stays quiet.
@@ -559,14 +570,16 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     openInEditor(target, absolutePath, editor.current?.caretLine() ?? line ?? 1).catch((e: unknown) => toastProblem(e, { action: `open the file in ${target.name}` }))
   }, [absolutePath, line])
   useEffect(() => {
-    if (file && threadId && (file.binary || /\.(?:pdf|mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(path))) void actOnThreadFile(threadId, absolutePath ?? path, 'open')
-  }, [file?.binary, threadId, path, absolutePath])
+    // Archives and office documents wait for a deliberate click (#48, previewFiles.ts); PDFs preview in Koko.
+    if (!isPdf && file && threadId && opensOutsideOnOpen(path) && (file.binary || /\.(?:mp4|mov|mkv|webm|avi)$/i.test(path))) void actOnThreadFile(threadId, absolutePath ?? path, 'open')
+  }, [isPdf, file?.binary, threadId, path, absolutePath])
   // A truncated read is incomplete text: previewing it would present a partial table or drawing as whole.
+  const binaryNote = file?.binary ? binaryFileNote(path, file.size) : null
   const canPreview = !!kind && !!file && !file.binary && !file.truncated
   const showPreview = preview && canPreview
   const showPreviewRef = useRef(showPreview)
   showPreviewRef.current = showPreview
-  // ⌘S saves, ⌘F finds, ⌘G / ⇧⌘G step through matches, ⌘⇧O opens the file in the default editor.
+  // ⌘S saves, ⌘F finds, ⌘G / ⇧⌘G step through matches, ⌘⇧L goes to a line, ⌘⇧O opens the file in the default editor.
   const keys = useContext(DocumentKeys)
   useEffect(() => {
     if (!keys) return
@@ -576,6 +589,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       if (event.key === 's' && !m?.shift) { save(); return true }
       if (event.key === 'f' && !m?.shift && editable && !showPreviewRef.current) { editor.current?.find(); return true }
       if (event.key === 'g') return editor.current?.findNext(!!m?.shift) ?? false
+      if (event.key === 'l' && m?.shift && editable && !showPreviewRef.current) { editor.current?.goToLine(); return true }
       if (event.key === 'o' && m?.shift) { openIn(defaultEditor()); return true }
       return false
     }
@@ -584,18 +598,25 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   }, [keys, save, openIn, editable])
   return <>
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{path.replaceAll('/', ' › ')}</Label>
+      {/* A PDF tab already shows the file name, so its header keeps only the folder. */}
+      <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{isPdf ? path.split('/').slice(0, -1).join(' › ') : path.replaceAll('/', ' › ')}</Label>
       {file?.encoding && <div testId="file-encoding" style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{file.encoding}</Label></div>}
       {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : buffer.restored ? 'Restored draft' : 'Unsaved'}</Label></div>}
       {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}
       <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} motion="fileActions" label="File actions" />}>
-        <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
-        <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
-        {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
-          {['UTF-8', 'GBK', 'Shift_JIS', 'CP949', 'Windows-1252'].map((encoding) => <MenuItem key={encoding} id={`encoding-${encoding}`} label={encoding} disabled={!!buffer?.dirty || buffer?.saving} onSelect={() => reopenAs(encoding)} testId={`file-encoding-${encoding}`} />)}
-        </MenuSub>}
+        {isPdf ? (
+          <MenuItem id="reload-pdf" label="Reload" onSelect={() => setPdfReload((n) => n + 1)} testId="file-action-reload-pdf" />
+        ) : (
+          <>
+            <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
+            <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
+            {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
+              {['UTF-8', 'GBK', 'Shift_JIS', 'CP949', 'Windows-1252'].map((encoding) => <MenuItem key={encoding} id={`encoding-${encoding}`} label={encoding} disabled={!!buffer?.dirty || buffer?.saving} onSelect={() => reopenAs(encoding)} testId={`file-encoding-${encoding}`} />)}
+            </MenuSub>}
+          </>
+        )}
         <MenuSeparator />
-        {editors.length > 0 && absolutePath && activeEnvironment().local && !(threadId && machineOfThreadId(threadId)) && <>
+        {!isPdf && editors.length > 0 && absolutePath && activeEnvironment().local && !(threadId && machineOfThreadId(threadId)) && <>
           <MenuLabel>Open in</MenuLabel>
           {editors.map((candidate) => <MenuItem key={candidate.id} id={`open-${candidate.id}`} label={candidate.name} shortcut={candidate.id === preferred?.id ? '⌘⇧O' : undefined} testId={`file-open-${candidate.id}`} onSelect={() => openIn(candidate)} />)}
           <MenuSeparator />
@@ -603,9 +624,10 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         <MenuItem id="open" label="Open" disabled={!threadId} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'open') }} />
         <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} disabled={!threadId} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'reveal') }} />
         <SendToMenu thread={projectId && !path.startsWith('/') ? thread : undefined} path={path} separated />
+        <MenuItem id="copy-file" testId="file-action-copy-file" label="Copy file" disabled={!threadId || !!buffer?.gone} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'copy') }} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(path)} />
         <MenuItem id="absolute" label="Copy absolute path" shortcut={SHORTCUT.copySurface} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
-        <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />
+        {!isPdf && <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />}
       </Menu>
     </div>
     {(buffer?.conflict || (buffer?.gone && buffer.dirty)) && <div testId="file-conflict" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
@@ -626,7 +648,11 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
-    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.file} title="Binary file" body="Open this file in your editor to view it." /> : <>
+    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
+          if (openingOutside === path) return
+          setOpeningOutside(path)
+          void actOnThreadFile(threadId, absolutePath ?? path, 'open').finally(() => setOpeningOutside((current) => current === path ? null : current))
+        }}>Open outside Koko</Button> : undefined} /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
@@ -758,7 +784,7 @@ function SearchToggle({ testId, label, title, active, onClick }: { testId: strin
 type ContentState = { matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number }
 
 /** Content matches grouped by file. The count and Stop stay visible while batches stream in. */
-function ContentResults({ content, onStop, onOpen }: { content: ContentState | null; onStop: () => void; onOpen: (match: FileContentMatch) => void }) {
+function ContentResults({ content, failed, onStop, onOpen }: { content: ContentState | null; failed: boolean; onStop: () => void; onOpen: (match: FileContentMatch) => void }) {
   const t = useTheme()
   const matches = content?.matches ?? []
   const files = new Set(matches.map((match) => match.path)).size
@@ -776,7 +802,7 @@ function ContentResults({ content, onStop, onOpen }: { content: ContentState | n
   let lastPath = ''
   return <div testId="dock-content-results" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%' }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 2, paddingBottom: 6, flexShrink: 0 }}>
-      <Label color={t.textSecondary} size={12}>{status}{skipped ? ` · Skipped ${skipped}` : ''}</Label>
+      <div testId="dock-content-status" role="status" aria-live="polite" aria-label={contentSearchSpoken({ done: !!content?.done, capped: !!content?.capped, matches: matches.length, files, failed })} style={{ display: 'flex' }}><Label color={t.textSecondary} size={12}>{status}{skipped ? ` · Skipped ${skipped}` : ''}</Label></div>
       {content && !content.done && <Button variant="ghost" size="sm" testId="dock-content-stop" onClick={onStop}>Stop</Button>}
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingBottom: 8 }}>

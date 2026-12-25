@@ -157,7 +157,11 @@ impl PiDriver {
                                 Vec::new()
                             }
                         },
-                        Flavor::Omp => omp_models(&bin, context).await,
+                        Flavor::Omp => {
+                            let (models, reason) = omp_models_with_reason(omp_catalog(&bin, context).await);
+                            status.unavailable_reason = reason;
+                            models
+                        }
                     };
                     for model in &status.models {
                         for effort in &model.efforts {
@@ -187,8 +191,24 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     }
 }
 
-async fn omp_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
-    omp_catalog(bin, context).await.unwrap_or_default()
+/// The catalog with a short reason when it is empty, so the picker can say why.
+/// The provider stays available either way: a thread can use its configured model.
+/// An empty list does not prove a sign-in problem, so the wording only asks to check.
+fn omp_models_with_reason(catalog: Option<Vec<ProviderModel>>) -> (Vec<ProviderModel>, Option<String>) {
+    match catalog {
+        Some(models) if !models.is_empty() => (models, None),
+        Some(models) => (
+            models,
+            Some(
+                "Oh My Pi listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into(),
+            ),
+        ),
+        None => (
+            Vec::new(),
+            Some("Oh My Pi's models could not be listed. Start a thread to use its configured model, or refresh models.".into()),
+        ),
+    }
 }
 
 /// omp's chat models (`omp models ls --json`), or `None` when omp could not answer.
@@ -1079,7 +1099,12 @@ impl PiSession {
                         st.turn_usage.input_tokens += u.get("input").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.output_tokens += u.get("output").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_read_tokens += u.get("cacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
-                        st.turn_usage.cache_write_tokens += u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let cache_write = u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                        st.turn_usage.cache_write_tokens += cache_write;
+                        // `cacheWrite1h` is the one-hour part of `cacheWrite`,
+                        // kept apart because it prices higher. Capped so the
+                        // subset can never outgrow its total.
+                        st.turn_usage.cache_write_1h_tokens += u.get("cacheWrite1h").and_then(|x| x.as_u64()).unwrap_or(0).min(cache_write);
                         // No cost total is no reported cost, not a reported zero.
                         if let Some(cost) = u.pointer("/cost/total").and_then(|x| x.as_f64()) {
                             *st.turn_cost.get_or_insert(0.0) += cost;
@@ -1209,12 +1234,8 @@ impl PiSession {
                     st.activity_revision += 1;
                 }
                 let reason = v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error");
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("retrying ({reason})"),
-                    data: Some(crate::retry_notice_data(reason)),
-                })
-                .await;
+                let (text, data) = retry_notice(&v, reason);
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
             }
             "auto_retry_end" => {
                 let mut st = self.state.lock().await;
@@ -2094,6 +2115,36 @@ fn omp_runtime_status(status: &str) -> RuntimeTaskStatus {
     }
 }
 
+/// A Pi or Oh My Pi retry wait, in the words a person reads. Both report
+/// `attempt`, `maxAttempts`, and `delayMs` on `auto_retry_start`; the wait
+/// and attempt lead so the clipped reason never pushes them off the line,
+/// and the same fields ride in the notice data for the live countdown.
+/// A frame missing the attempt or the delay keeps the plain notice as it was.
+fn retry_notice(frame: &Value, reason: &str) -> (String, Value) {
+    let reason = if reason.trim().is_empty() { "provider error" } else { reason };
+    let attempt = frame.get("attempt").and_then(Value::as_u64).filter(|attempt| *attempt > 0);
+    let delay_ms = frame.get("delayMs").and_then(Value::as_u64);
+    let (Some(attempt), Some(delay_ms)) = (attempt, delay_ms) else {
+        return (format!("retrying ({reason})"), crate::retry_notice_data(reason));
+    };
+    let max = frame.get("maxAttempts").and_then(Value::as_u64).filter(|max| *max >= attempt);
+    let wait = match delay_ms {
+        0 => "now".to_string(),
+        ms if ms < 1_000 => "in under a second".to_string(),
+        ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
+        ms => format!("in {} min", ms.div_ceil(60_000)),
+    };
+    let of = max.map(|max| format!(" of {max}")).unwrap_or_default();
+    let reason_line = first_line(reason);
+    let mut data = crate::retry_notice_data(reason);
+    let mut retry = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
+    if let Some(max) = max {
+        retry["max_retries"] = json!(max);
+    }
+    data["retry"] = retry;
+    (format!("Retrying {wait} (attempt {attempt}{of}): {reason_line}"), data)
+}
+
 fn first_line(value: &str) -> String {
     value.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(value).chars().take(120).collect()
 }
@@ -2781,6 +2832,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn omp_empty_or_unreadable_catalog_says_why() {
+        let (models, reason) = omp_models_with_reason(Some(Vec::new()));
+        assert!(models.is_empty());
+        let reason = reason.expect("an empty list carries a reason");
+        assert!(reason.contains("listed no models") && reason.contains("signed in") && reason.contains("refresh models"), "{reason}");
+
+        let (models, reason) = omp_models_with_reason(None);
+        assert!(models.is_empty());
+        let reason = reason.expect("a failed read carries a reason");
+        assert!(reason.contains("could not be listed") && reason.contains("configured model"), "{reason}");
+
+        let listed =
+            omp_models_from_json(br#"{"models":[{"provider":"apple","id":"on-device","selector":"apple/on-device","name":"Apple"}]}"#)
+                .unwrap();
+        let (models, reason) = omp_models_with_reason(Some(listed));
+        assert_eq!(models.len(), 1);
+        assert!(reason.is_none());
+    }
+
+    #[test]
     fn configured_app_tools_include_only_effective_supported_bridge_names() {
         let bridge = crate::NativeToolBridge {
             stdio_command: None,
@@ -3212,6 +3283,26 @@ pub(crate) mod tests {
             prompt_hold: tokio::sync::watch::channel(HoldState::default()).0,
             hold_owners: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    #[tokio::test]
+    async fn one_hour_cache_writes_are_kept_as_a_subset_of_cache_writes() {
+        let (events, _rx) = mpsc::channel(64);
+        let session = omp_session(Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap()), events, State::default());
+        for usage in [
+            json!({"input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 100, "cacheWrite1h": 40}),
+            // A subset larger than its total is capped, never invented.
+            json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 10, "cacheWrite1h": 99}),
+            // No one-hour split reported: nothing added.
+            json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 7}),
+        ] {
+            session.handle_frame(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "usage": usage}})).await;
+        }
+        let st = session.state.lock().await;
+        assert_eq!((st.turn_usage.cache_write_tokens, st.turn_usage.cache_write_1h_tokens), (117, 50));
+        assert_eq!(st.turn_cost, None, "no cost total stays unreported");
+        drop(st);
+        session.child.close().await;
     }
 
     #[tokio::test]

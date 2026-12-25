@@ -165,6 +165,7 @@ pub(crate) fn stubbed_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Th
             output_omitted: true,
             stream_recoverable: false,
             is_error: r.get(7)?,
+            result_unknown: false,
         },
     }))
 }

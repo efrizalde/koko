@@ -187,9 +187,10 @@ fi
     # It compiles against the cargo dependency rlibs, which a cache hit does not
     # restore; its inputs (FORK and the test itself) are in the cache key, so
     # the build that saved the cache already ran it on exactly these sources.
-    echo "markdown-document-test.py: ran when the cached build was made"
+    echo "markdown-document-test.py and nested-columns-test.py: ran when the cached build was made"
   else
     "$py" native/markdown-document-test.py
+    "$py" native/nested-columns-test.py
   fi
 )
 

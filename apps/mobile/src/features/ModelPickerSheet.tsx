@@ -41,12 +41,12 @@ import {
 } from "../../../../packages/koko-client/src/pickerRefusals.ts";
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes.ts";
 import { accountLabel } from "../state/accountLabel";
-import { loadAccounts, useAccounts } from "../state/accounts";
-import { rememberArmedSwitch } from "../state/armedSwitch";
+import { useMachineAccounts } from "../state/accounts";
+import { rememberOwnArmedSwitch } from "../state/armedSwitch";
 import { setDraft, useDraft } from "../state/draft";
 import { useFavoriteModels } from "../state/favoriteModels";
 import { favoriteEntries, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
-import { useComposerProviders } from "../state/machineProviders";
+import { useComposerMachine, useProviders } from "../state/machineProviders";
 import type {
   CoordinatorSwitchHarnessParams,
   PermissionMode,
@@ -141,9 +141,11 @@ export function ModelPickerPanel({
   const draft = useDraft();
   const { colors, dark } = useTheme();
   const insetFill = colors.raised;
-  const providers = useComposerProviders(thread);
+  const machine = useComposerMachine(thread);
+  const providers = useProviders(machine);
   const { settings } = useSettings();
-  const { accounts: accountSummaries } = useAccounts();
+  // Accounts from the same machine the agents come from, not the Settings pick.
+  const accountSummaries = useMachineAccounts(machine);
   const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
   const { traits: favoriteTraits, setTrait: setFavoriteTrait } = usePickerFavoriteTraits();
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
@@ -207,10 +209,6 @@ export function ModelPickerPanel({
       .catch(() => setRefusals(NO_REFUSALS));
   }, [kind, instance, projectId, thread?.provider_session_id]);
   useEffect(refreshRefusals, [refreshRefusals]);
-  useEffect(() => {
-    void loadAccounts();
-  }, []);
-
   const idle = !thread || thread.status === "idle" || thread.status === "failed";
   const canSwitchAgent = !thread?.subagent && idle;
   const ran = !!thread?.provider_session_id;
@@ -249,9 +247,10 @@ export function ModelPickerPanel({
     [allChoices, refusals, selectedModel?.id, model],
   );
   const ordered = useMemo(
-    () => orderModelChoices(visibleModels, favorites, kind, instance, catalogRow),
-    [visibleModels, favorites, kind, instance, catalogRow],
+    () => orderModelChoices(visibleModels, favorites, kind, instance, catalogRow, query),
+    [visibleModels, favorites, kind, instance, catalogRow, query],
   );
+  const exactChoice = ordered.exact;
   const favoriteChoices = ordered.favorites;
   const otherChoices = ordered.rest;
   const searching = query.trim().length > 0;
@@ -546,7 +545,7 @@ export function ModelPickerPanel({
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
       };
-      rememberArmedSwitch(
+      rememberOwnArmedSwitch(
         thread.id,
         await rpc("threads.target.set", {
           thread_id: thread.id,
@@ -970,7 +969,7 @@ export function ModelPickerPanel({
         {searching && <ProviderMark kind={kind} size={18} />}
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
+            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={checked || isDefault ? 2 : 1} style={{ flexShrink: 1, fontWeight: "500" }}>
               {choice.display_name}
             </T>
             {isDefault && (
@@ -1175,6 +1174,7 @@ export function ModelPickerPanel({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
+            {exactChoice ? renderModelRow(exactChoice) : null}
             {favoriteChoices.map(renderModelRow)}
             {otherChoices.map(renderModelRow)}
             {matches.map(({ account, choice }) => (
@@ -1228,7 +1228,7 @@ export function ModelPickerPanel({
             ) : null}
             {visibleModels.length === 0 && matches.length === 0 && !customId && shownCrossFavorites.length === 0 ? (
               <T variant="footnote" tone="secondary" style={{ paddingHorizontal: space.lg, paddingVertical: 14 }}>
-                {searching ? `No models match “${query.trim()}”` : "No models listed. Search for an exact model ID."}
+                {searching ? `No models match “${query.trim()}”` : (provider?.available && provider.unavailable_reason) || "No models listed. Search for an exact model ID."}
               </T>
             ) : null}
             {shownCrossFavorites.length > 0 ? (

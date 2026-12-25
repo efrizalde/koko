@@ -18,7 +18,7 @@ export interface Pen {
 }
 /** A cell nothing has written (xterm's "null cell"); a typed space is `' '`. A wide glyph's second cell is `''`. */
 export const NULL = '\0'
-export interface Line { id: number; chars: string[]; styles: number[]; revision: number; /** Continues the line above (soft wrap). */ wrapped: boolean }
+export interface Line { id: number; chars: string[]; styles: number[]; revision: number; /** Continues the line above (soft wrap). */ wrapped: boolean; /** Exit code of the shell command on this line, once it finished (OSC 133). Display only: program output can forge the marks. */ exitCode?: number }
 export interface Run { text: string; style: Pen; columns: number }
 export type RGB = [number, number, number]
 /** What OSC 4, 10, 11 and 12 report; the terminal view supplies its theme. */
@@ -641,13 +641,43 @@ export class VT {
     } else if (code >= 10 && code <= 12) {
       const slots = rest.split(';')
       for (let i = 0; i < slots.length && code + i <= 12; i++) this.colorSlot(code + i, slots[i]!, '')
-    } else if (code === 104) { if (!rest) this.paletteOverrides.clear(); else for (const part of rest.split(';')) this.paletteOverrides.delete(Number(part)) }
+    } else if (code === 133) this.shellMark(rest)
+    else if (code === 104) { if (!rest) this.paletteOverrides.clear(); else for (const part of rest.split(';')) this.paletteOverrides.delete(Number(part)) }
     else if (code === 110) this.foregroundOverride = undefined
     else if (code === 111) this.backgroundOverride = undefined
     else if (code === 112) this.cursorOverride = undefined
   }
   /** Called when a program sets the title (OSC 0 or 2). */
   titleChanged?: (title: string) => void
+  /** The command line awaiting its OSC 133 finish mark, if any. */
+  private pendingCommand: Line | null = null
+  /** OSC 133 shell marks: C starts a command, D finishes it with an exit code.
+   * The mark lands on the command's own line object, so it tracks that row
+   * through scroll, reflow, and trimming with no position bookkeeping. A
+   * finish with no start (the first prompt, empty Enter, Ctrl+C at the
+   * prompt) marks nothing, and marks inside the alternate screen are
+   * ignored so a full-screen program cannot stamp the scrollback. */
+  private shellMark(rest: string) {
+    if (this.alternate) return
+    const split = rest.indexOf(';'), kind = split < 0 ? rest : rest.slice(0, split)
+    if (kind === 'C') {
+      const all = this.lines(), at = this.history.length + this.y
+      // C arrives on the blank output row (bash, zsh, fish) or on the
+      // command row itself (integrations that mark before the newline).
+      const here = all[at]
+      let start = here && here.chars.some(ch => ch !== NULL && ch !== ' ' && ch !== '') ? at : at - 1
+      while (start > 0 && all[start]!.wrapped) start--
+      this.pendingCommand = start >= 0 ? all[start]! : null
+    } else if (kind === 'D') {
+      const line = this.pendingCommand
+      this.pendingCommand = null
+      if (!line || split < 0) return
+      const code = Number(rest.slice(split + 1).split(';')[0])
+      if (!Number.isInteger(code)) return
+      line.exitCode = code
+      line.revision++
+    }
+  }
 
   // ---- control sequences ----------------------------------------------------------------
   private csi(final: string) {
@@ -731,7 +761,7 @@ export class VT {
   /** Blank a line where it stands so its identity (and any selection on it) survives. */
   private resetLine(line: Line) {
     line.chars = this.erase ? new Array<string>(this.cols).fill(NULL) : []; line.styles = this.erase ? new Array<number>(this.cols).fill(this.erase) : []
-    line.wrapped = false; line.revision++
+    line.wrapped = false; delete line.exitCode; line.revision++
   }
   private eraseDisplay(mode: number) {
     this.restrictCursor(this.cols)
@@ -825,6 +855,7 @@ export class VT {
     this.cursorShape = this.cursorBlink = undefined
     this.charsets = [undefined, undefined, undefined, undefined]; this.glevel = 0; this.charset = undefined
     this.paletteOverrides.clear(); this.foregroundOverride = this.backgroundOverride = this.cursorOverride = undefined
+    this.pendingCommand = null
     this.joinWidth = 0; this.mode = 'ground'; this.structure++
   }
   private control(code: number) {

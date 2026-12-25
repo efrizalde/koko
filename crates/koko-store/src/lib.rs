@@ -345,7 +345,7 @@ pub struct OlderRow {
     pub quiet_settled: bool,
 }
 
-/// A thread that could settle by being idle (`Store::settle_candidates`).
+/// A thread that could owe settle cleanup (`Store::settle_candidates`).
 #[derive(Debug, Clone)]
 pub struct SettleRow {
     pub thread_id: ThreadId,
@@ -355,6 +355,12 @@ pub struct SettleRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message or an unanswered request.
     pub waiting: bool,
+    pub pinned: bool,
+    pub keep_out_of_older: bool,
+    /// When it settled into the Settled group, by hand or by the auto-settle setting.
+    pub older_at: Option<DateTime<Utc>>,
+    /// A quiet scheduled check settled it; that alone owes no cleanup.
+    pub quiet_settled: bool,
 }
 
 /// What removing a project moved to Recently deleted.
@@ -1369,7 +1375,7 @@ impl Store {
         })
     }
 
-    /// Threads of these projects that could settle by being idle: not archived, not a subagent or another machine's
+    /// Threads of these projects that could owe settle cleanup: not archived, not a subagent or another machine's
     /// stand-in. `active_at` is when its latest turn started or ended (else its creation), all of it read from the
     /// store, so the idle clock survives a restart.
     pub fn settle_candidates(&self, projects: &[ProjectId]) -> Result<Vec<SettleRow>> {
@@ -1383,7 +1389,10 @@ impl Store {
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind IN ('turn_started','turn_completed','turn_failed')
                           ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
-                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0)
+                          OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
+                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
+                        t.pinned, t.keep_out_of_older, t.older_at,
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.subagent IS NULL AND t.inbound IS NULL AND t.project_id IN ({list})"
             ))?;
@@ -1397,6 +1406,10 @@ impl Store {
                     status: serde_json::from_value(serde_json::Value::String(status)).map_err(other)?,
                     active_at: last_turn.map_or(created_at, |at| at.max(created_at)),
                     waiting: r.get(5)?,
+                    pinned: r.get(6)?,
+                    keep_out_of_older: r.get(7)?,
+                    older_at: r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?,
+                    quiet_settled: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -2200,6 +2213,23 @@ impl Store {
         })
     }
 
+    /// The newest events that show whether a limit wait's continuation was
+    /// refused again, in order. Bounded in SQL so counting a retry chain
+    /// never decodes the rest of the conversation.
+    pub fn limit_recovery_events(&self, thread_id: ThreadId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM (
+                     SELECT seq,thread_id,turn_id,at,payload FROM events
+                     WHERE thread_id=?1
+                       AND kind IN ('account_wait','account_wait_ended','turn_started','turn_failed','turn_completed')
+                     ORDER BY seq DESC LIMIT 64
+                 ) ORDER BY seq",
+            )?;
+            Ok(statement.query_map([thread_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     pub fn events_for_thread_recent(&self, thread_id: ThreadId, limit: u32) -> Result<Vec<ThreadEvent>> {
         self.with(|c| {
             let mut st = c.prepare("SELECT seq,thread_id,turn_id,at,payload FROM (SELECT seq,thread_id,turn_id,at,payload FROM events WHERE thread_id=?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq")?;
@@ -2996,8 +3026,8 @@ impl Store {
                 "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                  ON CONFLICT(turn_id) DO UPDATE SET
                     input_tokens = input_tokens + excluded.input_tokens,
                     output_tokens = output_tokens + excluded.output_tokens,
@@ -3008,6 +3038,7 @@ impl Store {
                     other_output_tokens = other_output_tokens + excluded.other_output_tokens,
                     other_cache_read_tokens = other_cache_read_tokens + excluded.other_cache_read_tokens,
                     other_cache_write_tokens = other_cache_write_tokens + excluded.other_cache_write_tokens,
+                    cache_write_1h_tokens = cache_write_1h_tokens + excluded.cache_write_1h_tokens,
                     cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd
                                     WHEN cost_usd IS NULL OR cost_usd < 0 THEN excluded.cost_usd
                                     ELSE cost_usd + excluded.cost_usd END,
@@ -3031,6 +3062,7 @@ impl Store {
                     u.usage.other_cache_read_tokens as i64,
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
                 ],
             )?;
             Ok(())
@@ -3048,8 +3080,8 @@ impl Store {
                 "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -3068,6 +3100,7 @@ impl Store {
                     u.usage.other_cache_read_tokens as i64,
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
                 ],
             )?;
             Ok(())
@@ -3132,7 +3165,8 @@ impl Store {
                         SUM((u.cost_usd IS NULL OR u.cost_usd < 0) AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
                         SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
-                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial)
+                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial),
+                        SUM(u.cache_write_1h_tokens)
                  FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
@@ -3171,6 +3205,7 @@ impl Store {
                         other_output_tokens: r.get::<_, i64>(16)? as u64,
                         other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
                         other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
+                        cache_write_1h_tokens: r.get::<_, i64>(20)? as u64,
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
@@ -3211,7 +3246,9 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_tokens ELSE 0 END),
                     SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
                     SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
-                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial)
+                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_1h_tokens ELSE 0 END),
+                    SUM(cache_write_1h_tokens)
                  FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
                 readable = readable_usage_sql(""),
             );
@@ -3219,7 +3256,14 @@ impl Store {
             let mut st = c.prepare(&sql)?;
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
-                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
+                let unpriced = Usage {
+                    input_tokens: n(9)?,
+                    output_tokens: n(10)?,
+                    cache_read_tokens: n(11)?,
+                    cache_write_tokens: n(12)?,
+                    cache_write_1h_tokens: n(20)?,
+                    ..Usage::default()
+                };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
                 // An encoded Cursor selection groups under the model it
                 // names, marked fast when it chose fast mode, so it merges
@@ -3250,6 +3294,7 @@ impl Store {
                         other_output_tokens: n(16)?,
                         other_cache_read_tokens: n(17)?,
                         other_cache_write_tokens: n(18)?,
+                        cache_write_1h_tokens: n(21)?,
                     },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
@@ -3675,6 +3720,8 @@ struct BorrowedToolCompletion<'a> {
     #[serde(default)]
     output_omitted: bool,
     is_error: bool,
+    #[serde(default)]
+    result_unknown: bool,
 }
 
 fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> std::result::Result<EventPayload, serde_json::Error> {
@@ -3690,6 +3737,7 @@ fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> 
         output_omitted: (preserve_omission && raw.output_omitted) || raw.output.get().len() > LARGE_TOOL_OUTPUT_BYTES,
         stream_recoverable: false,
         is_error: raw.is_error,
+        result_unknown: raw.result_unknown,
     })
 }
 
@@ -4725,6 +4773,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             )
             .unwrap();
@@ -4750,6 +4799,7 @@ mod tests {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -4827,6 +4877,7 @@ mod older_page_stream_tests {
             output_omitted: false,
             stream_recoverable: false,
             is_error: false,
+            result_unknown: false,
         }
     }
     fn marks(store: &Store, thread: ThreadId, through: EventSeq) -> Vec<(EventSeq, String, bool)> {
@@ -4990,8 +5041,14 @@ mod tool_output_allocation_tests {
     }
 
     fn complete(store: &Store, thread: ThreadId, id: &str, output: serde_json::Value, is_error: bool) {
-        let payload =
-            EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error };
+        let payload = EventPayload::ToolCallCompleted {
+            tool_call_id: id.into(),
+            output,
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+            result_unknown: false,
+        };
         store.with(|c| {
             let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id=?1 AND kind='tool_call_started' AND json_extract(payload, '$.call.id')=?2)", params![thread.to_string(), id], |row| row.get(0))?;
             if !exists {
@@ -5322,6 +5379,7 @@ mod transcript_scan_allocation_tests {
                     output_omitted: i % 5 == 0,
                     stream_recoverable: false,
                     is_error: i % 3 == 0,
+                    result_unknown: false,
                 },
             );
             let message = MessageId::new_v4();
@@ -5356,6 +5414,7 @@ mod transcript_scan_allocation_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
         );
         store

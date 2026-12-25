@@ -37,3 +37,5 @@ export function claimEditClick(e: { isRightClick?: boolean; button?: number; sto
   return true
 }
 export const selectedText = (state: EditMenuState) => state.secure ? '' : state.value.slice(state.start, state.end)
+/** A ref-held value (a secret field) is read at click time, not render time. */
+export const editValue = (value: string | (() => string)) => typeof value === 'function' ? value() : value

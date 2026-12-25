@@ -12,27 +12,18 @@ import { memo, type ReactNode } from 'react'
 import { compactionSaving, compactionSizes, HARNESS_COMPACTION_COPY, harnessCompaction, harnessCompactionDetail, tokenSize, type HarnessCompaction } from '../../../../packages/koko-client/src/compaction.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { JsonValue } from '../../../../packages/koko-client/src/types.ts'
-import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
+import { PixelMark } from '../kit/PixelMark.tsx'
 import { Tip } from '../nav/overlay.tsx'
-import type { Theme } from '../theme.ts'
 import { useTreeSlot } from '../tree/Tree.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { clockTime } from './clock.ts'
 import { eventHint } from './eventLines.ts'
 import { T } from './glyphs.ts'
-import { alpha, fg, muted, RowIcon, ROW_LINE } from './kit.tsx'
+import { brandAccent, fg, muted, RowIcon, ROW_LINE } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { WavyRow } from './WavyLine.tsx'
 
 type NoticeBlock = Extract<Block, { kind: 'notice' }>
-
-/** Light mode's brand accent (`brand-accent`, DESIGN.md): olive, since lime vanishes on bone. */
-const OLIVE = '#526d28'
-
-/** The brand accent (lime in dark, olive in light) at an opacity. */
-export function brandAccent(t: Theme, a = 1): string {
-  return alpha(t.variant === 'dark' ? KOKO_COLORS.lime : OLIVE, a)
-}
 
 /** The harness compaction a notice stands for, or `null`. */
 export function noticeCompaction(block: { text: string; data?: JsonValue | null }): HarnessCompaction | null {
@@ -146,7 +137,7 @@ export const HarnessCompactionRow = memo(function HarnessCompactionRow({ block, 
   )
   return (
     <div testId={`harness-compaction-${pending ? 'running' : stopped ? 'stopped' : 'done'}`} role="status" aria-label={detail ?? title} paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
-      <RowIcon box={20} size={16} source={T.compact} color={pending ? muted(t) : stopped ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.75 : 0.85)} />
+      {pending ? <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><PixelMark kind="compact" /></div> : <RowIcon box={20} size={16} source={T.compact} color={stopped ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.75 : 0.85)} />}
       {detail ? <Tip label={`${detail} · ${clockTime(block.at)}`} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>{line}</Tip> : line}
       {tree.lines}
     </div>

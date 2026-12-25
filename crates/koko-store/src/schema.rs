@@ -1240,6 +1240,24 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX provider_event_quarantine_thread ON provider_event_quarantine(thread_id, id);
     COMMIT;
     ",
+    // The one-hour part of a turn's cache writes, kept apart because it
+    // prices above short-term writes. A subset of cache_write_tokens;
+    // rows recorded before the split read as zero and total as before.
+    "
+    BEGIN;
+    ALTER TABLE turn_usage ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
+    // Secret-like command history (#113) recorded before masked-only storage
+    // kept the raw text in `command` beside the masked display form. Scrub it
+    // in place so no secret-looking text stays in the store or reaches a
+    // history list; the masked row itself, with its exit status, survives.
+    "
+    BEGIN;
+    UPDATE terminal_command_history SET command = display_command
+      WHERE secret_like != 0 AND command != display_command;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

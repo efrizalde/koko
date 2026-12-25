@@ -12,6 +12,11 @@ test("a machine-qualified thread link round-trips and bare ones still resolve", 
   assert.equal(parseThreadLink("koko://thread/m-1/not-a-uuid"), null);
   assert.equal(parseThreadLink(`koko://note/${THREAD}`), null);
   assert.equal(parseThreadLink(`koko://thread/../${THREAD}`), null);
+  assert.deepEqual(parseThreadLink(`koko://thread/${THREAD}?seq=42`), { threadId: THREAD, seq: 42 });
+  assert.deepEqual(parseThreadLink(`koko://thread/${THREAD}?seq=0`), { threadId: THREAD });
+  assert.deepEqual(parseThreadLink(`koko://thread/${THREAD}?seq=-3`), { threadId: THREAD });
+  assert.deepEqual(parseThreadLink(`koko://thread/${THREAD}?seq=1.5`), { threadId: THREAD });
+  assert.deepEqual(parseThreadLink(`koko://thread/${THREAD}?seq=abc&send=1`), { threadId: THREAD });
 });
 
 test("chat links resolve a thread on another machine", () => {

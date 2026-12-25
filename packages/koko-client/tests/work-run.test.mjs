@@ -17,7 +17,7 @@ test("a settled run counts by importance, files once each", () => {
     tool("Bash", { command: "bun test" }),
     thought(),
   ];
-  assert.deepEqual(runSummary(blocks), { label: "Edited 1 file · ran 1 command · read 1 file · searched 1 time", live: null, failed: null });
+  assert.deepEqual(runSummary(blocks), { label: "Edited 1 file · ran 1 command · read 1 file · searched 1 time", live: null, failed: null, unknown: null });
 });
 
 test("two edits and three commands read as the issue's example", () => {
@@ -38,22 +38,22 @@ test("cat with a redirect writes a file: it counts as an edit, not a read", () =
 
 test("while live, settled calls are counted and the call in flight is the tail", () => {
   const blocks = [tool("Read", { file_path: "/w/a.ts" }), tool("Read", { file_path: "/w/src/Requests.tsx" }, { complete: false })];
-  assert.deepEqual(runSummary(blocks), { label: "Read a.ts", live: "reading Requests.tsx", failed: null });
+  assert.deepEqual(runSummary(blocks), { label: "Read a.ts", live: "reading Requests.tsx", failed: null, unknown: null });
   assert.equal(runSummary(blocks.slice(1)).live, "Reading Requests.tsx");
   assert.equal(runSummary(blocks.slice(1)).label, "");
 });
 
 test("streaming reasoning is the tail; settled reasoning alone reads Thought", () => {
   const think = thought({ complete: false });
-  assert.deepEqual(runSummary([tool("Bash", { command: "pnpm typecheck" }), think], think.id), { label: "Ran pnpm typecheck", live: "thinking", failed: null });
-  assert.deepEqual(runSummary([think], think.id), { label: "", live: "Thinking", failed: null });
-  assert.deepEqual(runSummary([thought()]), { label: "Thought", live: null, failed: null });
-  assert.deepEqual(runSummary([tool("Read", { file_path: "a" })], null, true), { label: "Read a", live: "thinking", failed: null });
+  assert.deepEqual(runSummary([tool("Bash", { command: "pnpm typecheck" }), think], think.id), { label: "Ran pnpm typecheck", live: "thinking", failed: null, unknown: null });
+  assert.deepEqual(runSummary([think], think.id), { label: "", live: "Thinking", failed: null, unknown: null });
+  assert.deepEqual(runSummary([thought()]), { label: "Thought", live: null, failed: null, unknown: null });
+  assert.deepEqual(runSummary([tool("Read", { file_path: "a" })], null, true), { label: "Read a", live: "thinking", failed: null, unknown: null });
 });
 
 test("failed calls are counted apart", () => {
-  assert.deepEqual(runSummary([tool("Read", { file_path: "a" }), tool("Bash", { command: "x" }, { isError: true })]), { label: "Read a", live: null, failed: "1 failed" });
-  assert.deepEqual(runSummary([tool("Bash", { command: "x" }, { isError: true }), tool("Bash", { command: "y" }, { isError: true })]), { label: "", live: null, failed: "2 calls failed" });
+  assert.deepEqual(runSummary([tool("Read", { file_path: "a" }), tool("Bash", { command: "x" }, { isError: true })]), { label: "Read a", live: null, failed: "1 failed", unknown: null });
+  assert.deepEqual(runSummary([tool("Bash", { command: "x" }, { isError: true }), tool("Bash", { command: "y" }, { isError: true })]), { label: "", live: null, failed: "2 calls failed", unknown: null });
 });
 
 test("background processes are named after the calls", () => {
@@ -102,6 +102,36 @@ test("OMP retries and read windows count distinct files, with failed attempts se
     tool("edit", edit("123b")),
     tool("edit", edit("123c")),
   ];
-  assert.deepEqual(runSummary(blocks), { label: "Edited 1 file · read 2 files", live: null, failed: "1 failed" });
+  assert.deepEqual(runSummary(blocks), { label: "Edited 1 file · read 2 files", live: null, failed: "1 failed", unknown: null });
   assert.equal(liveAction(blocks[2].call), "Editing plan.md");
+});
+
+test("a queued read or search gives way to other work in flight", () => {
+  const live = (blocks) => runSummary(blocks).live;
+  assert.equal(live([tool("Bash", { command: "bun test" }, { complete: false }), tool("Read", { file_path: "/w/a.ts" }, { complete: false })]), "Running bun test");
+  assert.equal(live([tool("Bash", { command: "bun test" }, { complete: false }), tool("Grep", { pattern: "x" }, { complete: false })]), "Running bun test");
+  assert.equal(live([tool("Read", { file_path: "/w/a.ts" }, { complete: false })]), "Reading a.ts");
+  assert.equal(live([tool("Grep", { pattern: "x" }, { complete: false })]), "Searching for x");
+  assert.equal(live([tool("Read", { file_path: "/w/a.ts" }, { complete: false }), tool("Grep", { pattern: "x" }, { complete: false })]), "Searching for x");
+  assert.equal(live([
+    tool("Edit", { file_path: "/w/a.ts" }, { complete: false }),
+    tool("Read", { file_path: "/w/b.ts" }, { complete: false }),
+    tool("Grep", { pattern: "x" }, { complete: false }),
+  ]), "Editing a.ts");
+  const settled = runSummary([tool("Bash", { command: "bun test" }), tool("Read", { file_path: "/w/a.ts" }, { complete: false })]);
+  assert.deepEqual(settled, { label: "Ran bun test", live: "reading a.ts", failed: null, unknown: null });
+  const think = thought({ complete: false });
+  assert.equal(runSummary([tool("Bash", { command: "bun test" }, { complete: false }), tool("Read", { file_path: "/w/a.ts" }, { complete: false }), think], think.id).live, "Thinking");
+});
+
+test("settled counts are unchanged and a sole search names its pattern", () => {
+  assert.equal(runSummary([tool("Bash", { command: "bun test" }), tool("Read", { file_path: "/w/a.ts" })]).label, "Ran 1 command · read 1 file");
+  assert.equal(runSummary([tool("Grep", { pattern: "useFresh", glob: "**/*.ts" })]).label, "Searched for useFresh in **/*.ts");
+  assert.equal(runSummary([tool("Grep", { pattern: "useFresh", path: "/w/src", glob: "*.ts" })]).label, "Searched for useFresh in src");
+  assert.equal(runSummary([tool("Grep", { pattern: "useFresh", glob: "**/*.ts" }, { complete: false })]).live, "Searching for useFresh in **/*.ts");
+});
+
+test("calls that never returned count as result unknown, not failed", () => {
+  const blocks = [tool("Read", { file_path: "a" }), tool("Bash", { command: "x" }, { isError: true, resultUnknown: true })];
+  assert.deepEqual(runSummary(blocks), { label: "Read a", live: null, failed: null, unknown: "1 result unknown" });
 });

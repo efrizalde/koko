@@ -241,7 +241,7 @@ struct BorrowedEventNotification<'a> {
 /// would briefly retain a second copy of a large result, defeating the point
 /// of compact delivery.
 fn compact_tool_completion(event: &ThreadEvent) -> Option<ThreadEvent> {
-    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, is_error, .. } = &event.payload else {
+    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, is_error, result_unknown, .. } = &event.payload else {
         return None;
     };
     if *output_omitted || !koko_store::should_omit_tool_output(output) {
@@ -258,6 +258,7 @@ fn compact_tool_completion(event: &ThreadEvent) -> Option<ThreadEvent> {
             output_omitted: true,
             stream_recoverable: true,
             is_error: *is_error,
+            result_unknown: *result_unknown,
         },
     })
 }
@@ -266,7 +267,9 @@ fn compact_tool_completion(event: &ThreadEvent) -> Option<ThreadEvent> {
 /// legitimately end in a tiny or null canonical result, so capability cannot
 /// depend on the completion payload crossing the omission threshold.
 fn mark_stream_recoverable(event: &ThreadEvent) -> Option<ThreadEvent> {
-    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, stream_recoverable, is_error } = &event.payload else {
+    let EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted, stream_recoverable, is_error, result_unknown } =
+        &event.payload
+    else {
         return None;
     };
     if *stream_recoverable {
@@ -283,6 +286,7 @@ fn mark_stream_recoverable(event: &ThreadEvent) -> Option<ThreadEvent> {
             output_omitted: *output_omitted,
             stream_recoverable: true,
             is_error: *is_error,
+            result_unknown: *result_unknown,
         },
     })
 }
@@ -1923,6 +1927,7 @@ mod typed_notification_memory_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
         }
     }
@@ -1964,7 +1969,8 @@ mod typed_notification_memory_tests {
     fn compact_subscription_event_replaces_only_large_completion_payload() {
         let original = event(serde_json::json!({ "long": "x".repeat(koko_store::LARGE_TOOL_OUTPUT_BYTES + 1) }));
         let compact = compact_tool_completion(&original).expect("large completion should be compacted");
-        let EventPayload::ToolCallCompleted { output, output_omitted, stream_recoverable, tool_call_id, is_error } = &compact.payload
+        let EventPayload::ToolCallCompleted { output, output_omitted, stream_recoverable, tool_call_id, is_error, result_unknown: false } =
+            &compact.payload
         else {
             panic!("expected tool completion")
         };

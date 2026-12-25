@@ -257,6 +257,7 @@ fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: true,
+        result_unknown: false,
     });
     emit(EventPayload::ToolCallStarted { call: call("toolu_ok1", "Read", "sibling command"), origin: EventOrigin::Root });
     emit(EventPayload::ToolCallCompleted {
@@ -265,6 +266,7 @@ fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     emit(EventPayload::ToolCallStarted { call: call("toolu_bad1", "Bash", "later command"), origin: EventOrigin::Root });
     emit(EventPayload::ToolCallCompleted {
@@ -273,6 +275,7 @@ fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     emit(EventPayload::AssistantMessageCompleted {
         message_id: Uuid::now_v7(),

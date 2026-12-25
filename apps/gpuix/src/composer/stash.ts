@@ -1,5 +1,5 @@
-// The prompt stash: drafts set aside on purpose, with their attachments and
-// chips, to restore later — from any composer. Bounded at a hundred entries,
+// The prompt stash: drafts set aside on purpose, with their attachments,
+// mention chips and quote chips, to restore later — from any composer. Bounded at a hundred entries,
 // and never silently pruned: a full stash refuses the next draft until the
 // person restores or deletes one. Entries remember the machine their
 // attachments were uploaded to, so a restore elsewhere uploads them again
@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from 'react'
 import { load as loadPreference, save as savePreference } from '../shell/persist.ts'
 import type { StoredReferences } from './promptDraft.ts'
+import { quotePreview, type Quote } from './quotes.ts'
 
 /** An attachment as the composer holds it (the drafts store persists the same shape). */
 export interface StashedAttachment {
@@ -28,6 +29,11 @@ export interface StashEntry {
   text: string
   attachments: StashedAttachment[]
   references: StoredReferences
+  /**
+   * Citation chips held above the composer, comments included, in draft
+   * order. Absent on entries stashed before chips rode the stash.
+   */
+  quotes?: Quote[]
   /** The thread the draft was written in, when there was one. */
   threadId?: string
   /** The machine its attachments upload to (`''` is the machine the user is at). */
@@ -78,10 +84,12 @@ export function useStashes(): StashEntry[] {
   return useSyncExternalStore(stashes.subscribe, () => stashes.list())
 }
 
-/** One line for the stash list: the prompt's first words, or its attachments. */
+/** One line for the stash list: the prompt's first words, its files, or its quote. */
 export function stashPreview(entry: StashEntry): string {
   const text = entry.text.replace(/\s+/g, ' ').trim()
   if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text
   const names = entry.attachments.map((a) => a.name)
-  return names.length ? names.join(', ') : 'Empty prompt'
+  if (names.length) return names.join(', ')
+  const quote = entry.quotes?.[0]
+  return quote ? quotePreview(quote.text, 80) : 'Empty prompt'
 }

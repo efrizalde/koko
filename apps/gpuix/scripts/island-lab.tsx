@@ -4,15 +4,15 @@
 //   KOKO_LOADER_TICK_MS=100 bun scripts/island-lab.tsx plain|island
 import { render } from '@gpuix/react'
 import { useEffect, useState } from 'react'
-import { MatrixLoader } from '../src/MatrixLoader.tsx'
+import { WorkingGlyph } from '../src/kit/Working.tsx'
 import { Label, ThemeProvider, useTheme } from '../src/ui.tsx'
 
 const island = process.argv[2] === 'island'
 const CACHE = (island ? { cache: true } : {}) as Record<string, unknown>
-// The loader is always an island (MatrixLoader marks itself).
+// The loader is always an island (WorkingGlyph marks itself).
 
 // The cache check drives a clock even when other agents cover the lab window.
-// Real app MatrixLoader visibility behavior is unchanged and measured separately.
+// Real app loader visibility behavior is unchanged and measured separately.
 function DrivenLoader() {
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -23,7 +23,7 @@ function DrivenLoader() {
     {Array.from({ length: 16 }, (_, i) => <div key={i} style={{ width: 2, height: 2, backgroundColor: i === tick % 16 ? '#ffffff' : '#444444' }} />)}
   </div>
 }
-function LabLoader() { return process.env.ISLAND_LAB_CLOCK ? <DrivenLoader /> : <MatrixLoader cycle={1600} /> }
+function LabLoader() { return process.env.ISLAND_LAB_CLOCK ? <DrivenLoader /> : <WorkingGlyph /> }
 
 function Row({ i }: { i: number }) {
   const t = useTheme()

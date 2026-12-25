@@ -4,19 +4,19 @@
 // authorized routes. Images are drawn by the work row so they share its tile
 // layout and lightbox.
 import { DownloadButton } from "./Download";
-import { File, Paths } from "expo-file-system";
-import * as Sharing from "expo-sharing";
 import { router } from "expo-router";
 import { useState } from "react";
 import { View } from "react-native";
 import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
-import { assetSource, machineSource, type RequestSource } from "../state/machineRequests";
+import { isPdfAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { machineSource, type RequestSource } from "../state/machineRequests";
 import { listedThread, rpc, threadMachine } from "../state/runtime";
 import { isRasterImagePath, type ReadFilePreview } from "../state/readPreview";
 import { showToast } from "../ui/Toast";
 import { Icon, T, Tap, styles } from "../ui/primitives";
 import { useTheme } from "../ui/theme";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { PdfPreviewModal } from "./PdfViewer";
 
 /** The tile's bounded image preview on the thread's machine; the original is the fallback in the lightbox. */
 export function threadImagePreviewSource(threadId: string, reference: string): RequestSource | undefined {
@@ -42,26 +42,12 @@ export async function openThreadFile(threadId: string, path: string, line?: numb
   }
 }
 
-// The text viewer cannot render PDFs. Offer the native app chooser only on a user tap.
-async function openPdf(threadId: string, assetId: string) {
-  const source = assetSource(assetId, { threadId });
-  if (!source) return showToast("Reconnect to open this PDF");
-  try {
-    if (!(await Sharing.isAvailableAsync())) return showToast("PDF sharing unavailable");
-    const target = new File(Paths.cache, `read-${Date.now()}.pdf`);
-    await File.downloadFileAsync(source.uri, target, { headers: source.headers });
-    await Sharing.shareAsync(target.uri, { mimeType: "application/pdf", UTI: "com.adobe.pdf", dialogTitle: "Open PDF" });
-  } catch {
-    showToast("Could not open PDF");
-  }
-}
-
 function fileDetail(file: ReadFilePreview): string {
   const kind = file.binary
     ? isRasterImagePath(file.name)
       ? "Image file"
       : "Binary file"
-    : file.mime === "application/pdf"
+    : isPdfAttachment(file.name, file.mime)
       ? "PDF"
       : file.mime
         ? file.mime.split("/").pop() || file.mime
@@ -69,7 +55,7 @@ function fileDetail(file: ReadFilePreview): string {
   return [kind, file.size != null ? formatBytes(file.size) : ""].filter(Boolean).join(" · ");
 }
 
-/** The files a Read call returned: a stored asset opens its bounded preview, a workspace path opens the file screen. */
+/** The files a Read call returned: a stored PDF or text asset opens in-app; a workspace path opens the file screen. */
 export function ReadFiles({ files, threadId }: { files: ReadFilePreview[]; threadId: string }) {
   const { colors } = useTheme();
   const [preview, setPreview] = useState<ReadFilePreview | null>(null);
@@ -79,9 +65,7 @@ export function ReadFiles({ files, threadId }: { files: ReadFilePreview[]; threa
       {files.map((file, index) => {
         const detail = fileDetail(file);
         const open = file.assetId
-          ? () => file.mime === "application/pdf" || /\.pdf$/i.test(file.name)
-            ? void openPdf(threadId, file.assetId!)
-            : setPreview(file)
+          ? () => setPreview(file)
           : file.path
             ? () => void openThreadFile(threadId, file.path!)
             : undefined;
@@ -117,13 +101,23 @@ export function ReadFiles({ files, threadId }: { files: ReadFilePreview[]; threa
         );
       })}
       {preview?.assetId && (
-        <AttachmentTextPreview
-          assetId={preview.assetId}
-          name={preview.name}
-          size={preview.size ?? 0}
-          owner={{ threadId }}
-          onClose={() => setPreview(null)}
-        />
+        isPdfAttachment(preview.name, preview.mime) ? (
+          <PdfPreviewModal
+            threadId={threadId}
+            assetId={preview.assetId}
+            name={preview.name}
+            owner={{ threadId }}
+            onClose={() => setPreview(null)}
+          />
+        ) : (
+          <AttachmentTextPreview
+            assetId={preview.assetId}
+            name={preview.name}
+            size={preview.size ?? 0}
+            owner={{ threadId }}
+            onClose={() => setPreview(null)}
+          />
+        )
       )}
     </View>
   );

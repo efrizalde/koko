@@ -66,3 +66,63 @@ test('a selection inside a callout records its marked copy form, quoting keeps t
   expect(getQuoteSelection()?.copyText).toBe(sourceText)
   clearQuoteSelection()
 })
+
+test('a double click inside inline code selects and records the whole snippet', () => {
+  const sourceText = 'Run `git commit --amend` first.'
+  const run = 'Run git commit --amend first.'
+  const set: unknown[] = []
+  const host = {
+    getSelectedText: () => 'commit',
+    getTextSelection: () => [{ elementId: 9, sub: 2, start: 8, end: 14, text: run }],
+    setTextSelection: (...args: unknown[]) => { set.push(args) },
+  }
+  const source = { paneId: 'main', threadId: 't1' as never, seq: 4, role: 'assistant' as const, sourceText }
+  messageMenuHandlers(host, source).onMouseDown({ button: 0, x: 30, y: 40, clickCount: 2 })
+  noteQuoteMouseUp(host, { x: 31, y: 40, button: 0 }, source)
+  expect(set).toEqual([[9, 2, 4, 22]])
+  expect(getQuoteSelection()?.text).toBe('git commit --amend')
+  clearQuoteSelection()
+})
+
+test('a double click on prose and a drag out of code keep their selection', () => {
+  const sourceText = 'Run the tests, then `git status` to check.'
+  const run = 'Run the tests, then git status to check.'
+  let word = 'tests'
+  let start = 8
+  const set: unknown[] = []
+  const host = {
+    getSelectedText: () => word,
+    getTextSelection: () => [{ elementId: 9, sub: 0, start, end: start + word.length, text: run }],
+    setTextSelection: (...args: unknown[]) => { set.push(args) },
+  }
+  const source = { paneId: 'main', threadId: 't1' as never, seq: 5, role: 'assistant' as const, sourceText }
+  messageMenuHandlers(host, source).onMouseDown({ button: 0, x: 10, y: 10, clickCount: 2 })
+  noteQuoteMouseUp(host, { x: 10, y: 10, button: 0 }, source)
+  expect(set).toEqual([])
+  expect(getQuoteSelection()?.text).toBe('tests')
+  clearQuoteSelection()
+  // The press doubles, then drags away: the dragged word stays as dragged.
+  word = 'status'
+  start = run.indexOf('status')
+  messageMenuHandlers(host, source).onMouseDown({ button: 0, x: 10, y: 10, clickCount: 2 })
+  noteQuoteMouseUp(host, { x: 90, y: 10, button: 0 }, source)
+  expect(set).toEqual([])
+  expect(getQuoteSelection()?.text).toBe('status')
+  clearQuoteSelection()
+})
+
+test('a plain click never expands, even inside inline code', () => {
+  const sourceText = 'Run `git status` now.'
+  const set: unknown[] = []
+  const host = {
+    getSelectedText: () => 'status',
+    getTextSelection: () => [{ elementId: 9, sub: 0, start: 8, end: 14, text: 'Run git status now.' }],
+    setTextSelection: (...args: unknown[]) => { set.push(args) },
+  }
+  const source = { paneId: 'main', threadId: 't1' as never, seq: 6, role: 'assistant' as const, sourceText }
+  messageMenuHandlers(host, source).onMouseDown({ button: 0, x: 10, y: 10, clickCount: 1 })
+  noteQuoteMouseUp(host, { x: 10, y: 10, button: 0 }, source)
+  expect(set).toEqual([])
+  expect(getQuoteSelection()?.text).toBe('status')
+  clearQuoteSelection()
+})

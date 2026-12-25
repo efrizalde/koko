@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { actOnThreadFile } from './threadFiles.ts'
 // A Markdown image in an agent reply (`![Caption](.screenshots/shot.png)`). Native Markdown paints images as links, so
 // image lines are split out (`splitImages`) and drawn here. A local reference loads through the daemon's
@@ -8,6 +9,7 @@ import { actOnThreadFile } from './threadFiles.ts'
 // one in its tile, not only in the viewer that a click opens. The daemon answers an unchanged file with a 304 (its `ETag`).
 import { useEffect, useState } from 'react'
 import { imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { useAssetSource } from './assetSource.ts'
 import { ThreadVideo } from './ThreadVideo.tsx'
 import { threadClient } from '../state.ts'
 import { useEnvironment } from '../shell/environment.ts'
@@ -177,7 +179,7 @@ export function ImageCard({ label, reason, loading = false, onRetry, onReveal, t
         <Icon source={T.eye} size={14} color={muted(t)} />
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1 }}>{label}</Label>
       </div>
-      <Label color={muted(t)} size={12} lineHeight={16}>{loading ? 'Loading image…' : reason ?? ''}</Label>
+      {loading ? <Working size={12} lineHeight={16} label="Loading image" /> : <Label color={muted(t)} size={12} lineHeight={16}>{reason ?? ''}</Label>}
       {(onRetry || onReveal) && <div style={{ display: 'flex', gap: 8 }}>
         {onRetry && <Button size="sm" testId={`${testId}-retry`} onClick={onRetry}>Retry</Button>}
         {onReveal && <Button variant="ghost" size="sm" testId="thread-image-reveal" onClick={onReveal}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
@@ -186,11 +188,35 @@ export function ImageCard({ label, reason, loading = false, onRetry, onReveal, t
   </Rise>
 }
 
-/** An image link clicked in a reply: the image, or the card that says why it cannot load, in the image viewer. */
-export function ThreadImagePreview({ threadId, source, onClose }: { threadId: string; source: string; onClose: () => void }) {
+type PreviewProps = { threadId: string; source: string; onClose: () => void }
+
+export function ThreadImagePreview({ resultImage, ...props }: PreviewProps & { resultImage?: string }) {
+  // A Read can outlive its temporary file. Open the same saved image as the expanded result.
+  const label = reference(props.source).split(/[\\/]/).pop() || 'Image'
+  const target = resultImage ? imageSource(resultImage) : null
+  if (resultImage && (target?.kind === 'asset' || target?.kind === 'inline')) {
+    const open = () => openTab(props.threadId, { kind: 'image', source: resultImage, label })
+    if (target.kind === 'asset') return <SavedPreview key={target.value} path={target.value} label={label} open={open} {...props} />
+    return <ImageViewer testId="image-lightbox" src={target.value} label={label} from={null} source={() => null} onClose={props.onClose} onOpenInTab={open} />
+  }
+  return <FilePreview label={label} {...props} />
+}
+
+function SavedPreview({ path, label, open, ...props }: PreviewProps & { path: string; label: string; open: () => void }) {
+  const image = useAssetSource(path)
+  const [full, setFull] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    void image.loadFull().then(src => { if (alive) setFull(src) })
+    return () => { alive = false }
+  }, [path])
+  const src = full ?? image.source
+  if (!src) return image.failed ? <FilePreview label={label} {...props} /> : null
+  return <ImageViewer testId="image-lightbox" src={src} label={label} from={null} source={() => null} onClose={props.onClose} onOpenInTab={open} />
+}
+
+function FilePreview({ threadId, source, label, onClose }: PreviewProps & { label: string }) {
   const image = useThreadImage(threadId, source)
-  // The file's name: a Windows path (`C:\…\shot.png`) splits on its backslashes too.
-  const label = reference(source).split(/[\\/]/).pop() || 'Image'
   // The viewer shows the original; the tile's preview stands in until it lands.
   const [full, setFull] = useState<string | null>(null)
   useEffect(() => { let alive = true; void loadFull(threadId, source).then((loaded) => { if (alive && loaded) setFull(loaded) }); return () => { alive = false } }, [threadId, source])

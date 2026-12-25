@@ -8,12 +8,13 @@ import { memo } from 'react'
 import { IDLE_COMPACTION_COPY, idleCompactionRowLabel, idleCompactionTiming } from '../../../../packages/koko-client/src/compaction.ts'
 import type { IdleCompactionBlock } from '../../../../packages/koko-client/src/transcript.ts'
 import { Button } from '../kit/Button.tsx'
+import { PixelMark } from '../kit/PixelMark.tsx'
 import { Collapse } from '../motion/kit.tsx'
 import { TicketTop, useTicketBody, useWaveArrival, WAVE_LABEL_HEIGHT, WAVE_ROW_GAP, WavyLine } from './WavyLine.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { clockTime } from './clock.ts'
-import { Chevron, muted, Para, RowIcon } from './kit.tsx'
-import { brandAccent, CompactionMeter, CompactionSizes, SavingPill } from './Compaction.tsx'
+import { brandAccent, Chevron, muted, Para, RowIcon } from './kit.tsx'
+import { CompactionMeter, CompactionSizes, SavingPill } from './Compaction.tsx'
 import { T } from './glyphs.ts'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { useRowState } from './store.ts'
@@ -55,7 +56,7 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle() }}
             style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: pending ? 'default' : 'pointer', ...(pending ? {} : { hover: { backgroundColor: t.hover } }) }}
           >
-            <RowIcon box={14} size={12} source={T.compact} color={pending || block.failed ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.8 : 0.9)} />
+            {pending ? <PixelMark kind="compact" /> : <RowIcon box={14} size={12} source={T.compact} color={block.failed ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.8 : 0.9)} />}
             <SwapOnChange kind="state" active={pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
               {pending
                 ? <Shimmer text={label} color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} />

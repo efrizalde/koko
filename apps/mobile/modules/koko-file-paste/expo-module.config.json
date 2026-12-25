@@ -1,0 +1,1 @@
+{"android":{"modules":["dev.koko.mobile.filepaste.KokoFilePasteModule"]},"apple":{"modules":["KokoFilePasteModule"]},"platforms":["apple","android"]}

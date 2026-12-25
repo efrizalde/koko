@@ -38,7 +38,7 @@ export function desktopDiffTheme(t: Theme, fileHeaders = true, size = 13, option
   const colorblind=options.palette==='colorblind'
   const add=colorblind?'#0072B2':t.green, del=colorblind?'#D55E00':t.red
   const tints=[0,0.08,0.12].flatMap(a=>[add,del].map(c=>over(alpha(c,a),t.v('--background'))))
-  const syntax=options.syntax?diffSyntaxTheme(t.variant,[...tints,over(alpha(t.text,0.05),t.v('--background'))],t.contrast):undefined
+  const syntax=options.syntax?diffSyntaxTheme(t.variant,[...tints,over(alpha(t.text,0.05),t.v('--background'))],t.contrast,t.syntaxSlots):undefined
   return {
     appearance:t.variant,bg,text:t.text,textMuted:t.textSecondary,textFaint:t.textTertiary,
     fontSans:FONT_UI,fontMono:FONT_MONO,border:t.borderLight,

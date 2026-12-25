@@ -45,6 +45,14 @@ describe('file tree', () => {
     expect(filterFiles([file('src/new.ts', { old_path: 'src/cafe\u0301.ts' })], 'caf\u00e9').length).toBe(1)
   })
 
+  test('the path filter matches anywhere, case-insensitively, and clearing restores every file', () => {
+    const local = [{ path: 'src/Auth/Login.tsx' }, { path: 'docs/auth.md', old_path: 'docs/signin.md' }, { path: 'src/api.ts' }]
+    expect(filterFiles(local, 'AUTH').map(f => f.path)).toEqual(['src/Auth/Login.tsx', 'docs/auth.md'])
+    expect(filterFiles(local, 'signin').map(f => f.path)).toEqual(['docs/auth.md'])
+    expect(filterFiles(local, '  ').map(f => f.path)).toEqual(local.map(f => f.path))
+    expect(filterFiles(local, 'missing')).toEqual([])
+  })
+
   test('folder rows count the files below them', () => {
     const rows = flattenTree(files, new Set())
     expect(rows.find(r => r.kind === 'dir' && r.key === 'docs')).toMatchObject({ files: 3 })

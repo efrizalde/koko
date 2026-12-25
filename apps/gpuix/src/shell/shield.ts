@@ -15,3 +15,17 @@ export function shieldState(status: string, loaded: boolean): ShieldState {
   if (status === 'connecting' || status === 'reconnecting') return { block: true, card: 'reconnecting' }
   return { block: false, card: null }
 }
+
+/** Above every other window layer (the thread switcher is 8). */
+const OVER_ALL = 9
+/** Over the pages and their menus (1), under a `Dialog` (3 and 4) and the toasts. */
+const UNDER_DIALOGS = 2
+
+/**
+ * The shield's layer. With no card it cannot be seen, so it must not cover a dialog: that one would look ready and
+ * ignore every click. A local dialog (`localDialog`: What's new, the crash offer and its report) needs no daemon, so
+ * it stays usable over the card too.
+ */
+export function shieldPriority(card: ShieldState['card'], localDialog: boolean): number {
+  return card && !localDialog ? OVER_ALL : UNDER_DIALOGS
+}

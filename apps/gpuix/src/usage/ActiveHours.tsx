@@ -12,7 +12,7 @@ import { getClient } from '../state.ts'
 import { T } from '../transcript/glyphs.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { cellLevel, cellSummary, hourGrid, localDay, localOffsetMinutes, localWeek, type HourCell, type HourDay } from './activeHours.ts'
-import { cached, combine, missing } from './activity.ts'
+import { combine, inputTokens, missing } from './activity.ts'
 import { dollars } from './ActivityChart.tsx'
 import { column, row } from './controls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
@@ -43,8 +43,8 @@ function HourTip({ cell, date, color }: { cell: HourCell; date: string; color: s
       {detail('Turns', cell.turns.toLocaleString())}
       {detail('Tokens', missing(r, 'tokens') ? 'Unknown' : cell.tokens.toLocaleString())}
       {!missing(r, 'tokens') && <>
-        {detail('Input / output', `${tokens(r.usage.input_tokens)} / ${tokens(r.usage.output_tokens)}`)}
-        {detail('Cached', tokens(cached(r)))}
+        {detail('Input / output', `${tokens(inputTokens(r))} / ${tokens(r.usage.output_tokens)}`)}
+        {detail('Cached', tokens(r.usage.cache_read_tokens))}
       </>}
       {detail('Cost', missing(r, 'cost') ? 'Unknown' : `${r.cost_estimated ? '≈' : ''}${dollars(r.cost_usd)}${r.unpriced ? '+' : ''}`)}
       {cell.unmeasured > 0 && <Label color={t.warning} size={11}>{`${cell.unmeasured} without usage`}</Label>}

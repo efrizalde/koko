@@ -6,56 +6,50 @@ import { Working } from "../ui/Working";
 // role and snippet, and picking or stepping to a result jumps to it. The
 // count is the daemon's whole-history total; more results load by offset.
 // Closing hands the reading place back to the thread screen, which restores
-// it. The composer is never touched.
+// it. The composer is never touched. While the panel is open, new history
+// refreshes the results under the selection: the same message stays
+// selected, only its position number moves.
 import { useEffect, useRef, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
-import {
-  searchSegments,
-  searchTextMatch,
-} from "../../../../packages/koko-client/src/searchText";
+import { ScrollView, View } from "react-native";
 import {
   FIND_PAGE,
   FIND_RENDER_PAGE,
   findCountLabel,
+  findDateLabel,
   findHitKey,
+  findPreservedIndex,
   findRoleLabel,
   findStepIndex,
+  nearestSentId,
+  sentEmptyLabel,
   type FindStatus,
+  type SentEntry,
+  type SentFilter,
 } from "../state/findModel";
 import type { ThreadFindHit } from "../state/protocol";
 import { problemFor, rpc } from "../state/runtime";
 import { IconButton, T, Tap } from "../ui/primitives";
 import { SearchField } from "../ui/Search";
+import { Segmented } from "../ui/Segmented";
+import { FindHighlightProvider, FindText } from "../ui/FindHighlight";
 import { radius, space, useTheme } from "../ui/theme";
 
 /** Typing settles this long before a search is sent. */
 const DEBOUNCE_MS = 250;
 
-const whenLabel = (hit: ThreadFindHit): string => {
-  if (!hit.at) return "";
-  const at = new Date(hit.at);
-  return Number.isNaN(at.getTime())
-    ? ""
-    : at.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-};
+/** Streaming settles this long before the open results refresh. */
+const REFRESH_MS = 800;
+
+/** The daemon's largest find page; a wider loaded window refreshes in pages. */
+const FIND_MAX_PAGE = 1000;
 
 /** The snippet with the match picked out, the way list search marks titles. */
 function Snippet({ hit, query }: { hit: ThreadFindHit; query: string }) {
-  const { colors } = useTheme();
-  const match = searchTextMatch(hit.snippet, query);
   return (
     <T variant="subhead" numberOfLines={2}>
-      {match
-        ? searchSegments(hit.snippet, match.ranges).map((segment, index) =>
-            segment.matched ? (
-              <Text key={index} style={{ color: colors.accent, fontWeight: "600" }}>
-                {segment.text}
-              </Text>
-            ) : (
-              segment.text
-            ),
-          )
-        : hit.snippet}
+      <FindHighlightProvider query={query}>
+        <FindText text={hit.snippet} />
+      </FindHighlightProvider>
     </T>
   );
 }
@@ -64,16 +58,39 @@ export function FindInThread({
   threadId,
   machineName,
   machineOpen,
+  historySeq,
   onJump,
   onClose,
+  sent,
+  pending,
+  topRowIndex,
+  hasEarlier,
+  loadingEarlier,
+  onLoadEarlier,
+  onJumpSent,
+  onJumpPending,
 }: {
   threadId: string;
+  /** The thread's newest event; advancing history refreshes open results. */
+  historySeq: number;
   /** The machine the thread lives on, for the offline line. */
   machineName: string;
   machineOpen: boolean;
   /** Picking or stepping to a result: the thread screen pages it in and scrolls to it. */
-  onJump: (hit: ThreadFindHit) => void;
+  onJump: (hit: ThreadFindHit, query: string) => void;
   onClose: () => void;
+  /** Sent messages already loaded, oldest first, for the empty-query list. */
+  sent: SentEntry[];
+  /** Queued and held sends, shown after the loaded list. */
+  pending: SentEntry[];
+  /** Transcript row at the top of the reading place when the panel opened. */
+  topRowIndex: number;
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  onLoadEarlier: () => void;
+  onJumpSent: (entry: SentEntry) => void;
+  /** A queued or held row: the thread screen opens its home surface. */
+  onJumpPending: (entry: SentEntry) => void;
 }) {
   const { colors } = useTheme();
   const [query, setQuery] = useState("");
@@ -86,14 +103,34 @@ export function FindInThread({
   const [index, setIndex] = useState(-1);
   const [renderCap, setRenderCap] = useState(FIND_RENDER_PAGE);
   const [paging, setPaging] = useState(false);
+  const [sentFilter, setSentFilter] = useState<SentFilter>("all");
+  const sentScroll = useRef<ScrollView>(null);
+  // The list opens on the row nearest the reading place. That scroll is
+  // owed again after a filter switch and after returning from a search;
+  // the panel itself unmounts on close, so reopening starts owed too.
+  const sentScrollOwed = useRef(true);
+  const sentRowY = useRef(new Map<string, number>());
+  const sentOffset = useRef(0);
+  // Load earlier prepends rows above the ones on screen. Anchoring on the
+  // first shown row keeps those rows where they are while the list grows
+  // upward, instead of jumping by the prepended height.
+  const prependAnchor = useRef<{ id: string; y: number; offset: number } | null>(null);
   /** The request whose answer may still land; typing supersedes the last. */
   const request = useRef(0);
+  /** The history the shown results were searched at; null before any search. */
+  const searchedSeq = useRef<number | null>(null);
+  const historySeqRef = useRef(historySeq);
+  historySeqRef.current = historySeq;
+  /** The shown results, for a refresh that must not disturb the selection. */
+  const live = useRef({ hits, index, searched, query, paging });
+  live.current = { hits, index, searched, query, paging };
 
   useEffect(() => {
     const text = query.trim();
     setRenderCap(FIND_RENDER_PAGE);
     if (!text) {
       request.current++;
+      searchedSeq.current = null;
       setStatus("idle");
       setFailure("");
       setHits([]);
@@ -118,6 +155,7 @@ export function FindInThread({
           if (request.current !== id) return;
           setStatus("done");
           setFailure("");
+          searchedSeq.current = historySeqRef.current;
           setSearched(text);
           setHits(result.hits);
           setTotal(result.total ?? null);
@@ -136,6 +174,56 @@ export function FindInThread({
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [query, threadId, machineName, machineOpen]);
+
+  // New history while find is open (a streaming reply, a tool finishing):
+  // search again quietly and keep the same message selected. The list never
+  // blanks and the transcript never scrolls for a refresh.
+  useEffect(() => {
+    const shown = live.current;
+    if (!machineOpen || !shown.searched || shown.query.trim() !== shown.searched) return;
+    if (searchedSeq.current === null || searchedSeq.current === historySeq) return;
+    const timer = setTimeout(() => {
+      if (live.current.paging) return;
+      const before = live.current;
+      const id = ++request.current;
+      void (async () => {
+        try {
+          const loadedWindow = Math.max(FIND_PAGE, before.hits.length);
+          let next: ThreadFindHit[] = [];
+          let result = await rpc("threads.find", {
+            thread_id: threadId,
+            query: before.searched,
+            limit: Math.min(FIND_MAX_PAGE, loadedWindow),
+          });
+          next = result.hits;
+          while (next.length < loadedWindow && result.truncated) {
+            result = await rpc("threads.find", {
+              thread_id: threadId,
+              query: before.searched,
+              limit: Math.min(FIND_MAX_PAGE, loadedWindow - next.length),
+              offset: next.length,
+            });
+            if (!result.hits.length) break;
+            next = [...next, ...result.hits];
+          }
+          if (request.current !== id || live.current.searched !== before.searched) return;
+          const at = findPreservedIndex(live.current.hits, live.current.index, next);
+          searchedSeq.current = historySeq;
+          setStatus("done");
+          setFailure("");
+          setHits(next);
+          setTotal(result.total ?? null);
+          setTruncated(!!result.truncated);
+          setIndex(at);
+          if (at >= 0) setRenderCap((cap) => Math.max(cap, at + 1));
+        } catch {
+          // A failed refresh keeps the results already shown; the next
+          // history change tries again.
+        }
+      })();
+    }, REFRESH_MS);
+    return () => clearTimeout(timer);
+  }, [historySeq, machineOpen, threadId, query, searched, paging]);
 
   const loadMore = async (): Promise<ThreadFindHit[]> => {
     if (paging || !truncated) return hits;
@@ -169,7 +257,7 @@ export function FindInThread({
     const hit = list[at];
     if (!hit) return;
     setIndex(at);
-    onJump(hit);
+    onJump(hit, searched);
   };
 
   const step = (backwards: boolean) => {
@@ -186,6 +274,32 @@ export function FindInThread({
     pick(findStepIndex(index, hits.length, backwards));
   };
 
+  const changeQuery = (text: string) => {
+    // Clearing the search brings the sent list back; it opens on the
+    // nearest row again, like a fresh panel.
+    if (!text.trim() && query.trim()) sentScrollOwed.current = true;
+    setQuery(text);
+  };
+
+  const changeSentFilter = (filter: SentFilter) => {
+    sentScrollOwed.current = true;
+    prependAnchor.current = null;
+    sentRowY.current.clear();
+    sentOffset.current = 0;
+    setSentFilter(filter);
+  };
+
+  const shownSent = sentFilter === "mine" ? sent.filter((entry) => entry.mine) : sent;
+  const shownPending = sentFilter === "mine" ? pending.filter((entry) => entry.mine) : pending;
+  const shownEntries = [...shownSent, ...shownPending];
+
+  const loadEarlier = () => {
+    const first = shownSent[0];
+    const y = first ? sentRowY.current.get(first.id) : undefined;
+    prependAnchor.current = first && y != null ? { id: first.id, y, offset: sentOffset.current } : null;
+    onLoadEarlier();
+  };
+  const nearestId = nearestSentId(shownSent, topRowIndex);
   const shown = hits.slice(0, renderCap);
   const moreShown = shown.length < hits.length;
   const count = findCountLabel({ status, index, loaded: hits.length, total, truncated });
@@ -206,7 +320,7 @@ export function FindInThread({
         <View style={{ flex: 1 }}>
           <SearchField
             value={query}
-            onChangeText={setQuery}
+            onChangeText={changeQuery}
             placeholder="Find in thread"
             autoFocus
             onSubmit={() => step(false)}
@@ -252,12 +366,12 @@ export function FindInThread({
               }}
             >
               <View style={{ flexDirection: "row", gap: space.sm }}>
-                <T variant="footnote" tone="secondary" style={{ fontWeight: "600" }}>
+                <T variant="footnote" tone="secondary" numberOfLines={1} style={{ fontWeight: "600", flexShrink: 1, minWidth: 56 }}>
                   {findRoleLabel(hit)}
                 </T>
-                {!!whenLabel(hit) && (
-                  <T variant="footnote" tone="muted">
-                    {whenLabel(hit)}
+                {!!findDateLabel(hit.at) && (
+                  <T variant="footnote" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+                    {findDateLabel(hit.at)}
                   </T>
                 )}
               </View>
@@ -282,6 +396,109 @@ export function FindInThread({
             </Tap>
           )}
         </ScrollView>
+      )}
+      {!query.trim() && (
+        <>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xs }}>
+            <T variant="footnote" tone="secondary" style={{ flex: 1, fontVariant: ["tabular-nums"] }}>
+              {shownSent.length} sent{shownPending.length ? ` · ${shownPending.length} waiting` : ""}{hasEarlier ? " · earlier not loaded" : ""}
+            </T>
+            <Segmented
+              compact
+              label="Show sent messages"
+              value={sentFilter}
+              onChange={changeSentFilter}
+              options={[{ value: "all", label: "All" }, { value: "mine", label: "Mine" }]}
+            />
+          </View>
+          <ScrollView
+            key={sentFilter}
+            ref={sentScroll}
+            style={{ maxHeight: 320 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScroll={(event) => {
+              sentOffset.current = event.nativeEvent.contentOffset.y;
+            }}
+          >
+            {hasEarlier && (
+              <Tap
+                label="Load earlier messages"
+                feedback="highlight"
+                disabled={loadingEarlier}
+                onPress={loadEarlier}
+                style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm }}
+              >
+                {loadingEarlier ? <Working label="Loading…" /> : (
+                  <T variant="label" tone="accent">Load earlier</T>
+                )}
+              </Tap>
+            )}
+            {shownEntries.length === 0 && (
+              <T variant="subhead" tone="secondary" style={{ padding: space.sm }}>
+                {sentEmptyLabel(sentFilter)}
+              </T>
+            )}
+            {shownEntries.map((entry) => {
+              const nearest = entry.id === nearestId;
+              const when = findDateLabel(entry.at);
+              return (
+                <View
+                  key={entry.id}
+                  onLayout={(event) => {
+                    const y = event.nativeEvent.layout.y;
+                    sentRowY.current.set(entry.id, y);
+                    const anchor = prependAnchor.current;
+                    if (anchor && anchor.id === entry.id && y !== anchor.y) {
+                      prependAnchor.current = null;
+                      sentScrollOwed.current = false;
+                      sentScroll.current?.scrollTo({ y: Math.max(0, anchor.offset + y - anchor.y), animated: false });
+                    } else if (nearest && sentScrollOwed.current) {
+                      sentScrollOwed.current = false;
+                      sentScroll.current?.scrollTo({ y: Math.max(0, y - 80), animated: false });
+                    }
+                  }}
+                >
+                <Tap
+                  label={`${entry.preview ? `${entry.source}: ${entry.preview}` : entry.source}${nearest ? ". Reading here" : ""}`}
+                  selected={nearest}
+                  feedback="highlight"
+                  onPress={() => entry.pending ? onJumpPending(entry) : onJumpSent(entry)}
+                  style={{
+                    gap: 2,
+                    minHeight: 44,
+                    justifyContent: "center",
+                    paddingVertical: space.sm,
+                    paddingHorizontal: space.sm,
+                    borderRadius: radius.sm,
+                    backgroundColor: nearest ? colors.accentSoft : "transparent",
+                  }}
+                >
+                  <View style={{ flexDirection: "row", gap: space.sm }}>
+                    <T variant="footnote" tone="secondary" numberOfLines={1} style={{ fontWeight: "600", flexShrink: 1, minWidth: 56 }}>
+                      {entry.source}
+                    </T>
+                    {!!when && (
+                      <T variant="footnote" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+                        {when}
+                      </T>
+                    )}
+                    {nearest && (
+                      <T variant="footnote" tone="accent" numberOfLines={1} style={{ flexShrink: 0 }}>
+                        Reading here
+                      </T>
+                    )}
+                  </View>
+                  {!!entry.preview && (
+                    <T variant="subhead" numberOfLines={2}>{entry.preview}</T>
+                  )}
+                </Tap>
+                </View>
+              );
+            })}
+          </ScrollView>
+        </>
       )}
     </View>
   );

@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useRef, useState } from 'react'
 import type { WorktreeInspectResult } from '../../../../packages/koko-client/src/types.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
@@ -44,7 +45,7 @@ export function WorktreeCleanup({ threadId, machineId, close }: { threadId: stri
   return <Dialog onClose={dismiss} width={512} testId="worktree-cleanup"><DialogHeader title={inspection?.exists === false ? 'Worktree removed' : 'Remove this worktree?'} description={`${lead} Keep this conversation and saved source. Continuing recreates its worktree.`} onClose={dismiss} />
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft:16, paddingRight:16, paddingTop:12, paddingBottom:12 }}>
       {error && <WorktreeProblem error={error} retry={failed.current === 'remove' ? () => void remove() : () => setReload((n) => n + 1)} action={failed.current === 'remove' ? 'remove the worktree' : 'check the worktree'} />}
-      {!inspection && !error && <Label color={t.textSecondary} size={14}>Checking worktree owners and source…</Label>}
+      {!inspection && !error && <Working size={14} label="Checking worktree owners and source" />}
       {inspection && <><Label color={t.text} size={14} lineHeight={22} font={FONT_MONO}>{inspection.path}</Label><Label color={t.text} size={14}>{`Branch: ${inspection.branch}`}</Label>
         {inspection.exists ? <>
           <Label color={t.text} size={14} lineHeight={22}>{`${inspection.clean ? 'Source is clean.' : 'Source has changes.'} ${inspection.merged ? 'The branch is merged into the project checkout.' : 'The branch has commits that are not merged into the project checkout.'}`}</Label>

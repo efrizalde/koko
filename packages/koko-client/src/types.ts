@@ -423,7 +423,8 @@ export type RootProblemKind =
   | "too_many"
   | "alias_taken"
   | "alias_invalid"
-  | "unknown_root";
+  | "unknown_root"
+  | "project_cycle";
 
 /** Most additional folders a project may have (64 roots with the main folder). */
 export const PROJECT_ROOTS_MAX = 63;
@@ -464,6 +465,17 @@ export interface ProjectsRootsPreviewResult {
   /** One per sent path, same order. */
   candidates: RootCandidate[];
   revision: number;
+  /** The main folder is gone from the daemon's machine, so the editor offers Locate for it. Absent from an older daemon means unknown. */
+  main_missing?: boolean;
+}
+
+/** Point a missing main folder at its new home (`projects.locate_main`). Needs `PROJECT_ROOTS_LOCATE_MAIN_FEATURE`. */
+export interface ProjectsLocateMainParams {
+  project_id: ProjectId;
+  /** Absolute folder on the daemon host: the main folder's new home. */
+  path: string;
+  /** Additional folders already in the editor's draft; absent means the saved folders. */
+  draft?: string[] | null;
 }
 
 export interface RootDraft {
@@ -1054,6 +1066,8 @@ export interface Usage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** The one-hour part of cache_write_tokens. A subset, never an addition. */
+  cache_write_1h_tokens?: number;
   /** Reasoning tokens, already counted inside output_tokens. */
   reasoning_tokens?: number;
   /** The part of each total spent beyond the main agent loop: subagents, compaction, side requests. Subsets of the totals, never additions. */
@@ -1566,6 +1580,8 @@ export type TranscriptEntry =
       /** Settled output deltas exist in the event log but were not inlined here. */
       stream_omitted?: boolean;
       is_error: boolean;
+      /** The call never returned a result, so whether it ran is unknown. */
+      result_unknown?: boolean;
       complete: boolean;
       at: DateTime;
       /** The MCP App this call opened; older daemons never send it. */
@@ -1971,6 +1987,8 @@ export type EventPayload =
       /** This daemon can reconstruct the exact persisted output-delta stream. */
       stream_recoverable?: boolean;
       is_error: boolean;
+      /** No result was recorded: the agent exited before the tool returned. */
+      result_unknown?: boolean;
     }
   | { kind: "runtime_task_started"; task: RuntimeTask }
   | { kind: "runtime_task_updated"; task: RuntimeTask }
@@ -2532,6 +2550,8 @@ export interface PendingMember {
   problem?: Problem | null;
   /** Live clone progress while it is being added, as git last reported it. */
   progress?: CloneProgress | null;
+  /** The person dismissed its clone failure: no problem shows, and it is not tried again until they ask. */
+  dismissed?: boolean;
 }
 
 /** One git progress report from a background clone. */
@@ -2839,6 +2859,8 @@ export interface ThreadsCreateParams {
   model?: string;
   effort?: string;
   permission_mode?: PermissionMode;
+  /** Interaction mode the thread starts in (#111); absent is `default`. A first `message` in this call already runs in it. */
+  interaction_mode?: InteractionMode;
   use_worktree?: boolean;
   /** Branch to start from: a worktree forks from it, a local thread switches to it first. */
   base_branch?: string;
@@ -3859,6 +3881,8 @@ export interface ThreadsDiffParams {
   source?: DiffSource;
   include_patch?: boolean;
   path?: string;
+  /** One of the thread's additional Git folders (#997), for the commit source only. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogParams {
@@ -3867,6 +3891,8 @@ export interface GitLogParams {
   offset?: number;
   all_branches?: boolean;
   query?: string;
+  /** One of the thread's additional Git folders (#997) instead of its main checkout. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogEntry {
@@ -4366,6 +4392,8 @@ export interface ModelPrice {
   cache_read_per_million?: number;
   /** Absent: cache writes price at the input price. */
   cache_write_per_million?: number;
+  /** Absent: one-hour writes price at the cache-write price. */
+  cache_write_1h_per_million?: number;
 }
 
 /** Count one model id's usage toward another model's totals. */
@@ -4959,6 +4987,16 @@ export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
 /** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
 export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
+/** Preview and apply refuse an existing project whose folders already reach this one. Hide that picker without it. */
+export const PROJECT_ROOTS_EXISTING_PROJECT_FEATURE = "projects.roots.existing_project.v1";
+/** `github.pr.create` takes `root_id`. Hide folder pull requests without it: an older daemon would open one from the main checkout. */
+export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
+/** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
+export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
+/** `projects.locate_main`: a missing main folder can be pointed at its new home. Hide that Locate without it. */
+export const PROJECT_ROOTS_LOCATE_MAIN_FEATURE = "projects.roots.locate_main.v1";
+/** `git.log` and the commit source of `threads.diff` take `root_id`. Hide the folder history picker without it: an older daemon would show the main checkout. */
+export const PROJECT_ROOTS_GIT_HISTORY_FEATURE = "projects.roots.git_history.v1";
 
 // ---- ACP agents ----
 
@@ -5237,6 +5275,10 @@ export interface RepoGitStatus extends Omit<GitStatus, "repos"> {
 
 export interface GitBranchesParams {
   project_id: ProjectId;
+  /** With `root_id`, the thread whose additional folder to list branches for (#997). Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  thread_id?: ThreadId;
+  /** One of the thread's additional folders, a Git checkout, instead of the project folder. */
+  root_id?: ProjectRootId;
   /** Group projects: the member whose branches to list. Defaults to the primary. */
   repo?: string;
   /** Fetch every remote first (prunes deleted branches; never prompts for credentials). */
@@ -5313,12 +5355,16 @@ export interface GitPathsParams {
 
 export interface GitStashCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   message?: string;
   include_untracked?: boolean;
 }
 
 export interface GitStashListParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 /** One stash entry, newest first in the list. */
@@ -5335,6 +5381,8 @@ export interface GitStashListResult {
 
 export interface GitStashActionParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   index: number;
 }
 
@@ -5365,6 +5413,8 @@ export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
 /** Switch or create a branch in the thread's checkout. Needs `GIT_SWITCH_BRANCH_FEATURE`. */
 export interface GitSwitchBranchParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   branch: string;
   create?: boolean;
 }
@@ -5409,6 +5459,8 @@ export interface PrCreateGroupResult {
 
 export interface PrCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_PULL_REQUEST_FEATURE`. */
+  root_id?: ProjectRootId;
   title?: string;
   body?: string;
   base?: string;
@@ -5516,8 +5568,8 @@ export interface IssueDetailResult {
   pull_requests?: IssueLinkedPull[]
 }
 
-/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. */
-export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string }
+/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. `background`: a followed pull request being re-read; background reads stay out of the last slice of GitHub API quota. */
+export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string; background?: boolean }
 export interface PrCheck {
   name: string
   /** QUEUED | IN_PROGRESS | COMPLETED (check runs); empty for a commit status. */
@@ -5966,6 +6018,26 @@ export interface ThreadVideoResult {
   /** `video/mp4`, `video/webm` or `video/quicktime`. */
   mime: string;
   /** With `play`: `/video/{ticket}` is the player, `/video/{ticket}/media` the file by range. */
+  ticket?: string;
+}
+
+/** A PDF from a thread's workspace, an allowed outside path, or a stored asset/media hash. */
+export interface ThreadPdfParams {
+  thread_id: ThreadId;
+  /** File path (relative to the thread's folder, project checkout, absolute, `~/…`, or `file://…`). */
+  path?: string;
+  /** Root for relative `path`: `"thread"` (default) or `"project"`. */
+  root?: "thread" | "project";
+  /** Stored upload UUID or content-addressed media hash. */
+  asset_id?: string;
+  /** Also mint a ticket for `GET /pdf/{ticket}/`. */
+  open?: boolean;
+}
+export interface ThreadPdfResult {
+  name: string;
+  size: number;
+  mime: string;
+  /** With `open`: `/pdf/{ticket}/` is the viewer and `/pdf/{ticket}/media` serves the bytes by range. */
   ticket?: string;
 }
 
@@ -7436,7 +7508,10 @@ export interface Methods {
   ];
   "mcp_gateway.found": [Empty, { servers: McpGatewayFoundServer[] }];
   "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
-  "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
+  "schedules.get": [
+    { id: ScheduleId; run_limit?: number | null },
+    { schedule: Schedule; runs: ScheduleRun[]; older_runs_exist?: boolean },
+  ];
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
   "schedules.set_enabled": [{ id: ScheduleId; enabled: boolean }, Schedule];
@@ -7568,6 +7643,7 @@ export interface Methods {
   "threads.files.write": [ThreadFileWriteParams, FilesWriteResult];
   "threads.files.resolve": [ThreadFilesResolveParams, ThreadFilesResolveResult];
   "threads.files.outside": [ThreadFileOutsideParams, ThreadFileOutsideResult];
+  "threads.pdfs.get": [ThreadPdfParams, ThreadPdfResult];
   "threads.videos.get": [ThreadVideoParams, ThreadVideoResult];
   "skills.list": [SkillsListParams, SkillsListResult];
   "skills.read": [SkillsReadParams, SkillsReadResult];
@@ -7617,10 +7693,12 @@ export interface Methods {
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
   "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
   "projects.roots.apply": [ProjectsRootsApplyParams, Project];
+  "projects.locate_main": [ProjectsLocateMainParams, Project];
   "spaces.list": [Empty, SpacesListResult];
   "spaces.place": [SpacesPlaceParams, SpacesListResult];
   "peer.spaces.sync": [PeerSpacesSyncParams, PeerSpacesSyncResult];

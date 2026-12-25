@@ -2,6 +2,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { observeElementBounds } from '../native/layout.ts'
 import { listScrollTop, OBSERVED_SCROLL } from '../native/listScroll.ts'
+import { enterTransform } from '../motion/kit.tsx'
 import { startupMark } from '../perf/startup.ts'
 import { SparseRetention, sparseIndices, useSparseList } from '../kit/sparseList.tsx'
 import { pixelWindowRange } from './windowRange.ts'
@@ -22,18 +23,52 @@ export interface SidebarWindowEntry {
   render: (firstMount: boolean) => ReactNode
 }
 
+export const STICKY_HEADER_HEIGHT = 28
+export interface StickyHeaderState {
+  key: string | null
+  clip: number
+}
+export const NO_STICKY_HEADER: StickyHeaderState = { key: null, clip: 0 }
+
+export function stickyHeaderAt(entries: readonly SidebarWindowEntry[], top: readonly number[]): StickyHeaderState {
+  const index = top[0] ?? 0
+  const offset = top[1] ?? 0
+  const first = entries[index]
+  if (!first?.headerKey) return NO_STICKY_HEADER
+  if (first.key === first.headerKey) {
+    const headerTop = Math.max(0, (first.height ?? STICKY_HEADER_HEIGHT) - STICKY_HEADER_HEIGHT)
+    if (offset <= headerTop + 0.5) return NO_STICKY_HEADER
+  }
+  let remaining =
+    first.height === null
+      ? entries[index + 1]?.headerKey === first.headerKey
+        ? STICKY_HEADER_HEIGHT
+        : Math.max(0, 30 - offset)
+      : first.height - offset
+  for (let i = index + 1; i < entries.length && remaining < STICKY_HEADER_HEIGHT; i++) {
+    if (entries[i]!.headerKey !== first.headerKey) break
+    remaining += entries[i]!.height ?? 30
+  }
+  const clip = Math.min(STICKY_HEADER_HEIGHT, Math.round(remaining))
+  return clip > 0 ? { key: first.headerKey, clip } : NO_STICKY_HEADER
+}
+
 /** Sparse hosts share stable logical metadata with the native height summary.
  * Geometry is observed, never polled; leased owners stay mounted offscreen. */
-export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, setList, onVisible, onSticky }: {
+export const SidebarWindow = memo(function SidebarWindow({ entries, returning, list, box, setList, onVisible, onSticky }: {
   entries: SidebarWindowEntry[]
+  returning?: boolean
   list: PublicInstance | null
   box: PublicInstance | null
   setList: (node: PublicInstance | null) => void
   /** The keys of the rows in the viewport, top first (thread prefetch, #248); called when they change. */
   onVisible?: (keys: readonly string[]) => void
-  onSticky?: (headerKey: string | null) => void
+  onSticky?: (sticky: StickyHeaderState) => void
 }) {
   const renderer = useGpuixRequired()
+  // Only the initial screen participates. Sparse remounts while scrolling
+  // and rows inserted after the return must appear at rest.
+  const [entrances] = useState(() => returning ? new Map(entries.slice(0, 20).map((entry, index) => [entry.key, index])) : null)
   const live = useRef({ entries, list, viewport: 820 })
   live.current.entries = entries; live.current.list = list
   const [viewport, setViewport] = useState(820)
@@ -43,7 +78,7 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
   const frameSeen = useRef(-1)
   const observedTop = useRef<readonly number[] | null>(null)
   const atTop = useRef(true)
-  const sticky = useRef<string | null>(null)
+  const sticky = useRef<StickyHeaderState>(NO_STICKY_HEADER)
   // Off macOS the list's own observation carries the anchor it painted (a waited read can time out behind a modal OS dialog).
   const sync = useCallback((frame?: number, observed?: readonly number[] | null) => {
     const { list, entries, viewport } = live.current
@@ -53,14 +88,12 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
     const top = OBSERVED_SCROLL ? (observed ?? observedTop.current) : listScrollTop(renderer, list.id)
     if (!top) return
     atTop.current = top[0] === 0 && !top[1]
-    // Follow the painted top, not the overscanned window. Keep the toolbar in
-    // place so the sticky title never covers a clickable or focused row.
-    const first = entries[top[0] ?? 0]
-    const headerKey = first?.headerKey && (first.key !== first.headerKey || (top[1] ?? 0) > (first.height ?? 28) - 14)
-      ? first.headerKey : null
-    if (headerKey !== sticky.current) {
-      sticky.current = headerKey
-      onSticky?.(headerKey)
+    // Follow the painted top, not the overscanned window. The overlay clips
+    // the same top pixels out of the list so the viewport height never changes.
+    const nextSticky = stickyHeaderAt(entries, top)
+    if (nextSticky.key !== sticky.current.key || nextSticky.clip !== sticky.current.clip) {
+      sticky.current = nextSticky
+      onSticky?.(nextSticky)
     }
     // Include the preceding row: List can normalize a partial boundary after paint.
     const index = Math.max(0, (top[0] ?? 0) - 1), offset = top[1] ?? 0
@@ -124,14 +157,14 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
     ref={setList} testId="thread-list" overdraw={Number(process.env.KOKO_OVERDRAW ?? 128)}
     onVisibleRange={() => sync()}
     style={{ flexGrow: 1, minHeight: 0 }}>
-    {indices.map(index => { const entry = entries[index]!; return <SidebarSlot key={entry.key} rowKey={entry.key} height={entry.height}
+    {indices.map(index => { const entry = entries[index]!; return <SidebarSlot key={entry.key} entrance={entrances?.get(entry.key)} rowKey={entry.key} height={entry.height}
       mounted={sparse || process.env.KOKO_SIDEBAR_WINDOW === '0' || !!entry.pinned || entry.height === null || (index >= window.start && index < window.end)}
       sync={sync} observe={observeRows} render={entry.render} /> })}
   </virtual-list></SparseRetention.Provider>
 })
 
-const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, observe, render }: {
-  rowKey: string; height: number | null; mounted: boolean
+const SidebarSlot = memo(function SidebarSlot({ rowKey, entrance, height, mounted, sync, observe, render }: {
+  rowKey: string; entrance?: number; height: number | null; mounted: boolean
   sync: (frame?: number) => void; observe: boolean; render: (firstMount: boolean) => ReactNode
 }) {
   const renderer = useGpuixRequired()
@@ -146,6 +179,7 @@ const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, o
   }, [])
   const keep = mounted || held || leases > 0
   useLayoutEffect(() => { retention?.retain(rowKey, held || leases > 0); return () => retention?.retain(rowKey, false) }, [retention, rowKey, held, leases])
+  const [paint] = useState(() => entrance !== undefined && !retention?.visited.has(rowKey) ? enterTransform('sidebarRow', entrance) : undefined)
   const lifetime = useRef({ mounted: false, count: retention?.visited.has(rowKey) ? 1 : 0 })
   if (keep && !lifetime.current.mounted) { lifetime.current.count++; retention?.visited.add(rowKey) }
   lifetime.current.mounted = keep
@@ -155,7 +189,7 @@ const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, o
     // bounds still advance; every observer shares this one logical-anchor read.
     return observeElementBounds(renderer, node.current.id, ({ frame }) => sync(frame))
   }, [renderer, keep, sync, observe])
-  return <div ref={node} testId={`sidebar-slot:${rowKey}`} style={{ width: '100%', flexShrink: 0, ...(!keep && height !== null ? { height } : {}) }}>
+  return <div ref={node} paintTransform={paint} testId={`sidebar-slot:${rowKey}`} style={{ width: '100%', flexShrink: 0, ...(!keep && height !== null ? { height } : {}) }}>
     {keep ? <RowLease.Provider value={acquire}>{render(lifetime.current.count === 1)}</RowLease.Provider> : null}
   </div>
 })

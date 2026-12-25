@@ -2,7 +2,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { useNav } from '../nav/store.ts'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { motion } from '@gpuix/react'
-import { GIT_PUSH_CANCEL_FEATURE, GIT_SWITCH_BRANCH_FEATURE, PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { GIT_PUSH_CANCEL_FEATURE, GIT_SWITCH_BRANCH_FEATURE, PROJECT_ROOTS_GIT_ACTIONS_FEATURE, PROJECT_ROOTS_GIT_FEATURE, PROJECT_ROOTS_PULL_REQUEST_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { gitFolders } from './gitFolders.ts'
 import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
 import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-client/src/negativeCache.ts'
@@ -147,9 +147,13 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const folders = gitFolders(thread, !!threadClientOrNull(threadId, machineId)?.info?.features?.includes(PROJECT_ROOTS_GIT_FEATURE))
   const folder = folders.find(f => f.root_id === rootId) ?? null
   const scoped = folder ? { root_id: folder.root_id } : {}
+  // Branch switching and stashes only follow Git acts on when the daemon scopes them to a folder.
+  // An older daemon would ignore root_id there and act on the main checkout, so they stay hidden.
+  const folderGitActions = !folder || !!threadClientOrNull(threadId, machineId)?.info?.features?.includes(PROJECT_ROOTS_GIT_ACTIONS_FEATURE)
   const writeKey = gitWriteKey(threadId, folder?.root_id)
   const writeHold = useSyncExternalStore(subscribeGitWrites, () => gitWriteHold(writeKey))
   useEffect(() => { setRootId(null) }, [threadId, machineId])
+  useEffect(() => { setStashing(false); setShowingStashes(false); setConfirmingDrop(null) }, [folder?.root_id])
   // The thread may live on another machine than this one: its git status, diff and commits are that machine's.
   const [loading, setLoading] = useState(false)
   useEffect(() => {
@@ -197,14 +201,14 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   }, [threadId, machineId, reload, live, needsGit, folder?.root_id])
   useEffect(() => onOpenEvent((e) => { if (e.thread_id === threadId && (e.kind === 'turn_completed' || e.kind === 'turn_failed')) refresh() }), [threadId])
   useEffect(() => {
-    if (!needsGit || !git?.is_git || git.repos?.length || folder) { setStashes([]); return }
+    if (!needsGit || !git?.is_git || git.repos?.length || !folderGitActions) { setStashes([]); return }
     let cancelled = false
     try {
-      void requireThreadClient(threadId, machineId).call('git.stash_list', { thread_id: threadId })
+      void requireThreadClient(threadId, machineId).call('git.stash_list', { thread_id: threadId, ...scoped })
         .then(result => { if (!cancelled) setStashes(result.stashes) }, () => { if (!cancelled) setStashes([]) })
     } catch { setStashes([]) }
     return () => { cancelled = true }
-  }, [threadId, machineId, reload, needsGit, git?.is_git, git?.repos?.length, git?.dirty_files, folder])
+  }, [threadId, machineId, reload, needsGit, git?.is_git, git?.repos?.length, git?.dirty_files, folder?.root_id, folderGitActions])
   const dock = (tab: DockTab) => { chooseTab(threadId, tab); setDock(threadId, { open: true }) }
   const running = useRef(false)
   const run = async (kind: 'commit' | 'commitPush' | 'push' | 'forcePush' | 'pr' | 'terminal', command?: string[], draft = false) => {
@@ -250,7 +254,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         if (result.cancelled) { const notice = pushCancelledNotice(false); toast(notice.title, { description: notice.description }) }
         else toast(kind === 'forcePush' ? 'Force pushed' : 'Pushed', { description: `${result.branch} → ${result.remote}` })
       } else if (kind === 'pr') {
-        const result = await client.call('github.pr.create', { thread_id: threadId, draft })
+        const result = await client.call('github.pr.create', { thread_id: threadId, ...scoped, draft })
         if (thread) autoFollowPull(thread.project_id, result)
         if (!current()) return
         toast('Pull request opened', { description: result.title, action: { label: 'Open', onClick: () => openWeb(result.url) } })
@@ -403,9 +407,9 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         {web && <MenuItem id="remote" icon={A.openRepositoryEnv} label="Open repository" onSelect={() => openWeb(web)} />}
         {!thread.subagent && <MenuItem id="fork" icon={A.forkWorktreeEnv} label="Fork to a worktree…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
         <MenuItem id="history" icon={A.showCommitHistory} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
-        {!group && !thread.worktree && !thread.subagent && !folder && <BranchChoices {...props} unsupported={!threadClientOrNull(threadId, machineId)?.info?.features?.includes(GIT_SWITCH_BRANCH_FEATURE)}
+        {!group && !thread.subagent && folderGitActions && (folder ? !folder.worktree : !thread.worktree) && <BranchChoices {...props} rootId={folder?.root_id} unsupported={!threadClientOrNull(threadId, machineId)?.info?.features?.includes(GIT_SWITCH_BRANCH_FEATURE)}
           writable={canWrite && !dirty.files && thread.status === 'idle' && !!threadClientOrNull(threadId, machineId)?.info?.features?.includes(GIT_SWITCH_BRANCH_FEATURE)}
-          onSwitch={(branch, create) => void runGitAction(() => gitCall().call('git.switch_branch', { thread_id: threadId, branch, create }), create ? `Created ${branch}` : `Switched to ${branch}`, 'switch branch', 'Switch branch')} />}
+          onSwitch={(branch, create) => void runGitAction(() => gitCall().call('git.switch_branch', { thread_id: threadId, ...scoped, branch, create }), create ? `Created ${branch}` : `Switched to ${branch}`, 'switch branch', 'Switch branch')} />}
       </Menu>}</>,
       repository: group ? groupRows('repository') : <Repositories {...props} showEmpty={hidden.repository === false} web={web} runGit={runGit} writable={canWrite} />,
       changes: git?.is_git && (changes > 0 || dirty.files > 0 || hidden.changes === false) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}
@@ -423,13 +427,13 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
             <MenuSeparator />
             <MenuItem id="stage-all" label="Stage all" description={writeHold ?? stageBlock ?? (stageablePaths(git.files).length ? `${stageablePaths(git.files).length} files` : 'Nothing unstaged')} disabled={!canWrite || !!writeHold || !!stageBlock || !stageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.stage', { thread_id: threadId, ...scoped, paths: stageablePaths(git.files) }), 'Staged all changes', 'stage all changes', 'Stage all')} />
             <MenuItem id="unstage-all" label="Unstage all" description={writeHold ?? stageBlock ?? (unstageablePaths(git.files).length ? `${unstageablePaths(git.files).length} files` : 'Nothing staged')} disabled={!canWrite || !!writeHold || !!stageBlock || !unstageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.unstage', { thread_id: threadId, ...scoped, paths: unstageablePaths(git.files) }), 'Unstaged all changes', 'unstage all changes', 'Unstage all')} />
-            {!folder && <><MenuItem id="stash" label="Stash changes…" description={writeHold ?? stashBlock ?? (dirty.files ? undefined : 'Nothing to stash')} disabled={!canWrite || !!writeHold || !!stashBlock || !dirty.files} onSelect={() => { setStashing(true); setShowingStashes(false); setCommitting(false) }} />
+            {folderGitActions && <><MenuItem id="stash" label="Stash changes…" description={writeHold ?? stashBlock ?? (dirty.files ? undefined : 'Nothing to stash')} disabled={!canWrite || !!writeHold || !!stashBlock || !dirty.files} onSelect={() => { setStashing(true); setShowingStashes(false); setCommitting(false) }} />
             <MenuItem id="stashes" label={`Stashes${stashes.length ? ` (${stashes.length})` : ''}`} description={stashes.length ? undefined : 'No stashes'} disabled={!stashes.length} onSelect={() => { setShowingStashes(true); setStashing(false); setCommitting(false) }} /></>}
             <MenuItem id="pull" icon={A.pullFastForward} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
             {!git.remote_url && <MenuItem id="publish" icon={A.publishRepository} label="Publish with GitHub CLI…" disabled={!canWrite} onSelect={() => void run('terminal', ['gh', 'repo', 'create'])} />}
-            {git.remote_url && !folder && <>
+            {git.remote_url && (!folder || !pr) && (!folder || threadClientOrNull(threadId, machineId)?.info?.features?.includes(PROJECT_ROOTS_PULL_REQUEST_FEATURE)) && <>
               <MenuSeparator />
-              <MenuItem id="list" label="Show PRs and issues" icon={N.pullRequest} onSelect={() => dock('links')} />
+              {!folder && <MenuItem id="list" label="Show PRs and issues" icon={N.pullRequest} onSelect={() => dock('links')} />}
               {!pr && <MenuItem id="create" label="Create pull request" disabled={!canWrite} onSelect={() => void run('pr')} />}
               {!pr && <MenuItem id="draft" label="Create draft pull request" disabled={!canWrite} onSelect={() => void run('pr', undefined, true)} />}
             </>}
@@ -466,7 +470,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
             <Button size="sm" variant="ghost" onClick={() => setStashing(false)}>Cancel</Button>
-            <Button size="sm" variant="primary" disabled={!canWrite || !!writeHold || !!stashBlock || !dirty.files} onClick={() => void runGitAction(() => gitCall().call('git.stash_create', { thread_id: threadId, message: stashMessage.trim() ? stashMessage : undefined, include_untracked: stashUntracked }), 'Changes stashed', 'stash changes', 'Stash')}>Stash</Button>
+            <Button size="sm" variant="primary" disabled={!canWrite || !!writeHold || !!stashBlock || !dirty.files} onClick={() => void runGitAction(() => gitCall().call('git.stash_create', { thread_id: threadId, ...scoped, message: stashMessage.trim() ? stashMessage : undefined, include_untracked: stashUntracked }), 'Changes stashed', 'stash changes', 'Stash')}>Stash</Button>
           </div>
         </div>}
         {showingStashes && !group && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
@@ -480,12 +484,12 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
               ? <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <Label size={12} color={t.text} style={{ flexGrow: 1 }}>{`Drop this stash? ${stash.message}`}</Label>
                   <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirmingDrop(null)}>Cancel</Button>
-                  <Button size="sm" variant="destructive" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_drop', { thread_id: threadId, index: stash.index }), 'Stash dropped', 'drop the stash', 'Drop stash')}>Drop</Button>
+                  <Button size="sm" variant="destructive" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_drop', { thread_id: threadId, ...scoped, index: stash.index }), 'Stash dropped', 'drop the stash', 'Drop stash')}>Drop</Button>
                 </div>
               : <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
                   <Button size="sm" variant="ghost" danger disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => setConfirmingDrop(stash.index)}>Drop</Button>
-                  <Button size="sm" variant="ghost" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_apply', { thread_id: threadId, index: stash.index }), 'Stash applied (entry kept)', 'apply the stash', 'Apply stash')}>Apply</Button>
-                  <Button size="sm" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_pop', { thread_id: threadId, index: stash.index }), 'Stash popped', 'pop the stash', 'Pop stash')}>Pop</Button>
+                  <Button size="sm" variant="ghost" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_apply', { thread_id: threadId, ...scoped, index: stash.index }), 'Stash applied (entry kept)', 'apply the stash', 'Apply stash')}>Apply</Button>
+                  <Button size="sm" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_pop', { thread_id: threadId, ...scoped, index: stash.index }), 'Stash popped', 'pop the stash', 'Pop stash')}>Pop</Button>
                 </div>}
           </div>)}
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

@@ -3,6 +3,7 @@
 // compact single card (`EditedFilesCard`, <=5 visible files) and as direct
 // `virtual-list` rows (`EditedFilesHeader`, `EditedFilesRepoRow`, `EditedFileRow`,
 // `EditedFilesMoreRow`) when expanded beyond 5 files so scroll stays O(viewport).
+import { Working } from '../kit/Working.tsx'
 import { Fragment, memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
 import { editedFilesTitle, groupFilesByRepo, includedMembers, type RepoFileGroup } from '../../../../packages/koko-client/src/groups.ts'
@@ -22,6 +23,7 @@ import type { IconMotion } from '../motion/iconMotion.ts'
 import { Collapse } from '../motion/kit.tsx'
 import { desktopDiffTheme } from '../native/diff.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
+import { fileIconColors } from '../native/file-icon-colors.ts'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { raisedRim, useGlass } from '../platform/glass.ts'
@@ -36,7 +38,6 @@ import { Label, useTheme } from '../ui.tsx'
 import { useMessageColumnWidth } from './columnWidth.ts'
 import { T } from './glyphs.ts'
 import { alpha, Chevron, fg, muted, Para, TEXT } from './kit.tsx'
-import { Shimmer } from './motion.tsx'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { filePatch, loadFilePatch, reportError, revertTo, useRowState } from './store.ts'
 import { actOnThreadFile } from './threadFiles.ts'
@@ -282,6 +283,7 @@ const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath, dele
       <MenuItem id="review" testId={`edited-review-${filePath}`} label="Open diff in tab" icon={T.panelRight} motion="openChangesTab" onSelect={() => openTab(threadId, { kind: 'diff', path: filePath })} />
       <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
       <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
+      <MenuItem id="copy-file" testId={`edited-copy-file-${filePath}`} label="Copy file" icon={A.copyFile} motion="copyFile" disabled={deleted} onSelect={() => void actOnThreadFile(threadId, filePath, 'copy')} />
       <ShowInExplorerItem threadId={threadId} file={filePath} />
     </Menu>
   )
@@ -546,7 +548,7 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
         <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={columnWidth - 2} compact />
       ) : state === 'loading' ? (
         <div style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>
-          <Shimmer text="Loading changes…" color={muted(t, 0.75)} size={11} lineHeight={16} />
+          <Working size={11} lineHeight={16} label="Loading changes" />
         </div>
       ) : state === 'failed' ? (
         <Para color={t.red} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Unable to load this file’s changes.</Para>
@@ -604,7 +606,8 @@ export const EditedFileRow = memo(function EditedFileRow({
   const border = borderProp ?? cardBorder(t)
   // Every row starts collapsed (generated files included) and the reader's toggle persists per turn and file.
   const [open, setOpen] = useRowState(`file:${turnId}:${file.path}`, false)
-  const iconSource = useMemo(() => diffFileIcons[getFileIconName(file.path)] ?? T.file, [file.path])
+  const iconKind = getFileIconName(file.path)
+  const iconSource = useMemo(() => diffFileIcons[iconKind] ?? T.file, [iconKind])
   const generated = useMemo(() => isGeneratedFile(file), [file])
   const { directory, name } = splitEditedFilePath(file.path)
   const openFile = useCallback(() => void actOnThreadFile(threadId, file.path, 'open'), [threadId, file.path])
@@ -648,7 +651,7 @@ export const EditedFileRow = memo(function EditedFileRow({
           style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}
         >
           <Icon source={open ? N.chevronDown : N.chevronRight} size={14} color={muted(t, 0.6)} />
-          <Icon source={iconSource} size={16} color={t.text} style={{ opacity: discarded ? 0.45 : t.variant === 'dark' ? 0.8 : 0.7 }} />
+          <Icon source={iconSource} size={16} color={fileIconColors[iconKind] ?? t.text} style={{ opacity: discarded ? 0.45 : 1 }} />
           {/* The directory truncates first so the file name stays whole at narrow widths;
               the name itself only ellipsizes when it alone outgrows the row. Hover and the
               row's accessible label carry the full path. */}

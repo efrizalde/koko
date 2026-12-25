@@ -344,7 +344,9 @@ The two accent roles share Koko lime in dark mode and differ in light mode.
 - **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
   `#526d28` in light. It seeds the desktop chrome theme (links, focus
   ring derivation, status colours) and appears as the dark-mode primary
-  fill on mobile (`prominent`). It is Koko's identity colour.
+  fill on mobile (`prominent`). It is Koko's identity colour. With any
+  other desktop color theme, transcript waves and compaction marks use
+  that theme's accent instead.
 - **Interaction accent** (`accent`) uses Koko lime `#D8F795` in dark
   mode on desktop and mobile. Light mode keeps desktop blue `#0169CC`
   and mobile blue `#0969DA`. Use these for primary tints, selection,
@@ -478,6 +480,24 @@ their trigger corner; sheets slide with the platform drawer curve.
 (new messages, live tool rows, opened folds) animate; scrolling back
 through a transcript is still. Live labels shimmer; settled ones stop.
 
+**The Loading Rule.** Desktop and phone share one set of marks, chosen
+by what is waiting. A busy control or slot shows the ring, a quarter arc
+in the accent. A wait with words shows three sparkles beside its label,
+with no trailing dots. An agent, tool, or task at work shows a sparkle
+breathing in a ring. A first load shows breathing blocks in the shape of
+what is coming; on desktop only the thread adds the ring above them. A
+refresh arrow turns into the pixel ring. Known progress is a thin accent
+line. Connecting shows the pixel logo with light running through it on
+desktop and the pixel TV on the phone. Desktop adds pixel marks where
+the drawing says something: beside "Working for", the mark is what the
+agent is doing (read, search, run, edit, web, agents), and compacting,
+setting up a worktree, and uploading each own one. A new mark needs a
+job of its own, never decoration. Marks in the conversation take the
+accent; status lists (sidebar, tasks, subagents) keep the running blue
+beside green, amber, and red. Do not add another spinner: on desktop
+the marks are `kit/Spinner`, `kit/Working`, `kit/PixelMark`,
+`kit/Skeleton`, and `kit/PixelRefresh`.
+
 **The Reduced-Motion Rule.** Under Reduce Motion, spatial motion
 (translate, scale, blur, slide) is replaced by a short opacity fade or
 nothing, on both platforms, read live from the OS setting. Mobile
@@ -564,7 +584,11 @@ reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. One quiet header control, Show
+28px with radius 8; menu rows 26px. A thread row's status glyph is never
+icon-only: the same status words show in its tooltip on hover or keyboard
+focus and ride the row as its accessible description, while the row's
+accessible name stays the thread title; a collapsed project's summary glyph
+carries the same words. One quiet header control, Show
 current thread, opens only the group holding the open thread, scrolls
 only the sidebar to its row, and outlines it briefly; it is absent with
 no current thread, while searching, or when the thread is outside the
@@ -601,8 +625,14 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. When the latest turn stops, fails,
-or hits a usage limit, the daemon pauses the queue: the tray summary reads
+they will send before anything merges. Steering is the one action that does
+not wait for hover when more than one follow-up is queued: while the running
+turn can take a steer, each queued row keeps its Steer control showing at
+rest, and edit, merge, remove, move and pause still reveal around it without
+moving it. A lone queued row with no images stays pinned and shows all its
+actions at rest, as before. A paused row, or a row on a turn
+that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
 carries the notice and Resume), and no extra banner repeats it. Resuming,
@@ -610,8 +640,9 @@ sending manually, or emptying the queue clears the pause. One follow-up
 can also pause on its own, from the same revealed actions on desktop
 (a quiet Pause/Resume beside Merge, no new glyph) and the long-press
 menu on mobile: dispatch skips it, later follow-ups send in their
-relative order, and the row stays in place with one Paused label in
-place of its detail line. The summary counts it ("3 queued · 1
+relative order, and the row stays in place with its detail beside
+one Paused label, the detail giving way first when the row narrows.
+The summary counts it ("3 queued · 1
 paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
@@ -701,7 +732,10 @@ line with a way back. Escape in a comment editor closes it like Save,
 keeping the comment on the chip. On mobile the long-press menu carries
 Quote and New chat for the whole message, including a reply still
 streaming; Quote holds the same citation chip above the composer, with
-its comment editor, remove, and a tap back to the source message. Unsent
+its comment editor, remove, and a tap back to the source message. Quote
+part opens the message in a sheet that cannot be edited, where the
+selection becomes the chip, or seeds a new chat; different parts of one
+message are separate chips, the same part twice is one. Unsent
 mobile chips and their comments persist on the device with the rest of
 the draft state and restore into the same draft after a restart, without
 stealing the keyboard on launch; sending, removing, or clearing the draft
@@ -978,7 +1012,7 @@ highlight, frost classes, readability floors), not a blur filter.
   bodies opt into selection.
 - **File editor.** Save state reads at a glance and stays quiet, in
   the one slot that already carries it: the tab's close slot holds
-  the unsaved dot, a spinner while a save or an explicit reload is
+  the unsaved dot, the busy ring while a save or an explicit reload is
   in flight (closing waits), and a brief check once a save lands
   (the slot stays clickable) before it clears — no extra badge, no
   success toast, no "Saved" banner. The file header still says
@@ -1032,6 +1066,12 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Window title status.** Off by default, one switch in Settings ›
+  Notifications next to Spoken status. While on, the window title prefixes
+  the open thread's status (Working, Needs approval, Needs your input),
+  then the thread and project, ahead of "<machine> · Koko", and clears when
+  the turn ends. The row's description says the title shows in taskbars and
+  screen shares, because naming a thread there is the user's call.
 - **Generated source-control text.** Commit messages and pull request
   text are generated in the writing style chosen in Settings › General
   › Source control: repository conventions by default (inferred from
@@ -1065,11 +1105,11 @@ controls win where they are better; themed equivalents keep identical
 anatomy where stock controls would break the language.
 
 - **Navigation.** One stack. On the phone, the top-level section screens
-  carry a bottom bar: Home and Threads fixed, the reader's first enabled
-  sections beside them, and the rest in a More menu with Settings.
+  carry a bottom bar: Home and Search fixed, the reader's first two enabled
+  sections beside Home, and the rest in Menu with Settings.
   Settings › Bottom bar reorders and hides the customizable sections;
   the choice is kept on the phone, sections added later append at the
-  end, and hiding every section still leaves Home, Threads and More.
+  end, and hiding every section still leaves Home, Search and Menu.
   Large titles on library-style screens; detail screens push; forms and
   pickers present as sheets (native form sheets with grabber on iOS,
   custom sheets with the same anatomy on Android). Where a 224pt list and

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { EventPayload } from '@gpuix/react'
 import { setKeyPlatform } from '../platform/keys.ts'
-import { getState, set } from '../state.ts'
+import { getFocusedPaneId, getState, set, setPane } from '../state.ts'
+import { getGroup, startSplitView } from '../split/store.ts'
+import { openTab } from '../tabs/open.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
@@ -112,6 +114,35 @@ describe('F6 focus regions', () => {
     }
   })
 
+  test('rebinding Next area moves the cycle and unassigning stops it', () => {
+    restore = setKeyPlatform('darwin')
+    const focused: string[] = []
+    const off = [
+      registerFocusRegion('sidebar', { focus: () => (focused.push('sidebar'), true), visible: () => true }),
+      registerFocusRegion('composer', { focus: () => (focused.push('composer'), true), visible: () => true }),
+    ]
+    try {
+      resetAllBindings()
+      setCommandBinding('next-area', 'mod+shift+y')
+      noteRegionFocus('sidebar')
+      press('f6', {})
+      expect(focused).toEqual([])
+      press('y', { cmd: true, shift: true })
+      expect(focused).toEqual(['composer'])
+      // The recorded chord is the explicit terminal override.
+      noteTerminalFocus(true)
+      press('y', { cmd: true, shift: true })
+      expect(focused).toEqual(['composer', 'sidebar'])
+      noteTerminalFocus(false)
+      setCommandBinding('next-area', null)
+      press('y', { cmd: true, shift: true })
+      expect(focused).toEqual(['composer', 'sidebar'])
+    } finally {
+      resetAllBindings()
+      for (const unregister of off) unregister()
+    }
+  })
+
   test('a focused terminal and an open palette keep F6', () => {
     const off = registerFocusRegion('composer', { focus: () => true, visible: () => true })
     try {
@@ -196,5 +227,39 @@ describe('assignable settle or reopen thread', () => {
     expect(getNav().settled['settle-b']).toBeUndefined()
     expect(getNav().keyboardNav).toBe(false)
     resetAllBindings()
+  })
+})
+
+describe('rebindable tab cycling', () => {
+  test('the shipped pair cycles, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'tab-cycle-a' })
+    openTab('tab-cycle-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    try {
+      expect(getGroup(leaf).active).toBe('preview')
+      press('tab', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('chat')
+      press('tab', { ctrl: true, shift: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      setCommandBinding('next-tab', 'mod+shift+y')
+      press('tab', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      press('y', { cmd: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+      // The palette keeps its keys: the recorded chord does not act under it.
+      setNav({ paletteOpen: true })
+      press('y', { cmd: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+      setNav({ paletteOpen: false })
+      setCommandBinding('next-tab', null)
+      press('y', { cmd: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      resetAllBindings()
+      setNav({ paletteOpen: false })
+    }
   })
 })

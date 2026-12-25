@@ -176,10 +176,12 @@ fn main() {
     method::<ProjectsMembersStatus>(&mut methods);
     method::<ProjectsMembersRetry>(&mut methods);
     method::<ProjectsMembersCancel>(&mut methods);
+    method::<ProjectsMembersDismiss>(&mut methods);
     method::<ProjectsMap>(&mut methods);
     method::<ProjectsInstructionsCreate>(&mut methods);
     method::<ProjectsRootsPreview>(&mut methods);
     method::<ProjectsRootsApply>(&mut methods);
+    method::<ProjectsLocateMain>(&mut methods);
     method::<SpacesList>(&mut methods);
     method::<SpacesCreate>(&mut methods);
     method::<SpacesUpdate>(&mut methods);
@@ -363,6 +365,7 @@ fn main() {
     method::<ThreadFileWrite>(&mut methods);
     method::<ThreadFilesResolve>(&mut methods);
     method::<ThreadFileOutside>(&mut methods);
+    method::<ThreadPdf>(&mut methods);
     method::<ThreadVideo>(&mut methods);
     method::<SkillsList>(&mut methods);
     method::<IntegrationsList>(&mut methods);

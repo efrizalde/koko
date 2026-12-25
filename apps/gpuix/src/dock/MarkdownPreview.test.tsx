@@ -58,3 +58,48 @@ test('an outline entry jumps to its heading row through the native list', () => 
     expect(fill('md-outline-entry-0')).not.toBe(fill('md-outline-entry-1'))
   } finally { h.close() }
 })
+
+test('the outline is one tab stop, arrows move focus, and a folded entry counts hidden headings', () => {
+  const focused: number[] = []
+  const h = harness()
+  h.renderer.focusElement = ((id: number) => { focused.push(id) }) as () => void
+  h.renderer.scrollToItem = (_id: number, _index: number) => {}
+  const source = '# Alpha\n\n## Beta\n\n### Gamma\n\n## Delta\n\n# Epsilon\n'
+  try {
+    h.render(<ThemeProvider><MarkdownPreview source={source} file="notes.md" /></ThemeProvider>)
+    const tab = (index: number) => h.props(h.find(`md-outline-entry-${index}`)!).tabIndex
+    const tabs = () => [0, 1, 2, 3, 4].map(tab)
+    // One tab stop, on the first entry until a heading is current.
+    expect(tabs()).toEqual([0, -1, -1, -1, -1])
+    h.fire(h.find('md-outline-entry-0')!, { eventType: 'focus' })
+    h.fire(h.find('md-outline-entry-0')!, { eventType: 'keyDown', key: 'down' })
+    expect(focused.at(-1)).toBe(h.find('md-outline-entry-1'))
+    expect(tabs()).toEqual([-1, 0, -1, -1, -1])
+    h.fire(h.find('md-outline-entry-1')!, { eventType: 'keyDown', key: 'end' })
+    expect(focused.at(-1)).toBe(h.find('md-outline-entry-4'))
+    // Down stops at the last entry instead of wrapping.
+    const moves = focused.length
+    h.fire(h.find('md-outline-entry-4')!, { eventType: 'keyDown', key: 'down' })
+    expect(focused).toHaveLength(moves)
+    h.fire(h.find('md-outline-entry-4')!, { eventType: 'keyDown', key: 'home' })
+    expect(focused.at(-1)).toBe(h.find('md-outline-entry-0'))
+    // Left folds Alpha: Beta, Gamma and Delta hide, and the count says so.
+    h.fire(h.find('md-outline-entry-0')!, { eventType: 'keyDown', key: 'left' })
+    expect(h.find('md-outline-entry-1')).toBeUndefined()
+    expect(h.props(h.find('md-outline-entry-0')!)['aria-label']).toContain('3 hidden headings')
+    expect(h.textOf(h.find('md-outline-entry-0')!)).toContain('3')
+    // Arrows now travel the visible entries only.
+    h.fire(h.find('md-outline-entry-0')!, { eventType: 'keyDown', key: 'down' })
+    expect(focused.at(-1)).toBe(h.find('md-outline-entry-4'))
+    // Depth H2 drops Gamma from the count; right unfolds again.
+    h.fire(h.find('md-outline-depth-2')!, { eventType: 'click' })
+    expect(h.props(h.find('md-outline-entry-0')!)['aria-label']).toContain('2 hidden headings')
+    // Enter jumps and marks Epsilon current; once focus leaves, the tab stop rests there.
+    h.fire(h.find('md-outline-entry-4')!, { eventType: 'focus' })
+    h.fire(h.find('md-outline-entry-4')!, { eventType: 'keyDown', key: 'enter' })
+    h.fire(h.find('md-outline-entry-4')!, { eventType: 'blur' })
+    expect(tab(4)).toBe(0)
+    expect(tab(0)).toBe(-1)
+    h.fire(h.find('md-outline-depth-6')!, { eventType: 'click' })
+  } finally { h.close() }
+})

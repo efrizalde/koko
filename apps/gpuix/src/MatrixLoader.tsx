@@ -1,21 +1,10 @@
-// The desktop's `MatrixLoader` (`components/koko/motion.tsx`, `styles/motion.css`):
-// 16 dots in a 4×4 grid, 2px with a 0.5px radius and 2px gaps. Each dot runs
-// the same pulse with its own delay: rest at 22%, ease up to full by 15% of the
-// cycle, back to rest by 45%. Orbit delays the eight ring dots by order × cycle/8
-// and pulses the four inner dots together; orbit and pulse hide the corners, so
-// the grid reads as a disc.
-//
-// WebKit animates those keyframes in its compositor. Native paintAnimation
-// evaluates the same curves at native display callbacks without React work,
-// only while the loader is painted inside its clip and the window is on screen,
-// and never under Reduce Motion (loaders then hold their rest frame). The
-// comparison React path shares one clock across all visible loaders.
+// The shared loader clock, native paint-loop switches and `cache` island markers. The marks themselves are in `kit/`:
+// `Working` (sparkles beside words, the working glyph), `Spinner` (the busy ring), `PixelRefresh` and `Skeleton`.
 import { useCallback, useSyncExternalStore } from 'react'
-import { useLoopRunning } from './native/loop-visibility.ts'
 import { PATCHED_NATIVE } from './native/local-build.ts'
 import { onFrame } from './native/frame.ts'
 import { isWindowVisible, onWindowVisibility } from './native/visibility.ts'
-import { ink, REDUCED_MOTION, useTheme } from './ui.tsx'
+import { REDUCED_MOTION } from './ui.tsx'
 
 // Loops are native display-rate paint animations by default (perf/motion-fps-2026-10-20.md): every
 // frame re-evaluates the desktop keyframes on retained paint, with no React commit, element render or
@@ -76,31 +65,11 @@ function useLoaderSnapshot(snapshot: () => number, active = true) {
 }
 /** Continuous native frame time for motion; elapsed labels use coarse snapshots. */
 export function useLoaderTime(active = true) { return useLoaderSnapshot(() => now, active) }
-/** Historical port clock, retained until the smooth-loop resource gate passes. */
-export function useLoaderStep(active = true) { return useLoaderSnapshot(() => Math.floor(now / 200) % 8, active) }
 
 /** Marks a fixed-size `cache` island (native/upstream/packages/native/src/cache_island.rs). */
 export const ISLAND = { cache: true } as Record<string, unknown>
 /** An island sized by its parent (flex-grow / stretch) instead of its own width and height. */
 export const FILL_ISLAND = { cache: 'fill' } as Record<string, unknown>
-
-export type MatrixVariant = 'scan' | 'twinkle' | 'orbit' | 'pulse'
-
-const TWINKLE_ORDER = [7, 2, 11, 5, 14, 9, 0, 12, 3, 15, 6, 10, 13, 1, 8, 4]
-const ORBIT_RING = [1, 2, 7, 11, 14, 13, 8, 4]
-const PULSE_INNER = [5, 6, 9, 10]
-const ROUNDED_GAPS = new Set([0, 3, 12, 15])
-const REST = 0.22
-
-/** `matrixDelays` from the desktop, in ms per dot index (row-major). */
-function delays(variant: MatrixVariant, cycle: number): number[] {
-  const d = new Array<number>(16).fill(0)
-  if (variant === 'scan') for (let i = 0; i < 16; i++) d[i] = (i % 4) * (cycle / 10)
-  if (variant === 'twinkle') TWINKLE_ORDER.forEach((dot, order) => (d[dot] = order * (cycle / 16)))
-  if (variant === 'orbit') ORBIT_RING.forEach((dot, order) => (d[dot] = order * (cycle / 8)))
-  if (variant === 'pulse') for (let i = 0; i < 16; i++) d[i] = PULSE_INNER.includes(i) ? 0 : cycle * 0.16
-  return d
-}
 
 /** CSS `ease-in-out`, cubic-bezier(0.42, 0, 0.58, 1). */
 export function easeInOut(x: number): number {
@@ -113,61 +82,6 @@ export function easeInOut(x: number): number {
     else hi = mid
   }
   return bez((lo + hi) / 2, 0, 1)
-}
-
-/** `@keyframes t-matrix-pulse`: 0%, 45%, 100% at rest; 15% at full. */
-function pulseOpacity(phase: number): number {
-  if (phase < 0.15) return REST + (1 - REST) * easeInOut(phase / 0.15)
-  if (phase < 0.45) return 1 - (1 - REST) * easeInOut((phase - 0.15) / 0.3)
-  return REST
-}
-
-export function MatrixLoader({
-  variant = 'orbit',
-  cycle = 1200,
-  alpha = 0.58 * 0.7,
-  dot = 2,
-  gap = 2,
-  rounded,
-  rgb,
-  whole = false,
-}: {
-  variant?: MatrixVariant
-  cycle?: number
-  /** Ink opacity, like the desktop's `text-muted-foreground/70` (0.58 × 0.7). */
-  alpha?: number
-  dot?: number
-  gap?: number
-  rounded?: boolean
-  /** Dots in this colour instead of the theme ink (a loader on an ink-filled button). */
-  rgb?: readonly [number, number, number]
-  /** Run only while wholly inside its clip: a scroll edge cutting it holds the rest frame. A clipped loop cannot run in Core
-   *  Animation, so in a list that rests with a half row under its edge (the composer tray) it would present at display rate. */
-  whole?: boolean
-}) {
-  const t = useTheme()
-  const loop = useLoopRunning(!REDUCED_MOTION, whole)
-  const time = useLoaderSnapshot(() => now, loop.visible && !NATIVE_PAINT_ANIMATIONS)
-  const isRounded = rounded ?? (variant === 'orbit' || variant === 'pulse')
-  const d = delays(variant, cycle)
-  const size = dot * 4 + gap * 3
-  return (
-    // Native paint loops evaluate the desktop keyframes without React commits.
-    // The diagnostic JS path uses the same binary for controlled A/B samples.
-    <div ref={loop.ref} testId="matrix-loader" {...ISLAND} style={{ display: 'flex', flexDirection: 'column', gap, width: size, height: size, flexShrink: 0 }}>
-      {[0, 1, 2, 3].map((r) => (
-        <div key={r} style={{ display: 'flex', gap }}>
-          {[0, 1, 2, 3].map((c) => {
-            const i = r * 4 + c
-            const hidden = isRounded && ROUNDED_GAPS.has(i)
-            const phase = REDUCED_MOTION ? 1 : ((((time - d[i]!) % cycle) + cycle) % cycle) / cycle
-            const opacity = hidden ? 0 : NATIVE_PAINT_ANIMATIONS && !REDUCED_MOTION ? 1 : pulseOpacity(phase)
-            return <div key={c} {...(NATIVE_PAINT_ANIMATIONS && loop.running && !REDUCED_MOTION && !hidden ? { paintAnimation: { kind: 'matrix', cycleMs: cycle, delayMs: d[i] } } : {})} style={{ width: dot, height: dot, borderRadius: 0.5, backgroundColor: rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha * opacity})` : ink(t, alpha * opacity) }} />
-          })}
-        </div>
-      ))}
-    </div>
-  )
 }
 
 /** Seconds for elapsed labels; independent of display-rate animation delivery.

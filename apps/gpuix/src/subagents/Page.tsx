@@ -1,5 +1,5 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { clockTime } from '../transcript/clock.ts'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { T } from '../transcript/glyphs.ts'
@@ -91,7 +91,7 @@ export function SubagentBar({ thread, embedded = false }: { thread: Thread; embe
   return <div testId="subagent-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, width: '100%', minHeight: 48, padding: 8, paddingLeft: 16, borderRadius: embedded ? 0 : 19.2, borderWidth: embedded ? 0 : 1, borderColor: t.border, backgroundColor: embedded ? undefined : t.surface }}>
     {/* Loader → check / alert and "Working" → "Done" cross-swap when the child settles (`IconSwap` / `TextSwap`). */}
     <SwapOnChange kind="icon" active={phase} style={{ width: 14, height: 14, flexShrink: 0 }}>
-      {phase === 'working' ? <MatrixLoader /> : <Icon source={phase === 'failed' ? N.statusFailed : T.check} size={14} color={phase === 'failed' ? t.red : muted(t)} />}
+      {phase === 'working' ? <WorkingGlyph /> : <Icon source={phase === 'failed' ? N.statusFailed : T.check} size={14} color={phase === 'failed' ? t.red : muted(t)} />}
     </SwapOnChange>
     <SwapOnChange active={isSubagentQueued(thread) ? 'Starting' : state.label} style={{ flexShrink: 0 }}>
       <Label color={phase === 'failed' ? t.red : t.text} size={13}>{isSubagentQueued(thread) ? 'Starting' : state.label}</Label>

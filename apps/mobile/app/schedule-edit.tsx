@@ -209,6 +209,7 @@ function EditorForm({
   const [notice, setNotice] = useState("");
   const [leaving, setLeaving] = useState(false);
   const [runs, setRuns] = useState<ScheduleRun[] | null>(null);
+  const [olderRunsExist, setOlderRunsExist] = useState(false);
   const [preview, setPreview] = useState<{ times: string[]; error?: string | null } | null>(null);
   const [staysOn, setStaysOn] = useState<Record<string, boolean>>({});
   const computerChanged = useRef(false);
@@ -308,10 +309,14 @@ function EditorForm({
   }, [available, draft.provider.kind]);
 
   // An outside change replaces the form only while untouched; a dirty form keeps its edits.
-  const seenExternal = useRef(schedule ? `${schedule.updated_at}/${schedule.enabled}` : "");
+  // The proposal revision is part of the stamp, so a revision landing while the
+  // card is open refreshes its chips and details even if updated_at ties.
+  const externalStamp = (s: ListedSchedule) =>
+    `${s.updated_at}/${s.enabled}/${s.proposal?.revision ?? ""}/${s.proposal?.content_hash ?? ""}`;
+  const seenExternal = useRef(schedule ? externalStamp(schedule) : "");
   useEffect(() => {
     if (!schedule) return;
-    const stamp = `${schedule.updated_at}/${schedule.enabled}`;
+    const stamp = externalStamp(schedule);
     if (stamp === seenExternal.current) return;
     seenExternal.current = stamp;
     const external = draftOfSchedule(schedule, keeperName);
@@ -325,7 +330,7 @@ function EditorForm({
       setNotice(`It changed on ${keeperName}. Your edits here are kept; saving overwrites that change.`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schedule?.updated_at, schedule?.enabled]);
+  }, [schedule?.updated_at, schedule?.enabled, schedule?.proposal?.revision, schedule?.proposal?.content_hash]);
 
   // Past runs, and clearing the unseen-failure count, once the keeper can be asked.
   useEffect(() => {
@@ -333,10 +338,10 @@ function EditorForm({
     let live = true;
     void loadScheduleRuns(schedule)
       .then((result) => {
-        if (live) setRuns(result.runs);
+        if (live) { setRuns(result.runs); setOlderRunsExist(!!result.older_runs_exist); }
       })
       .catch(() => {
-        if (live) setRuns([]);
+        if (live) { setRuns([]); setOlderRunsExist(false); }
       });
     void markScheduleSeen(schedule).catch(() => {});
     return () => {
@@ -531,10 +536,10 @@ function EditorForm({
   // Approve exactly the reviewed revision (#770). A stale hash is refused by
   // the keeper; the list reloads so the card shows the latest to review.
   const approveProposal = () => {
-    if (!schedule || !hash || changedSinceReview) return;
+    if (!schedule || !hash || changedSinceReview || reviewedHash !== schedule.proposal?.content_hash) return;
     void act("approve the schedule", "approve", async () => {
       try {
-        await approveSchedule(schedule, reviewedHash || hash);
+        await approveSchedule(schedule, reviewedHash);
       } catch (e) {
         void loadSchedules(scheduleMachines());
         throw e;
@@ -665,8 +670,8 @@ function EditorForm({
               {changedSinceReview && (
                 <View style={{ gap: space.sm }}>
                   <Banner
-                    title="It changed while you were reading"
-                    body="The latest proposal is below. Read it, then approve that one."
+                    title="Review the latest proposal"
+                    body="It changed since this screen opened. Read it below, then approve that one."
                   />
                   <Button
                     onPress={() => setReviewedHash(schedule.proposal?.content_hash ?? "")}
@@ -721,7 +726,7 @@ function EditorForm({
                 <Button
                   role="prominent"
                   busy={busy === "approve"}
-                  disabled={!!busy || unavailable || changedSinceReview}
+                  disabled={!!busy || unavailable || changedSinceReview || !hash}
                   onPress={approveProposal}
                 >
                   Approve
@@ -1063,7 +1068,7 @@ function EditorForm({
           </SectionFooter>
         </View>
 
-        {schedule && !unavailable && !hash && (
+        {schedule && !unavailable && !hash && !proposalWaiting && (
           <View style={{ flexDirection: "row", gap: space.md }}>
             <View style={{ flex: 1 }}>
               <Button
@@ -1080,7 +1085,7 @@ function EditorForm({
                       showToast(`${schedule.name}: outcome unknown. It may already be running; check the runs before running it again.`);
                     }
                     const result = await loadScheduleRuns(schedule).catch(() => null);
-                    if (result) setRuns(result.runs);
+                    if (result) { setRuns(result.runs); setOlderRunsExist(!!result.older_runs_exist); }
                   })
                 }
               >
@@ -1103,7 +1108,7 @@ function EditorForm({
             </View>
           </View>
         )}
-        {schedule && dirty && !unavailable && !hash ? (
+        {schedule && dirty && !unavailable && !hash && !proposalWaiting ? (
           <T variant="footnote" tone="muted">
             Save your changes before running or pausing it.
           </T>
@@ -1143,6 +1148,9 @@ function EditorForm({
                 ))
               )}
             </InsetGroup>
+            {runs && olderRunsExist ? (
+              <SectionFooter>{`Showing the ${runs.length} most recent runs.`}</SectionFooter>
+            ) : null}
           </View>
         )}
 

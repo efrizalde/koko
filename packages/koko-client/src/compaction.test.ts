@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canCompactThread } from "./compaction";
+import { canCompactThread, harnessCompaction, harnessCompactionDetail } from "./compaction";
 
 const command = (name: string) => ({ name, description: "" });
 
@@ -25,5 +25,19 @@ describe("canCompactThread", () => {
   test("a differently named compaction command stays unsupported", () => {
     expect(canCompactThread("acp", true, [command("compress")])).toBe(false);
     expect(canCompactThread("antigravity", true, [command("compact")])).toBe(false);
+  });
+});
+
+describe("harnessCompaction trigger", () => {
+  test("automatic compaction reads differently from asked-for", () => {
+    const auto = harnessCompaction("Context compacted automatically", { trigger: "auto" });
+    expect(auto?.state).toBe("done");
+    expect(auto?.trigger).toBe("auto");
+    expect(harnessCompactionDetail(auto!, null)).toBe("Auto-compacted");
+    const manual = harnessCompaction("context compacted", { trigger: "manual" });
+    expect(harnessCompactionDetail(manual!, null)).toBe("Compacted on request");
+    const plain = harnessCompaction("context compacted", null);
+    expect(plain?.trigger).toBeNull();
+    expect(harnessCompactionDetail(plain!, null)).toBe("Compacted");
   });
 });

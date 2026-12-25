@@ -1,16 +1,17 @@
 import { DOCK_ICONS } from './icons.ts'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import type { BranchInfo, Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitFileStatus, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
-import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
+import { PROJECT_ROOTS_GIT_HISTORY_FEATURE, type BranchInfo, type Checkpoint, type Diff as ThreadDiff, type DiffSource, type FileChange, type GitFileStatus, type GitLogEntry, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
+import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { autoFollowPull } from '../pulls/follow.ts'
+import { filterFiles } from '../pulls/changes/model.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -33,8 +34,11 @@ import { diffRangeFor } from './binaryDiffInfo.ts'
 import { NativeDiffHeader } from '../native/DiffView.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
+import { useControls } from '../kit/controls.ts'
+import { focusVisibleOutline } from '../kit/focusOutline.ts'
 import { openDockFile } from './store.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
+import { fileIconColors } from '../native/file-icon-colors.ts'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { LoadingLines } from './loading.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
@@ -47,10 +51,13 @@ import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
 import { foldSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { toast } from '../shell/toasts.tsx'
-import { aheadLabel, beginGitWrite, defaultIncludeUnstaged, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, stagedFiles, stagingBlocker, subscribeGitWrites } from '../environment/commitActions.ts'
+import { aheadLabel, batchVerbLabel, beginGitWrite, defaultIncludeUnstaged, discardBatchWarning, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, stagedFiles, stagingBlocker, subscribeGitWrites, type FileSelectionClick } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from './DiffComments.tsx'
 import { CommitHistory } from './CommitHistory.tsx'
+import { gitFolders } from '../environment/gitFolders.ts'
+import { PickerChip } from '../kit/PickerChip.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 import { revalidateDiffComments, staleDiffComments } from './diffCommentQueue.ts'
 import { firstChangedLine } from './diffComments.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
@@ -161,13 +168,22 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [source, setSource] = useState<DiffSource>({ kind: 'thread' })
   const [turns, setTurns] = useState<Checkpoint[]>([])
   const [selectedCommit, setSelectedCommit] = useState('')
+  // Commit history can read one of the chat's additional Git folders (#997).
+  // The picker only shows when the daemon scopes history to a folder; an
+  // older daemon would ignore root_id and show the main checkout.
+  const historyFolders = gitFolders(thread, !!threadClientOrNull(thread.id)?.info?.features?.includes(PROJECT_ROOTS_GIT_HISTORY_FEATURE))
+  const [historyRootId, setHistoryRootId] = useState<string | null>(null)
+  const historyFolder = historyFolders.find((folder) => folder.root_id === historyRootId) ?? null
+  const historyScope = source.kind === 'commit' && historyFolder ? { root_id: historyFolder.root_id } : {}
   const [bases, setBases] = useState<BranchInfo[]>([])
   const [branchBase, setBranchBase] = useState<string | null>(null)
   const [copying, setCopying] = useState(false)
   const [repoFilter, setRepoFilter] = useState<string | null>(null)
+  const [pathFilter, setPathFilter] = useState('')
   const [findQuery, setFindQuery] = useState('')
   const [findPatches, setFindPatches] = useState<Map<string, string>>(new Map())
   const [findTruncated, setFindTruncated] = useState(false)
+  const [findFailed, setFindFailed] = useState<Set<string>>(new Set())
   const [openFiles, setOpenFiles] = useState<Map<string, boolean>>(new Map())
   const [diff, setDiff] = useState<ThreadDiff | null>(null)
   // Which source `diff` was read for, so a focus request never applies to a stale source's file list.
@@ -176,6 +192,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmingDiscard, setConfirmingDiscard] = useState<string | null>(null)
+  // Multi-file selection (#1623): one source section at a time, so the
+  // staged and unstaged lists never mix. A plain click keeps a one-file
+  // selection as the range anchor and still opens the file as today.
+  const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(new Set())
+  const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null)
+  const [confirmingBatchDiscard, setConfirmingBatchDiscard] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
   const [loaded, setLoaded] = useState(false)
@@ -205,7 +227,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     publishSurfaceReference(`diff:${thread.id}:${mode}`, hash ? { kind: 'commit', text: hash } : null)
   }, [source, turns, thread.id, mode])
   useEffect(() => () => publishSurfaceReference(`diff:${thread.id}:${mode}`, null), [thread.id, mode])
-  useEffect(() => { setFindPatches(new Map()); setFindTruncated(false) }, [generation])
+  useEffect(() => { setFindPatches(new Map()); setFindFailed(new Set()); setFindTruncated(false) }, [generation])
   useEffect(() => { setFindTruncated(false) }, [source])
   useEffect(() => {
     const client = threadClientOrNull(thread.id)
@@ -226,7 +248,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     })
     // A commit or turn source with nothing picked yet waits for its picker data.
     if ((source.kind === 'commit' && !source.commit) || (source.kind === 'turn' && !source.turn_id)) return () => { current = false; unsubscribe() }
-    void client.call('threads.diff', { thread_id: thread.id, source, include_patch: false }).then(changes => {
+    void client.call('threads.diff', { thread_id: thread.id, source, include_patch: false, ...historyScope }).then(changes => {
       if (!current) return
       setDiff(changes); setDiffSource(source); setLoaded(true)
       if (source.kind === 'thread') onStats?.(changes.files.reduce((n, f) => n + f.additions, 0), changes.files.reduce((n, f) => n + f.deletions, 0))
@@ -237,7 +259,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       setLoaded(true)
     })
     return () => { current = false; unsubscribe() }
-  }, [thread.id, generation, onStats, live, source])
+  }, [thread.id, generation, onStats, live, source, historyFolder?.root_id])
   useEffect(() => onOpenEvent((event) => {
     // A revert rewrites the workspace under an open diff: reload so thread/uncommitted sources show the
     // restored state and a discarded turn source switches to its discarded labeling without a manual refresh.
@@ -299,19 +321,26 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     : thread.status === 'archived' ? 'This thread is archived.'
     : stagingBlocker(git, thread.status, false)
   const discardBlocked = fileBlocked ?? stagingBlocker(git, thread.status, true)
-  const actOnFile = async (kind: 'stage' | 'unstage' | 'discard', filePath: string) => {
-    if (busy || fileBlocked || (kind === 'discard' && discardBlocked)) return
+  const actOnFiles = async (kind: 'stage' | 'unstage' | 'discard', paths: string[]) => {
+    if (!paths.length || busy) return
+    const blocked = fileBlocked ?? (kind === 'discard' ? discardBlocked : null) ?? writeHold
+    if (blocked) { setNotice(blocked); return }
     const endWrite = beginGitWrite(writeKey, kind === 'stage' ? 'Stage' : kind === 'unstage' ? 'Unstage' : 'Discard')
-    if (!endWrite) return
+    if (!endWrite) { setNotice(gitWriteHold(writeKey)); return }
     setBusy(kind)
     try {
-      const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : kind === 'unstage' ? 'git.unstage' : 'git.discard', { thread_id: thread.id, paths: [filePath] })
+      const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : kind === 'unstage' ? 'git.unstage' : 'git.discard', { thread_id: thread.id, paths })
       setGit(status)
       setConfirmingDiscard(null)
-      setNotice(kind === 'stage' ? `Staged ${filePath}` : kind === 'unstage' ? `Unstaged ${filePath}` : `Discarded ${filePath}`)
+      setConfirmingBatchDiscard(false)
+      setSelectedPaths(new Set())
+      setSelectionAnchor(null)
+      const done = kind === 'stage' ? 'Staged' : kind === 'unstage' ? 'Unstaged' : 'Discarded'
+      setNotice(paths.length === 1 ? `${done} ${paths[0]}` : `${done} ${paths.length} files`)
       refresh()
-    } catch (e) { toastProblem(e, { action: `${kind} ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
+    } catch (e) { toastProblem(e, { action: paths.length === 1 ? `${kind} ${paths[0]}` : `${kind} ${paths.length} files`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
   }
+  const actOnFile = (kind: 'stage' | 'unstage' | 'discard', filePath: string) => void actOnFiles(kind, [filePath])
   // Per-hunk staging (#109): the uncommitted source stages a hunk, the
   // staged source unstages it. The daemon validates the fragment and
   // applies it to the index only.
@@ -332,12 +361,56 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     : undefined
   const allFiles = useMemo(() => (diff?.files ?? []).filter((file) => !path || file.path === path), [diff, path])
   // Hand-written files first, generated files last (group rows order within each repository).
-  const files = useMemo(() => orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles), [allFiles, repoFilter])
+  const sourceFiles = useMemo(() => orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles), [allFiles, repoFilter])
+  // Path filter (#1624): narrows the visible list only. Stage, discard and
+  // commit still act on the files the person picks, or the whole tree.
+  const filtering = !path && pathFilter.trim().length > 0
+  const files = useMemo(() => filtering ? filterFiles(sourceFiles, pathFilter) : sourceFiles, [sourceFiles, filtering, pathFilter])
+  // Selection follows the visible order and drops paths a refresh removed.
+  const visiblePaths = useMemo(() => files.map((file) => file.path), [files])
+  useEffect(() => {
+    setSelectedPaths((current) => {
+      const next = pruneFileSelection(current, visiblePaths)
+      return next.size === current.size ? current : next
+    })
+  }, [visiblePaths])
+  useEffect(() => { setSelectedPaths(new Set()); setSelectionAnchor(null); setConfirmingBatchDiscard(false) }, [thread.id, source.kind])
+  const selectedFiles = files.filter((file) => selectedPaths.has(file.path))
+  const multiSelected = staging && mode === 'list' && selectedFiles.length > 1
+  const clickFile = (file: FileChange, click: FileSelectionClick) => {
+    const next = nextFileSelection(visiblePaths, selectedPaths, selectionAnchor, file.path, click)
+    setSelectedPaths(next.selected)
+    setSelectionAnchor(next.anchor)
+    setConfirmingBatchDiscard(false)
+  }
+  // A mixed staged and unstaged selection stages or unstages only its
+  // subset, so each verb label names the count it acts on. Discard's
+  // warning, button and acted paths all read the one discard list.
+  const selectedStatuses = selectedFiles.map((file) => fileStatus.get(file.path))
+  const stagePaths = selectedBatchPaths(selectedStatuses, 'stage')
+  const unstagePaths = selectedBatchPaths(selectedStatuses, 'unstage')
+  const discardStatuses = selectedStatuses.filter((status) => !!status)
+  const discardPaths = discardStatuses.map((status) => status.path)
   // A group thread groups its files under one header per repository (`GroupDiff.tsx`).
   const included = includedMembers(thread.members)
   const { collapsed, toggle, expand } = useCollapsedRepos()
   const focusRequest = useDiffFocusRequest()
   const { renderer } = useGpuix()
+  const changeRowRefs = useRef(new Map<string, PublicInstance>())
+  // Arrow keys travel the list; with Shift the range extends from the anchor.
+  const moveSelectionFocus = (file: FileChange, direction: 1 | -1, extend: boolean) => {
+    const index = visiblePaths.indexOf(file.path)
+    const target = visiblePaths[Math.max(0, Math.min(visiblePaths.length - 1, index + direction))]
+    if (!target || target === file.path) return
+    const element = changeRowRefs.current.get(target)
+    if (element) renderer?.focusElement?.(element.id)
+    if (extend) {
+      const next = nextFileSelection(visiblePaths, selectedPaths, selectionAnchor ?? file.path, target, 'range')
+      setSelectedPaths(next.selected)
+      setSelectionAnchor(next.anchor)
+      setConfirmingBatchDiscard(false)
+    }
+  }
   const listRef = useRef<PublicInstance | null>(null)
   // One width observer for the entire list, independent of the number of files.
   const [listWidth, setListWidth] = useState(0)
@@ -355,6 +428,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const dirty = group ? groupDirty(thread, diff, git) : { files: 0, repos: 0 }
   const blocker = gitWriteBlocker(git, thread.status, group)
   const remote = hasRemote(git, group)
+  const barBlocker = selectionBlockerLine(fileBlocked ?? writeHold, fileBlocked ? null : discardBlocked, git?.is_git && !group ? blocker ?? writeHold : null)
   const repoNames = useMemo(() => [...new Set(allFiles.map((f) => f.repo ?? '').filter(Boolean))], [allFiles])
   // Find in diff: patches load for the first FIND_FILE_CAP text files; matches unfold their file.
   const searching = mode === 'all' && findQuery.trim().length > 0
@@ -367,34 +441,33 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       for (const file of wanted) {
         if (!current) return
         try {
-          const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, path: file.path, include_patch: true })
+          const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, path: file.path, include_patch: true, ...historyScope })
           if (current) { setFindPatches((map) => new Map(map).set(file.path, result.patch)); if (result.patch_truncated) setFindTruncated(true) }
-        } catch { /* a file that fails to load simply has no matches */ }
+        } catch { if (current) setFindFailed((set) => new Set(set).add(file.path)) /* a file that fails to load simply has no matches */ }
       }
     })()
     return () => { current = false }
-  }, [searching, files, findPatches, source, thread.id])
-  const matches = useMemo(() => {
-    if (!searching) return new Map<string, ReturnType<typeof findInPatch>>()
-    const map = new Map<string, ReturnType<typeof findInPatch>>()
-    for (const [filePath, patch] of findPatches) map.set(filePath, findInPatch(patch, findQuery))
-    return map
-  }, [searching, findPatches, findQuery])
+  }, [searching, files, findPatches, source, thread.id, historyFolder?.root_id])
+  // Only visible files count: loaded patches outlive a path filter change.
+  const matches = useMemo(() => searching ? findInVisiblePatches(findPatches, files.map((f) => f.path), findQuery) : new Map<string, ReturnType<typeof findInPatch>>(), [searching, findPatches, files, findQuery])
   const matchTotal = [...matches.values()].reduce((n, m) => n + m.count, 0)
+  // Patches load one file at a time; the spoken count waits for the last one instead of announcing partial totals.
+  const findLoading = searching && files.filter((f) => !f.binary).slice(0, FIND_FILE_CAP).some((f) => !findPatches.has(f.path) && !findFailed.has(f.path))
+  const findCountText = `${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${files.filter((f) => !f.binary).length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`
   // Generated files start collapsed; a file opened as its own tab (`path`) was chosen explicitly and follows the standing default. An explicit toggle in this view always wins.
   const startsGenerated = (file: FileChange) => !path && isGeneratedFile(file)
   const fileOpen = (file: FileChange) => searching && (matches.get(file.path)?.count ?? 0) > 0 ? true : diffFileOpen(openFiles, file.path, startsGenerated(file), settings.defaultOpen)
   const toggleFile = (file: FileChange) => setOpenFiles((map) => toggleDiffFileOpen(map, file.path, startsGenerated(file), settings.defaultOpen))
   const pickSource = (kind: string) => {
-    setFindPatches(new Map())
+    setFindPatches(new Map()); setFindFailed(new Set())
     if (kind === 'turn') setSource({ kind: 'turn', turn_id: turns.at(-1)?.turn_id ?? '' })
     else if (kind === 'commit') setSource({ kind: 'commit', commit: selectedCommit })
     else if (kind === 'branch') setSource({ kind: 'branch', base: branchBase })
     else setSource({ kind } as DiffSource)
   }
-  const pickBase = (base: string | null) => { setFindPatches(new Map()); setBranchBase(base); setSource({ kind: 'branch', base }) }
+  const pickBase = (base: string | null) => { setFindPatches(new Map()); setFindFailed(new Set()); setBranchBase(base); setSource({ kind: 'branch', base }) }
   const pickCommit = useCallback((commit: GitLogEntry) => {
-    setFindPatches(new Map())
+    setFindPatches(new Map()); setFindFailed(new Set())
     setSelectedCommit(commit.hash)
     setSource({ kind: 'commit', commit: commit.hash })
   }, [])
@@ -405,7 +478,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     if (copying) return
     setCopying(true)
     try {
-      const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, include_patch: true })
+      const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, include_patch: true, ...historyScope })
       const verdict = patchCopyVerdict(result)
       if (!verdict.ok) { toast.warning(verdict.reason); return }
       copyText(verdict.patch)
@@ -428,6 +501,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     }
     if (repoFilter && (file.repo ?? '') !== repoFilter) { setRepoFilter(null); return }
     if (findQuery) { setFindQuery(''); return }
+    if (pathFilter) { setPathFilter(''); return }
     if (group && file.repo && collapsed.has(file.repo)) { expand(file.repo); return }
     if (focusSeeded.current !== focusRequest.nonce) {
       focusSeeded.current = focusRequest.nonce
@@ -438,7 +512,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     if (index < 0 || !listRef.current) return
     renderer?.scrollToItem?.(listRef.current.id, index)
     clearDiffFocus(focusRequest)
-  }, [acceptDiffFocus, mode, path, focusRequest, thread.id, source.kind, loaded, diff, diffSource, repoFilter, findQuery, group, collapsed, expand, rows, files, renderer, refresh])
+  }, [acceptDiffFocus, mode, path, focusRequest, thread.id, source.kind, loaded, diff, diffSource, repoFilter, findQuery, pathFilter, group, collapsed, expand, rows, files, renderer, refresh])
   return <>
     {mode === 'list' && <>
     <div {...ISLAND} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2, padding: 6, flexShrink: 0 }}>
@@ -499,34 +573,43 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           <MenuCheckboxItem id="rich-markdown" testId="diff-rich-markdown" label="Rich Markdown preview" checked={settings.richMarkdown} onCheckedChange={(value) => setDiffSettings({ richMarkdown: value })} />
           <MenuCheckboxItem id="default-open" label="Files open by default" checked={settings.defaultOpen} onCheckedChange={(value) => setDiffSettings({ defaultOpen: value })} />
           <MenuSeparator />
-          <MenuItem id="copy-patch" testId="diff-copy-patch" label={copying ? 'Copying…' : 'Copy patch'} disabled={copying || !files.length} onSelect={() => void copyPatch()} />
+          <MenuItem id="copy-patch" testId="diff-copy-patch" label={copying ? 'Copying…' : 'Copy patch'} disabled={copying || !sourceFiles.length} onSelect={() => void copyPatch()} />
         </Menu>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, diffSource)}</Label>
         {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
-          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
+          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setFindFailed(new Set()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
         </Menu>}
         {source.kind === 'branch' && <DiffBaseMenu bases={bases} base={source.base ?? null} automatic={diff?.base ?? null} onPick={pickBase} />}
+        {source.kind === 'commit' && historyFolders.length > 0 && <Menu align="end" minWidth={260} testId="diff-history-folder-menu" trigger={(open) => <PickerChip bare icon={A.foldersPicker} motion="foldersPicker" open={open} truncate maxWidth={140} label={`Folder: ${historyFolder?.alias ?? 'Main'}`}>{historyFolder?.alias ?? 'Main'}</PickerChip>}>
+          <MenuLabel>History in</MenuLabel>
+          <MenuItem id="main" label="Main folder" description="The chat's working folder" checked={!historyFolder} onSelect={() => { setSelectedCommit(''); setSource({ kind: 'commit', commit: '' }); setHistoryRootId(null) }} />
+          {historyFolders.map((folder) => <MenuItem key={folder.root_id} id={folder.root_id} testId={`diff-history-folder-${folder.alias}`} label={folder.alias} description={folder.effective_path} checked={historyFolder?.root_id === folder.root_id} onSelect={() => { setSelectedCommit(''); setSource({ kind: 'commit', commit: '' }); setHistoryRootId(folder.root_id) }} />)}
+        </Menu>}
       </div>
       {group && repoNames.length > 1 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Label color={t.textTertiary} size={11}>Repository</Label>
         <Segmented testId="diff-repo-filter" aria-label="Repository filter" size="sm" value={repoFilter ?? ''} onChange={(value) => setRepoFilter(value || null)} options={[{ value: '', label: 'All' }, ...repoNames.map((repo) => ({ value: repo, label: repo.split('/').pop() ?? repo }))]} />
       </div>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Filter files" testId="diff-files-filter" value={pathFilter} onChange={setPathFilter} placeholder="Filter files" size="sm" width="100%" /></div>
+        <div testId="diff-files-filter-count" role="status" aria-live="polite" aria-label={filtering ? `${files.length} of ${sourceFiles.length} files shown` : ''} style={{ display: 'flex', flexShrink: 0 }}>{filtering && !files.length && <Label color={t.textTertiary} size={11}>{`${files.length} of ${sourceFiles.length}`}</Label>}</div>
+      </div>
       {mode === 'all' && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Find in diff" testId="diff-find" value={findQuery} onChange={setFindQuery} placeholder="Find in diff" size="sm" width="100%" /></div>
-        {searching && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{`${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`}</Label>}
+        <div testId="diff-find-count" role="status" aria-live="polite" aria-label={searching ? (findLoading ? 'Searching.' : findCountText) : ''} style={{ display: 'flex', flexShrink: 0 }}>{searching && <Label color={t.textTertiary} size={11}>{findCountText}</Label>}</div>
       </div>}
     </div>}
     {!path && source.kind === 'commit' && <div style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 4, flexShrink: 0 }}>
-      <CommitHistory threadId={thread.id} selected={source.commit} onSelect={pickCommit} refreshKey={generation} height={mode === 'list' ? 220 : 264} />
+      <CommitHistory threadId={thread.id} rootId={historyFolder?.root_id} selected={source.commit} onSelect={pickCommit} refreshKey={generation} height={mode === 'list' ? 220 : 264} />
     </div>}
     {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn, these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{filtering && sourceFiles.length ? 'No files match this filter.' : source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
-        <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{`${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
+        <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{filtering ? `${files.length} of ${sourceFiles.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
         <Label color={t.green} size={11}>{`+${files.reduce((n, f) => n + f.additions, 0)}`}</Label>
         <Label color={t.red} size={11}>{`−${files.reduce((n, f) => n + f.deletions, 0)}`}</Label>
         {group && <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{`· ${changedReposLabel(changedRepos, included.length)}`}</Label>}
@@ -535,16 +618,35 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           <Button size="sm" variant="ghost" testId="diff-collapse-all" onClick={() => setOpenFiles((map) => setAllDiffFilesOpen(map, files.map((file) => file.path), false))}>Collapse</Button>
         </>}
       </div>
+      {multiSelected && <div testId="changes-selection-bar" style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 6, marginRight: 6, marginBottom: 4, paddingLeft: 8, paddingRight: 6, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: t.buttonSecondary, flexShrink: 0 }}>
+        {confirmingBatchDiscard ? <>
+          <Label size={12} color={t.text}>{discardBatchWarning(discardStatuses)}</Label>
+          {barBlocker && <Label size={11} color={t.textSecondary}>{barBlocker}</Label>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+            <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirmingBatchDiscard(false)}>Cancel</Button>
+            <Button size="sm" variant="destructive" disabled={!!busy || !!discardBlocked || !!writeHold} testId="changes-discard-selected-yes" onClick={() => void actOnFiles('discard', discardPaths)}>{batchVerbLabel(discardStatuses.every((status) => status.untracked) ? 'Delete' : 'Discard', discardPaths.length, selectedFiles.length)}</Button>
+          </div>
+        </> : <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <Label size={12} color={t.text} style={{ flexGrow: 1 }}>{`${selectedFiles.length} selected`}</Label>
+            {stagePaths.length > 0 && <Button size="sm" variant="ghost" disabled={!!busy || !!fileBlocked || !!writeHold} testId="changes-stage-selected" onClick={() => void actOnFiles('stage', stagePaths)}>{batchVerbLabel('Stage', stagePaths.length, selectedFiles.length)}</Button>}
+            {unstagePaths.length > 0 && <Button size="sm" variant="ghost" disabled={!!busy || !!fileBlocked || !!writeHold} testId="changes-unstage-selected" onClick={() => void actOnFiles('unstage', unstagePaths)}>{batchVerbLabel('Unstage', unstagePaths.length, selectedFiles.length)}</Button>}
+            <Button size="sm" variant="ghost" danger disabled={!!busy || !!discardBlocked || !!writeHold} testId="changes-discard-selected" onClick={() => setConfirmingBatchDiscard(true)}>{batchVerbLabel('Discard', discardPaths.length, selectedFiles.length)}</Button>
+            <Button size="sm" variant="ghost" disabled={!!busy} testId="changes-clear-selection" onClick={() => { setSelectedPaths(new Set()); setSelectionAnchor(null) }}>Clear</Button>
+          </div>
+          {barBlocker && <Label size={11} color={t.textSecondary}>{barBlocker}</Label>}
+        </>}
+      </div>}
       <virtual-list {...PR_SCROLL_LAYOUT} overdraw={0} ref={listRef} testId={mode === 'list' ? 'dock-diff-list' : 'diff-tab-list'} style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
         {rows
           ? rows.map((row) => row.kind === 'repo'
             ? <div key={`repo:${row.group.repo.path}`}><RepoHeader group={row.group} open={row.open} branch={repoBranch(thread, git, row.group.repo.path)} onToggle={() => toggle(row.group.repo.path)} /></div>
             : mode === 'list'
               ? <ChangeRow key={row.file.path} file={row.file} threadId={thread.id} repo={row.repo} />
-              : <FileDiff listWidth={listWidth} key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} diffRange={diffRangeFor(diff, row.file)} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} layout={layout} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
+              : <FileDiff listWidth={listWidth} key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} rootId={historyFolder?.root_id} diffRange={diffRangeFor(diff, row.file)} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} layout={layout} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
           : files.map((file) => mode === 'list'
-            ? <ChangeRow key={file.path} file={file} threadId={thread.id} actions={fileActions(file)} />
-            : <FileDiff listWidth={listWidth} key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} diffRange={diffRangeFor(diff, file)} open={fileOpen(file)} onToggle={() => toggleFile(file)} layout={layout} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} actions={fileActions(file)} />)}
+            ? <ChangeRow key={file.path} file={file} threadId={thread.id} actions={multiSelected ? undefined : fileActions(file)} selected={staging && selectedPaths.has(file.path)} onSelect={staging ? (click) => clickFile(file, click) : undefined} onMove={staging ? (direction, extend) => moveSelectionFocus(file, direction, extend) : undefined} rowRef={(element) => { if (element) changeRowRefs.current.set(file.path, element); else changeRowRefs.current.delete(file.path) }} />
+            : <FileDiff listWidth={listWidth} key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} rootId={historyFolder?.root_id} diffRange={diffRangeFor(diff, file)} open={fileOpen(file)} onToggle={() => toggleFile(file)} layout={layout} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} actions={fileActions(file)} />)}
       </virtual-list>
     </>}
   </>
@@ -624,7 +726,7 @@ export function HunkActionRows({ file, patch, actions }: { file: FileChange; pat
   </div>
 }
 
-export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, source, diffRange, open, onToggle, layout, patchOverride, match, query, actions }: { listWidth: number; file: FileChange; threadId: string; source: DiffSource; diffRange?: { from: string; to: string } | null; open: boolean; onToggle: () => void; layout: DiffLayout; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string; actions?: FileGitActions }) {
+export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, source, rootId, diffRange, open, onToggle, layout, patchOverride, match, query, actions }: { listWidth: number; file: FileChange; threadId: string; source: DiffSource; rootId?: string | null; diffRange?: { from: string; to: string } | null; open: boolean; onToggle: () => void; layout: DiffLayout; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string; actions?: FileGitActions }) {
   const t = useTheme()
   const settings = useDiffSettings()
   const [patch, setPatch] = useState<string | null>(null)
@@ -636,11 +738,11 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
     if (!open || patch !== null || patchOverride !== undefined || file.binary) return
     let current = true
     setError(null)
-    void callThread(threadId, 'threads.diff', { thread_id: threadId, source, path: file.path, include_patch: true }).then((result) => {
+    void callThread(threadId, 'threads.diff', { thread_id: threadId, source, path: file.path, include_patch: true, ...(source.kind === 'commit' && rootId ? { root_id: rootId } : {}) }).then((result) => {
       if (current) { setPatch(result.patch); setTruncated(!!result.patch_truncated) }
     }, (e) => { if (current) setError(e ?? new Error('Unknown failure')) })
     return () => { current = false }
-  }, [open, patch, patchOverride, file.path, file.binary, threadId, reload, source])
+  }, [open, patch, patchOverride, file.path, file.binary, threadId, reload, source, rootId])
   const rawPatch = patchOverride ?? patch
   // Rich Markdown (#302): a Markdown file opens as its rendered document,
   // Source keeps the patch and line comments. The display menu toggle turns
@@ -715,15 +817,31 @@ function EnvironmentRow({ icon, label, trailing, detail, onClick, disabled, busy
   return <div style={{ display: 'flex', flexDirection: 'column' }}>{row}<Label color={t.textTertiary} size={12} lineHeight={17} style={{ paddingLeft: 32, paddingRight: 8, paddingBottom: 4 }}>{detail}</Label></div>
 }
 
-/** A changed file in the dock: one click opens its diff as the preview tab, a double click keeps it. */
-const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string; actions?: FileGitActions }) {
+/** A changed file in the dock: one click opens its diff as the preview tab, a double click keeps it. Where staging applies, Cmd or Ctrl-click and Ctrl+Space toggle the file in the selection, Shift-click, Shift+Space and Shift+arrows take the range, and plain arrows travel. */
+const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions, selected, onSelect, onMove, rowRef }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string; actions?: FileGitActions; selected?: boolean; onSelect?: (click: FileSelectionClick) => void; onMove?: (direction: 1 | -1, extend: boolean) => void; rowRef?: (element: PublicInstance | null) => void }) {
   const t = useTheme()
+  const c = useControls()
   const { name, folder } = fileParts(file, repo ?? '')
-  return <div style={{ display: 'flex', flexDirection: 'column' }}><div testId={`dock-change-${file.path}`} role="button" tabIndex={0}
-    onClick={(e) => openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)}
-    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openDockFile(threadId, `diff:${file.path}`) }}
-    style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
-    <Icon source={diffFileIcons[getFileIconName(file.path)] ?? DOCK_ICONS.changes} size={14} color={t.textSecondary} />
+  const kind = getFileIconName(file.path)
+  const row = <div ref={rowRef} testId={`dock-change-${file.path}`} role="button" tabIndex={0} aria-pressed={onSelect ? !!selected : undefined}
+    onClick={(e) => {
+      const modifiers = (e as { modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean } }).modifiers
+      if (onSelect && modifiers?.shift) { onSelect('range'); return }
+      if (onSelect && (modifiers?.cmd || modifiers?.ctrl)) { onSelect('toggle'); return }
+      onSelect?.('plain')
+      openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)
+    }}
+    onKeyDown={(e) => {
+      const modifiers = (e as { modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean } }).modifiers
+      if (onMove && (e.key === 'down' || e.key === 'up')) { e.preventDefault?.(); onMove(e.key === 'down' ? 1 : -1, !!modifiers?.shift); return }
+      if (e.key !== 'enter' && e.key !== 'space') return
+      if (onSelect && e.key === 'space' && (modifiers?.cmd || modifiers?.ctrl)) { e.preventDefault?.(); onSelect('toggle'); return }
+      if (onSelect && modifiers?.shift) { e.preventDefault?.(); onSelect('range'); return }
+      onSelect?.('plain')
+      openDockFile(threadId, `diff:${file.path}`)
+    }}
+    style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, flexGrow: 1, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', backgroundColor: selected ? c.primary.bg : 'transparent', focusVisible: focusVisibleOutline(c.focus, !!selected), hover: selected ? undefined : { backgroundColor: t.buttonSecondaryHover } }}>
+    <Icon source={diffFileIcons[kind] ?? DOCK_ICONS.changes} size={14} color={fileIconColors[kind] ?? t.text} />
     <Label color={t.text} size={13} truncate style={{ flexShrink: 1 }}>{name}</Label>
     {folder && <Label color={t.textTertiary} size={12} truncate style={{ flexShrink: 2 }}>{folder}</Label>}
     {isGeneratedFile(file) && <Label color={t.textSecondary} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
@@ -731,6 +849,8 @@ const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions }: { f
     {file.additions > 0 && <Label color={t.green} size={11}>{`+${file.additions}`}</Label>}
     {file.deletions > 0 && <Label color={t.red} size={11}>{`−${file.deletions}`}</Label>}
   </div>
+  return <div style={{ display: 'flex', flexDirection: 'column' }}>
+  {onSelect ? <Tip label="Select several: Cmd or Ctrl-click, Shift-click for a range. Keyboard: Ctrl+Space toggles, Shift+Space or Shift+arrows take a range." side="left">{row}</Tip> : row}
   {actions && <div style={{ marginLeft: 6, marginRight: 6 }}><FileGitActionRow file={file} actions={actions} /></div>}
   </div>
 })

@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -54,21 +54,29 @@ test('built-in collisions are named, free chords are not', () => {
 test('the reference names the window chords the recorder used to miss', () => {
   expect(builtinCollision(parseChord('mod+z')!)).toBe('Undo')
   expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
-  expect(builtinCollision(parseChord('f2')!)).toBe('Rename thread')
-  expect(builtinCollision(parseChord('f6')!)).toBe('Next area')
-  expect(builtinCollision(parseChord('shift+f6')!)).toBe('Previous area')
-  expect(chordOwners(parseChord('f6')!).builtins).toEqual(['Next area'])
+  // Rename, area cycling, and tab cycling are bindable now, not fixed built-ins.
+  expect(builtinCollision(parseChord('f2')!)).toBeNull()
+  expect(builtinCollision(parseChord('f6')!)).toBeNull()
+  expect(builtinCollision(parseChord('shift+f6')!)).toBeNull()
+  expect(chordOwners(parseChord('f6')!).commands.map((owner) => owner.command.id)).toEqual(['next-area'])
+  expect(chordOwners(parseChord('shift+f6')!).commands.map((owner) => owner.command.id)).toEqual(['previous-area'])
+  expect(chordOwners(parseChord('f2')!).commands.map((owner) => owner.command.id)).toEqual(['rename-thread'])
+  expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
+  expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
+  expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
+  expect(chordOwners(parseChord('ctrl+shift+tab')!).commands.map((owner) => owner.command.id)).toEqual(['previous-tab'])
   const restore = setKeyPlatform('darwin')
   try {
-    expect(builtinCollision(parseChord('ctrl+tab')!)).toBe('Next tab')
-    expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBe('Previous tab')
     expect(builtinCollision(parseChord('mod+tab')!)).toBeNull()
+    expect(chordOwners(parseChord('mod+tab')!).commands).toEqual([])
   } finally { restore() }
   const restoreWin = setKeyPlatform('win32')
   try {
-    // Control is the primary key there, so the recorded spelling matches too.
-    expect(builtinCollision(parseChord('mod+tab')!)).toBe('Next tab')
-    expect(builtinCollision(parseChord('mod+shift+tab')!)).toBe('Previous tab')
+    // Control is the primary key there, so the recorded spelling names the same bindable pair.
+    expect(builtinCollision(parseChord('mod+tab')!)).toBeNull()
+    expect(builtinCollision(parseChord('mod+shift+tab')!)).toBeNull()
+    expect(chordOwners(parseChord('mod+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
+    expect(chordOwners(parseChord('mod+shift+tab')!).commands.map((owner) => owner.command.id)).toEqual(['previous-tab'])
   } finally { restoreWin() }
 })
 
@@ -221,7 +229,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(10)
+  expect(searchCommands('')).toHaveLength(15)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -241,7 +249,7 @@ test('search matches modifiers and keys in any order, names and symbols alike', 
       expect(ids).not.toContain('lower-reasoning-effort')
     }
     // On macOS ctrl is its own key: it finds the literal-Control pair, not Command chords.
-    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['lower-reasoning-effort', 'raise-reasoning-effort'])
+    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['next-tab', 'previous-tab', 'lower-reasoning-effort', 'raise-reasoning-effort'])
     expect(searchCommands('⌃⇧,').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
     expect(searchCommands('comma').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
   } finally {
@@ -286,9 +294,9 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['toggle-thread-read', 'settle-thread'])
-  expect(THREAD_COMMANDS[0]!.defaultChord).toBeNull()
-  expect(THREAD_COMMANDS[0]!.context).toBe('Thread')
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['rename-thread', 'toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS[1]!.defaultChord).toBeNull()
+  expect(THREAD_COMMANDS[1]!.context).toBe('Thread')
   expect(commandChord('toggle-thread-read')).toBeNull()
   expect(searchCommands('toggle unread').map(command => command.id)).toContain('toggle-thread-read')
   setCommandBinding('toggle-thread-read', 'mod+shift+r')
@@ -401,4 +409,19 @@ test('a shipped effort default yields to an explicit binding on the same chord',
     restore()
     resetAllBindings()
   }
+})
+
+test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
+  resetAllBindings()
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab'])
+  expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+  expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
+  expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
+  expect(searchCommands('previous tab').map(command => command.id)).toEqual(['previous-tab'])
+  setCommandBinding('next-tab', 'mod+shift+y')
+  expect(formatChord(commandChord('next-tab')!)).toBe('mod+shift+y')
+  setCommandBinding('next-tab', null)
+  expect(commandChord('next-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
 })

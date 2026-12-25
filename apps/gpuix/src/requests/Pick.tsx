@@ -4,6 +4,7 @@
 // Element picks are a choice card (rows, a status line while the page waits, a confirm with a crop); a file, image or window is a
 // closed form like `Secret.tsx`. All of them are built from the family's parts (`Card.tsx`). The overlay itself is drawn in the
 // page (`pick/pickerScript.ts`); this card only starts it and follows it (`pick/controller.ts`).
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import type { ChildProcess } from 'node:child_process'
@@ -57,7 +58,7 @@ function StatusLine({ glyph, spinner, label, trailing }: { glyph?: string; spinn
   const k = useCardTokens()
   return (
     <div testId="pick-status" role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
-      {spinner ? <Spinner size={14} color={k.t.textSecondary} /> : glyph ? <Icon source={glyph} size={14} color={k.t.textSecondary} /> : null}
+      {spinner ? <Spinner size={14} /> : glyph ? <Icon source={glyph} size={14} color={k.t.textSecondary} /> : null}
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{label}</Label>
       {trailing && <Label color={k.t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{trailing}</Label>}
     </div>
@@ -260,7 +261,7 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
           {rows.map(({ entry, depth }) => (
             <TreeRow key={entry.path} depth={depth + (folder && !query.trim() ? 1 : 0)} name={entry.name} glyph={entry.kind === 'directory' ? ICONS.folder : G.file} open={entry.kind === 'directory' ? expanded.has(entry.path) : undefined} selected={selected === entry.path} size={entry.kind === 'directory' ? undefined : entry.size ?? undefined} sub={query.trim() && !folder ? entry.path.slice(0, entry.path.length - entry.name.length).replace(/\/$/, '') : undefined} onClick={() => click(entry)} />
           ))}
-          {!rows.length && <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : listings[''] === 'loading' || listings[''] === undefined ? 'Loading…' : query.trim() ? 'No match' : 'Nothing here'}</Label>}
+          {!rows.length && (projectId && (listings[''] === 'loading' || listings[''] === undefined) ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : query.trim() ? 'No match' : 'Nothing here'}</Label>)}
         </div>
       </Well>
       <Hints
@@ -349,7 +350,7 @@ function ImagePick({ approval, input, badge }: { approval: ApprovalRequest; inpu
             {held.preview ? <Thumb src={held.preview} width={64} height={64} /> : <div style={{ display: 'flex', width: 64, height: 64, alignItems: 'center', justifyContent: 'center', borderRadius: 7, backgroundColor: k.chipBg }}><Icon source={G.file} size={22} color={k.t.textSecondary} /></div>}
             <KeyValues rows={[{ label: 'File', value: held.name }, { label: 'Size', value: formatSize(held.size) }]} />
           </>
-        ) : busy ? <Spinner size={16} color={k.t.textSecondary} /> : (
+        ) : busy ? <Spinner size={16} /> : (
           <>
             <Icon source={G.upload} size={18} color={over ? k.highlightFg : k.t.textSecondary} />
             <Label color={over ? k.highlightFg : k.t.text} size={13} lineHeight={18} weight={500}>{over ? 'Release to attach' : 'Drop the image here'}</Label>

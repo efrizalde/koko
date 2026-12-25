@@ -1,6 +1,7 @@
 // What a group shows (ADE-54): the chat (the leaf's conversation page) or the active document tab. Only the active tab of each
 // group is mounted: switching unmounts the old body and GPUIX releases it. Terminals keep their daemon session (the next mount
 // replays it); the browser keeps its one native web view per thread (`preview/Surface.tsx` places it in whichever slot shows).
+import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -20,6 +21,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { LoadingLines } from '../dock/loading.tsx'
 import { FileViewer } from '../dock/Explorer.tsx'
 import { DiffPane } from '../dock/Diff.tsx'
+import { PdfAttachmentTab } from '../dock/PdfPreview.tsx'
 import { ReviewPane } from '../dock/Review.tsx'
 import { RecapPane } from '../recap/RecapPane.tsx'
 import { ArtifactTab } from '../dock/Artifacts.tsx'
@@ -116,6 +118,7 @@ function TabBody({ leafId, threadId, tab, children }: { leafId: string; threadId
     case 'mermaid': return <MermaidTabWithKeys code={tab.code} />
     case 'svg': return <SvgTab code={tab.code} />
     case 'image': return <ImageTab threadId={threadId} source={tab.source} label={tab.label} />
+    case 'pdf': return <PdfAttachmentTab threadId={threadId} assetId={tab.assetId} name={tab.name} />
     case 'thread': return <ChildThreadTab leafId={leafId} childId={tab.id}>{children}</ChildThreadTab>
     case 'skill': return <SkillTab leafId={leafId} threadId={threadId} tab={tab} />
   }
@@ -264,7 +267,7 @@ function LocalImageTab({ threadId, source, label, keys }: { threadId: string; so
   const src = full ?? loaded.image?.source
   if (src) return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}><ZoomPane src={src} label={label ?? 'Image'} keys={keys} /></div>
   return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-    <Label color={t.textSecondary}>{loaded.failure?.reason ?? 'Loading image…'}</Label>
+    {loaded.failure ? <Label color={t.textSecondary}>{loaded.failure.reason}</Label> : <Working size={14} label="Loading image" />}
   </div>
 }
 
@@ -281,16 +284,15 @@ function AssetImageTab({ path, label, keys }: { path: string; label?: string; ke
   const src = full ?? asset.source
   if (src) return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}><ZoomPane src={src} label={label ?? 'Image'} keys={keys} /></div>
   return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-    <Label color={t.textSecondary}>{asset.failed ? 'Unable to load image.' : 'Loading image…'}</Label>
+    {asset.failed ? <Label color={t.textSecondary}>Unable to load image.</Label> : <Working size={14} label="Loading image" />}
   </div>
 }
 
 function DirectImageTab({ src, label, keys }: { src?: string; label?: string; keys: ZoomKeys }) {
-  const t = useTheme()
   // The picture zooms and pans like the lightbox's (`motion/ZoomSurface.tsx`); the margin is the surface's own.
   if (src) return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}><ZoomPane src={src} label={label ?? 'Image'} keys={keys} /></div>
   return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-    <Label color={t.textSecondary}>Loading image…</Label>
+    <Working size={14} label="Loading image" />
   </div>
 }
 

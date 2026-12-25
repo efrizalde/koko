@@ -6,12 +6,14 @@ import type { ContentPart } from "../state/protocol";
 import { assetSource, assetThumbnailSource, type RequestOwner } from "../state/machineRequests";
 import { Icon, T, Tap, styles } from "../ui/primitives";
 import { radius } from "../ui/theme";
+import { FindText } from "../ui/FindHighlight";
 import { AgentResultsList, ThreadMessageCard } from "./OrchestrationParts";
 import { SystemRowLine } from "./CoordinatorCards";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
-import { formatDurationMs, isAudioAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { formatDurationMs, isAudioAttachment, isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { AuthedImage } from "../ui/AuthedImage";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { PdfPreviewModal } from "./PdfViewer";
 
 /** `owner` is the thread (or machine) the attachment lives on; without it, the computer the phone is at. */
 export function imageSource(part: ContentPart, localUri?: string, owner?: RequestOwner) {
@@ -74,6 +76,48 @@ function TextAttachmentLine({
   );
 }
 
+/** A PDF attachment or media entry: its name line opens the in-app PDF viewer. */
+function PdfAttachmentLine({
+  assetId,
+  name,
+  owner,
+  onOpenAttachment,
+}: {
+  assetId: string;
+  name: string;
+  owner?: RequestOwner;
+  onOpenAttachment?: () => void;
+}) {
+  const [previewing, setPreviewing] = useState(false);
+  return (
+    <>
+      <View style={styles.line}>
+        <Tap
+          label={`Open ${name}`}
+          onPress={() => (onOpenAttachment ? onOpenAttachment() : setPreviewing(true))}
+          style={[styles.line, { flex: 1, paddingHorizontal: 2 }]}
+        >
+          <Icon name="doc" size={15} />
+          <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {name}
+          </T>
+          <Icon name="chevron.right" size={12} />
+        </Tap>
+        <DownloadButton name={name} assetId={assetId} owner={owner} />
+      </View>
+      {previewing && (
+        <PdfPreviewModal
+          threadId={owner?.threadId}
+          assetId={assetId}
+          name={name}
+          owner={owner}
+          onClose={() => setPreviewing(false)}
+        />
+      )}
+    </>
+  );
+}
+
 export function MessagePart({
   part,
   localUri,
@@ -110,10 +154,18 @@ export function MessagePart({
         resizeMode="contain"
       />
     );
-  if (part.type === "text") return <T selectable={selectable}>{part.text}</T>;
+  if (part.type === "text")
+    return (
+      <T selectable={selectable}>
+        <FindText text={part.text} />
+      </T>
+    );
   if (part.type === "image") return null;
   if (part.type === "media") {
-    const name = part.media.mime === "application/pdf" ? "Document.pdf" : "File";
+    const isPdf = isPdfAttachment("", part.media.mime);
+    const name = isPdf ? "Document.pdf" : "File";
+    if (isPdf)
+      return <PdfAttachmentLine assetId={part.media.hash} name={name} owner={owner} onOpenAttachment={onOpenAttachment} />;
     return (
       <View style={styles.line}>
         <T variant="footnote" style={{ flex: 1 }}>{part.media.mime}</T>
@@ -121,6 +173,8 @@ export function MessagePart({
       </View>
     );
   }
+  if (part.type === "attachment" && isPdfAttachment(part.name, part.media_type))
+    return <PdfAttachmentLine assetId={part.asset_id} name={part.name} owner={owner} onOpenAttachment={onOpenAttachment} />;
   if (part.type === "attachment" && isTextAttachment(part.name, part.media_type))
     return <TextAttachmentLine part={part} owner={owner} onOpenAttachment={onOpenAttachment} />;
   if (part.type === "thread_message") return <ThreadMessageCard part={part} />;

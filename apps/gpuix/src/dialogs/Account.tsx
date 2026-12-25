@@ -1,6 +1,8 @@
 // The Add account sheet: one dialog that picks an agent, a name and the machines, then runs one sign-in per machine
 // (`accounts/queue.ts`), each through that machine's own `providers.accounts.login.*` (browser, pasted code, device code or
 // a terminal). It also signs one account in again, on this computer or any other machine.
+import { Working } from '../kit/Working.tsx'
+import { Spinner } from '../kit/Spinner.tsx'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   accountDisplayName,
@@ -22,7 +24,6 @@ import { ANTIGRAVITY_ACCOUNTS_FEATURE } from '../../../../packages/koko-client/s
 import { PROVIDER_NAMES } from '../shared/lib/providerUsage.ts'
 import type { AccountLogin, AccountLoginMode, ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Rise } from '../motion/kit.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Dialog } from '../nav/overlay.tsx'
@@ -527,7 +528,7 @@ function SignInStep({ item, view, multiple, onResult, dismiss, close, reconnect 
   } else if (method === 'borrow') {
     body = borrowError
       ? <ErrorBody title={borrowError.view.title} message={borrowError.view.body} />
-      : <Body align="center" top={20}><MatrixLoader variant="orbit" dot={3} gap={2} /><Title center>{`Using ${item.lender?.machine}’s sign-in on ${item.machine}…`}</Title></Body>
+      : <Body align="center" top={20}><Spinner size={22} /><Title center>{`Using ${item.lender?.machine}’s sign-in on ${item.machine}…`}</Title></Body>
     footer = <>{footerLead}{borrowError && <><Button size="lg" testId="account-retry" onClick={tryAgain}>Try again</Button><Button size="lg" testId="account-sign-in-instead" variant="primary" onClick={signInInstead}>{borrowError.action}</Button></>}</>
   } else if (unbindError) {
     body = <ErrorBody title={unbindError.title} message={unbindError.body} />
@@ -546,7 +547,7 @@ function SignInStep({ item, view, multiple, onResult, dismiss, close, reconnect 
     footer = <>{footerLead}{login && <Button size="lg" testId="account-retry" variant="primary" onClick={() => { setFinishError(null); void settle(login) }}>Try again</Button>}</>
   } else if (handoff && login && (step === 'waiting' || step === null)) {
     body = <Body align="center" top={20}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><AccountAvatar kind={kind} size={32} instance={item.instance ?? 'new'} color={item.color ?? target?.color} />{authorizing && <MatrixLoader variant="orbit" dot={3} gap={2} />}</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><AccountAvatar kind={kind} size={32} instance={item.instance ?? 'new'} color={item.color ?? target?.color} />{authorizing && <Spinner size={22} />}</div>
       <Title center>{authorizing ? 'Finish signing in in your browser' : `Sign in to ${agent} on ${item.machine}`}</Title>
       {item.email && <Desc center>{item.email}</Desc>}
       {verifying && <Checking />}
@@ -561,7 +562,7 @@ function SignInStep({ item, view, multiple, onResult, dismiss, close, reconnect 
     const canCode = supportsPasteCode(kind) || supportsDeviceCode(kind)
     const codeMode: AccountLoginMode = supportsDeviceCode(kind) ? 'device_code' : 'paste'
     body = <Body align="center" top={20}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><AccountAvatar kind={kind} size={32} instance={item.instance ?? 'new'} color={item.color ?? target?.color} /><MatrixLoader variant="orbit" dot={3} gap={2} /></div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><AccountAvatar kind={kind} size={32} instance={item.instance ?? 'new'} color={item.color ?? target?.color} /><Spinner size={22} /></div>
       <Title center>{reauth ? `Sign in again to ${targetName}${onMachine}` : 'Finish signing in in your browser'}</Title>
       {url && <Desc center>{`We opened ${url}. Come back here when you’re done.`}</Desc>}
       {verifying && <Checking />}
@@ -719,8 +720,7 @@ function QuietLink({ children, onClick, testId }: { children: string; onClick: (
   return <Button testId={testId} variant="ghost" size="sm" onClick={onClick}>{children}</Button>
 }
 function Checking() {
-  const t = useTheme()
-  return <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><MatrixLoader variant="pulse" dot={2} gap={1.33} /><Label color={t.textSecondary} size={13} lineHeight={19.5}>Checking the sign-in…</Label></div>
+  return <Working label="Checking the sign-in" />
 }
 function RemoteNote({ host, transport }: { host: string; transport: 'SSH' | 'Tailscale' }) {
   const t = useTheme()

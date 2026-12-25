@@ -1,11 +1,14 @@
+import { Stars, Working } from '../kit/Working.tsx'
 import { Button } from '../kit/Button.tsx'
+import { PixelLogo } from '../kit/PixelMark.tsx'
 import { useEnvironment } from './environment.ts'
-import { shieldState, type ShieldState } from './shield.ts'
+import { shieldPriority, shieldState, type ShieldState } from './shield.ts'
 // Connection chrome (`App.tsx` `ConnectionShield` and `Welcome` in the desktop):
 //
 // - the shield over the whole window while the daemon connection is lost: every
-//   click is stopped (pages, menus, dialogs and settings all read the daemon),
-//   and a centred card says "Reconnecting to {env}…" with a spinner, or the
+//   click is stopped (pages, menus, dialogs and settings all read the daemon;
+//   What's new and the crash report do not, and stay usable over it),
+//   and a centred card says "Reconnecting to {env}" over the sparkles, or the
 //   error with a Reconnect button once the transport has given up;
 // - the Welcome screen while the first connection is made ("Connecting to
 //   {env}"), when the environment is unavailable, and when there is nothing to
@@ -13,11 +16,12 @@ import { shieldState, type ShieldState } from './shield.ts'
 //
 // The shield holds 300 ms before its scrim fades in over 200 ms (a blip never
 // flashes it), the card rises 6px as it fades, and both leave in 150 ms, all by
-// paint (no layout or render per frame). Under Reduce Motion they only fade. The
-// spinner uses the shared loader clock, which parks while it is not on screen.
+// paint (no layout or render per frame). Under Reduce Motion they only fade.
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useDialog } from '../dialogs/store.ts'
 import { restartLive } from '../nav/live.ts'
+import { useWhatsNew } from '../platform/whatsNew.ts'
 import { describe } from '../problems/describe.ts'
 import { EASE } from '../motion/kit.tsx'
 import { usePresence, useReturnFocus, WindowSized } from '../kit/AlertDialog.tsx'
@@ -25,8 +29,6 @@ import { TITLEBAR } from '../nav/TitleBar.tsx'
 import { useWindowControlsLayout } from '../nav/WindowControls.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { useWebOcclusionRef } from '../native/web-occlusion.ts'
-import { useLoopRunning, useLoopVisibility } from '../native/loop-visibility.ts'
-import { ISLAND, NATIVE_PAINT_ANIMATIONS, useLoaderStep } from '../MatrixLoader.tsx'
 import { connect, getClient, getState, resetClient, selectThread, set, useApp } from '../state.ts'
 import { ink, Label, LOGO_SVG, REDUCED_MOTION, useMaterial, useTheme } from '../ui.tsx'
 import { isCompleted, useFlow } from '../onboarding/flow.ts'
@@ -54,32 +56,10 @@ export async function reconnect() {
   })
 }
 
-/** The desktop spinner: a continuous rotating arc over a stationary faint ring. */
-const SPINNER_RING='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.6"/></svg>'
-const SPINNER_ARC='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
-export function Spinner({ size = 14, color }: { size?: number; color: string }) {
-  return NATIVE_PAINT_ANIMATIONS ? <ContinuousSpinner size={size} color={color} /> : <LegacySpinner size={size} color={color} />
-}
-const LEGACY_SPINNER = Array.from({ length: 8 }, (_, i) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="#000" stroke-opacity="0.2" stroke-width="1.6"/><path d="M14 8a6 6 0 0 0-6-6" stroke="#000" stroke-width="1.6" stroke-linecap="round" transform="rotate(${i * 45} 8 8)"/></svg>`)
-function LegacySpinner({ size, color }: { size: number; color: string }) {
-  const loop = useLoopVisibility(!REDUCED_MOTION)
-  const step = useLoaderStep(loop.visible)
-  return <svg ref={loop.ref} source={LEGACY_SPINNER[step]!} style={{width:size,height:size,color,flexShrink:0}} />
-}
-function ContinuousSpinner({ size, color }: { size: number; color: string }) {
-  const loop = useLoopRunning(!REDUCED_MOTION)
-  return <div ref={loop.ref} {...ISLAND} style={{ width: size, height: size, position: 'relative', flexShrink: 0, pointerEvents: 'none' }}>
-    <svg source={SPINNER_RING} style={{ width: size, height: size, color, pointerEvents: 'none' }} />
-    <svg {...(loop.running ? {paintAnimation:{kind:"rotate",cycleMs:1300}} : {})} source={SPINNER_ARC} style={{ position: 'absolute', left: 0, top: 0, width: size, height: size, color, pointerEvents: 'none' }} />
-  </div>
-}
-
 /** A short blip never flashes the scrim: it holds this long before fading in. Clicks are stopped from the first frame. */
 const REVEAL_DELAY = 0.3
 const FADE_IN = 0.2
 const FADE_OUT = 0.15
-/** Above every other window layer (the thread switcher is 8). */
-const SHIELD_PRIORITY = 9
 const swallow = () => {}
 /** No backing of its own: the scrim paints its true alpha over the window (as toasts and the zoom pill do). */
 const CLEAR = { blur: 0 }
@@ -98,18 +78,22 @@ export function ConnectionShield({ paused = false }: { paused?: boolean }) {
   // What the shield said last, so it can finish leaving with its own words.
   const [card, setCard] = useState(state.card)
   if (block && state.card !== card) setCard(state.card)
-  useReturnFocus(block && !!card)
+  const dialog = useDialog()?.kind
+  const localDialog = !!useWhatsNew() || dialog === 'crash' || dialog === 'report'
+  // A reconnect while a local dialog is open must not pull focus out of it.
+  useReturnFocus((block && !!card) || localDialog)
   if (!presence.mounted) return null
   // The stock native gives an anchored layer an opaque backing, so a card-less click guard there would black out the Welcome screen.
   if (!card && !PATCHED_NATIVE) return null
-  return <WindowSized>{(size) => <ShieldLayers size={size} card={card} phase={presence.phase} gen={presence.gen} done={presence.done} />}</WindowSized>
+  return <WindowSized>{(size) => <ShieldLayers size={size} card={card} localDialog={localDialog} phase={presence.phase} gen={presence.gen} done={presence.done} />}</WindowSized>
 }
 /** The former top banner's name, for the labs that still mount it. */
 export const ConnectionBanner = ConnectionShield
 
-function ShieldLayers({ size, card, phase, gen, done }: {
+function ShieldLayers({ size, card, localDialog, phase, gen, done }: {
   size: { width: number; height: number }
   card: ShieldState['card']
+  localDialog: boolean
   phase: 'enter' | 'exit'
   gen: number
   done: (event: { motionGeneration?: number }) => void
@@ -137,14 +121,22 @@ function ShieldLayers({ size, card, phase, gen, done }: {
   // Native web views (previews, pages) draw above the window, so they are dimmed and stopped under the scrim as well:
   // input only while there is no card, and not once the shield is leaving.
   const occludeRef = useWebOcclusionRef(0, phase === 'enter', card ? (t.variant === 'dark' ? 0.45 : 0.25) : 0, !card)
+  const priority = shieldPriority(card, localDialog)
+  // A local dialog keeps the keyboard. The card is keyed on this, so it takes focus once the dialog closes: a tick
+  // later, after the dialog has given focus back to the frozen page.
+  const [cardFocus, setCardFocus] = useState(!localDialog)
+  useEffect(() => {
+    const timer = setTimeout(() => setCardFocus(!localDialog), 0)
+    return () => clearTimeout(timer)
+  }, [localDialog])
   const stripWidth = Math.max(0, size.width - leading - trailing)
   return (
     <>
       {/* The title bar: it still drags the window, and the window's own buttons stay free. */}
-      <anchored backdrop={CLEAR} position={{ x: leading, y: 0 }} fit="snap" snapMargin={0} deferred occlude priority={SHIELD_PRIORITY}>
+      <anchored backdrop={CLEAR} position={{ x: leading, y: 0 }} fit="snap" snapMargin={0} deferred occlude priority={priority}>
         <div windowDrag onMouseDown={swallow} onClick={swallow} paintTransform={fade(false)} style={{ width: stripWidth, height: TITLEBAR, backgroundColor: tint, ...exiting }} />
       </anchored>
-      <anchored backdrop={CLEAR} position={{ x: 0, y: TITLEBAR }} fit="snap" snapMargin={0} deferred occlude priority={SHIELD_PRIORITY}>
+      <anchored backdrop={CLEAR} position={{ x: 0, y: TITLEBAR }} fit="snap" snapMargin={0} deferred occlude priority={priority}>
         <div
           ref={occludeRef}
           testId="connection-shield"
@@ -154,15 +146,15 @@ function ShieldLayers({ size, card, phase, gen, done }: {
           {...(PATCHED_NATIVE ? { onMotionComplete: (event: { motionGeneration?: number }) => { if (phase === 'exit' && event.motionGeneration === gen) done(event) } } : {})}
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: size.width, height: Math.max(0, size.height - TITLEBAR), paddingBottom: TITLEBAR, backgroundColor: tint, ...exiting }}
         >
-          {card && <div paintTransform={fade(true)} style={{ display: 'flex' }}><ShieldCard card={card} width={Math.min(400, size.width - 32)} /></div>}
+          {card && <div paintTransform={fade(true)} style={{ display: 'flex' }}><ShieldCard key={cardFocus ? 'top' : 'under'} card={card} focus={cardFocus} width={Math.min(400, size.width - 32)} /></div>}
         </div>
       </anchored>
     </>
   )
 }
 
-/** The card in the middle of the frozen window: a spinner while reconnecting, the reason and Reconnect once it gave up. */
-function ShieldCard({ card, width }: { card: 'reconnecting' | 'failed'; width: number }) {
+/** The card in the middle of the frozen window: the logo and sparkles while reconnecting, the reason and Reconnect once it gave up. */
+function ShieldCard({ card, focus, width }: { card: 'reconnecting' | 'failed'; focus: boolean; width: number }) {
   const { name: NAME, local } = useEnvironment()
   const t = useTheme()
   const g = useGlass()
@@ -178,7 +170,7 @@ function ShieldCard({ card, width }: { card: 'reconnecting' | 'failed'; width: n
       testId="connection-banner"
       role="status"
       tabIndex={0}
-      autoFocus
+      autoFocus={focus}
       backdrop={frostBackdrop(g, 'menus', 16)}
       style={{
         display: 'flex',
@@ -199,18 +191,18 @@ function ShieldCard({ card, width }: { card: 'reconnecting' | 'failed'; width: n
       }}
     >
       <GlassEdge radius={16} color={g.frostHighlight} />
-      <div style={{ display: 'flex', width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}>
+      <div style={{ display: 'flex', width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}>
         {failed
           ? <div style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.red }} />
-          : <Spinner size={22} color={t.text} />}
+          : <PixelLogo />}
       </div>
       <Label color={t.text} size={15} lineHeight={20} weight={600} style={{ textAlign: 'center' }}>
-        {failed ? `Can’t reach ${NAME}` : `Reconnecting to ${NAME}…`}
+        {failed ? `Can’t reach ${NAME}` : `Reconnecting to ${NAME}`}
       </Label>
       <Label color={t.textSecondary} size={13} lineHeight={19} style={{ textAlign: 'center', width: '100%' }}>
         {failed ? failure : 'Koko is paused until the connection is back.'}
       </Label>
-      {failed && <div style={{ display: 'flex', paddingTop: 6 }}><ReconnectButton /></div>}
+      <div style={{ display: 'flex', paddingTop: 6 }}>{failed ? <ReconnectButton /> : <Stars />}</div>
     </div>
   )
 }
@@ -243,28 +235,20 @@ export function Welcome({ kind }: { kind: WelcomeKind }) {
   const { name: NAME } = useEnvironment()
   const t = useTheme()
   const [shown, setShown] = useState(false)
-  // `DelayedSpinner`: a quick connection never flashes a spinner.
+  // A quick connection never flashes a loader.
   useEffect(() => {
     if (kind !== 'connecting') return
     const timer = setTimeout(() => setShown(true), 400)
     return () => clearTimeout(timer)
   }, [kind])
-  const logo = ink(t, 0.8)
   return (
     <div
       testId="welcome"
       style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingLeft: 24, paddingRight: 24 }}
     >
-      <svg source={LOGO_SVG} style={{ width: 40, height: 40, color: logo }} />
+      {kind === 'connecting' ? <PixelLogo /> : <svg source={LOGO_SVG} style={{ width: 40, height: 40, color: ink(t, 0.8) }} />}
       {kind === 'connecting' ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div style={{ display: 'flex', width: 13, height: 13, alignItems: 'center', justifyContent: 'center' }}>
-            {shown && <Spinner size={13} color={t.textSecondary} />}
-          </div>
-          <Label color={t.textSecondary} size={12} lineHeight={16}>
-            {`Connecting to ${NAME}`}
-          </Label>
-        </div>
+        <div style={{ display: 'flex', height: 18 }}>{shown && <Working label={`Connecting to ${NAME}`} />}</div>
       ) : kind === 'unavailable' ? (
         <Unavailable />
       ) : (

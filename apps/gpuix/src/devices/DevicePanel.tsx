@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { useGpuix, type ImgInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import { tmpdir } from 'node:os'
@@ -162,7 +163,7 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
     <div testId="device-viewport" style={{ ...column, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}
       onMouseDown={e => { if (!e.button) point('begin', e) }} onMouseMove={e => point('move', e)} onMouseUp={e => point('end', e)} onMouseLeave={e => point('end', e)}>
       <img ref={image} alt={device.name} objectFit="contain" style={{ width, height, pointerEvents: 'none' }} />
-      {!aspect && !error && <Label color={t.textSecondary}>Connecting…</Label>}
+      {!aspect && !error && <Working size={14} label="Connecting" />}
     </div>
     {!!error && <ProblemLine error={error} action="connect to the device" retry={() => setEpoch(n => n + 1)} />}
     {!!captureError && <ProblemLine error={captureError} action="capture a screenshot" retry={() => void attach()} />}

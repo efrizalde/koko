@@ -377,6 +377,7 @@ fn v1_session(base: &str, mode: PermissionMode) -> (Arc<OpencodeSession>, mpsc::
         events,
         state: Mutex::new(State {
             compact_operation: None,
+            manual_compaction: false,
             commands: vec![koko_protocol::ProviderCommand { name: "review".into(), description: "Review".into(), ..Default::default() }],
             context_windows: HashMap::new(),
             session_id: Some("ses_root".into()),
@@ -1481,4 +1482,74 @@ async fn a_turn_replaced_while_it_is_settled_is_left_alone() {
     assert!(drain(&mut rx).is_empty(), "the settled turn was not this one");
     let state = session.state.lock().await;
     assert!(state.active && state.current_message_id.as_deref() == Some("msg_next"));
+}
+
+#[test]
+fn a_retry_notice_shows_the_attempt_and_the_wait_or_stays_plain() {
+    let (text, data) = retry_notice(Some(2), Some(1_012_400), "529 overloaded", 1_000_000);
+    assert_eq!(text, "Retrying in 13 s (attempt 2): 529 overloaded");
+    assert_eq!(data["kind"], "provider_retry");
+    assert_eq!(data["key"], "529 overloaded");
+    assert_eq!(data["retry"], json!({ "attempt": 2, "retry_delay_ms": 12_400 }));
+
+    // A long multiline provider error stays on one clipped line, after the wait.
+    let long = format!("{}\nsecond line", "overloaded ".repeat(40));
+    let (text, _) = retry_notice(Some(1), Some(1_500), &long, 1_000);
+    assert!(!text.contains('\n'), "{text}");
+    assert!(text.starts_with("Retrying in under a second (attempt 1): overloaded"), "{text}");
+    assert!(text.chars().count() <= 160, "{text}");
+
+    // A time already past is due now, never a negative wait.
+    let (text, data) = retry_notice(Some(3), Some(900), "rate limited", 1_000);
+    assert_eq!(text, "Retrying now (attempt 3): rate limited");
+    assert_eq!(data["retry"]["retry_delay_ms"], 0);
+
+    // Missing attempt or timing keeps the plain notice exactly, with no retry data.
+    for (attempt, next) in [(None, Some(2_000)), (Some(1), None), (Some(0), Some(2_000)), (None, None)] {
+        let (text, data) = retry_notice(attempt, next, "rate limited", 1_000);
+        assert_eq!(text, "rate limited");
+        assert!(data.get("retry").is_none(), "{data}");
+    }
+
+    // An empty or whitespace message still reads as retrying, never blank.
+    for reason in ["", "  \n "] {
+        let (text, data) = retry_notice(None, None, reason, 1_000);
+        assert_eq!(text, "retrying");
+        assert_eq!(data["key"], "retrying");
+    }
+
+    // Subagent detail carries the attempt and reason only, no wait to go stale.
+    assert_eq!(retry_detail(Some(2), "429 rate limited"), "Retrying (attempt 2): 429 rate limited");
+    assert_eq!(retry_detail(Some(2), ""), "Retrying (attempt 2)");
+    assert_eq!(retry_detail(None, "429 rate limited"), "429 rate limited");
+    assert_eq!(retry_detail(Some(0), "  "), "retrying");
+}
+
+#[tokio::test]
+async fn retry_and_compaction_notices_name_the_wait_and_the_trigger() {
+    let (session, mut rx) = v1_session("http://127.0.0.1:9", PermissionMode::Supervised);
+    let next = now_ms() + 30_000;
+    session
+        .handle_event(&event(
+            "session.status",
+            json!({"sessionID": "ses_root", "status": {"type": "retry", "attempt": 2, "message": "429 rate limited", "next": next}}),
+        ))
+        .await;
+    // Automatic compaction reads differently from the asked-for one after it.
+    session.handle_event(&event("session.compacted", json!({"sessionID": "ses_root"}))).await;
+    session.state.lock().await.manual_compaction = true;
+    session.handle_event(&event("session.compacted", json!({"sessionID": "ses_root"}))).await;
+
+    let notices: Vec<(String, Option<Value>)> = drain(&mut rx)
+        .into_iter()
+        .filter_map(|event| match event {
+            DriverEvent::Notice { text, data, .. } => Some((text, data)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 3, "{notices:?}");
+    assert!(notices[0].0.starts_with("Retrying in 30 s (attempt 2): 429 rate limited"), "{}", notices[0].0);
+    assert_eq!(notices[0].1.as_ref().unwrap()["retry"]["attempt"], 2);
+    assert_eq!(notices[1], ("Context compacted automatically".into(), Some(json!({ "trigger": "auto" }))));
+    assert_eq!(notices[2], ("context compacted".into(), Some(json!({ "trigger": "manual" }))));
 }

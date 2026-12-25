@@ -27,7 +27,8 @@ import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
 import { InlineRuns } from "./InlineToken";
 import { createNote } from "../state/notes";
-import { newChatFromMessage, quoteMessage } from "../state/quote";
+import { savedMessageMarkdown } from "../state/notesModel";
+import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { errorText, getState, useThreadValue } from "../state/runtime";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import type { ThreadState } from "../state/transcript";
@@ -35,6 +36,7 @@ import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { AttachmentPreviewPager } from "./AttachmentPreviewPager";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { PdfPreviewModal } from "./PdfViewer";
 import { previewableAttachments } from "../state/attachmentPager";
 import { LongPressArea } from "./LongPressArea";
 import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
@@ -45,6 +47,7 @@ import {
   clampLinesOverflow,
 } from "../../../../packages/koko-client/src/messageClamp";
 import { MessagePart, imageSource, thumbnailSource } from "./MessagePart";
+import { useFindQuery } from "../ui/FindHighlight";
 import { AuthedImage } from "../ui/AuthedImage";
 
 /** The message as text: its words and mentions, in order. */
@@ -77,6 +80,7 @@ function bubbleMenu(
     ...(text.trim()
       ? [
           { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
+          { title: "Quote part", icon: "quote.bubble" as const, onPress: () => openQuotePart(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
           { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
         ]
       : []),
@@ -89,8 +93,9 @@ function bubbleMenu(
             title: "Save to note",
             icon: "note.text.badge.plus" as const,
             onPress: () => {
-              const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
-              void createNote({ projectId, body: text })
+              const thread = getState().threads.find((candidate) => candidate.id === threadId);
+              const body = savedMessageMarkdown(text, thread?.title ?? "", threadId, block.seq);
+              void createNote({ projectId: thread?.project_id ?? null, body })
                 .then((note) => showToast("Saved to a new note", { title: "Open", onPress: () => router.push({ pathname: "/note", params: { id: note.id } }) }))
                 .catch((e) => showToast(errorText(e, "save the note")));
             },
@@ -192,7 +197,9 @@ export function UserMessageBubble({
   // row never inherits another message's expansion.
   const typography = useType();
   const [expandedFor, setExpandedFor] = useState<string | null>(null);
-  const expanded = expandedFor === block.id;
+  // A landed find result shows its match, so the clamp lifts for that row.
+  const findQuery = useFindQuery();
+  const expanded = expandedFor === block.id || !!findQuery;
   const [measured, setMeasured] = useState<{ id: string; lines: number } | null>(null);
   const lineHeight = typography.body.lineHeight;
   const overflowing =
@@ -298,6 +305,16 @@ export function UserMessageBubble({
           assetId={part.asset_id}
           name={part.name}
           size={part.size}
+          owner={{ threadId }}
+          onClose={() => setViewing(null)}
+        />
+      );
+    if ((part.type === "attachment" || part.type === "media") && items[0]?.kind === "pdf")
+      return (
+        <PdfPreviewModal
+          threadId={threadId}
+          assetId={part.type === "attachment" ? part.asset_id : part.media.hash}
+          name={part.type === "attachment" ? part.name : "Document.pdf"}
           owner={{ threadId }}
           onClose={() => setViewing(null)}
         />
@@ -439,7 +456,7 @@ export function UserMessageBubble({
                 )}
               </View>
             ))}
-            {clampable && (overflowing || expanded) && (
+            {clampable && !findQuery && (overflowing || expanded) && (
               <Tap
                 label={expanded ? "Show less of your message" : "Show more of your message"}
                 expanded={expanded}

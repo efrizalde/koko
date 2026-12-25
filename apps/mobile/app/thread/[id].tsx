@@ -27,13 +27,16 @@ import { TranscriptRow } from "../../src/features/Transcript";
 import { ThreadPanels } from "../../src/features/ThreadPanels";
 import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
+import { ThreadGoalBar } from "../../src/features/ThreadGoal";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
+import { SideChatBar } from "../../src/features/SideChatBar";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
+import { clearQuestionRestore, usePendingQuestionRestore } from "../../src/state/questionDrafts";
 import { QueuedCapsule } from "../../src/features/QueuedPrompts";
 import { useLayout } from "../../src/state/layout";
 import {
@@ -67,9 +70,11 @@ import {
   type TurnRow,
 } from "../../src/state/turnRows";
 import { useTranscriptDensity } from "../../src/state/transcriptDensity";
-import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { clearPinJump, jumpFallbackRowIndex, jumpTurnId, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { showToast } from "../../src/ui/Toast";
 import { FindInThread } from "../../src/features/FindInThread";
-import { findExpandTurnIds, findHitKey, findRowIndex } from "../../src/state/findModel";
+import { FindHighlightProvider } from "../../src/ui/FindHighlight";
+import { findExpandTurnIds, findHitKey, findRowIndex, pendingSentEntries, sentEntries, type SentEntry } from "../../src/state/findModel";
 import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
@@ -305,6 +310,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   );
   const [findOpen, setFindOpen] = useState(false);
   const [findHit, setFindHit] = useState<ThreadFindHit | null>(null);
+  const [findQuery, setFindQuery] = useState("");
   const findSaved = useRef<{ topKey: string; following: boolean; moved: boolean } | null>(null);
   const findJumpGeneration = useRef(0);
   // The computer is away: it reconnects by itself, and Try again asks it to now.
@@ -352,6 +358,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     setExpandedTurns(new Set());
     setFindOpen(false);
     setFindHit(null);
+    setFindQuery("");
     findSaved.current = null;
     findJumpGeneration.current++;
   }, [id, expansions]);
@@ -365,9 +372,10 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       return next;
     });
   }, []);
-  // Jump to a pinned message (#282): page older history in until its row
-  // exists, unfold its turn's work if the message sits inside, then scroll
-  // it a third of the way down. Following stops, like any deliberate scroll.
+  // Jump to a pinned message (#282), or to a saved excerpt's message by seq
+  // (#312): page older history in until its row exists, unfold its turn's
+  // work if the message sits inside, then scroll it a third of the way down.
+  // Following stops, like any deliberate scroll.
   const pinJumpLive = useRef({ rows, snapshot });
   pinJumpLive.current = { rows, snapshot };
   useEffect(() => {
@@ -376,13 +384,29 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       const request = pendingPinJump();
       if (!request || request.threadId !== id) return;
       const { pin, generation } = request;
+      const triedExpand = new Set<string>();
       for (let pages = 0; pages < 400 && !cancelled; pages++) {
         if (pinRowIndex(pinJumpLive.current.rows, pin) >= 0) break;
-        if (pinNeedsExpand(pinJumpLive.current.rows, pin)) {
-          setExpandedTurns((previous) => new Set(previous).add(pin.turn_id));
+        // Opening a saved link can land here before the thread loads: wait
+        // for its first page instead of dropping the jump.
+        if (!pinJumpLive.current.snapshot.loaded) {
           await new Promise((resolve) => setTimeout(resolve, 60));
           continue;
         }
+        const turnId = pin.message_id
+          ? pinNeedsExpand(pinJumpLive.current.rows, pin)
+            ? pin.turn_id
+            : undefined
+          : jumpTurnId(pinJumpLive.current.snapshot.blocks, pin);
+        if (turnId && !triedExpand.has(turnId)) {
+          triedExpand.add(turnId);
+          setExpandedTurns((previous) => new Set(previous).add(turnId));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        // The excerpt block is loaded but its row stays hidden: land on its
+        // turn below instead of paging the rest of the history in.
+        if (!pin.message_id && turnId) break;
         if (pinJumpLive.current.snapshot.nextBeforeSeq === null) break;
         const before = pinJumpLive.current.snapshot.blocks.length;
         await loadEarlier(id).catch(() => undefined);
@@ -390,9 +414,18 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
         if (pinJumpLive.current.snapshot.blocks.length === before) break;
       }
       if (cancelled) return;
-      const index = pinRowIndex(pinJumpLive.current.rows, pin);
+      let index = pinRowIndex(pinJumpLive.current.rows, pin);
+      if (index < 0 && !pin.message_id)
+        index = jumpFallbackRowIndex(pinJumpLive.current.rows, pinJumpLive.current.snapshot.blocks, pin);
       clearPinJump(generation);
-      if (index < 0) return;
+      if (index < 0) {
+        // Paged to the start and still absent: the source is gone (deleted or
+        // rewound away). Say so instead of leaving a dead click (#312). Only
+        // once that is proven, never while history is still unloaded.
+        if (!pin.message_id && pinJumpLive.current.snapshot.loaded && pinJumpLive.current.snapshot.nextBeforeSeq === null)
+          showToast("Source gone. That message is no longer in this thread.");
+        return;
+      }
       userScrolled.current = true;
       setFollowing(false);
       requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.33 }));
@@ -408,16 +441,39 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // Find in thread: the panel searches the whole history on the thread's own
   // machine; picking a result pages it in like a pin jump, unfolds its work
   // or agent group, and highlights its row. Closing returns to the reading
-  // place the reader left, unless they scrolled meanwhile. The composer
+  // place the reader left, unless they picked a result, tapped a sent
+  // message, or scrolled meanwhile. The composer
   // draft is separate state and stays untouched.
+  const [findTopRow, setFindTopRow] = useState(0);
   const openFind = useCallback(() => {
     findSaved.current = { topKey: reading.current.topKey, following, moved: false };
+    const top = readingLive.current.rows.findIndex((row) => row.key === reading.current.topKey);
+    setFindTopRow(top >= 0 ? top : readingLive.current.rows.length - 1);
     setFindOpen(true);
   }, [following]);
+  const jumpToSent = useCallback((entry: SentEntry) => {
+    if (findSaved.current) findSaved.current.moved = true;
+    userScrolled.current = true;
+    setFollowing(false);
+    requestAnimationFrame(() => list.current?.scrollToIndex({ index: entry.rowIndex, animated: false, viewPosition: 0.33 }));
+  }, []);
+  const jumpToPending = useCallback((entry: SentEntry) => {
+    // Queued rows open the queue sheet; held rows land on the held bubbles
+    // at the transcript end. Either way closing find stays where this went.
+    if (findSaved.current) findSaved.current.moved = true;
+    if (entry.pending === "queued") {
+      router.push({ pathname: "/queued", params: { threadId: id } });
+      return;
+    }
+    userScrolled.current = true;
+    setFollowing(false);
+    requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
+  }, [id]);
   const closeFind = useCallback(() => {
     findJumpGeneration.current++;
     setFindOpen(false);
     setFindHit(null);
+    setFindQuery("");
     Keyboard.dismiss();
     const saved = findSaved.current;
     findSaved.current = null;
@@ -435,8 +491,11 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
     }
   }, []);
-  const jumpToFindHit = useCallback((hit: ThreadFindHit) => {
+  const jumpToFindHit = useCallback((hit: ThreadFindHit, query: string) => {
+    // A deliberate pick stays put on close, same as a sent-message tap.
+    if (findSaved.current) findSaved.current.moved = true;
     setFindHit(hit);
+    setFindQuery(query);
     const generation = ++findJumpGeneration.current;
     void (async () => {
       for (let pages = 0; pages < 400 && findJumpGeneration.current === generation; pages++) {
@@ -723,6 +782,13 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     const carried = draftCarry.take(id);
     if (carried) setRestoreLines([carried]);
   }, [id]);
+  // A declined question's typed answer comes back as an unsent composer draft.
+  const pendingRestore = usePendingQuestionRestore(id);
+  useEffect(() => {
+    if (!pendingRestore?.length) return;
+    setRestoreLines((current) => (current?.length ? [...current, ...pendingRestore] : pendingRestore));
+    clearQuestionRestore(id);
+  }, [id, pendingRestore]);
   const fileContext = useMemo(() => ({ threadId: id, projectId: thread?.project_id }), [id, thread?.project_id]);
   const queued = app.queue.filter((q) => q.thread_id === id);
   const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
@@ -795,17 +861,19 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
             : undefined
         }
       >
-        <TranscriptRow
-          row={item}
-          threadId={id}
-          focused={focused}
-          expansions={expansions}
-          onToggleWork={toggleWork}
-          onLoadGap={loadGap}
-        />
+        <FindHighlightProvider query={item.key === findRowKey ? findQuery : ""}>
+          <TranscriptRow
+            row={item}
+            threadId={id}
+            focused={focused}
+            expansions={expansions}
+            onToggleWork={toggleWork}
+            onLoadGap={loadGap}
+          />
+        </FindHighlightProvider>
       </View>
     ),
-    [id, focused, expansions, toggleWork, loadGap, findRowKey, colors.accentSoft],
+    [id, focused, expansions, toggleWork, loadGap, findRowKey, findQuery, colors.accentSoft],
   );
   const jump = useCallback((anchor = false) => {
     userScrolled.current = false;
@@ -1105,7 +1173,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
             keyExtractor={rowKey}
             getItemType={rowType}
             renderItem={renderItem}
-            extraData={[focused, findHit ? findHitKey(findHit) : ""]}
+            extraData={[focused, findHit ? findHitKey(findHit) : "", findQuery]}
             viewabilityConfig={viewabilityConfig}
             onViewableItemsChanged={({ viewableItems }) => {
               const top = viewableItems
@@ -1263,6 +1331,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
         )}
         <ChromeBar edge="top" scrollY={scrollY} style={{ backgroundColor: colors.background }}>
           <ThreadHeader thread={thread} threadId={id} onFind={openFind} />
+          {!thread?.subagent && <ThreadGoalBar threadId={id} />}
           {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (
@@ -1288,8 +1357,17 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               threadId={id}
               machineName={connection.name}
               machineOpen={connection.open}
+              historySeq={snapshot.lastSeq}
               onJump={jumpToFindHit}
               onClose={closeFind}
+              sent={sentEntries(rows)}
+              pending={pendingSentEntries(queued, held, senderName)}
+              topRowIndex={findTopRow}
+              hasEarlier={snapshot.nextBeforeSeq !== null}
+              loadingEarlier={snapshot.loadingEarlier}
+              onLoadEarlier={() => void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })))}
+              onJumpSent={jumpToSent}
+              onJumpPending={jumpToPending}
             />
           </View>
         )}
@@ -1315,6 +1393,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                 </QuestionSheet>
               )}
               <ChildThreadBar thread={thread} />
+              <SideChatBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />

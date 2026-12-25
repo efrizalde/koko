@@ -236,7 +236,7 @@ async fn respond_bounded(
 
 /// Only opaque sandboxed frames (`Origin: null`) and the desktop app shell / dev origins may read
 /// preview files across origins; arbitrary websites receive no `Access-Control-Allow-Origin`.
-fn allowed_preview_origin(headers: &HeaderMap) -> Option<HeaderValue> {
+pub(crate) fn allowed_preview_origin(headers: &HeaderMap) -> Option<HeaderValue> {
     let origin = headers.get(header::ORIGIN)?.to_str().ok()?;
     if origin == "null" {
         return Some(HeaderValue::from_static("null"));

@@ -1,10 +1,14 @@
 // The agents' accounts on the computer (`providers.accounts.list`). Read when a
 // surface that shows them opens and after every change; listing probes each
-// account, so nothing polls. Sign-in and removal stay on the computer.
-import { useSyncExternalStore } from "react";
+// account, so nothing polls. Sign-in and removal stay on the computer. The
+// store below follows the machine Settings shows; the model picker reads its
+// own machine through `useMachineAccounts` at the end of this file.
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { AccountSummary, KokoClient, ProviderKind, Settings } from "./protocol";
-import { errorText, rawErrorMessage, onClientAttach, onEnvironmentReset } from "./runtime";
+import { currentClient, errorText, machineHub, rawErrorMessage, onClientAttach, onEnvironmentReset } from "./runtime";
 import { attachLate } from "./lateAttach";
+import { createMachineAccountsCache } from "./machineAccounts";
+import type { ProviderMachine } from "./providerSource";
 import { saveSettings } from "./settings";
 import { onSettingsMachineChange, settingsClient } from "./machineChoice";
 
@@ -23,7 +27,15 @@ function attach(next: KokoClient) {
   client = next;
   inflight = null;
   next.onNotification("providers.accounts.login.changed", (params) => {
-    if ((params as { phase?: string } | null)?.phase === "signed_in") void loadAccounts();
+    if ((params as { phase?: string } | null)?.phase !== "signed_in") return;
+    void loadAccounts();
+    // The picker's cached list for this computer is stale now; it re-reads on open.
+    const primaryId = machineHub().primaryMachineId;
+    if (primaryId) {
+      pickerAccounts.forget(primaryId);
+      pickerInflight.delete(primaryId);
+      notifyPickerAccounts();
+    }
   });
 }
 onClientAttach(attach);
@@ -36,6 +48,9 @@ onEnvironmentReset(() => {
   client = null;
   inflight = null;
   publish({ accounts: [], loaded: false, unsupported: false, error: "" });
+  pickerAccounts.clear();
+  pickerInflight.clear();
+  notifyPickerAccounts();
 });
 
 /** Read the list; concurrent asks share one call. */
@@ -102,6 +117,74 @@ const subscribe = (fn: () => void) => {
 };
 export function useAccounts() {
   return useSyncExternalStore(subscribe, read, read);
+}
+
+// ---- The model picker: accounts from the machine the chat runs on ----
+
+const pickerAccounts = createMachineAccountsCache();
+const pickerListeners = new Set<() => void>();
+const pickerInflight = new Map<string, Promise<void>>();
+
+function notifyPickerAccounts() {
+  pickerListeners.forEach((fn) => fn());
+}
+const subscribePickerAccounts = (fn: () => void) => {
+  pickerListeners.add(fn);
+  return () => {
+    pickerListeners.delete(fn);
+  };
+};
+
+/** Read one machine's accounts; concurrent asks for the same machine share one call. */
+function loadMachineAccounts(machineId: string, machine: ProviderMachine | undefined): Promise<void> {
+  const running = pickerInflight.get(machineId);
+  if (running) return running;
+  let active: KokoClient | null = null;
+  if (machine) {
+    try {
+      active = machineHub().clientFor(machine.machineId);
+    } catch {
+      active = null;
+    }
+  } else {
+    // No machine named is the computer the phone is at while it answers
+    // (`providerSource.ts`), never the machine Settings happens to show.
+    active = currentClient() ?? client;
+  }
+  if (!active) return Promise.resolve();
+  const token = pickerAccounts.begin(machineId);
+  const request: Promise<void> = active
+    .call("providers.accounts.list", {})
+    .then((result) => {
+      if (pickerAccounts.answer(machineId, token, result.accounts)) notifyPickerAccounts();
+    })
+    .catch(() => {
+      // Cannot list accounts, or stopped answering: plain labels, no borrowed list.
+      pickerAccounts.fail(machineId, token);
+    })
+    .finally(() => {
+      if (pickerInflight.get(machineId) === request) pickerInflight.delete(machineId);
+    });
+  pickerInflight.set(machineId, request);
+  return request;
+}
+
+/**
+ * The accounts of the machine a composer's agents come from, for the model
+ * picker. Reads on open while that machine answers and keeps its last answer
+ * for the launch; until it answers the list is empty, so rows keep their
+ * plain labels with no names or signed-out states from another machine.
+ */
+export function useMachineAccounts(machine: ProviderMachine | undefined): AccountSummary[] {
+  const machineId = machine?.machineId ?? machineHub().primaryMachineId ?? "primary";
+  const reachable = !machine || machine.reachable;
+  useEffect(() => {
+    if (reachable) void loadMachineAccounts(machineId, machine);
+    // `machine` is rebuilt each render; its id and reachability are the inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [machineId, reachable]);
+  const readMachine = useCallback(() => pickerAccounts.list(machineId), [machineId]);
+  return useSyncExternalStore(subscribePickerAccounts, readMachine, readMachine);
 }
 
 attachLate(attach, () => {});

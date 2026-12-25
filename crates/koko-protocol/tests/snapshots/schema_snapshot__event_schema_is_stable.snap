@@ -860,6 +860,10 @@ expression: schema_for!(ThreadEvent)
         "is_error": {
           "type": "boolean"
         },
+        "result_unknown": {
+          "description": "No result was ever recorded for this call: the agent exited, the\ndaemon stopped or restarted, or the turn ended before the tool\nreturned, so whether it ran is unknown. `output` says which.\nA real result recorded later replaces this mark. Absent on\nordinary results and on events from before it existed.",
+          "type": "boolean"
+        },
         "kind": {
           "type": "string",
           "const": "tool_call_completed"
@@ -2472,6 +2476,12 @@ expression: schema_for!(ThreadEvent)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "cache_write_1h_tokens": {
+          "description": "The part of `cache_write_tokens` written with a one-hour cache\nlifetime, which prices above short-term writes. A subset, never an\naddition. Absent on usage recorded before the split was kept.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "reasoning_tokens": {
           "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",

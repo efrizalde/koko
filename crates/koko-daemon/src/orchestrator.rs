@@ -1877,6 +1877,7 @@ impl PendingTurnCompletion {
             output_tokens: sub(self.usage.output_tokens, self.recorded_usage.output_tokens),
             cache_read_tokens: sub(self.usage.cache_read_tokens, self.recorded_usage.cache_read_tokens),
             cache_write_tokens: sub(self.usage.cache_write_tokens, self.recorded_usage.cache_write_tokens),
+            cache_write_1h_tokens: sub(self.usage.cache_write_1h_tokens, self.recorded_usage.cache_write_1h_tokens),
             reasoning_tokens: sub(self.usage.reasoning_tokens, self.recorded_usage.reasoning_tokens),
             other_input_tokens: sub(self.usage.other_input_tokens, self.recorded_usage.other_input_tokens),
             other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
@@ -2575,6 +2576,22 @@ impl Orchestrator {
         {
             let (gateway, released_at) = (self.inner.mcp_gateway.clone(), std::time::Instant::now());
             runtime.spawn(async move { gateway.release_thread(thread_id, released_at).await });
+        }
+        // A completed reply's pictures are copied into the data folder, so they still load after their files or
+        // worktree are deleted (`kept_images`). Off the turn path: copying never delays or fails the turn, and a
+        // picture that cannot be copied is passed over.
+        if let EventPayload::AssistantMessageCompleted { text, .. } = &ev.payload
+            && text.contains("![")
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (store, data_root, text) = (self.inner.store.clone(), self.inner.paths.root.clone(), text.clone());
+            runtime.spawn_blocking(move || {
+                let Ok(Some(thread)) = store.thread_get(thread_id) else { return };
+                let cwd = std::path::PathBuf::from(&thread.cwd);
+                let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+                let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+                crate::kept_images::keep_message_pictures(&data_root, &root, home.as_deref(), thread_id, &text, crate::kept_images::CAPS);
+            });
         }
         // A move that waited for this thread's turn to end can go now.
         if let EventPayload::ThreadUpdated { thread } = &ev.payload {
@@ -3343,7 +3360,7 @@ impl Orchestrator {
             last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
-            interaction_mode: Default::default(),
+            interaction_mode: params.interaction_mode.unwrap_or_default(),
             branch,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -3505,7 +3522,7 @@ impl Orchestrator {
             if !had_dir && dir.exists() {
                 let _ = repo.worktree_remove(&dir, true).await;
                 let _ = std::fs::remove_dir_all(&dir);
-                let _ = repo.worktree_prune().await;
+                let _ = repo.worktree_forget_missing(&dir).await;
             }
             if !had_branch && let Some(source) = &source {
                 repo.delete_created_branch(&branch, source, Some(&dir)).await;
@@ -5015,30 +5032,37 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The provider stopped mid-turn. A steer that already returned pending and
+    /// The turn settled badly (failed, stopped, or the provider exited) with a
+    /// steer still unanswered. A steer that already returned pending and
     /// never settled is queued here, unless the driver saw it delivered. A steer
     /// whose `steer()` call is still in flight is left to that call's result
     /// (`PendingSteerState::Drained`), so it is never both delivered and queued.
     /// `turn_fails` says the turn ends Failed. Either way the queue pauses
     /// once the turn settles (`queue_hold.rs`) until the person resumes it,
     /// sends manually, or empties it; the wording below says which.
-    fn drain_pending_steers_on_exit(
+    fn drain_pending_steers(
         &self,
         thread_id: ThreadId,
         live: &Arc<LiveSession>,
         turn_id: Option<TurnId>,
         turn_fails: bool,
+        only_turn: Option<TurnId>,
     ) -> Result<()> {
         let mut drained: Vec<PendingSteer> = Vec::new();
         {
             let mut pending = live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner());
-            let unsettled: Vec<MessageId> =
-                pending.iter().filter(|(_, entry)| entry.state == PendingSteerState::Pending).map(|(id, _)| *id).collect();
+            // A settled turn cancels only its own unanswered steers: a stale
+            // failure must never cancel a newer turn's delivery (#197).
+            let unsettled: Vec<MessageId> = pending
+                .iter()
+                .filter(|(_, entry)| entry.state == PendingSteerState::Pending && only_turn.is_none_or(|turn| entry.turn_id == turn))
+                .map(|(id, _)| *id)
+                .collect();
             for id in unsettled {
                 drained.extend(pending.remove(&id));
             }
             for entry in pending.values_mut() {
-                if entry.state == PendingSteerState::Submitting {
+                if entry.state == PendingSteerState::Submitting && only_turn.is_none_or(|turn| entry.turn_id == turn) {
                     entry.state = PendingSteerState::Drained { turn_fails };
                 }
             }
@@ -5682,6 +5706,9 @@ impl Orchestrator {
             let mut t = thread;
             t.status = ThreadStatus::Failed;
             self.update_thread(t)?;
+            if let Err(error) = self.drain_pending_steers(thread_id, &live, Some(turn_id), true, Some(turn_id)) {
+                tracing::warn!(%thread_id, %error, "failed to drain pending steers after delivery failed");
+            }
             self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
             return Err(e.into());
         }
@@ -5907,7 +5934,7 @@ impl Orchestrator {
             // The turn is settled even when closing or restoring tasks fails: nothing
             // else will (the pump and a failed delivery leave it to this cleanup).
             let closed = live.session.close().await;
-            if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, None, false) {
+            if let Err(error) = self.drain_pending_steers(thread_id, live, None, false, None) {
                 tracing::warn!(%thread_id, %error, "failed to drain pending steers during forced interrupt");
             }
             live.continuation.lock().await.take();
@@ -7286,15 +7313,23 @@ impl Orchestrator {
         Some(head)
     }
 
+    #[cfg(test)]
     pub async fn diff(&self, thread_id: ThreadId, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
-        if group_git::is_group(&thread) {
+        self.diff_in(&thread, source, include_patch, path).await
+    }
+
+    /// The thread diff in a thread already narrowed to one of its folders (#997): the
+    /// folder's checkout is `thread.cwd`, so a commit source reads that folder.
+    pub async fn diff_in(&self, thread: &Thread, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
+        let thread_id = thread.id;
+        if group_git::is_group(thread) {
             let turn_id = match &source {
                 DiffSource::Thread => None,
                 DiffSource::Turn { turn_id } => Some(*turn_id),
                 _ => return Err(anyhow!("this diff source is not available for group threads yet")),
             };
-            return group_git::group_diff(&self.inner.store, &thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
+            return group_git::group_diff(&self.inner.store, thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
                 .await;
         }
         let repo = Repo::new(&thread.cwd);
@@ -7361,8 +7396,14 @@ impl Orchestrator {
     /// One page of a thread's commit history for the desktop graph:
     /// branch lanes, refs, and search, read-only. Paging and search run
     /// over a streamed walk, so a large repository never loads whole.
+    #[cfg(test)]
     pub async fn git_log(&self, params: GitLogParams) -> Result<GitLogResult> {
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        self.git_log_in(&params, &thread).await
+    }
+
+    /// Commit history in a thread already narrowed to one of its folders (#997).
+    pub async fn git_log_in(&self, params: &GitLogParams, thread: &Thread) -> Result<GitLogResult> {
         let repo = Repo::new(&thread.cwd);
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
@@ -8759,7 +8800,7 @@ impl Orchestrator {
         {
             tracing::error!(%thread_id, %error, "failed to recover tasks from the exited provider");
         }
-        if let Err(error) = self.drain_pending_steers_on_exit(thread_id, &live, None, true) {
+        if let Err(error) = self.drain_pending_steers(thread_id, &live, None, true, None) {
             tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
         }
         let shutting_down = self.shutting_down();
@@ -8769,23 +8810,30 @@ impl Orchestrator {
         // (#1083). A session Koko closed itself is not this, and neither is
         // a daemon shutdown, which has its own interrupted wording.
         let sigterm_exit = !released_before_exit && !shutting_down && self.is_sigterm_exit(thread_id, exit_code, exit_error.as_deref());
+        // Tool calls this exit left with no result, for the turn error.
+        let mut unknown_tools = 0;
         if !shutting_down {
             // The agent process is gone while the daemon stays up: its native
             // subagents and tool calls end failed, with the exit wording. A
             // session the daemon closed on purpose (archive, idle release),
             // or one an external SIGTERM stopped, ends them interrupted
             // instead: nobody crashed.
-            let (status, detail, tool_wording) = if released_before_exit || sigterm_exit {
+            let (status, detail, tool_wording, result_unknown) = if released_before_exit || sigterm_exit {
                 (
                     RuntimeTaskStatus::Interrupted,
                     "The agent session ended before this work finished.",
                     "The agent ended before finishing this tool call.",
+                    false,
                 )
             } else {
-                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL)
+                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL, true)
             };
-            if let Err(error) = self.close_open_tool_calls(thread_id, None, false, tool_wording) {
-                tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+            match self.close_open_tool_calls(thread_id, None, false, tool_wording, result_unknown) {
+                Ok(closed) if result_unknown => unknown_tools = closed,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+                }
             }
             self.end_runtime_tasks(thread_id, &live, status, detail).await;
         }
@@ -8815,7 +8863,8 @@ impl Orchestrator {
             } else if sigterm_exit {
                 self.interrupt_exited_turn(thread_id, &live, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
-                self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref()).await;
+                self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref(), unknown_tools)
+                    .await;
             }
         } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down && !sigterm_exit) {
             // No turn was waiting, but the next one would resume the same missing conversation.
@@ -8864,7 +8913,7 @@ impl Orchestrator {
     /// failed, and its subagents are left for the next start to record as
     /// outcome unknown.
     async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
-        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.");
+        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.", true);
         let _ = self.emit(
             thread_id,
             Some(turn_id),
@@ -8956,6 +9005,21 @@ impl Orchestrator {
         );
     }
 
+    /// The turn error sentence for tool calls left with no result, or
+    /// `None` when every call returned. `exited` names the agent exit as
+    /// the cause; a plain turn failure only states the unknown outcome.
+    fn unknown_tools_sentence(unknown_tools: usize, exited: bool) -> Option<String> {
+        match (unknown_tools, exited) {
+            (0, _) => None,
+            (1, true) => Some("The agent exited before 1 tool call returned, so its outcome is unknown. Check it before retrying.".into()),
+            (n, true) => {
+                Some(format!("The agent exited before {n} tool calls returned, so their outcome is unknown. Check them before retrying."))
+            }
+            (1, false) => Some("1 tool call never returned a result, so its outcome is unknown. Check it before retrying.".into()),
+            (n, false) => Some(format!("{n} tool calls never returned a result, so their outcome is unknown. Check them before retrying.")),
+        }
+    }
+
     /// The provider exited in the middle of a user's turn.
     async fn fail_exited_turn(
         &self,
@@ -8964,18 +9028,29 @@ impl Orchestrator {
         turn_id: TurnId,
         carried: Option<PendingTurnCompletion>,
         cause: Option<&str>,
+        unknown_tools: usize,
     ) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
-        let text = match cause {
+        let mut text = match cause {
             Some(cause) => format!("provider exited before finishing the turn: {cause}"),
             None => "provider exited before finishing the turn".to_string(),
         };
+        if let Some(sentence) = Self::unknown_tools_sentence(unknown_tools, true) {
+            text = format!("{text} {sentence}");
+        }
         // Always a problem: without one, clients would show `text`, the
         // harness's raw stderr, as the failure itself. Read the problem
         // from the harness's own words, not the prefixed `text`: a signal
         // exit names itself at the start of its exit text, and that is
         // what gives SIGKILL its low-memory guidance (#1083).
-        let problem = Some(self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true));
+        let mut problem = self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true);
+        if let Some(sentence) = Self::unknown_tools_sentence(unknown_tools, true) {
+            problem.hint = Some(match problem.hint.take() {
+                Some(hint) => format!("{sentence} {hint}"),
+                None => sentence,
+            });
+        }
+        let problem = Some(problem);
         // Figures an earlier attempt of this turn reported settle here,
         // on the row and on the failure alike.
         let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
@@ -8983,6 +9058,11 @@ impl Orchestrator {
         if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id) {
             t.status = ThreadStatus::Failed;
             let _ = self.update_thread(t);
+        }
+        // The Exited drain usually took these; one submitted after it still
+        // settles here instead of waiting on the dead session (#197).
+        if let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), true, Some(turn_id)) {
+            tracing::warn!(%thread_id, %error, "failed to drain pending steers after the provider exited");
         }
         self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
     }
@@ -9467,6 +9547,7 @@ impl Orchestrator {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error,
+                        result_unknown: false,
                     },
                 )?;
                 // A stable loop of repeated calls ends the turn here, with
@@ -9805,7 +9886,7 @@ impl Orchestrator {
                     StopReason::Completed => "The agent ended its turn before this tool call finished.",
                     _ => "The turn ended before this tool call finished.",
                 };
-                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording, stop_reason != StopReason::Interrupted).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 self.inner.store.usage_add(&TurnUsageRow {
                     turn_id,
@@ -9843,6 +9924,15 @@ impl Orchestrator {
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Idle;
                 let t = self.update_thread(t)?;
+                // A stopped or errored turn cancels its own unanswered steers
+                // in the same step that settles it (#197): they queue paused
+                // behind the hold this settlement just created, instead of
+                // waiting forever on a delivery that will never be confirmed.
+                if matches!(stop_reason, StopReason::Interrupted | StopReason::Error)
+                    && let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), false, Some(turn_id))
+                {
+                    tracing::warn!(%thread_id, %error, "failed to drain pending steers after the turn stopped");
+                }
                 self.save_account_binding(&t)?;
                 if stop_reason == StopReason::Completed {
                     if let Err(error) = self.record_background_anchor(&t, turn_id, &anchors) {
@@ -9950,7 +10040,7 @@ impl Orchestrator {
                 } else {
                     "The turn failed before this tool call finished."
                 };
-                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
+                let unknown_tools = self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording, true).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -9999,7 +10089,7 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = if koko_drivers::failure::is_network_edge_block(&error) {
+                let mut problem = if koko_drivers::failure::is_network_edge_block(&error) {
                     // Still blocked after the retries (or never labelled for
                     // one): a named temporary block, never a sign-out.
                     Some(koko_drivers::failure::network_edge_problem(t.provider.kind, &error))
@@ -10013,11 +10103,33 @@ impl Orchestrator {
                 if let Some(trip) = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_turn_settled() {
                     self.compaction_breaker_tripped(thread_id, Some(turn_id), trip, false)?;
                 }
+                // Tools this failure left with no result are marked result
+                // unknown on their rows; the turn error says so too.
+                let error = match Self::unknown_tools_sentence(unknown_tools, false) {
+                    Some(sentence) => {
+                        if let Some(problem) = problem.as_mut() {
+                            problem.hint = Some(match problem.hint.take() {
+                                Some(hint) => format!("{sentence} {hint}"),
+                                None => sentence.clone(),
+                            });
+                        }
+                        format!("{error} {sentence}")
+                    }
+                    None => error,
+                };
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Failed;
                 let t = self.update_thread(t)?;
+                // Same step, same reason as a stopped turn (#197): this
+                // turn's unanswered steers queue paused, never wait behind
+                // a delivery the failed turn will never confirm. A late
+                // failure for a settled turn returns above and drains
+                // nothing, so a newer turn's steers are untouched.
+                if let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), true, Some(turn_id)) {
+                    tracing::warn!(%thread_id, %error, "failed to drain pending steers after the turn failed");
+                }
                 if live.session.instructions_delivered() == Some(true)
                     && live.instructions_unconfirmed.swap(false, Ordering::SeqCst)
                     && let Some(session_id) = &t.provider_session_id
@@ -10110,7 +10222,7 @@ impl Orchestrator {
             }
             DriverEvent::Exited { code, error } => {
                 // A failed drain must not skip the rest of exit handling.
-                if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, turn_id, true) {
+                if let Err(error) = self.drain_pending_steers(thread_id, live, turn_id, true, None) {
                     tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
                 }
                 // A user's turn the exit ends settles with this same headline
@@ -11562,6 +11674,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -11596,6 +11709,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -11642,6 +11756,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await;
         assert!(rejected.is_err());
@@ -11673,6 +11788,7 @@ mod tests {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }
     }
 
@@ -13790,6 +13906,7 @@ mod tests {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -14985,6 +15102,74 @@ mod tests {
             notices,
             vec!["Cursor stopped before it confirmed your messages. They're queued and paused; resume them when you're ready."]
         );
+    }
+
+    /// A turn that fails or is stopped while a steer is still unanswered
+    /// cancels that delivery in the same step (#197): the steer queues
+    /// paused behind the hold, with one notice, instead of waiting forever
+    /// on a confirmation the settled turn will never send. A drain naming
+    /// another turn (a stale failure) leaves the delivery alone.
+    #[tokio::test]
+    async fn failed_or_stopped_turn_drains_its_pending_steers_into_the_paused_queue() {
+        for failed in [true, false] {
+            let fixture = Fixture::new();
+            let thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Cursor);
+            let messages = Arc::new(Mutex::new(Vec::new()));
+            let send_notify = Arc::new(tokio::sync::Notify::new());
+            let live = fixture
+                .active_session(
+                    &thread,
+                    TestSession {
+                        messages: messages.clone(),
+                        steer_pending: true,
+                        send_notify: Some(send_notify.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while messages.lock().await.is_empty() {
+                    send_notify.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+            let prompt = methods::QueuedMessage {
+                id: Uuid::now_v7(),
+                thread_id: thread.id,
+                message: UserMessage::text("Unanswered"),
+                paused: false,
+            };
+            fixture.orchestrator.steer(prompt.clone()).await.unwrap();
+
+            // A stale settlement naming another turn cancels nothing.
+            fixture.orchestrator.drain_pending_steers(thread.id, &live, None, true, Some(Uuid::now_v7())).unwrap();
+            assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "failed={failed}: stale drain queued the steer");
+
+            let event = if failed {
+                DriverEvent::TurnFailed { error: "boom".into(), problem: None, accounting: None }
+            } else {
+                DriverEvent::TurnCompleted {
+                    stop_reason: StopReason::Interrupted,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    duration_ms: 1,
+                    anchors: TurnAnchors::default(),
+                    partial: false,
+                }
+            };
+            fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+
+            let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+            assert_eq!(queue.iter().map(|m| m.id).collect::<Vec<_>>(), vec![prompt.id], "failed={failed}");
+            let holds = fixture.orchestrator.queue_holds(&queue).unwrap();
+            assert_eq!(holds.len(), 1, "failed={failed}: drained steer waits paused for Resume");
+            assert_eq!(
+                unconfirmed_steer_notices(&fixture, &thread),
+                vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."],
+                "failed={failed}"
+            );
+        }
     }
 
     fn unconfirmed_steer_notices(fixture: &Fixture, thread: &Thread) -> Vec<String> {
@@ -17844,15 +18029,15 @@ for line in sys.stdin:
         assert!(!kinds.contains(&"turn_failed"));
     }
 
-    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool)> {
+    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool, bool)> {
         fixture
             .store
             .events_for_thread(thread_id)
             .unwrap()
             .into_iter()
             .filter_map(|event| match event.payload {
-                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, .. } => {
-                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error))
+                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, result_unknown, .. } => {
+                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error, result_unknown))
                 }
                 _ => None,
             })
@@ -17911,17 +18096,17 @@ for line in sys.stdin:
         let root_completions = tool_completions(&fixture, thread.id);
         for id in ["launch-1", "child-read", "root-read"] {
             assert!(
-                root_completions
-                    .iter()
-                    .any(|(call, output, is_error)| call == id && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN),
+                root_completions.iter().any(|(call, output, is_error, unknown)| call == id
+                    && *is_error
+                    && output == super::open_work::RESTART_TOOL_UNKNOWN
+                    && *unknown),
                 "{id}: {root_completions:?}"
             );
         }
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::RESTART_TOOL_UNKNOWN));
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
@@ -17972,7 +18157,7 @@ for line in sys.stdin:
                 .unwrap();
             let events = fixture.store.events_for_thread(child.id).unwrap();
             let completion = events.iter().position(|event| {
-                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, .. }
+                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, result_unknown: false, .. }
                     if tool_call_id == "child-read" && output.as_str() == Some(wording))
             });
             let turn_end = events.iter().position(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }));
@@ -18007,14 +18192,15 @@ for line in sys.stdin:
         fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
         let completions = tool_completions(&fixture, thread.id);
         assert!(
-            completions.iter().any(|(call, output, is_error)| call == "root-read"
+            completions.iter().any(|(call, output, is_error, unknown)| call == "root-read"
                 && *is_error
+                && *unknown
                 && output == "The agent ended its turn before this tool call finished."),
             "{completions:?}"
         );
         // The settled child's launch and nested copies close with the turn too.
         for id in ["launch-1", "child-read"] {
-            assert!(completions.iter().any(|(call, _, is_error)| call == id && *is_error), "{id}: {completions:?}");
+            assert!(completions.iter().any(|(call, _, is_error, _)| call == id && *is_error), "{id}: {completions:?}");
         }
     }
 
@@ -18046,8 +18232,8 @@ for line in sys.stdin:
         assert_eq!(child_after.subagent.unwrap().status, RuntimeTaskStatus::Running);
         assert!(tool_completions(&fixture, child.id).is_empty());
         let completions = tool_completions(&fixture, thread.id);
-        assert!(completions.iter().any(|(call, _, is_error)| call == "root-read" && *is_error), "{completions:?}");
-        assert!(!completions.iter().any(|(call, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
+        assert!(completions.iter().any(|(call, _, is_error, _)| call == "root-read" && *is_error), "{completions:?}");
+        assert!(!completions.iter().any(|(call, _, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
     }
 
     #[tokio::test]
@@ -18063,17 +18249,25 @@ for line in sys.stdin:
         let info = after.subagent.unwrap();
         assert_eq!(info.status, RuntimeTaskStatus::Failed);
         assert_eq!(info.result.as_deref(), Some(super::open_work::AGENT_EXITED));
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::AGENT_EXITED_TOOL)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::AGENT_EXITED_TOOL));
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
                 .iter()
                 .all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(super::open_work::AGENT_EXITED))
         );
+        // The turn error names the exit and the unknown outcome.
+        let failure = fixture.store.events_for_thread(thread.id).unwrap().into_iter().find_map(|event| match event.payload {
+            EventPayload::TurnFailed { error, problem, .. } => Some((error, problem)),
+            _ => None,
+        });
+        let (error, problem) = failure.expect("the exited turn failed");
+        assert!(error.contains("The agent exited before") && error.contains("outcome is unknown"), "{error}");
+        let hint = problem.and_then(|problem| problem.hint).unwrap_or_default();
+        assert!(hint.contains("outcome is unknown"), "{hint}");
     }
 
     #[tokio::test]
@@ -18104,11 +18298,10 @@ for line in sys.stdin:
         let after = child_of(&fixture, thread.id, "task-1");
         assert_eq!(after.status, ThreadStatus::Idle);
         assert_eq!(after.subagent.unwrap().status, RuntimeTaskStatus::Interrupted);
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::RESTART_TOOL_UNKNOWN));
     }
 
     include!("orchestrator/antigravity_tests.rs");

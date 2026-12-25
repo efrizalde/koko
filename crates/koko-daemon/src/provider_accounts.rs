@@ -298,13 +298,12 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
         .then(|| terminal_env.get("PI_CODING_AGENT_DIR").map(|dir| PathBuf::from(dir).join("auth.json")))
         .flatten();
     let pi_auth_before = pi_auth.as_deref().and_then(auth_file_mark);
-    let terminal = state.terminals.create_with_env(
-        None,
+    let terminal = state.terminals.create_sign_in_with_env(
         None,
         state.settings.dir().to_string_lossy().into_owned(),
         100,
         30,
-        Some(command),
+        command,
         &terminal_env,
     )?;
     if instance.kind == ProviderKind::Pi {
