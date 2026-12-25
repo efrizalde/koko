@@ -229,7 +229,7 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// it) forever. Every flavor gets the watchdog by default; a flavor whose agent
     /// legitimately stays silent longer names its own budget. The user's `acp_idle_limit`
     /// setting can replace it with a fixed bound or turn it off for new turns, and
-    /// `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides the provider default it resolves against.
+    /// a readable `KOKO_TURN_IDLE_TIMEOUT_SECS` pins the bound over both.
     const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
     /// How long one startup step (`initialize`, `session/new`, the first mode/model) may
     /// go unanswered before the start fails instead of holding the thread forever: the
@@ -1504,9 +1504,9 @@ impl<F: AcpFlavor> Connection<F> {
 
                 let silent = |silent_for: Duration| flavor.silent_failure(silent_for);
                 // The setting snapshot a prompt was sent with resolves against this
-                // session's provider default (the flavor bound, env-overridden).
+                // session's provider default, unless the env pin overrides both.
                 let watch = |held: Option<DriverEvent>, idle_limit: AcpIdleLimit| {
-                    let inactivity = idle_limit.resolve(timings.inactivity);
+                    let inactivity = timings.inactivity_for(idle_limit);
                     (F::BACKGROUND_REPLIES || inactivity.is_some()).then(|| turn::Watch {
                         activity: &shared.activity,
                         holds: F::BACKGROUND_REPLIES,

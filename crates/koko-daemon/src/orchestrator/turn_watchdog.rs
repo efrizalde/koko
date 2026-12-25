@@ -24,10 +24,12 @@ use koko_protocol::ProviderKind;
 /// generous budget the ACP flavors use, so a slow model thinking in
 /// silence is not killed.
 pub(super) const DEFAULT_LIMIT: Duration = Duration::from_secs(15 * 60);
-/// Overrides [`DEFAULT_LIMIT`] in seconds, for slow local models and field
-/// diagnosis. The same knob the ACP guard reads; `0` turns the watchdog
-/// off and an unreadable value keeps the default.
+/// Pins the budget in seconds, for slow local models and field diagnosis.
+/// The same knob the ACP guard reads; `0` turns the watchdog off, and an
+/// unreadable or absurd value (over about a year) keeps the default.
 pub(super) const LIMIT_ENV: &str = "KOKO_TURN_IDLE_TIMEOUT_SECS";
+/// The longest pin [`LIMIT_ENV`] may set: about a year.
+const MAX_LIMIT_SECS: u64 = 365 * 24 * 60 * 60;
 /// How often the watchdog looks at the active turn. Far below the budget,
 /// so the trip lands close to it without waking the daemon for nothing.
 pub(super) const TICK: Duration = Duration::from_secs(5);
@@ -50,7 +52,7 @@ pub(super) fn limit_for(kind: ProviderKind, raw: Option<&str>) -> Option<Duratio
     }
     match raw.map(str::trim).filter(|raw| !raw.is_empty()).map(str::parse::<u64>) {
         Some(Ok(0)) => None,
-        Some(Ok(secs)) => Some(Duration::from_secs(secs)),
+        Some(Ok(secs)) if secs <= MAX_LIMIT_SECS => Some(Duration::from_secs(secs)),
         _ => Some(DEFAULT_LIMIT),
     }
 }
@@ -313,6 +315,8 @@ mod tests {
         assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("0")), None);
         assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("soon")), Some(DEFAULT_LIMIT));
         assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("  ")), Some(DEFAULT_LIMIT));
+        let absurd = (MAX_LIMIT_SECS + 1).to_string();
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some(&absurd)), Some(DEFAULT_LIMIT), "over about a year keeps the default");
     }
 
     #[test]
