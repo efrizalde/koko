@@ -91,6 +91,15 @@ export function markUnarchived(id: ThreadId) {
   archived.delete(id)
 }
 
+/** Posts the system reminder for a deadline wake (`shell/agentToasts.ts` owns
+ * the native notification surface and its click targets). Registered once by
+ * the app shell; a wake before that still gets its toast and unread mark. */
+let snoozeWakeNotifier: ((thread: Thread) => void) | null = null
+export function setSnoozeWakeNotifier(notifier: ((thread: Thread) => void) | null): () => void {
+  snoozeWakeNotifier = notifier
+  return () => { if (snoozeWakeNotifier === notifier) snoozeWakeNotifier = null }
+}
+
 /** A deadline wake (`snooze_woke_at`): resurface as unread with at most one
  * reminder per snooze, however many restarts or list reads see the marker. */
 export function noteSnoozeWake(thread: Thread) {
@@ -104,11 +113,13 @@ export function noteSnoozeWake(thread: Thread) {
     snoozeWokeSeen: { ...nav.snoozeWokeSeen, [thread.id]: thread.snooze_woke_at },
     ...(selected ? {} : { unread: { ...nav.unread, [thread.id]: true as const } }),
   })
-  if (!selected) toast(`Snooze ended: ${thread.title || 'Untitled'}`, {
+  if (selected) return
+  toast(`Snooze ended: ${thread.title || 'Untitled'}`, {
     id: `snooze-woke:${thread.id}:${thread.snooze_woke_at}`,
     duration: 8000,
     action: { label: 'Open', onClick: () => void selectThread(thread.id, machine) },
   })
+  snoozeWakeNotifier?.(thread)
 }
 
 /** Exported for tests: folds one `thread_created`/`thread_updated` event's thread into the lists. */
