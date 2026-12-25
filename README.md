@@ -13,6 +13,7 @@ Every thread has its own diff. Stage a file or a single hunk, comment on a line 
 ![The Changes panel beside a conversation, showing an uncommitted diff with stage and discard controls](assets/readme/desktop-changes.webp)
 
 - **Work in parallel.** Give a thread its own git worktree, so two agents never edit the same checkout.
+- **Keep teammates around.** [Koko Pals](GUIDE.md#koko-pals) are named agents with their own voice, memory, routines, group chats, and chat channel bridges across desktop and mobile.
 - **Compare answers.** Send one prompt to several models at once and keep the best result.
 - **Ask on the side.** `/btw` asks a question while the main turn keeps running.
 - **Set a goal.** A thread keeps its goal across turns.
@@ -107,6 +108,7 @@ flowchart LR
 | Check a branch on your forge | Pull requests for GitHub or supported GitLab merge requests and pipelines |
 | Open output from a running app | The thread’s preview, editor, or terminal |
 | Get back to a decision next week | Project Notes and Tasks |
+| Keep a long-lived teammate | [Koko Pals](GUIDE.md#koko-pals) on desktop and mobile |
 
 > [!TIP]
 > The host keeps session state locally. Providers, connectors, previews, and updates can still contact their own services. See [where traffic goes](NETWORK.md), and enter a requested credential in [the secret card](GUIDE.md#asking-for-secrets).
