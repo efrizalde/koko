@@ -3,6 +3,7 @@
 // a cron line) is under More options. An existing schedule leads with that sentence, a fix for a failed last run, and ends
 // with its past runs. The agent row reuses the new chat's model picker (`composer/ModelPicker.tsx`), so a schedule is set up
 // the way a chat is started.
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onlyFullAccess } from '../../../../packages/koko-client/src/permissionModes.ts'
 import { daysOfTiming, missedDefaultForKind } from '../../../../packages/koko-client/src/scheduleTiming.ts'
@@ -30,6 +31,7 @@ import { Button } from '../kit/Button.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { NumberField } from '../kit/NumberField.tsx'
 import { TimePicker } from '../kit/TimePicker.tsx'
 import { ProblemRow } from '../kit/Problem.tsx'
@@ -145,6 +147,9 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     }
   }
   const [draft, setDraft] = useState<ScheduleDraft>(initial)
+  const { renderer } = useGpuix()
+  const nameField = useRef<PublicInstance>(null)
+  const nameEditMenu = useEditMenu({ value: draft.name, testId: 'schedule-name', elementId: () => nameField.current?.id ?? null, focus: () => { if (nameField.current) renderer?.focusElement?.(nameField.current.id) } })
   // "Certain days" and "Every weekday" are both weekly timings: the choice stays what was picked, even on Monday to Friday.
   const [preset, setPreset] = useState<Preset>(() => presetOf(draft.timing))
   const [saving, setSaving] = useState(false)
@@ -312,8 +317,9 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div onAuxClick={nameEditMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
       <textarea
-        ref={ownerRef} testId="schedule-name"
+        ref={(el) => { nameField.current = el; ownerRef(el) }} testId="schedule-name"
         aria-label="Name"
         placeholder={firstLine(draft.prompt) || 'Schedule name'}
         value={draft.name}
@@ -325,6 +331,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         theme={{ text: t.text, caret: t.text }}
         style={{ width: '100%', padding: 0, fontSize: 28, lineHeight: 34, fontWeight: 650, color: t.text, backgroundColor: 'transparent' }}
       />
+      </div>
+      {nameEditMenu.menu}
       {schedule && parts && <div style={{ paddingTop: 16 }}><Summary parts={parts} prominent tone={!draft.enabled ? 'paused' : lastFailed ? 'failed' : 'on'} /></div>}
       {review && (
         <div style={{ paddingTop: 10 }}>

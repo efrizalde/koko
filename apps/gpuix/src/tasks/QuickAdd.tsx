@@ -13,6 +13,7 @@ import { ProjectDot, notesTokens } from '../notes/kit.tsx'
 import { over } from '../theme.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { createTask, openTask, setTasks, taskState } from './store.ts'
 import { StatusGlyph } from './Glyphs.tsx'
@@ -92,7 +93,8 @@ export function QuickAdd({ request, card = false }: { request: NonNullable<Retur
     else if (e.key === 'escape') { e.preventDefault(); cancel() }
   }
   const onChange = (e: { value?: string }) => { const value = e.value ?? ''; draft.current.title = value; setTitle(value) }
-  const settle = () => { if (menuOpen.current || draft.current.busy) return; void submit(); setTasks({ quick: null }) }
+  const editMenu = useEditMenu({ value: title, disabled: busy, testId: 'task-quick-title', elementId: () => field?.id ?? null, focus: () => { if (field) renderer.focusElement?.(field.id) } })
+  const settle = () => { if (menuOpen.current || editMenu.isOpen() || draft.current.busy) return; void submit(); setTasks({ quick: null }) }
   // The scope chip: a quiet `PickerChip` (the project dot and its name; fill and chevron on hover), never squeezed to "Gl…".
   const projectButton = (
     <Menu onOpenChange={(open) => { menuOpen.current = open; if (!open && field) queueMicrotask(() => renderer.focusElement?.(field.id)) }} testId="task-quick-project" align="end" sideOffset={6} rootStyle={{ flexShrink: 0 }} trigger={(open) => (
@@ -129,6 +131,7 @@ export function QuickAdd({ request, card = false }: { request: NonNullable<Retur
     <div style={{ paddingBottom: 8 }}>
       <div onMouseDownOutside={settle} testId="task-quick-card" style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 10, paddingLeft: 12, paddingRight: 12, borderRadius: 10, backgroundColor: raisedFill(g, dark ? over(ink(t, 0.03), t.surface) : t.surface), ...(g.on ? { borderWidth: 1, borderColor: g.rim } : { boxShadow: dark ? { offsetX: 0, offsetY: 1, blurRadius: 2, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.25)' } : { offsetX: 0, offsetY: 1, blurRadius: 2, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.05)' }, borderWidth: dark ? 0 : 0.5, borderColor: 'rgba(0, 0, 0, 0.09)' }) }}>
         <GlassEdge radius={10} color={g.highlight} />
+        <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
         <textarea
           ref={(el) => { setField(el); ownerRef(el) }}
           testId="task-quick-title"
@@ -146,6 +149,8 @@ export function QuickAdd({ request, card = false }: { request: NonNullable<Retur
           theme={{ text: t.text, caret: t.text }}
           style={{ width: '100%', height: 36, minHeight: 36, flexShrink: 0, padding: 0, fontSize: 13, lineHeight: 18, color: t.text, backgroundColor: 'transparent' }}
         />
+        </div>
+        {editMenu.menu}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4 }}>{projectButton}</div>
       </div>
     </div>
