@@ -111,6 +111,7 @@ impl Orchestrator {
     }
 
     /// Apply [`plan`] to every candidate thread as of `now`, under one auto-settle time for all.
+    #[cfg(test)]
     pub(super) fn apply_older(&self, after: Option<chrono::Duration>, now: DateTime<Utc>) -> Result<usize> {
         let moves = plan(&self.inner.store.older_candidates()?, after, now);
         self.apply_moves(&moves)
