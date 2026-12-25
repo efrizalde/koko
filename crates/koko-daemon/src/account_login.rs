@@ -186,9 +186,6 @@ impl AccountLogins {
             params.mode != AccountLoginMode::Terminal || kind != ProviderKind::Cursor,
             "Cursor signs in through its browser page. Choose Continue."
         );
-        // Grok Build signs in with `grok login` (or XAI_API_KEY) on the machine itself. Koko has no
-        // status probe for that login yet, so it cannot tell a finished sign-in from a failed one.
-        ensure!(kind != ProviderKind::GrokBuild, "{}", crate::provider_accounts::GROK_BUILD_ONE_ACCOUNT);
         // Antigravity is the one harness where Koko signs in the machine's own CLI login, in a
         // visible terminal: `default`, or a new sign-in in Terminal mode that isn't `named` (what
         // clients before named Antigravity accounts send). A named account has its own profile and
@@ -224,12 +221,12 @@ impl AccountLogins {
             );
         }
 
-        // Claude Code, Codex and Cursor: Koko signs the terminal login (`default`) in only while it is
+        // Claude Code, Codex, Cursor and Grok Build: Koko signs the terminal login (`default`) in only while it is
         // signed out. It never switches it to another account and never signs it out on its own.
         let terminal_login = !antigravity && params.instance.as_deref() == Some("default");
         if terminal_login {
             ensure!(
-                matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor),
+                matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::GrokBuild),
                 "Koko can't sign in the terminal login of {}. Sign in from your terminal.",
                 kind.display_name()
             );
@@ -313,7 +310,11 @@ impl AccountLogins {
                 ProviderAccount { name: "New account".into(), directory: directory.to_string_lossy().into_owned(), ..Default::default() },
             );
         }
-        let env = crate::provider_accounts::environment(&staged, kind, &env_instance)?;
+        let mut env = crate::provider_accounts::environment(&staged, kind, &env_instance)?;
+        if kind == ProviderKind::GrokBuild {
+            let (key, value) = koko_drivers::grok::DISABLE_AUTOUPDATER;
+            env.insert(key.into(), value.into());
+        }
 
         let host = host_name();
         let (binary, args) = if kind == ProviderKind::Cursor {
@@ -933,6 +934,10 @@ impl AccountLogins {
                 let stdout_url = auth::extract_https_urls(buffer).into_iter().next();
                 if stdout_url.is_some() && stdout_url_since.is_none() {
                     *stdout_url_since = Some(Instant::now());
+                }
+                // An xAI sign-in page asks for the code Grok printed beside it; a Cursor one asks for none.
+                if spec.kind == ProviderKind::GrokBuild {
+                    user_code = auth::parse_device_code(buffer).1;
                 }
                 url = shim_url.or_else(|| stdout_url.filter(|_| stdout_url_since.is_some_and(|at| at.elapsed() >= STDOUT_URL_GRACE)));
             }

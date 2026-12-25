@@ -62,6 +62,7 @@ import { drawerSlide, fadeTo } from '../shell/motion.ts'
 import { isMacKeys, SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export const TITLEBAR = 46
 export const RAIL = 52
@@ -461,7 +462,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   }
   const ancestors = ancestorsOf(thread)
   const mainThread = thread.subagent ? undefined : ancestors[0]
-  const others = providers.filter((p) => p.available && p.kind !== thread.provider.kind)
+  const others = selectableProviders(providers).filter((p) => p.available && p.kind !== thread.provider.kind)
   const compactHandoff = inSplit || narrow
   const box = size === 'md' ? 28 : 24
   const strip = group.threadId === thread.id && !thread.subagent

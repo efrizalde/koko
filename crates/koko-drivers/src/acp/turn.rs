@@ -28,6 +28,9 @@ pub(crate) const LOAD_STALL: Duration = DEFAULT_INACTIVITY;
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a completion notice waits for the prompt's own answer before it ends the turn without it.
+pub(crate) const NOTICE_GRACE: Duration = Duration::from_millis(1500);
+
 /// How long one startup step (`initialize`, `session/new`, the first mode/model) may go
 /// unanswered before the start fails: a process that starts but never reaches its ready
 /// state is the spawn-stall shape of a silent agent, and must not hold the thread forever.
@@ -347,6 +350,12 @@ pub(crate) enum SessionCommand {
         blocks: Vec<ContentBlock>,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Put a message in the running turn through the agent's own method (`AcpFlavor::INTERJECTS`).
+    Interject {
+        id: String,
+        text: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
     Cancel,
     /// `session/set_mode` to `id`; Koko's own policy follows `mode` when the flavor says so.
     SetMode {
@@ -392,6 +401,10 @@ pub(crate) trait PromptControl<'a> {
     /// this agent doesn't steer that way.
     fn steer(&mut self, _blocks: Vec<ContentBlock>) -> Option<(String, PromptAnswer<'a>)> {
         None
+    }
+    /// Put `text` in the running turn, and `reply` once the agent has taken it (or not).
+    fn interject(&mut self, _id: String, _text: String, reply: oneshot::Sender<Result<()>>) {
+        let _ = reply.send(Err(DriverError::SteerFallback));
     }
 }
 
@@ -506,7 +519,14 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     if let (Some(silent_for), Some(watch)) = (silent_for, watch.as_ref()) {
                         return Settled { event: (watch.silent)(silent_for), close, next: None };
                     }
-                    let event = complete.event(started.elapsed().as_millis() as u64);
+                    let notice = complete.event(started.elapsed().as_millis() as u64);
+                    // The answer usually follows at once, and only it carries the usage and the context size.
+                    let event = match (&notice, cancelled) {
+                        (DriverEvent::TurnCompleted { .. }, false) => {
+                            tokio::time::timeout(NOTICE_GRACE, &mut answer).await.unwrap_or(notice)
+                        }
+                        _ => notice,
+                    };
                     return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
                 }
             }
@@ -593,6 +613,14 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                             None => Err(DriverError::SteerFallback),
                         };
                         let _ = reply.send(sent);
+                        continue;
+                    }
+                    Some(SessionCommand::Interject { id, text, reply }) => {
+                        if cancelled {
+                            let _ = reply.send(Err(DriverError::SteerFallback));
+                        } else {
+                            control.interject(id, text, reply);
+                        }
                         continue;
                     }
                     Some(SessionCommand::SetMode { reply, .. } | SessionCommand::SetConfig { reply, .. }) => {

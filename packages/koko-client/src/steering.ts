@@ -3,7 +3,7 @@ import { STEER_TURN_ENDED_SUBJECT } from "./problems.ts";
 import type { ThreadStatus, TurnId } from "./types.ts";
 
 /** Agents whose running turn accepts steering (`threads.steer`). The others only queue a follow-up. */
-export const STEERABLE: readonly string[] = ["claude-code", "codex", "cursor", "pi", "omp", "antigravity"];
+export const STEERABLE: readonly string[] = ["claude-code", "codex", "cursor", "pi", "omp", "antigravity", "grok-build"];
 
 /** Whether a running turn of this agent takes a steer now: pass the kind, or anything carrying one (a `Thread.provider`). */
 export function canSteer(provider: string | { kind: string } | null | undefined): boolean {

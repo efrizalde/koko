@@ -19,6 +19,7 @@ import { MenuItem, MenuSeparator, MenuSub } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
 import { Row, Section, Select } from './controls.tsx'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 const DEFAULT_COMPACTION: CompactionSettings = { idle: 'when_you_return' }
 
@@ -72,7 +73,7 @@ export function CompactionSection() {
     const others = (compaction(latestSettings()).background ?? []).filter((item) => item !== kind)
     change({ background: on ? [...others, kind] : others })
   }
-  const agents = providers.filter(({ available, kind }) => available && (AUTO_COMPACT_HARNESSES.includes(kind) || BACKGROUND_COMPACTION_HARNESSES.includes(kind)))
+  const agents = selectableProviders(providers).filter(({ available, kind }) => available && (AUTO_COMPACT_HARNESSES.includes(kind) || BACKGROUND_COMPACTION_HARNESSES.includes(kind)))
   const backgroundOn = (current.background ?? []).length > 0
   const startPercent = current.background_start_percent ?? DEFAULT_BACKGROUND_START_PERCENT
   return (

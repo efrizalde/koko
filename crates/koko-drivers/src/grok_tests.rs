@@ -998,7 +998,7 @@ async fn a_flooded_backlog_never_stalls_permission_answers_or_cancellation() {
 #[test]
 fn missing_binary_hint_names_the_shell_command_and_keeps_the_website_on_windows() {
     assert_eq!(install_hint_for(false), "Install Grok Build with: curl -fsSL https://x.ai/cli/install.sh | bash, then restart Koko.");
-    assert_eq!(install_hint_for(true), "Install Grok Build from https://x.ai/cli, then restart Koko.");
+    assert_eq!(install_hint_for(true), "Install Grok Build in PowerShell with: irm https://x.ai/cli/install.ps1 | iex, then restart Koko.");
 }
 
 /// An empty Grok model list says why, and the provider stays available for its configured model.

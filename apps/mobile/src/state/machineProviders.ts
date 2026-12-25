@@ -11,6 +11,7 @@ import { providerMachine, standInMachine, threadProviderMachine, type ProviderMa
 import { machineHub, useApp, useMachineView, useThreadConnection } from "./runtime";
 import { useLists } from "./useLists";
 import { useSettingsChoice } from "./machineChoice";
+import { selectableProviders } from "../../../../packages/koko-client/src/unifiedProviders";
 
 const NONE: ProviderStatus[] = [];
 const load = loadProviders;
@@ -58,7 +59,7 @@ export function useComposerMachine(thread?: Thread | null): ProviderMachine | un
 
 /** The agents of the machine a composer sends to (`useComposerMachine`). */
 export function useComposerProviders(thread?: Thread | null): ProviderStatus[] {
-  return useProviders(useComposerMachine(thread));
+  return selectableProviders(useProviders(useComposerMachine(thread)), thread?.provider.kind);
 }
 
 /** The agents of the machine Settings shows (`machineChoice.ts`). */

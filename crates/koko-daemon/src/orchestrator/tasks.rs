@@ -1618,7 +1618,7 @@ pub(crate) fn tool_activity(call: &ToolCall, cwd: &str) -> String {
         None => format!("{verb} {noun}"),
     };
     match normalized.as_str() {
-        "bash" | "shell" | "execute" | "exec" | "run" | "command" | "commandexecution" => {
+        "bash" | "shell" | "execute" | "exec" | "run" | "command" | "commandexecution" | "runterminalcommand" => {
             match input_string(&call.input, &["command", "cmd"]) {
                 Some(command) => format!("Running {}", shorten(&command, 60, false)),
                 None => "Running a command".into(),
@@ -1626,20 +1626,21 @@ pub(crate) fn tool_activity(call: &ToolCall, cwd: &str) -> String {
         }
         "read" | "readfile" | "viewfile" | "openfile" => named("Reading", "files"),
         "write" | "writefile" | "createfile" => named("Writing", "a file"),
-        "edit" | "editfile" | "multiedit" | "applypatch" | "strreplaceeditor" | "patch" | "filechange" => named("Editing", "files"),
+        "edit" | "editfile" | "multiedit" | "applypatch" | "strreplaceeditor" | "searchreplace" | "patch" | "filechange" => {
+            named("Editing", "files")
+        }
         "grep" | "glob" | "search" | "ripgrep" | "find" | "findfiles" => match input_string(&call.input, &["pattern", "query", "regex"]) {
             Some(pattern) => format!("Searching {}", shorten(&pattern, 48, false)),
             None => "Searching the project".into(),
         },
-        "list" | "listfiles" | "ls" => named("Listing", "files"),
+        "list" | "listfiles" | "listdir" | "ls" => named("Listing", "files"),
         "webfetch" | "fetch" | "urlfetch" | "httpfetch" => match input_string(&call.input, &["url"]) {
             Some(url) => format!("Fetching {}", shorten(&url, 60, false)),
             None => "Fetching a page".into(),
         },
         "websearch" | "searchweb" | "webrun" => "Searching the web".into(),
-        "task" | "agent" | "subagent" | "delegate" | "spawnagent" | "sendmessagetoagent" | "followuptask" | "waitagent" | "listagents" => {
-            "Working with a subagent".into()
-        }
+        "task" | "agent" | "subagent" | "delegate" | "spawnagent" | "spawnsubagent" | "sendmessagetoagent" | "followuptask"
+        | "waitagent" | "listagents" => "Working with a subagent".into(),
         "todowrite" | "todo" | "plan" | "updateplan" | "taskcreate" | "taskupdate" => "Updating the plan".into(),
         "imageview" | "viewimage" | "imagegeneration" | "generateimage" | "imagegen" => "Working with an image".into(),
         _ => format!("Using {}", shorten(shown, 40, false)),

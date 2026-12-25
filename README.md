@@ -30,10 +30,9 @@ Koko talks to each harness through its own interface. Authentication, models, an
 | Claude Code | Native CLI | [Resume a CLI session](GUIDE.md#resume-a-conversation-started-elsewhere) |
 | Codex | App Server | [Choose permissions](GUIDE.md#full-access) |
 | OpenCode | Server API | [Select a compatible version](GUIDE.md#opencode-versions) |
-| Cursor | Local SDK | [Install and authenticate](GUIDE.md#cursor-sdk) |
 | Pi and Oh My Pi | RPC over standard I/O | [CLI and profile setup](GUIDE.md#pi-and-oh-my-pi) |
 | Antigravity | The `agy` CLI, with ACP on compatible versions | [Transport and approval behavior](GUIDE.md#antigravity) |
-| Grok Build | ACP over standard I/O | Install and sign in to `grok` on the daemon host |
+| Grok Build (formerly Cursor) | ACP over standard I/O | [Install, sign in and move from Cursor](GUIDE.md#grok-build) |
 | Other ACP agents | Agent Client Protocol | Add one under **More agents** in Settings |
 
 ## Answer from your phone

@@ -67,11 +67,11 @@ describe('status line (SPEC §3d)', () => {
     expect(statusLine(states({ 'claude-code': 'disabled', codex: 'missing' }), null, mac)).toBe('Enable or install an agent to continue. Click one to start.')
   })
   test('one ready, one to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'signin', cursor: 'missing' }), 'claude-code', mac)).toBe('Claude Code is ready. Sign in to Codex to use both, side by side.'))
-  test('one ready, three to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'signin', cursor: 'unknown', antigravity: 'signin' }), 'claude-code', mac)).toBe('Claude Code is ready. Sign in to Codex, Cursor, and Antigravity to use them all, side by side.'))
+  test('one ready, three to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'signin', 'grok-build': 'unknown', antigravity: 'signin' }), 'claude-code', mac)).toBe('Claude Code is ready. Sign in to Codex, Grok Build, and Antigravity to use them all, side by side.'))
   test('an agent without models is never something to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', omp: 'models', opencode: 'missing' }), 'claude-code', mac)).toBe('Claude Code is ready. Add more agents anytime to use them side by side.'))
   test('one ready, nothing to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'missing', pi: 'missing' }), 'claude-code', mac)).toBe('Claude Code is ready. Add more agents anytime to use them side by side.'))
   test('two ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready' }), 'claude-code', mac)).toBe('You can use Claude Code and Codex side by side. New chats start with Claude Code.'))
-  test('three or more ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready', cursor: 'ready', pi: 'ready' }), 'claude-code', mac)).toBe('All 4 agents are ready to use side by side. New chats start with Claude Code.'))
+  test('three or more ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready', 'grok-build': 'ready', pi: 'ready' }), 'claude-code', mac)).toBe('All 4 agents are ready to use side by side. New chats start with Claude Code.'))
   test('the default is the user pick, not the first ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready' }), 'codex', mac)).toContain('New chats start with Codex.'))
   test('the button never names a harness', () => {
     expect(continueLabel(0)).toBe('Continue')
