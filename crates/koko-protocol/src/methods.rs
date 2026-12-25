@@ -6665,6 +6665,10 @@ pub struct WorkflowJob {
     pub trigger: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downstream_url: Option<String>,
+    /// A GitLab external job's details page on the system that ran it. The job has no
+    /// trace or retry here; its logs live at this URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunParams {

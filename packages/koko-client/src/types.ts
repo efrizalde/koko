@@ -5783,6 +5783,7 @@ export interface WorkflowJob {
   allow_failure?: boolean
   trigger?: boolean
   downstream_url?: string
+  external_url?: string
 }
 /** `attempt`: an earlier attempt instead of the latest. */
 export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number; head_sha?: string }
