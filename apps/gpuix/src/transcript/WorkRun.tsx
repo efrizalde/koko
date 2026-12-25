@@ -75,7 +75,7 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
     if (old.length === members.length && members.every((b, i) => {
       const a = old[i]!
       return a === b || (a.kind === 'tool' && b.kind === 'tool' && a.call === b.call &&
-        a.isError === b.isError && a.complete === b.complete)
+        a.isError === b.isError && a.resultUnknown === b.resultUnknown && a.complete === b.complete)
     })) return old
     prior.current = members
     return members
@@ -115,6 +115,12 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
             <>
               {(summary.label || summary.live) && <Dot />}
               <Label color={destructive(t, 0.8)} size={13} lineHeight={LINE} style={{ flexShrink: 0 }}>{summary.failed}</Label>
+            </>
+          )}
+          {summary.unknown && (
+            <>
+              {(summary.label || summary.live || summary.failed) && <Dot />}
+              <Label color={muted(t)} size={13} lineHeight={LINE} style={{ flexShrink: 0 }}>{summary.unknown}</Label>
             </>
           )}
         </div>
@@ -198,11 +204,11 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
   const tree = useTreeSlot()
   const running = !block.complete || active
-  const tone = block.isError ? destructive(t, 0.85) : muted(t)
+  const tone = block.isError && !block.resultUnknown ? destructive(t, 0.85) : muted(t)
   const toggle = canExpand ? () => setOpen(!open) : undefined
   // A harness's skill tool ("Used skill review"): the verb, then the skill as a chip that opens its page.
   const skill = !target && toolVisualKind(block.call, view.activity) === 'skill' && view.activity.detail ? view.activity.detail : null
-  const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError)
+  const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError && !block.resultUnknown)
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
@@ -210,7 +216,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
           role={toggle ? 'button' : undefined}
           tabIndex={toggle ? 0 : undefined}
           aria-expanded={toggle ? open : undefined}
-          aria-label={toggle ? verb : undefined}
+          aria-label={toggle ? (block.resultUnknown ? `${verb}, result unknown` : verb) : undefined}
           onClick={toggle}
           onKeyDown={toggle ? (e) => {
             const k = e.key?.toLowerCase()
@@ -221,14 +227,14 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
           } : undefined}
           style={{ display: 'flex', flexShrink: target ? 0 : 1, minWidth: 0, cursor: toggle ? 'pointer' : 'default' }}
         >
-          {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError ? tone : t.text } }}>{verb}</Label>}
+          {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError && !block.resultUnknown ? tone : t.text } }}>{verb}</Label>}
         </div>
-        {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError} />}
-        {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError} />}
-        {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
+        {target?.kind === 'files' && <FileChips paths={target.paths} resultImage={resultImage} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
+        {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
+        {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError && !block.resultUnknown} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
         {target?.kind === 'query' && (
           <>
-            <Chip text={target.query} failed={block.isError} onClick={toggle} testId={`query-chip-${block.call.id}`} />
+            <Chip text={target.query} failed={block.isError && !block.resultUnknown} onClick={toggle} testId={`query-chip-${block.call.id}`} />
             {target.scope && <Label color={muted(t, 0.75)} size={12} lineHeight={MEMBER_LINE} truncate style={{ flexShrink: 1 }}>{target.scope === 'the web' ? 'on the web' : `in ${basename(target.scope)}`}</Label>}
           </>
         )}
@@ -238,6 +244,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
             {counts.deletions > 0 && <Label color={t.v('--color-decoration-deleted')} size={12} lineHeight={MEMBER_LINE}>{`−${counts.deletions}`}</Label>}
           </div>
         )}
+        {block.resultUnknown && <Label color={muted(t)} size={12} lineHeight={MEMBER_LINE} style={{ flexShrink: 0 }}>Result unknown</Label>}
         {view.surface?.app && !view.label.endsWith(view.surface.app) && <Label color={muted(t, 0.55)} size={11}>{view.surface.app}</Label>}
         <div onClick={toggle} style={{ display: 'flex', alignItems: 'center', alignSelf: 'stretch', flexGrow: 1, minWidth: 8, cursor: toggle ? 'pointer' : 'default' }}>
           {canExpand && <Chevron open={open} size={12} color={muted(t, 0.55)} />}
@@ -250,12 +257,12 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
 })
 
 /** Up to two file chips, then "+N". */
-function FileChips({ paths, threadId, failed }: { paths: string[]; threadId: ThreadId; failed: boolean }) {
+function FileChips({ paths, resultImage, threadId, failed }: { paths: string[]; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
   const shown = paths.slice(0, 2)
   return (
     <>
-      {shown.map((path) => <FileChip key={path} path={path} threadId={threadId} failed={failed} />)}
+      {shown.map((path) => <FileChip key={path} path={path} resultImage={paths.length === 1 ? resultImage : undefined} threadId={threadId} failed={failed} />)}
       {paths.length > shown.length && <Label color={muted(t, 0.75)} size={12} lineHeight={MEMBER_LINE} style={{ flexShrink: 0 }}>{`+${paths.length - shown.length}`}</Label>}
     </>
   )
@@ -263,12 +270,12 @@ function FileChips({ paths, threadId, failed }: { paths: string[]; threadId: Thr
 
 /** zeron's file badge: a 22 px ink well holding a 20 px icon well (14 px file-type icon) and the file's name. Opens the
  *  file as a tab beside the chat (`openTabFromPane`, like a chat file link), relative to the thread's workspace. */
-function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId; failed: boolean }) {
+function FileChip({ path, resultImage, threadId, failed }: { path: string; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
   const g = useGlass()
   const pane = usePaneAccess()
   const kind = getFileIconName(path)
-  const color = fileIconColors[kind] ?? (kind === 'vercel' ? t.text : fileIconColors['code-brackets']!)
+  const color = fileIconColors[kind] ?? t.text
   const well = t.variant === 'dark' ? `rgba(0, 0, 0, ${g.on ? 0.32 : 0.16})` : `rgba(255, 255, 255, ${g.on ? 0.32 : 0.16})`
   const [image, setImage] = useState(false)
   const open = async () => {
@@ -313,7 +320,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       </div>
       <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
-    {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
+    {image && <ThreadImagePreview threadId={threadId} source={path} resultImage={resultImage} onClose={() => setImage(false)} />}
     </>
   )
 }
@@ -401,4 +408,3 @@ const ThoughtRow = memo(function ThoughtRow({ block, live }: { block: Extract<Bl
     </div>
   )
 })
-

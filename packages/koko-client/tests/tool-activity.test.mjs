@@ -23,18 +23,6 @@ test("transcript command chips show the PowerShell here-string receiver, not the
 })
 const preview = (name, input, output) => toolDiff(toolLine(call(name, input)).kind, input, output)
 
-test("Claude Bash previews only the literal file body before a background test command", () => {
-  const input = { command: "cd /c/repo && cat > tests/a.mjs <<'EOF'\nfirst && second\n\n$literal\nEOF\nbun test", run_in_background: true }
-  assert.equal(preview("Bash", input, { content: "started" }), "+first && second\n+\n+$literal")
-  assert.deepEqual(toolLineCounts(call("Bash", input)), { additions: 3, deletions: 0 })
-  assert.equal(preview("Bash", input, { diff: "-old\n+new" }), "-old\n+new")
-  assert.equal(preview("Bash", { cmd: 'cat > "a b" <<"END"\r\nhello\r\nEND' }, null), "+hello")
-  for (const command of ["cat > a <<EOF\n$expanded\nEOF", "cat > a <<'EOF'\npartial", "cat <<'EOF'\ntext\nEOF", "cat > a <<'EOF'\ntext\nEOFextra"]) {
-    assert.equal(preview("Bash", { command }, null), null)
-    assert.equal(toolLineCounts(call("Bash", { command })), null)
-  }
-})
-
 test("Claude prefers structured hunks, then falls back to Edit, MultiEdit and Write arguments", () => {
   const input = { file_path: "a", old_string: "x", new_string: "y" }
   const hunk = { oldStart: 4, oldLines: 1, newStart: 4, newLines: 1, lines: ["-x", "+y"] }
@@ -104,7 +92,7 @@ test("completed Codex edits render as named diff runs in the work preview", () =
 test("added and deleted files stay distinct even with empty content", () => {
   const changes = [
     { path: "empty", kind: { type: "add" }, diff: "" },
-    { path: "old", kind: { type: "delete" }, diff: "gone" },
+    { path: "old", kind: { type: "delete" }, diff: "-gone" },
   ]
   assert.equal(toolOutputDiff({ status: "completed", changes }), "diff empty (new)\n\ndiff old (deleted)\n-gone")
 })

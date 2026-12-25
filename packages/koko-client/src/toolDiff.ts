@@ -1,4 +1,4 @@
-import { inputRecords, shellWriteContent, toolLine, toolOutputDiff } from "./toolActivity.ts"
+import { inputRecords, toolLine, toolOutputDiff } from "./toolActivity.ts"
 import type { JsonValue, ToolCall } from "./types.ts"
 import { array, record, string } from "./userInput.ts"
 
@@ -59,8 +59,6 @@ function replaceAll(fields: Fields): boolean {
 function inputPatch(fields: Fields, write: boolean): string | null {
   if (replaceAll(fields)) return null
   for (const value of [fields.patchText, fields.patch_text, fields.patch, fields.diff, fields.input]) {
-    // OMP instructions contain anchors and ranges, not the removed lines.
-    if (typeof value === "string" && /^(?:@@:|(?:\*\*\* Begin Patch\s+)?\[)/.test(value)) continue
     if (typeof value === "string" && /^(?:\*\*\* Begin Patch|diff --git |@@|[-+])/m.test(value)) {
       return patchFileCount(value) > 1 ? null : value
     }
@@ -140,27 +138,18 @@ function resultDiff(output: JsonValue | null): string | null {
 /** A successful tool's reported diff wins over a preview reconstructed from its arguments. */
 export function toolDiff(kind: string, input: JsonValue, output: JsonValue | null): string | null {
   // A truncated result cannot verify a preview against the full edit.
-  const result = record(output)
-  if (result.truncated === true || failed(result)) return null
+  if (record(output).truncated === true) return null
   const reported = toolOutputDiff(output)
   if (reported) return reported
   if (kind !== "edit" && kind !== "write" && kind !== "delete" && kind !== "move") return null
 
   const fields = record(input)
-  if (Array.isArray(fields.changes) && fields.changes.length === 1 && !Array.isArray(result.changes)) {
-    return toolOutputDiff({ status: "completed", changes: fields.changes })
-  }
   return resultDiff(output)
     ?? inputPatch(fields, kind === "write")
     ?? inputPatch(record(fields.raw), kind === "write")
-    ?? (kind === "edit" ? replacement("", shellWriteContent(input) ?? "") : null)
 }
 
 export type LineCounts = { additions: number; deletions: number }
-
-function failed(result: Fields): boolean {
-  return result.status === "failed" || result.status === "declined" || result.status === "error"
-}
 
 function sum(counts: LineCounts[]): LineCounts {
   return counts.reduce((total, one) => ({ additions: total.additions + one.additions, deletions: total.deletions + one.deletions }), { additions: 0, deletions: 0 })
@@ -281,15 +270,7 @@ export function toolLineCounts(call: ToolCall, output: JsonValue | null = null):
   const kind = toolLine(call).kind
   if (kind !== "edit" && kind !== "write") return null
   const result = record(output)
-  if (failed(result)) return null
   if (result.truncated !== true) {
-    // A saved Cursor SDK result can have totals without a diff.
-    if (result.status === "success") {
-      const { linesAdded, linesRemoved, linesCreated } = record(result.value)
-      const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0
-      if (count(linesAdded) && count(linesRemoved)) return { additions: linesAdded, deletions: linesRemoved }
-      if (kind === "write" && count(linesCreated)) return { additions: linesCreated, deletions: 0 }
-    }
     const changes = changeCounts(result.changes)
     if (changes) return changes
     const diff = toolOutputDiff(output) ?? resultDiff(output)
@@ -299,6 +280,5 @@ export function toolLineCounts(call: ToolCall, output: JsonValue | null = null):
     const counts = inputCounts(fields, kind === "write")
     if (counts) return counts
   }
-  const content = shellWriteContent(call.input)
-  return content ? { additions: lines(content).length, deletions: 0 } : null
+  return null
 }

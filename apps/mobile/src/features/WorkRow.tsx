@@ -34,7 +34,7 @@ import { errorText, getState, rpc, selectThreads, useAppValue, useListedThread }
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
 import { Code, CodeBody } from "../ui/Markdown";
-import { toolDiff, toolLineCounts } from "../../../../packages/koko-client/src/toolDiff";
+import { toolDiff, toolLineCounts } from "./toolDiff";
 import { Button, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { ProviderMark } from "../ui/ProviderMark";
 import { StatusGlyph } from "../ui/TaskGlyphs";
@@ -167,6 +167,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
 }) {
   const { colors } = useTheme();
   const { activity, target, path } = workTarget(block.call, block.complete);
+  const counts = block.complete && (activity.kind === "edit" || activity.kind === "write") ? toolLineCounts(block.call, block.output) : null;
   const [input, setInput] = useState(false);
   const [raw, setRaw] = useState(false);
   const [full, setFull] = useState(false);
@@ -196,7 +197,6 @@ export const ToolWorkRow = memo(function ToolWorkRow({
     };
   }, [expanded, deferred, fetched, threadId, block.call.id]);
   const result = fetched ?? block;
-  const counts = block.complete && !block.isError ? toolLineCounts(block.call, block.output) : null;
   const ready = expanded && (!deferred || !!fetched);
   const diff = ready && block.complete && !block.isError
     ? toolDiff(activity.kind, block.call.input, result.output)
@@ -227,12 +227,14 @@ export const ToolWorkRow = memo(function ToolWorkRow({
     raw ? rawText : diff ?? (preview?.kind === "text" && read ? read.text : preview ? previewText(preview) : output);
   const detail = full ? displayed() : "";
   const pageSize = 12000;
-  const status = block.isError ? "failed" : block.complete ? "done" : "running";
+  const status = block.resultUnknown ? "result unknown" : block.isError ? "failed" : block.complete ? "done" : "running";
   return (
     <View>
       <WorkLine
         glyph={
-          block.isError ? (
+          block.resultUnknown ? (
+            <Icon name="exclamationmark.triangle" size={13} color={colors.warning} />
+          ) : block.isError ? (
             <Icon name="xmark.circle.fill" size={13} color={colors.negative} />
           ) : block.complete ? (
             <Icon name="checkmark.circle.fill" size={13} color={colors.muted} />
@@ -244,8 +246,8 @@ export const ToolWorkRow = memo(function ToolWorkRow({
         target={target}
         mono={activity.mono}
         path={path}
-        meta={counts ? `+${counts.additions} −${counts.deletions}` : block.isError ? "Failed" : undefined}
-        metaTone={block.isError ? "negative" : "muted"}
+        meta={block.resultUnknown ? "Result unknown" : counts ? `+${counts.additions} −${counts.deletions}` : block.isError ? "Failed" : undefined}
+        metaTone={block.isError && !block.resultUnknown ? "negative" : "muted"}
         chevron="down"
         label={`${activity.verb} ${target}, ${status}. ${expanded ? "Hide" : "Show"} details`}
         expanded={expanded}
@@ -589,18 +591,20 @@ export const ProcessesRow = memo(function ProcessesRow({
 export const WorkSummaryRow = memo(function WorkSummaryRow({
   label,
   failed,
+  unknown = null,
   expanded,
   onPress,
 }: {
   label: string;
   failed: string | null;
+  unknown?: string | null;
   expanded: boolean;
   onPress: () => void;
 }) {
   const { colors } = useTheme();
   return (
     <Tap
-      label={`${expanded ? "Hide" : "Show"} steps. ${label}${failed ? `, ${failed}` : ""}`}
+      label={`${expanded ? "Hide" : "Show"} steps. ${label}${failed ? `, ${failed}` : ""}${unknown ? `, ${unknown}` : ""}`}
       expanded={expanded}
       onPress={onPress}
       feedback="highlight"
@@ -612,6 +616,11 @@ export const WorkSummaryRow = memo(function WorkSummaryRow({
       {!!failed && (
         <T variant="footnote" tone="negative" numberOfLines={1}>
           {failed}
+        </T>
+      )}
+      {!!unknown && (
+        <T variant="footnote" tone="secondary" numberOfLines={1}>
+          {unknown}
         </T>
       )}
       <Animated.View
