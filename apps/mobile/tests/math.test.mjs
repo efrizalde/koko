@@ -105,3 +105,11 @@ test("the typeset page uses the desktop's MathJax, the theme ink and the reader'
   assert.ok(page.includes(`maxBuffer:${MATH_SOURCE_LIMIT}`));
   assert.ok(page.includes("MathJax.svgStylesheet()"), "hides the assistive copy of each formula");
 });
+
+test("inline font and labelled arrow commands read instead of gluing", () => {
+  assert.equal(texToUnicode("\\mathfrak{g} \\oplus \\mathscr{L}"), "g ⊕ ℒ");
+  assert.equal(texToUnicode("\\bigcup_{i=1}^n A_i"), "⋃ᵢ₌₁ⁿ Aᵢ");
+  assert.equal(texToUnicode("x \\xrightarrow{f} y"), "x →ᶠ y");
+  assert.equal(rewriteInlineMath("so $\\mathfrak{g}$ holds"), "so `g` holds");
+  assert.equal(rewriteInlineMath("costs $5 and $10"), "costs $5 and $10");
+});

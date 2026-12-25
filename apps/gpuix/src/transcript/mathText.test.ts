@@ -347,4 +347,16 @@ describe('texToUnicode', () => {
     expect(texToUnicode('\\displaystyle\\sum\\limits_{i=1}^n')).toBe('∑ᵢ₌₁ⁿ')
     expect(rewriteInlineMath('so $\\hat{x}$ holds')).toBe('so `x̂` holds')
   })
+
+  test('font, big operator and labelled arrow commands read instead of gluing', () => {
+    expect(texToUnicode('\\mathfrak{g} \\oplus \\mathscr{L} \\mathcal{F}')).toBe('g ⊕ ℒ ℱ')
+    expect(texToUnicode('\\mathfrak{R} + \\mathscr{e} + \\boldsymbol{\\alpha} + \\bm{x}')).toBe('ℜ + ℯ + α + x')
+    expect(texToUnicode('\\bigcup_{i=1}^n A_i \\cap \\bigcap_j B_j')).toBe('⋃ᵢ₌₁ⁿ Aᵢ ∩ ⋂ⱼ Bⱼ')
+    expect(texToUnicode('a \\leqslant b \\longrightarrow c \\Longrightarrow d')).toBe('a ≤ b ⟶ c ⟹ d')
+    expect(texToUnicode('x \\xrightarrow{f} y \\xleftarrow[n]{} z')).toBe('x →ᶠ y ←ₙ z')
+    expect(texToUnicode('\\sum_{\\substack{i<j\\\\ i \\in S}} a_i')).toBe('∑_(i<j; i ∈ S) aᵢ')
+    expect(texToUnicode('\\operatorname*{arg\\,max}_x f(x)')).toBe('arg maxₓ f(x)')
+    expect(texToUnicode('\\overrightarrow{AB} \\phantom{x} \\fbox{y} \\colorbox{red}{z}')).toBe('A⃗B⃗ [y] z')
+    expect(rewriteInlineMath('so $\\mathfrak{g}$ holds')).toBe('so `g` holds')
+  })
 })
