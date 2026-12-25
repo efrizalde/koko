@@ -25,6 +25,7 @@ import { getNav } from '../nav/store.ts'
 import { uuidv7 } from '../../../../packages/koko-client/src/newChat.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { setTasks, taskState, upsert, useTasks, updateTask } from './store.ts'
+import { savedProvider, selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 interface SendPrefs {
   provider?: ProviderInstance
@@ -57,11 +58,11 @@ export function RunComposer({ ids, onEmptyChange }: { ids: string[]; onEmptyChan
   const settings = useComposer((s) => s.settings)
   const accounts = useComposer((s) => s.accounts)
   const loading = useComposer((s) => s.providersLoading)
-  const available = useMemo(() => providers.filter((p) => p.available), [providers])
+  const available = useMemo(() => selectableProviders(providers).filter((p) => p.available), [providers])
   const [projectId, setProjectId] = useState(single?.project_id ?? projects[0]?.id ?? '')
   const project = projects.find((p) => p.id === projectId)
   const [choices, setChoices] = useState<SendPrefs>(() => load<Record<string, SendPrefs>>(SEND_KEY, {})[projectId || 'global'] ?? {})
-  const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]
+  const fallback = savedProvider(available, settings?.default_provider) ?? available[0]
   const provider = followup
     ? run!.provider
     : choices.provider && available.some((p) => p.kind === choices.provider!.kind)

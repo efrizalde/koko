@@ -13,6 +13,7 @@ import { ErrorBanner } from "../../ui/primitives";
 import { ProviderMark } from "../../ui/ProviderMark";
 import { Section, ToggleRow, WithSettings } from "./common";
 import { harnessUpdateLabel } from "./labels";
+import { selectableProviders } from "../../../../../packages/koko-client/src/unifiedProviders";
 
 /** The harness update list, read once per page. */
 export function useHarnessUpdates() {
@@ -42,7 +43,7 @@ export function AgentsSettings() {
 }
 
 function AgentsBody() {
-  const providers = useSettingsProviders();
+  const providers = selectableProviders(useSettingsProviders());
   const { settings: current } = useSettings();
   const settings = current!;
   const { updates, error } = useHarnessUpdates();

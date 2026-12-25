@@ -242,6 +242,7 @@ import { pendingPermissionMode } from './requests/Activity.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
 import { rootsChoiceFor, rootsCreateParams, supportsProjectRoots } from '../../../packages/koko-client/src/projectRoots.ts'
+import { selectableProviders } from '../../../packages/koko-client/src/unifiedProviders.ts'
 
 export { COMPOSER_RADIUS }
 const DEFAULT_PLACEHOLDER = 'Type / for commands'
@@ -302,7 +303,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalogKey, thread.project_id, pane.frozen, catalogEpoch])
   const composerProviders = useMemo(
-    () => providers.map((status) => (status.kind === provider.kind && catalog?.key === catalogKey ? catalog.status : status)),
+    () => selectableProviders(providers, provider.kind).map((status) => (status.kind === provider.kind && catalog?.key === catalogKey ? catalog.status : status)),
     [providers, provider.kind, catalog, catalogKey],
   )
   const targetChanged = !!target && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
@@ -436,7 +437,7 @@ export function useDraftTarget(stayLocal = false) {
   const { providers, settings, accounts, loading: listsLoading, loaded: listsLoaded } = useMachineLists(machine.machineId)
   // The checkout the lists follow: the chosen machine's own (its path keys that machine's project accounts).
   const project = machine.remote && machine.chosen?.project ? machine.chosen.project : listed
-  const available = useMemo(() => providers.filter((p) => p.available), [providers])
+  const available = useMemo(() => selectableProviders(providers).filter((p) => p.available), [providers])
   // Never an account this machine doesn't list: after a machine switch the picker shows what the send uses.
   const provider = useMemo(
     () => draftProvider({ stored: draft.provider, available, accounts, settings, ...(project ? { projectPath: project.path } : {}) }),

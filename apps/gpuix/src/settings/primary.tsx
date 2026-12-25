@@ -41,6 +41,7 @@ import { defaultEditor, installedEditors, setDefaultEditor } from '../dock/edito
 import { setWrapLines, useWrapLines } from '../dock/filePrefs.ts'
 import { osLabels } from '../platform/os.ts'
 import { shortcutLabel } from '../platform/keys.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export function General() {
   const { settings: s, saving } = useSettings()
@@ -203,7 +204,7 @@ function ProviderList() {
   const cursor = useCursorSetup()
   if (!s) return null
   return <>
-    <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
+    <InstalledAgents providers={selectableProviders(providers).filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
     <AcpAgents />
     <CursorAccountSection setup={cursor} />
     <AntigravitySetup />
@@ -235,7 +236,8 @@ function DaemonUpdateRow() {
 }
 
 function RoleRow({ label, value, onChange }: { label: string; value?: RoleDefault; onChange: (value: RoleDefault | null) => void }) {
-  const providers = useNav((s) => s.providers)
+  const listed = useNav((s) => s.providers)
+  const providers = selectableProviders(listed, value?.provider?.kind)
   const chosen = providers.find((p) => p.kind === value?.provider?.kind)
   return <Row title={label}><div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><Select label={`${label} agent`} value={value?.provider?.kind ?? ''} onChange={(kind) => onChange(kind ? { provider: { kind: kind as ProviderKind, instance: 'default' } } : null)} options={[{ value: '', label: COPY.sameAsCoordinator }, ...providers.filter((p) => p.available).map((p) => ({ value: p.kind, label: p.display_name, mark: p.kind }))]} />{chosen && <Select label={`${label} model`} value={value?.model ?? ''} onChange={(model) => onChange({ ...value, model: model || null })} options={[{ value: '', label: 'Default model' }, ...(chosen.models ?? []).map((m) => ({ value: m.id, label: m.display_name || m.id }))]} />}{chosen?.supported_efforts?.length ? <Select label={`${label} effort`} value={value?.effort ?? ''} onChange={(effort) => onChange({ ...value, effort: effort || null })} options={[{ value: '', label: 'Default effort' }, ...chosen.supported_efforts.map((value) => ({ value, label: value }))]} /> : null}</div></Row>
 }

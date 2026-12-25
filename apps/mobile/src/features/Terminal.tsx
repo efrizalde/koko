@@ -33,6 +33,7 @@ import { MenuButton, type MenuItem } from "../ui/ActionMenu";
 import { ProviderMark } from "../ui/ProviderMark";
 import { SearchField } from "../ui/Search";
 import { radius, space } from "../ui/theme";
+import { selectableProviders } from "../../../../packages/koko-client/src/unifiedProviders";
 
 function base64(text: string) {
   const bytes = new TextEncoder().encode(text);
@@ -74,7 +75,7 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
   const [query, setQuery] = useState("");
   const [hit, setHit] = useState({ index: 0, total: 0 });
   // Agent CLIs installed on the computer open as their own terminal tab (desktop parity).
-  const clis = providers.filter((p) => p.available && p.binary_path);
+  const clis = selectableProviders(providers).filter((p) => p.available && p.binary_path);
   const launchItems: MenuItem[] = [
     { title: "Shell", icon: "terminal", onPress: () => void create() },
     ...clis.map((p) => ({

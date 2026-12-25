@@ -19,6 +19,7 @@ import { ProviderMark } from "../src/ui/ProviderMark";
 import { SearchField } from "../src/ui/Search";
 import { View } from "react-native";
 import { space } from "../src/ui/theme";
+import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
 
 export default function SettingsRoleScreen() {
   const { role } = useLocalSearchParams<{ role?: string }>();
@@ -26,7 +27,7 @@ export default function SettingsRoleScreen() {
   const { settings, error } = useSettings();
   const known = COORDINATOR_ROLES.find((item) => item.role === role);
   const current = known && settings ? cleanRoleDefault(settings.orchestration.role_defaults?.[known.role]) : null;
-  const available = providers.filter((provider) => provider.available);
+  const available = selectableProviders(providers, current?.provider?.kind).filter((provider) => provider.available);
   const [kind, setKind] = useState<ProviderKind | undefined>(current?.provider?.kind);
   const [query, setQuery] = useState("");
   const provider = providers.find((item) => item.kind === kind);

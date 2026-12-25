@@ -85,10 +85,12 @@ const AGENT_LAUNCH_TOOLS = new Set([
   "subagent",
   "delegate",
   "spawnagent",
+  "spawnsubagent",
 ])
 const DELEGATE_TOOLS = new Set([
   ...AGENT_LAUNCH_TOOLS,
   "sendmessagetoagent",
+  "sendsubagentmessage",
   "followuptask",
   "waitagent",
   "listagents",
