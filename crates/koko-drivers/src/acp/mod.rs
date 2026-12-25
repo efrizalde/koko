@@ -1231,7 +1231,15 @@ impl<F: AcpFlavor> Connection<F> {
                     }
                     SessionUpdate::ToolCall(tc) => {
                         messages.lock().await.tool_started();
-                        let (name, input) = flavor.tool_call(&tc);
+                        let (name, mut input) = flavor.tool_call(&tc);
+                        // Some ACP edits identify their files only in locations. Keep MCP arguments intact.
+                        if tc.kind == ToolKind::Edit
+                            && !tc.locations.is_empty()
+                            && !name.starts_with("mcp__")
+                            && let Some(fields) = input.as_object_mut()
+                        {
+                            fields.insert("locations".into(), json!(tc.locations));
+                        }
                         Some(DriverEvent::ToolStarted(ToolCall { id: tc.tool_call_id.to_string(), name, input, parent_id: None }))
                     }
                     SessionUpdate::ToolCallUpdate(u) => {
