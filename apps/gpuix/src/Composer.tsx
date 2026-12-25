@@ -73,7 +73,7 @@ import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, thre
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
-import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
+import { ink, Label, proseDirectionStyle, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { raisedFill, useGlass } from './platform/glass.ts'
 import { isPrimary, isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
 import { observePrimaryModifier } from './native/primaryModifier.ts'
@@ -2499,9 +2499,16 @@ export function ComposerView(input: ComposerViewProps) {
     [secretCatch?.phase, secretQueue],
   )
   const editorTheme = useMemo(() => ({ caret: t.text }), [t.text])
+  // A mostly Arabic or Hebrew draft reads right to left, even when it opens
+  // with an English term; a fresh empty line after it keeps that side. One
+  // native editor carries one direction, so the draft as a whole decides.
+  // The card and its buttons never flip, and left to right drafts are
+  // unchanged. Keyed on the decision, not the text, so typing keeps the
+  // stable style identity below.
+  const draftRtl = proseDirectionStyle(text).textAlign === 'right'
   const editorStyle = useMemo(
-    () => ({ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }),
-    [t.text, connected],
+    () => ({ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6, ...(draftRtl ? { textAlign: 'right' as const } : {}) }),
+    [t.text, connected, draftRtl],
   )
   const canPreviewPdf = useCallback((a: Attachment) => (
     !!props.currentThreadId && !a.stale && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:')))
