@@ -204,6 +204,13 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     [group.work, tasksByToolCall],
   )
   const children = useChildThreads(threadId, launches)
+  // A delegation result too large to send with the transcript arrives omitted, and without it the row does not know
+  // which child it started, so it says Working after the agent finishes and cannot open the child. Fetch the saved
+  // result once when the turn appears (the group header counts from it too, expanded or not), quietly: a failed
+  // fetch shows no toast and is not retried on remount.
+  useEffect(() => {
+    for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && isDelegationLaunchBlock(block)) void hydrateToolOutput(threadId, block, { quiet: true })
+  }, [group.work, threadId])
   const cards = useMemo(() => itemCards(group), [group.work, group.answer?.text])
   const signIn = useMemo(() => cachedSignIns(group.work), [group.work])
   const plain = useMemo<RowContext>(() => ({
