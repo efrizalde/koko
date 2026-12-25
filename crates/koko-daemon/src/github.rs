@@ -1706,6 +1706,22 @@ async fn discard_one(cwd: &Path, path: &str, entry: Option<&GitFileStatus>) -> R
         Some(entry) if entry.untracked => delete_untracked(&cwd.join(path), path),
         Some(entry) => {
             if let Some(old) = &entry.old_path {
+                // The original name may be back in the working tree as a new
+                // untracked or ignored file. Restoring the rename over it
+                // would overwrite a file the confirmation never named, so
+                // refuse whole. A case-only rename names the same file on a
+                // case-insensitive filesystem and stays discardable, and an
+                // original still in the index is not a recreated file.
+                if !old.eq_ignore_ascii_case(path) && std::fs::symlink_metadata(cwd.join(old)).is_ok() {
+                    let in_index = run(cwd, "git", &["ls-files", "-z", "--error-unmatch", "--", &literal(old)])
+                        .await
+                        .is_ok_and(|out| out.split('\0').any(|name| name == old));
+                    if !in_index {
+                        bail!(
+                            "{old} is back in the working tree. Discarding {path} would overwrite it, so nothing was discarded. Move {old} first, then discard {path}."
+                        );
+                    }
+                }
                 // A staged rename: bring the original back, drop the new name.
                 run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
                 let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
@@ -2736,6 +2752,31 @@ mod commit_push_tests {
         let error = discard_paths(&dir, &["a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
         assert!(error.contains("Discarded: none. Still there: a.txt, later.txt."), "{error}");
         assert!(dir.join("later.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn discarding_a_staged_rename_never_overwrites_a_recreated_original() {
+        let dir = repo("discard-rename-recreated");
+        std::fs::rename(dir.join("a.txt"), dir.join("b.txt")).unwrap();
+        git(&dir, &["add", "-A"]);
+        // A new file takes the original name after the rename is staged.
+        // Discarding the rename names b.txt only, so it must not restore
+        // a.txt over the new file.
+        std::fs::write(dir.join("a.txt"), "scratch\n").unwrap();
+        let error = discard_paths(&dir, &["b.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("a.txt is back in the working tree"), "{error}");
+        assert!(error.contains("Move a.txt first"), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "scratch\n");
+        assert!(dir.join("b.txt").exists());
+        assert!(git(&dir, &["diff", "--cached", "--name-status"]).starts_with('R'), "rename still staged");
+        // With the recreated file moved away, the same discard restores the
+        // original and drops the new name.
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        let status = discard_paths(&dir, &["b.txt".into()]).await.unwrap();
+        assert_eq!(status.dirty_files, 0);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert!(!dir.join("b.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
