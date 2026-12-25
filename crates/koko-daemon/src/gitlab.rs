@@ -143,6 +143,47 @@ pub(crate) fn is_gitlab_host(host: &str, configured: &str) -> bool {
     host == "gitlab.com" || configured.lines().any(|entry| entry.trim().eq_ignore_ascii_case(host))
 }
 
+/// The hostname part of a `host` or `host:port` value. Bracketed IPv6 keeps its brackets.
+fn host_name(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest.split_once(']').map_or(host, |(name, _)| &host[..name.len() + 2]);
+    }
+    host.split_once(':').map_or(host, |(name, _)| name)
+}
+
+/// Resolve a parsed remote against the configured self-hosted hosts.
+///
+/// An SSH remote names only the hostname, so it cannot carry the port an instance
+/// serves HTTPS on. When exactly one configured entry for that hostname carries a
+/// port, that entry becomes the web and API host. Matching stays exact otherwise:
+/// an HTTPS remote on another port, or two configured ports for one hostname,
+/// resolves to nothing instead of guessing where credentials would go.
+pub(crate) fn configured_remote(remote: Remote, configured: &str) -> Option<Remote> {
+    if is_gitlab_host(&remote.host, configured) {
+        return Some(remote);
+    }
+    if host_name(&remote.host) != remote.host {
+        return None;
+    }
+    let mut adopted: Option<String> = None;
+    for entry in configured.lines().map(str::trim).filter(|entry| !entry.is_empty()) {
+        let Some((name, port)) = entry.rsplit_once(':') else { continue };
+        if !name.eq_ignore_ascii_case(&remote.host) || port.parse::<u16>().is_err() {
+            continue;
+        }
+        let entry = entry.to_ascii_lowercase();
+        match &adopted {
+            None => adopted = Some(entry),
+            Some(known) if *known != entry => return None,
+            Some(_) => {}
+        }
+    }
+    let host = adopted?;
+    let web_base = Url::parse(&format!("https://{host}/")).ok()?;
+    let api_base = Url::parse(&format!("https://{host}/api/v4/")).ok()?;
+    Some(Remote { host, web_base, api_base, ..remote })
+}
+
 async fn remote(cwd: &Path) -> Result<Option<Remote>> {
     let raw = crate::github::run(cwd, "git", &["remote", "get-url", "origin"]).await.ok();
     let Some(remote) = raw.and_then(|raw| Remote::parse(&raw)) else {
@@ -153,7 +194,7 @@ async fn remote(cwd: &Path) -> Result<Option<Remote>> {
     } else {
         crate::github::run(cwd, "git", &["config", "--global", "--get-all", "koko.gitLabHost"]).await.unwrap_or_default()
     };
-    Ok(is_gitlab_host(&remote.host, &configured).then_some(remote))
+    Ok(configured_remote(remote, &configured))
 }
 
 pub(crate) async fn is_remote(cwd: &Path) -> bool {
@@ -1433,6 +1474,30 @@ mod tests {
         assert_eq!(https.host, "gitlab.example.com");
         assert_eq!(https.project_path, "platform/tools/koko");
         assert_eq!(https.project_id(), "platform%2Ftools%2Fkoko");
+    }
+
+    #[test]
+    fn ssh_remotes_adopt_the_configured_https_port() {
+        // An SSH remote cannot name the HTTPS port, so the one configured
+        // host:port entry for its hostname becomes the web and API host.
+        for url in ["git@code.example.org:platform/tools/koko.git", "ssh://git@code.example.org:2222/platform/tools/koko.git"] {
+            let remote = configured_remote(Remote::parse(url).unwrap(), "code.example.org:8443").unwrap();
+            assert_eq!(remote.host, "code.example.org:8443", "{url}");
+            assert_eq!(remote.api_base.as_str(), "https://code.example.org:8443/api/v4/", "{url}");
+            assert_eq!(remote.merge_request_url(7), "https://code.example.org:8443/platform/tools/koko/-/merge_requests/7", "{url}");
+        }
+        // Exact matches keep working, case included, and duplicates agree.
+        let https = Remote::parse("https://code.example.org:8443/a/b.git").unwrap();
+        assert_eq!(configured_remote(https.clone(), "CODE.example.org:8443\ncode.example.org:8443"), Some(https));
+        // No guessing: another port, two configured ports, a bare entry for a
+        // ported HTTPS remote, and a bad port all resolve to nothing.
+        let ssh = || Remote::parse("git@code.example.org:a/b.git").unwrap();
+        assert!(configured_remote(ssh(), "other.example.org:8443").is_none());
+        assert!(configured_remote(ssh(), "code.example.org:8443\ncode.example.org:9443").is_none());
+        assert!(configured_remote(ssh(), "code.example.org:https").is_none());
+        let ported = Remote::parse("https://code.example.org:9443/a/b.git").unwrap();
+        assert!(configured_remote(ported, "code.example.org").is_none());
+        assert!(configured_remote(ssh(), "").is_none());
     }
 
     #[test]
