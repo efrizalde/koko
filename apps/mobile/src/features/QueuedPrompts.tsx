@@ -1,7 +1,7 @@
 // Follow-ups queued behind a running turn. The bottom bar shows one capsule ("2 queued");
 // the list, with edit, reorder and remove, lives in the Queued messages sheet (ux-thread S2: no
 // lists expanding inside the floating chrome).
-import { runningTurnId } from "../../../../packages/koko-client/src/steering";
+import { palQueueNote, runningTurnId } from "../../../../packages/koko-client/src/steering";
 import { pendingSends } from "../state/pendingSends";
 import { canSteerQueued, steerQueued } from "../state/steerQueued";
 import { randomUUID } from "expo-crypto";
@@ -15,10 +15,11 @@ import { isQueueMoveRefusal, queueMoveAnchor, type QueueMoveDirection } from "..
 import { canCancelQueued, canMergeQueued, isQueueMergeRefusal, mergeConfirmation, previousQueuedId } from "../../../../packages/koko-client/src/queueMerge";
 import { confirm } from "../ui/Alert";
 import type { QueueHold, QueuedMessage } from "../state/protocol";
+import { usePalForThread } from "../state/pals";
 import { queueHoldNotice, queuedSummary } from "../../../../packages/koko-client/src/queueHold";
 import { orchestrationLabel } from "../state/orchestration";
 import { releaseQueueEdit } from "../state/queueEditLock";
-import { errorText, refreshQueue, rpc, supportsQueueEditLock, supportsQueuePause, useThreadLive, useThreadValue, useListedThread, listedThread, threadConnection } from "../state/runtime";
+import { errorText, refreshQueue, rpc, supportsQueueEditLock, supportsPalJoin, supportsQueuePause, useThreadLive, useThreadValue, useListedThread, listedThread, threadConnection } from "../state/runtime";
 import { showToast } from "../ui/Toast";
 import { InsetGroup, ListRow } from "../ui/List";
 import { Button, Field, Icon, T, Tap } from "../ui/primitives";
@@ -75,6 +76,10 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
   const live = useThreadLive(threadId);
   const turn = useThreadValue(threadId, snapshot => runningTurnId(snapshot.blocks, thread?.status));
   const [steering, setSteering] = useState<string | null>(null);
+  // A Pal chat's messages join the running turn on their own: no Steer, and a line only when one has to wait.
+  const pal = usePalForThread(threadId);
+  const joins = !!pal && supportsPalJoin(threadId);
+  const note = joins && thread && !hold ? palQueueNote(pal.profile.name, thread) : null;
 
   async function steer(item: QueuedMessage) {
     if (!turn || starting.current || hold || editingRef.current || !threadConnection(threadId).open ||
@@ -162,7 +167,7 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
           // words capped so the labels land inside the clip.
           const preview = queuedPreview(item.message);
           const text = relayed ?? queuedRowTitle(preview);
-          const steerable = live && turn && !hold && !editing && !relayed && canSteerQueued(thread, item);
+          const steerable = !joins && live && turn && !hold && !editing && !relayed && canSteerQueued(thread, item);
           const canUp = queueMoveAnchor(items, item.id, "up") !== null;
           const canDown = queueMoveAnchor(items, item.id, "down") !== null;
           const previousId = previousQueuedId(items, item.id);
@@ -179,7 +184,7 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
                   onPress={() => void steer(item)}>Steer now</Button>
               ) : undefined}
               leading={<T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>{index + 1}</T>}
-              subtitle={item.paused ? "Paused" : item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
+              subtitle={item.paused ? "Paused" : item.blocked_reason ?? (relayed ? "Agent message" : note ?? undefined)}
               subtitleLines={!item.paused && item.blocked_reason ? 3 : undefined}
               onPress={relayed ? undefined : () => void startEdit(item)}
               swipe={{ trailing: [{ title: "Remove", icon: "minus.circle", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}

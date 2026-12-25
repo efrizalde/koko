@@ -56,8 +56,10 @@ import {
   useThread,
   useThreadConnection,
   listedThread,
+  supportsPalJoin,
   warmPressedThread,
 } from "../../src/state/runtime";
+import { usePalForThread } from "../../src/state/pals";
 import type { ProblemModel } from "../../src/state/problems";
 import { ProblemState } from "../../src/ui/Problem";
 import { useLists } from "../../src/state/useLists";
@@ -437,6 +439,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   }, [id]);
   const lists = useLists(null);
   const thread = app.threads.find((t) => t.id === id) ?? snapshot.thread ?? lists.ownerOf(id)?.thread;
+  const pal = usePalForThread(id);
   // The thread's own machine: its connection drives loading, paging, the banner and the composer (#245).
   const connection = useThreadConnection(id);
   // Find in thread: the panel searches the whole history on the thread's own
@@ -814,6 +817,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
           : subagent && !subagentWorking
             ? "This subagent has finished"
             : undefined;
+  const palJoins = !!pal && supportsPalJoin(id);
   const composerPlaceholder =
     composerBlockedReason ??
     (subagentWorking ? "Message this subagent…" : undefined);
@@ -1442,7 +1446,8 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
             ) : (
               <Composer
                 thread={thread}
-                onSteer={thread && !subagent && canSteer(thread.provider) ? steer : undefined}
+                onSteer={thread && !subagent && !palJoins && canSteer(thread.provider) ? steer : undefined}
+                sendsAnyTime={palJoins}
                 disabled={
                   !connection.open ||
                   !snapshot.loaded ||

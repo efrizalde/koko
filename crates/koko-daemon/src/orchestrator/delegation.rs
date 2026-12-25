@@ -2099,7 +2099,11 @@ impl Orchestrator {
     fn queue_agent_results(&self, parent_id: ThreadId, mut items: Vec<AgentResultItem>) -> Result<()> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         let queued = self.inner.store.queue_list(Some(parent_id))?;
-        let existing = queued.into_iter().find(|queued| matches!(queued.message.parts.as_slice(), [ContentPart::AgentResults { .. }]));
+        // A batch already joining a Pal's turn is left alone; folding into it would deliver its results twice.
+        let joining = self.queue_joining(parent_id);
+        let existing = queued
+            .into_iter()
+            .find(|queued| Some(queued.id) != joining && matches!(queued.message.parts.as_slice(), [ContentPart::AgentResults { .. }]));
         if let Some(existing) = existing {
             if let [ContentPart::AgentResults { items: earlier }] = existing.message.parts.as_slice() {
                 let mut merged: Vec<AgentResultItem> =

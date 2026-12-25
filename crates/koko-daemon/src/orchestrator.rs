@@ -82,6 +82,7 @@ mod oversized;
 mod pal_channels;
 mod pal_group_plans;
 mod pal_groups;
+mod pal_join;
 mod pal_learning;
 mod pal_transfer;
 mod pals;
@@ -780,6 +781,11 @@ struct Inner {
     /// when the dispatch settles. A reorder that would cross the claimed
     /// head refuses instead of silently losing to the send already under way.
     queue_claims: std::sync::Mutex<HashMap<ThreadId, MessageId>>,
+    /// The claimed rows being handed to a running turn (`pal_join.rs`): they
+    /// can no longer be edited or removed.
+    queue_joining: std::sync::Mutex<HashMap<ThreadId, MessageId>>,
+    /// Rows a turn has refused for good, so the worker does not offer them again.
+    queue_refused: std::sync::Mutex<HashSet<(TurnId, MessageId)>>,
     /// Edit locks on queued follow-ups, by thread and message: while any
     /// holder remains, the row does not dispatch and cannot move or merge.
     /// In memory only, so a daemon restart drops every lock and the queue
@@ -950,6 +956,9 @@ pub(super) struct SteerTracker {
     gate: Mutex<()>,
     /// Monotonic counter so exit drains preserve submission order.
     next_seq: AtomicU64,
+    /// The turn whose first message is still on its way to the agent. A queued
+    /// follow-up must not join it yet (`pal_join.rs`).
+    starting: std::sync::Mutex<Option<TurnId>>,
     /// Steers currently being submitted or awaiting `DriverEvent::SteerSettled`.
     pending: std::sync::Mutex<HashMap<MessageId, PendingSteer>>,
 }
@@ -1750,6 +1759,10 @@ pub(super) enum Admission {
 pub(super) enum SteerSource {
     Client,
     Koko,
+    /// The queue worker handing its claimed row to the running turn. Like
+    /// `Koko` it never restarts a turn or requeues, and the row being pending
+    /// is expected rather than a reason to answer "queued".
+    Queue,
 }
 
 struct ActiveTurn {
@@ -2016,6 +2029,8 @@ impl Orchestrator {
                 regenerating: Mutex::new(HashMap::new()),
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
                 queue_wakeup: Arc::new(Notify::new()),
+                queue_joining: Default::default(),
+                queue_refused: Default::default(),
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
                 queue_edit_locks: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -2464,6 +2479,7 @@ impl Orchestrator {
             // settles host-stopped, not as a person's cancel.
             if let Some(turn_id) = last_turn {
                 self.mark_schedule_host_stopped(turn_id);
+                self.pal_release_queue_after_host_stop(t.id, turn_id);
             }
             self.emit(
                 t.id,
@@ -4041,6 +4057,16 @@ impl Orchestrator {
             }
             return Ok((turn_id, message_id, Admission::Replayed));
         }
+        // Likewise for a message that already joined a running turn.
+        if retryable
+            && !queued
+            && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.steering_receipt(message_id)?
+        {
+            if stored_thread_id != thread_id || stored_message != self.stored_shape(&message)? {
+                return Err(anyhow!("message_id already belongs to a different thread or message"));
+            }
+            return Ok((turn_id, message_id, Admission::Replayed));
+        }
         let mut thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         // A send queued during a context refresh and retried with its id before
         // the queue drains is the same message: it stays queued, once.
@@ -4280,6 +4306,7 @@ impl Orchestrator {
 
     pub fn remove_queued(&self, thread_id: ThreadId, id: MessageId) -> Result<()> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        self.ensure_not_joining(thread_id, id)?;
         let queued = self.inner.store.queue_list(Some(thread_id))?;
         if !queued.iter().any(|message| message.id == id) {
             return Err(anyhow!("follow-up has already started or was removed; refresh the thread"));
@@ -4303,6 +4330,7 @@ impl Orchestrator {
 
     pub fn update_queued(&self, mut message: methods::QueuedMessage) -> Result<()> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        self.ensure_not_joining(message.thread_id, message.id)?;
         let Some(existing) = self.inner.store.queue_list(Some(message.thread_id))?.into_iter().find(|item| item.id == message.id) else {
             return Err(anyhow!("This follow-up has already started or was removed. Send a new message instead."));
         };
@@ -4612,7 +4640,7 @@ impl Orchestrator {
                 {
                     return Err(anyhow!("Message id already belongs to another request."));
                 }
-                if self.inner.store.queue_is_pending(params.id)? {
+                if source != SteerSource::Queue && self.inner.store.queue_is_pending(params.id)? {
                     return Ok(Some(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: params.id, queued: true }));
                 }
                 if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.id)?
@@ -4776,6 +4804,8 @@ impl Orchestrator {
             // The turn waits for its login to refresh (`expired_login.rs`): real input arriving now is
             // held and sent in place of the synthetic continuation, never into the expired login.
             if let Some(wait) = turn.as_mut().and_then(|turn| turn.login_recovery.as_mut()) {
+                // Held input is requeued under its id, which a queued row has used already.
+                anyhow::ensure!(source != SteerSource::Queue, "The turn is waiting for a sign in, so the message stays queued.");
                 wait.user_messages.push((params.id, params.message.clone(), provider_message));
                 self.emit(
                     params.thread_id,
@@ -5235,6 +5265,12 @@ impl Orchestrator {
             if queued.paused {
                 continue;
             }
+            // A row of this thread is being handed to the running turn; nothing
+            // else moves until that settles.
+            if self.queue_joining(queued.thread_id).is_some() {
+                waiting = true;
+                continue;
+            }
             let Some(mut thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
             if thread.status == ThreadStatus::Archived {
                 continue;
@@ -5278,6 +5314,9 @@ impl Orchestrator {
             }
             if thread.status != ThreadStatus::Idle {
                 waiting |= matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
+                if let Err(error) = self.pal_join_queued(&thread, queued) {
+                    tracing::warn!(thread_id = %thread.id, %error, "a Pal's queued message could not join the running turn");
+                }
                 continue;
             }
             // A harness update holds its gate's write side; the queued send
@@ -5446,6 +5485,7 @@ impl Orchestrator {
                 return Ok(());
             }
             live.continuation.lock().await.take();
+            *live.steers.starting.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(turn_id);
             *turn = Some(ActiveTurn {
                 response_id: Uuid::now_v7(),
                 id: turn_id,
@@ -5656,6 +5696,9 @@ impl Orchestrator {
                         live.session.send_message(&message_id.to_string(), &provider_message).await
                     };
                     if sent.is_ok() {
+                        *live.steers.starting.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+                        // Follow-ups that waited for it can join now.
+                        self.inner.queue_wakeup.notify_one();
                         if let Some(line) = &identity_update {
                             self.identity_seen(&thread, &live, line);
                         }
@@ -5808,6 +5851,7 @@ impl Orchestrator {
             self.inbound_stop(thread_id).await;
             return Ok(());
         }
+        self.pal_record_stop(thread_id);
         // The thread is flagged (it cannot delegate any more) and interrupted
         // first, and the cascade over what it delegated runs alongside; a
         // delegated child stopped directly (Lineage Stop) is cancelled and its
@@ -9002,6 +9046,7 @@ impl Orchestrator {
     /// failed, and its subagents are left for the next start to record as
     /// outcome unknown.
     async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId, usage: Usage, cost_usd: Option<f64>) {
+        self.pal_release_queue_after_host_stop(thread_id, turn_id);
         let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.", true);
         let _ = self.emit(
             thread_id,
@@ -10147,6 +10192,7 @@ impl Orchestrator {
                 }
                 self.spawn_pull_links(&t, turn_id);
                 if self.shutting_down() {
+                    self.pal_release_queue_after_host_stop(thread_id, turn_id);
                     let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                     tracing::info!(%thread_id, %error, "the daemon is stopping; the turn ends as interrupted");
                     self.emit(

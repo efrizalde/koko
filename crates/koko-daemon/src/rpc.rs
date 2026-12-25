@@ -124,6 +124,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
+                    features.push(koko_protocol::features::PAL_QUEUE_JOIN_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
@@ -900,7 +901,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
             state.orchestrator.ensure_pal_awake(p.thread_id).map_err(|e| RpcError::new(codes::CONFLICT, e.to_string()))?;
-            let sent = state.orchestrator.send_client_message(p).await.map_err(|e| {
+            let sent = state.orchestrator.send_or_queue_for_pal(p).await.map_err(|e| {
                 let msg = e.to_string();
                 // A refusal that says what to do keeps its words (a file named `busy.png` is not a busy thread).
                 if msg.contains("busy") && crate::problem::typed(&e).is_none() { RpcError::new(codes::THREAD_BUSY, msg) } else { bad(e) }

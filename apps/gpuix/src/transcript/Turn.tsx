@@ -277,10 +277,12 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const editable = !subagent && !send && !preparing
   const disabled = threadRunning || running
   const edit = useMemo(() => editable ? { threadId, turnId: group.turnId, disabled } : undefined, [editable, threadId, group.turnId, disabled])
-  const settledApprovals = useMemo(
-    () => (palCalm ? settled.agentBlocks.filter((b) => b.kind === 'approval') : []),
+  // Calm mode hides the work, never what the person did: cards they answered and messages they sent into the turn.
+  const palOwn = useMemo(
+    () => (palCalm ? settled.agentBlocks.filter((b) => b.kind === 'approval' || b.kind === 'user') : []),
     [palCalm, settled.agentBlocks],
   )
+  const palSent = useMemo(() => (palCalm && running ? roots.filter((b) => b.kind === 'user') : []), [palCalm, running, roots])
   const doing = useMemo(() => running ? liveMark(group.work) : null, [running, group.work])
   const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
 
@@ -297,6 +299,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {running && palCalm && pal && (
         <div testId="pal-live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
+          {palSent.length > 0 && <WorkRows compact blocks={palSent} ctx={ctx} />}
           <PalThinkingRow pal={pal} group={group} />
           <PalTurnActionCards pal={pal} group={group} threadId={threadId} />
         </div>
@@ -331,9 +334,9 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {!running && palCalm && pal && (
         <>
-          {settledApprovals.length > 0 && (
+          {palOwn.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }}>
-              <WorkRows compact blocks={settledApprovals} ctx={ctx} />
+              <WorkRows compact blocks={palOwn} ctx={ctx} />
             </div>
           )}
           <PalTurnActionCards pal={pal} group={group} threadId={threadId} />

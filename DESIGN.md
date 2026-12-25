@@ -652,6 +652,17 @@ including ones queued from another device: the daemon names the queue,
 the person handles it first, and no queued row is discarded or sent
 into the rewound conversation ahead of the edited message.
 
+**Pal chats take a message at any time.** While a Pal works, what you send
+joins the running turn on its own and reads as an ordinary sent bubble:
+no Steer control, no send mode, no waiting state. A row stays queued only
+when it cannot join, and it says why in place of the "Queued" label:
+"Vega reads this next" when the agent cannot take it, "Answer above and
+Vega reads this" while a card is open (Vega stands for the Pal's name).
+Edit and remove stay. Stop is still the only interrupt. Do not promise
+"instant": the agent reads a joined message at its next step. Other
+threads keep Queue and Steer, and so does a Pal chat on a daemon without
+`pals.queue.join.v1`.
+
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
 clamps inside its bubble under a fade into the bubble fill, with a quiet

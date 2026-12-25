@@ -100,7 +100,9 @@ export async function sendWithPending(threadId: string, message: UserMessage, ex
   if (existing) pendingSends.update(threadId, id, { state: "sending", error: undefined, dismissed: false });
   try {
     const receipt = await rpc("threads.send", { thread_id: threadId, message, message_id: id });
-    if (existing) pendingSends.update(threadId, id, { state: "accepted" });
+    // Taken as a queued message (a busy Pal chat): the queue row is its one representation.
+    if (receipt.queued) pendingSends.remove(threadId, id);
+    else if (existing) pendingSends.update(threadId, id, { state: "accepted" });
     void loadThread(threadId).catch(() => {});
     return receipt;
   } catch (e) {
