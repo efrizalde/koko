@@ -476,18 +476,18 @@ async fn a_load_finishes_when_answered_or_once_its_replay_goes_quiet_and_never_h
     let gap = Duration::from_secs(2);
     let timeout = Duration::from_secs(90);
     let last = std::sync::Mutex::new(None);
-    assert_eq!(await_session_load(async { 7 }, &last, Some(gap), Some(timeout)).await, LoadOutcome::Answered(7));
+    assert_eq!(await_session_load(async { 7 }, &last, Some(gap), Some(timeout), None).await, LoadOutcome::Answered(7));
 
     // Replayed, then silent: done after the quiet gap, long before the timeout.
     *last.lock().unwrap() = Some(tokio::time::Instant::now());
     let started = tokio::time::Instant::now();
-    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout)).await, LoadOutcome::ReplayIdle);
+    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout), None).await, LoadOutcome::ReplayIdle);
     assert!(started.elapsed() < Duration::from_secs(3));
 
     // Nothing replayed and no answer: give up at the timeout.
     let last = std::sync::Mutex::new(None);
     let started = tokio::time::Instant::now();
-    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout)).await, LoadOutcome::TimedOut);
+    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout), None).await, LoadOutcome::TimedOut);
     assert!(started.elapsed() >= timeout);
 }
 

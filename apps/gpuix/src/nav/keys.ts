@@ -120,30 +120,40 @@ function historyShortcut(event: EventPayload): boolean {
 /**
  * F6 / Shift+F6 cycle focus through the workspace's areas (sidebar,
  * conversation, composer, dock; in Settings, its section list and content).
- * A focused terminal keeps F6 for its own program, and an open dialog or
+ * A focused terminal keeps the shipped F6 pair for its own program (a
+ * recorded chord is the explicit override), and an open dialog or
  * palette keeps focus inside itself.
  */
 function regionShortcut(event: EventPayload): boolean {
-  const m = event.modifiers
-  if (event.key !== 'f6' || m?.cmd || m?.ctrl || m?.alt) return false
-  if (terminalHasFocus() || kitOverlayOpen()) return false
+  const next = commandChord('next-area')
+  const previous = commandChord('previous-area')
+  const direction = next && chordMatches(next, event) ? 1 : previous && chordMatches(previous, event) ? -1 : 0
+  if (!direction) return false
+  const chord = direction > 0 ? next! : previous!
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  // A terminal keeps the shipped F6 pair for its own program; recording a
+  // different chord in Settings is the explicit override that reaches here.
+  if (terminalHasFocus() && !isCustomized(direction > 0 ? 'next-area' : 'previous-area')) return false
+  if (kitOverlayOpen()) return false
   const nav = getNav()
   if (nav.paletteOpen || nav.sessions || nav.archived || nav.handoff || nav.migrate) return false
-  return cycleFocusRegion(m?.shift ? -1 : 1)
+  return cycleFocusRegion(direction)
 }
 
 /**
- * F2 renames the open thread (#771): re-clicking its sidebar row returns
+ * Rename (F2 by default, rebindable in Settings) renames the open thread
+ * (#771): re-clicking its sidebar row returns
  * focus to the composer, so the row's own F2 handler no longer sees the key.
  * A focused terminal keeps F2 for its program, as do the find bar, a file
  * editor, and any open menu or dialog.
  */
 function renameShortcut(event: EventPayload): boolean {
-  const m = event.modifiers
-  if (event.key !== 'f2' || m?.cmd || m?.ctrl || m?.alt || m?.shift) return false
+  const chord = commandChord('rename-thread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   const nav = getNav()
   if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff || nav.migrate) return false
-  if (terminalHasFocus() || editorHasFocus() || kitOverlayOpen() || navMenuOpen() || navDialogOpen() || dialogOpen()) return false
+  if ((terminalHasFocus() && !isCustomized('rename-thread')) || editorHasFocus() || kitOverlayOpen() || navMenuOpen() || navDialogOpen() || dialogOpen()) return false
   if (getFind(getFocusedPaneId())) return false
   const id = getState().selectedId
   return !!id && renameThreadRow(id)
@@ -260,17 +270,19 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !regionShortcut(event) && !renameShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!shortcut(event) && !historyShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  if (event.key === 'f6' && !m?.cmd && !m?.ctrl && !m?.alt) return true
-  if (event.key === 'f2' && !m?.cmd && !m?.ctrl && !m?.alt && !m?.shift) return true
+  for (const id of ['next-area', 'previous-area', 'rename-thread']) {
+    const chord = commandChord(id)
+    if (chord && chordMatches(chord, event)) return true
+  }
   if (tabCycleDirection(event)) return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true

@@ -70,7 +70,7 @@ use crate::{AgentSession, DriverError, DriverEvent, NativeToolBridge, Result, Se
 pub(crate) use content::{blocks_with_guide, command_update, mcp_servers, merge_text_blocks, option_list, prompt_blocks, tool_name};
 pub(crate) use permission::{Ask, PlanExitAsk, auto_response, cancelled, card_summary, permission_response, selected};
 pub(crate) use startup::{Startup, fail_startup, rejects_arguments, remember_stderr, stderr_text};
-pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_TIMEOUT, SessionCommand};
+pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_STALL, LOAD_TIMEOUT, SessionCommand};
 #[cfg(test)]
 pub(crate) use {
     content::prompt_with_guide,
@@ -119,6 +119,13 @@ fn is_progress(update: &SessionUpdate) -> bool {
             | SessionUpdate::ToolCallUpdate(_)
             | SessionUpdate::Plan(_)
     )
+}
+
+/// Whether an update is a resumed conversation replaying: turn progress, plus the replayed
+/// user chunks. Housekeeping (mode, commands, usage, config, session info) is the agent's
+/// state, not its history, so it neither delays a quiet replay nor keeps a wedged load alive.
+fn is_replay_activity(update: &SessionUpdate) -> bool {
+    is_progress(update) || matches!(update, SessionUpdate::UserMessageChunk(_))
 }
 
 /// A tool call as Koko names it: the name, and the arguments when the call is really an MCP tool's.
@@ -196,6 +203,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     const REPLAY_IDLE: Option<Duration>;
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     const LOAD_TIMEOUT: Option<Duration>;
+    /// How long `session/load` may make no replay progress before the start fails as wedged.
+    /// A flavor with no total load bound names one here, so an agent that stays alive but
+    /// silent through a resume cannot hold the thread forever, while a replay that keeps
+    /// making progress is never cut off. Housekeeping updates are not replay progress.
+    const LOAD_STALL: Option<Duration> = None;
     /// The prompt that compacts the conversation, when the agent has one.
     const COMPACT: Option<&'static str> = None;
     /// Why the permission mode can't change during a session, when [`AcpFlavor::session_mode`] has no mode for it.
@@ -229,7 +241,7 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// it) forever. Every flavor gets the watchdog by default; a flavor whose agent
     /// legitimately stays silent longer names its own budget. The user's `acp_idle_limit`
     /// setting can replace it with a fixed bound or turn it off for new turns, and
-    /// `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides the provider default it resolves against.
+    /// a readable `KOKO_TURN_IDLE_TIMEOUT_SECS` pins the bound over both.
     const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
     /// How long one startup step (`initialize`, `session/new`, the first mode/model) may
     /// go unanswered before the start fails instead of holding the thread forever: the
@@ -1116,7 +1128,9 @@ impl<F: AcpFlavor> Connection<F> {
                     );
                 }
                 if loading.load(std::sync::atomic::Ordering::Relaxed) {
-                    if let Ok(mut last) = last_replay.lock() {
+                    if is_replay_activity(&n.update)
+                        && let Ok(mut last) = last_replay.lock()
+                    {
                         *last = Some(tokio::time::Instant::now());
                     }
                     // Commands and context usage are the session's state, not its history.
@@ -1400,7 +1414,7 @@ impl<F: AcpFlavor> Connection<F> {
                         loading.store(true, std::sync::atomic::Ordering::Relaxed);
                         let request = LoadSessionRequest::new(id.clone(), cwd.clone()).mcp_servers(mcp_servers.clone()).meta(session_meta);
                         let load = cx.send_request(request).block_task();
-                        match turn::await_session_load(load, &last_replay, timings.replay_idle, timings.load_timeout).await {
+                        match turn::await_session_load(load, &last_replay, timings.replay_idle, timings.load_timeout, timings.load_stall).await {
                             turn::LoadOutcome::Answered(Ok(loaded)) => {
                                 loading.store(false, std::sync::atomic::Ordering::Relaxed);
                                 let mut state = shared.lock_config();
@@ -1421,8 +1435,15 @@ impl<F: AcpFlavor> Connection<F> {
                                 return Err(fail_startup(&mut bound, error));
                             }
                             turn::LoadOutcome::TimedOut => {
-                                let seconds = timings.load_timeout.map_or(0, |timeout| timeout.as_secs());
-                                let detail = format!("session/load {id}: no answer or replay in {seconds} seconds");
+                                let detail = match (timings.load_timeout, timings.load_stall) {
+                                    (Some(timeout), _) => {
+                                        format!("session/load {id}: no answer or replay in {} seconds", timeout.as_secs())
+                                    }
+                                    (None, Some(stall)) => {
+                                        format!("session/load {id}: no answer or replay progress for {}", idle_words(stall))
+                                    }
+                                    (None, None) => format!("session/load {id}: no answer or replay"),
+                                };
                                 return Err(fail_startup(&mut bound, flavor.startup_error(Startup::ResumeTimedOut, &detail, "")));
                             }
                         }
@@ -1504,9 +1525,9 @@ impl<F: AcpFlavor> Connection<F> {
 
                 let silent = |silent_for: Duration| flavor.silent_failure(silent_for);
                 // The setting snapshot a prompt was sent with resolves against this
-                // session's provider default (the flavor bound, env-overridden).
+                // session's provider default, unless the env pin overrides both.
                 let watch = |held: Option<DriverEvent>, idle_limit: AcpIdleLimit| {
-                    let inactivity = idle_limit.resolve(timings.inactivity);
+                    let inactivity = timings.inactivity_for(idle_limit);
                     (F::BACKGROUND_REPLIES || inactivity.is_some()).then(|| turn::Watch {
                         activity: &shared.activity,
                         holds: F::BACKGROUND_REPLIES,
@@ -1896,7 +1917,7 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
 
 #[cfg(test)]
 mod progress_tests {
-    use super::is_progress;
+    use super::{is_progress, is_replay_activity};
     use agent_client_protocol::schema::v1::SessionUpdate;
 
     fn update(json: serde_json::Value) -> SessionUpdate {
@@ -1923,6 +1944,21 @@ mod progress_tests {
             serde_json::json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
         ] {
             assert!(!is_progress(&update(json.clone())), "{json}");
+        }
+    }
+
+    #[test]
+    fn replay_activity_is_progress_plus_the_replayed_user_chunks() {
+        let user = serde_json::json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}});
+        assert!(is_replay_activity(&update(user)), "a replayed user chunk is the conversation coming back");
+        for json in [
+            serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+            serde_json::json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+            serde_json::json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+            serde_json::json!({"sessionUpdate": "session_info_update", "title": "x"}),
+            serde_json::json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+        ] {
+            assert!(!is_replay_activity(&update(json.clone())), "housekeeping keeps no wedged load alive: {json}");
         }
     }
 }

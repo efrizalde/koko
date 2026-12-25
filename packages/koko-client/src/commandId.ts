@@ -34,7 +34,7 @@ export const READ_METHODS: readonly string[] = [
   "threads.artifacts.preview", "threads.artifacts.read", "threads.checkpoints", "threads.diff",
   "threads.files.read", "threads.files.resolve", "threads.find", "threads.get",
   "threads.list", "threads.mcp_apps.context", "threads.mcp_apps.frame", "threads.mcp_apps.read",
-  "threads.messages.list", "threads.notes.get", "threads.read", "threads.recap.get",
+  "threads.messages.list", "threads.notes.get", "threads.pdfs.get", "threads.read", "threads.recap.get",
   "threads.search", "threads.target.get", "threads.tool_output", "threads.unread.list",
   "threads.videos.get", "threads.visuals.frame", "threads.visuals.preview", "threads.visuals.read",
   "threads.visuals.snapshot", "threads.worktree.inspect", "usage.limits", "usage.quota_sources.get",

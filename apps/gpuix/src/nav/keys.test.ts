@@ -114,6 +114,35 @@ describe('F6 focus regions', () => {
     }
   })
 
+  test('rebinding Next area moves the cycle and unassigning stops it', () => {
+    restore = setKeyPlatform('darwin')
+    const focused: string[] = []
+    const off = [
+      registerFocusRegion('sidebar', { focus: () => (focused.push('sidebar'), true), visible: () => true }),
+      registerFocusRegion('composer', { focus: () => (focused.push('composer'), true), visible: () => true }),
+    ]
+    try {
+      resetAllBindings()
+      setCommandBinding('next-area', 'mod+shift+y')
+      noteRegionFocus('sidebar')
+      press('f6', {})
+      expect(focused).toEqual([])
+      press('y', { cmd: true, shift: true })
+      expect(focused).toEqual(['composer'])
+      // The recorded chord is the explicit terminal override.
+      noteTerminalFocus(true)
+      press('y', { cmd: true, shift: true })
+      expect(focused).toEqual(['composer', 'sidebar'])
+      noteTerminalFocus(false)
+      setCommandBinding('next-area', null)
+      press('y', { cmd: true, shift: true })
+      expect(focused).toEqual(['composer', 'sidebar'])
+    } finally {
+      resetAllBindings()
+      for (const unregister of off) unregister()
+    }
+  })
+
   test('a focused terminal and an open palette keep F6', () => {
     const off = registerFocusRegion('composer', { focus: () => true, visible: () => true })
     try {

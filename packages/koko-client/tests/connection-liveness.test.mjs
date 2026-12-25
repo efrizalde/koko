@@ -185,7 +185,7 @@ test("a heartbeat tick far late is a client stall: it probes, and queued frames 
   const daemon = fakeDaemon();
   let now = 1_000_000;
   const { client, logs, statuses } = connect(daemon, {
-    heartbeatMs: 50,
+    heartbeatMs: 400,
     probeTimeoutMs: 100,
     now: () => now,
   });
@@ -201,6 +201,26 @@ test("a heartbeat tick far late is a client stall: it probes, and queued frames 
   await wait(160); // past the probe timeout
   assert.equal(client.status, "open");
   assert.equal(statuses.includes("reconnecting"), false);
+  client.close();
+});
+
+test("a heartbeat tick far late after sleep routes to the resume probe and retries at once", async () => {
+  const daemon = fakeDaemon();
+  let now = 1_000_000;
+  const { client, logs, statuses } = connect(daemon, {
+    heartbeatMs: 50,
+    probeTimeoutMs: 120,
+    now: () => now,
+  });
+  const socket = await opened(client, daemon);
+  now += 60_000; // the machine slept; the tick arrives far late and the socket is silently dead
+  await until(
+    () => socket.sent.filter((f) => f.method === "daemon.info").length === 2,
+    "the wake probe to be sent at once",
+  );
+  await until(() => statuses.includes("reconnecting"), "silence to reconnect at the resume bound");
+  assert.match(logs.join("\n"), /resume silence bound fired/);
+  await until(() => daemon.sockets.length === 2, "the retry to start with no backoff wait");
   client.close();
 });
 

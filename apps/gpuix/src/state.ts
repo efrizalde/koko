@@ -410,6 +410,11 @@ function releaseUnused() {
     // One that never drew the daemon's content (left before it loaded) is not worth keeping.
     if (!session.stream?.fresh) { linger.hold(key); dropSession(key); continue }
     hidden.push(key)
+    // No pane shows it and nothing is running: pause the subscription so a reconnect does not
+    // read a snapshot for an exited thread ahead of home reconciliation (#434). The session and
+    // its cursor stay for the linger; showing it again resumes from that cursor. Running threads
+    // keep their background subscription.
+    if (!isRunning(session.open)) session.stream?.setPaused(true)
     if (!linger.has(key)) linger.release(key)
   }
   // Too many closed threads: the least recently viewed go first (running ones kept in the background stay).
@@ -952,7 +957,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
   if (refresh) { linger.hold(key); dropSession(key) }
   const existing = id ? sessions.get(key) : undefined
   // A lingering session (closed less than 5 minutes ago, or running in the background) is current: it shows at once.
-  if (existing) { linger.hold(key); noteViewed(key) }
+  if (existing) { linger.hold(key); noteViewed(key); existing.stream?.setPaused(false) }
   if (id) traceThreadClick(id, 'select')
   // A new chat the daemon has not made yet opens on its own record: its first message shows as a pending bubble, and the
   // transcript loads when the create answers (`newChats.subscribe` above).

@@ -67,3 +67,12 @@ test("prose follows most of its letters, code and URLs do not count", () => {
   assert.equal(majorityDirection("ab \u0627\u0628"), null);
   assert.equal(majorityDirection(""), null);
 });
+
+test("fenced code and display math do not flip prose direction", () => {
+  const code = "const message = buildTheWholeEnglishSentence();\nreturn message;";
+  assert.equal(majorityDirection(`مرحبا بالعالم\n\n\`\`\`ts\n${code}\n\`\`\``), "rtl");
+  assert.equal(majorityDirection(`שלום עולם\n\n~~~text some english words here\n${code}\n~~~`), "rtl");
+  assert.equal(majorityDirection(`مرحبا بالعالم\n\n\`\`\`\n${code}`), "rtl");
+  assert.equal(majorityDirection("مرحبا بالعالم $$\\frac{english}{words}$$ الآن"), "rtl");
+  assert.equal(majorityDirection("Ship it on Friday\n\n```\nمرحبا بالعالم مرحبا بالعالم\n```"), "ltr");
+});

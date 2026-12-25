@@ -289,6 +289,7 @@ function Navigation() {
           headerShown: false,
           ...(route.params && "fromFeed" in route.params ? { animation: "none" as const } : {}),
         })} />
+        <Stack.Screen name="prompt" options={{ headerShown: false, animation: "none" }} />
         <Stack.Screen
           name="library"
           options={{ animation: "fade", title: "Threads", headerLargeTitleEnabled: true }}
