@@ -2033,6 +2033,7 @@ fn terminal_environment_from(
             && upper != "TERM"
             && upper != "COLORTERM"
             && upper != crate::settle::THREAD_MARKER
+            && !koko_protocol::process::is_stripped_spawn_env(key)
             && if upper == ANTIGRAVITY_PROFILE_STORAGE {
                 key == ANTIGRAVITY_PROFILE_STORAGE && value == "1"
             } else {
@@ -2405,6 +2406,11 @@ mod tests {
             ("BROWSER".into(), "/tmp/open".into()),
             ("CLAUDE_CONFIG_DIR".into(), "/tmp/claude".into()),
             ("OPENAI_API_KEY".into(), "override-secret".into()),
+            ("Koko_Data_Dir".into(), "/fake".into()),
+            ("Node_Options".into(), "--require hook".into()),
+            ("LD_PRELOAD".into(), "hook.so".into()),
+            ("Dyld_Insert_Libraries".into(), "hook.dylib".into()),
+            ("KOKO_CURSOR_SDK_DIR".into(), "/tmp/cursor-sdk".into()),
             ("KOKO_THREAD_ID".into(), "attacker-thread".into()),
             ("TERM".into(), "attacker-term".into()),
         ]);
@@ -2423,6 +2429,12 @@ mod tests {
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(!env.contains_key("UNRELATED_CREDENTIAL"));
         assert!(!env.contains_key("OPENAI_API_KEY"));
+        // Control-plane and injection-hook overrides never reach a terminal, in any casing,
+        // matching the provider spawn builder. The scoped Cursor variable still passes.
+        for key in ["Koko_Data_Dir", "Node_Options", "LD_PRELOAD", "Dyld_Insert_Libraries"] {
+            assert!(!env.contains_key(key), "{key} must not reach the terminal");
+        }
+        assert_eq!(env["KOKO_CURSOR_SDK_DIR"], "/tmp/cursor-sdk");
     }
 
     #[test]

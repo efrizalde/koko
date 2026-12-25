@@ -90,8 +90,19 @@ pub fn strip_spawn_env_std(command: &mut std::process::Command) {
             command.env_remove(key);
         }
     }
-    // The canonical spellings too, so a value set on the command before the strip is cleared
-    // even when this process does not carry it.
+    // Keys already set on the command too, under whatever spelling they were set with: a
+    // differently cased duplicate set before the strip is the same variable on Windows, and
+    // the canonical removals below cannot name every control-plane key.
+    let preset: Vec<std::ffi::OsString> = command
+        .get_envs()
+        .filter(|(key, value)| value.is_some() && is_stripped_spawn_env(&key.to_string_lossy()))
+        .map(|(key, _)| key.to_os_string())
+        .collect();
+    for key in preset {
+        command.env_remove(key);
+    }
+    // The canonical spellings too, so an inherited value is cleared even when this process
+    // does not carry it.
     for key in SPAWN_ENV_STRIPPED {
         command.env_remove(key);
     }
@@ -293,6 +304,28 @@ mod tests {
         for key in ["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT"] {
             assert!(removed.iter().any(|name| name == key), "{key} must be removed from the child");
         }
+    }
+
+    #[test]
+    fn stripping_clears_differently_cased_keys_already_set_on_the_command() {
+        // Set before the strip, in spellings this process does not carry: canonical removals
+        // alone would leave every one of these live in the child on Windows.
+        let mut command = std::process::Command::new("provider");
+        command
+            .env("Koko_Token", "fake")
+            .env("koko_data_dir", "/fake")
+            .env("Dyld_Insert_Libraries", "hook.dylib")
+            .env("Node_Options", "--require hook")
+            .env("KOKO_THREAD_ID", "thread-1")
+            .env("ANTHROPIC_API_KEY", "fake");
+        super::strip_spawn_env_std(&mut command);
+        let set: Vec<String> =
+            command.get_envs().filter(|(_, value)| value.is_some()).map(|(key, _)| key.to_string_lossy().into_owned()).collect();
+        for key in ["Koko_Token", "koko_data_dir", "Dyld_Insert_Libraries", "Node_Options"] {
+            assert!(!set.iter().any(|name| name == key), "{key} must not stay set on the child");
+        }
+        assert!(set.iter().any(|name| name == "KOKO_THREAD_ID"), "the scoped thread marker stays");
+        assert!(set.iter().any(|name| name == "ANTHROPIC_API_KEY"), "unrelated keys stay");
     }
 
     #[test]
