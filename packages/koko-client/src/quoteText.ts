@@ -190,3 +190,47 @@ export function splitFileQuotes(text: string): FileQuoteSegment[] {
   flush();
   return segments.length ? segments : [{ kind: "text", text }];
 }
+
+// ---- terminal explain (#104) ----
+
+/** Where a terminal selection ran, for the explain ask. */
+export interface TerminalExplainSource {
+  cwd: string;
+  /** The last recorded command in that terminal (masked display form), when history has one. */
+  command?: string;
+  exitCode?: number | null;
+}
+
+/**
+ * A terminal selection as an explain ask for the composer: the same shape the
+ * desktop chip sends (context lines, blockquoted output, the ask last), capped
+ * at `MAX_QUOTE_CHARS` with the omitted count stated. `totalChars` is the
+ * trimmed selection length before any bridge-side cap, so the omitted count
+ * stays honest when the caller only carried part of a huge selection. Null
+ * when there is nothing to explain. Nothing sends until the person sends it.
+ */
+export function serializeTerminalExplain(
+  source: TerminalExplainSource,
+  selected: string,
+  totalChars = selected.trim().length,
+): { text: string; omittedChars: number } | null {
+  const trimmed = selected.trim();
+  if (!trimmed) return null;
+  const capped = capQuoteChars(trimmed);
+  const omittedChars = Math.max(0, totalChars - capped.length);
+  const context = [
+    `Working directory: ${source.cwd}`,
+    ...(source.command ? [`Last recorded command in that terminal: ${source.command}`] : []),
+    ...(source.exitCode != null ? [`Exit code: ${source.exitCode}`] : []),
+    ...(omittedChars > 0 ? [`Selection truncated: ${omittedChars} characters omitted.`] : []),
+  ];
+  const parts = [
+    "Terminal output I selected:",
+    ...context,
+    "",
+    ...capped.split("\n").map((line) => `> ${line}`),
+    "",
+    "Explain this terminal output: what happened, and what I should do next.",
+  ];
+  return { text: parts.join("\n"), omittedChars };
+}
