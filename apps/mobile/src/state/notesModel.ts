@@ -33,6 +33,22 @@ export function checklistBadge(note: Pick<NoteSummary, "checklist">) {
   return total > 0 ? `${done}/${total}` : "";
 }
 
+/**
+ * What "Save to note" writes for a message: the text as a quote, then a
+ * "From <thread>" link naming the source message by seq, so opening it can
+ * jump back to that message. Same shape desktop writes.
+ */
+export function savedMessageMarkdown(text: string, threadTitle: string, threadId: string, seq?: number): string {
+  const quote = text
+    .trim()
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">"))
+    .join("\n");
+  const label = threadTitle.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&").trim() || "Untitled thread";
+  const anchor = seq && Number.isSafeInteger(seq) && seq > 0 ? `?seq=${seq}` : "";
+  return `${quote}\n\n[From ${label}](koko://thread/${threadId}${anchor})`;
+}
+
 /** Pinned first, then most recently edited. */
 export function sortNotes(notes: NoteSummary[]) {
   return [...notes].sort(
