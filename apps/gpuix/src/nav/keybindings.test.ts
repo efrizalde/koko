@@ -62,6 +62,9 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(chordOwners(parseChord('f6')!).commands.map((owner) => owner.command.id)).toEqual(['next-area'])
   expect(chordOwners(parseChord('shift+f6')!).commands.map((owner) => owner.command.id)).toEqual(['previous-area'])
   expect(chordOwners(parseChord('f2')!).commands.map((owner) => owner.command.id)).toEqual(['rename-thread'])
+  // The dock toggle is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+j')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+j')!).commands.map((owner) => owner.command.id)).toEqual(['toggle-dock'])
   expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
   expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
   expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
@@ -230,7 +233,8 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(16)
+  expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
+  expect(searchCommands('')).toHaveLength(17)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {

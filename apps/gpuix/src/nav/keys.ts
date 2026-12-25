@@ -3,6 +3,8 @@ import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
+// parent, ⌘, Settings, ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing), ⌘⇧A the next thread
 // parent, ⌘, Settings, ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
@@ -176,6 +178,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (switcherActive() || isSwitcherChord(event)) return false
   const tabDirection = tabCycleDirection(event)
   if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
+  const dock = commandChord('toggle-dock')
+  if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
@@ -229,15 +233,24 @@ function shortcut(event: EventPayload): boolean {
         set({ sidebarOpen: !getState().sidebarOpen })
       }
       return true
-    case 'j':
-      if (nav.settingsOpen || nav.page !== 'home') return false
-      toggleDock(true)
-      return true
     case ',':
       setNav({ settingsOpen: true, paletteOpen: false })
       return true
   }
   return false
+}
+
+/** The dock toggle (#35): mod+j by default, rebindable in Settings. It
+ *  acts on the home page outside Settings, exactly where the fixed chord
+ *  did, and a bare hand-edited chord does not steal typing. */
+function dockShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.settingsOpen || nav.page !== 'home') return false
+  const chord = commandChord('toggle-dock')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  toggleDock(true)
+  return true
 }
 
 /** Sidebar undo (#35, #47): mod+z by default, rebindable in Settings.
@@ -283,7 +296,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -292,7 +305,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'toggle-dock', 'undo-sidebar-action']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
