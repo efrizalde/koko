@@ -34,6 +34,7 @@ test("a stashed prompt round-trips text, mention chips and attachments with labe
           size: 42,
         },
         label: "image1",
+        borrowed: true,
       },
     ],
     selectedParts: [

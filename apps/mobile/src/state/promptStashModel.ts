@@ -173,7 +173,12 @@ function readAttachment(value: unknown): DraftAttachment | null {
   const part = readPart(value.part);
   if (!part) return null;
   if (value.label !== undefined && !isAttachmentLabel(value.label)) return null;
-  return value.label ? { part, label: value.label } : { part };
+  if (value.borrowed !== undefined && typeof value.borrowed !== "boolean") return null;
+  return {
+    part,
+    ...(value.label ? { label: value.label } : {}),
+    ...(value.borrowed ? { borrowed: true } : {}),
+  };
 }
 
 const encoder = new TextEncoder();
