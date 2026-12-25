@@ -212,3 +212,18 @@ export function githubRateLimitPauseMs(error: unknown, now = Date.now()): number
   }
   return followDelayMs(9)
 }
+
+/**
+ * An explicit refusal of the GitHub read channel: the daemon says the tool
+ * is missing, signed out, or not allowed in this repository. Polling again
+ * cannot change that, so the caller caches it per machine and stops until
+ * the connection reopens. Rate limits keep their own pause, and transport,
+ * offline, policy, and not-found failures are never cached: they can clear
+ * on their own, and a private repository the account cannot see must not
+ * silence follows the account can see.
+ */
+export function isFollowRefusal(error: unknown): boolean {
+  const problem = problemOf(error)
+  return problem?.subject === 'gh' &&
+    (problem.kind === 'tool_missing' || problem.kind === 'signed_out' || problem.kind === 'permission')
+}

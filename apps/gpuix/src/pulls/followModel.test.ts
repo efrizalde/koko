@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
-import { filterFollowEvents, followDelayMs, followEnded, followEvents, githubRateLimitPauseMs, inQuietHours, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, githubRateLimitPauseMs, isFollowRefusal, inQuietHours, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
 
 const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
   state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
@@ -140,4 +140,17 @@ test('unknown mergeability keeps the last known conflict and announces nothing t
   expect(followEvents(carried, sig({ conflict: true, mergeState: 'DIRTY', head: 'def' }))).toEqual([])
   expect(followEvents(withKnownMergeState(null, unknown), conflicting))
     .toEqual([{ kind: 'conflict', text: 'Now has conflicts' }])
+})
+
+test('only an explicit GitHub refusal stops followed polling', () => {
+  const refused = (kind: string, subject = 'gh') => ({ message: 'no', data: { problem: { kind, subject } } })
+  expect(['tool_missing', 'signed_out', 'permission'].map(kind => isFollowRefusal(refused(kind)))).toEqual([true, true, true])
+  // A rate limit is a pause, not a refusal. Offline, policy, and not-found
+  // failures can clear on their own and are never cached.
+  expect(isFollowRefusal(refused('permission', 'gh_rate_limit'))).toBe(false)
+  expect(['offline', 'not_found', 'internal', 'invalid_input', 'conflict'].map(kind => isFollowRefusal(refused(kind))))
+    .toEqual([false, false, false, false, false])
+  expect(isFollowRefusal(refused('permission', 'policy'))).toBe(false)
+  expect(isFollowRefusal(new Error('gh pr view: HTTP 403: Resource not accessible'))).toBe(false)
+  expect(isFollowRefusal(null)).toBe(false)
 })
