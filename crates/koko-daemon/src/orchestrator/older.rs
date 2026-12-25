@@ -12,13 +12,18 @@
 //! applies it at most every [`SWEEP_EVERY`], or at once after the setting changed. Whether a thread is unread
 //! is the client's to know: clients keep an unread thread out of the Settled group until it is read
 //! (`packages/koko-client/src/older.ts`).
+//!
+//! The optional third stage is `archive_settled_after`: a thread settled for that long archives on
+//! its own, through the same cascade a person's archive takes. It is off by default. Pinned,
+//! waiting, opted-out, snoozed and failed threads stay, and so does a thread an enabled schedule
+//! keeps, since archiving makes its scheduled runs fail. [`plan_archive`] is that pure rule.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
-use koko_protocol::{EventPayload, OlderAfter, Thread, ThreadId, ThreadStatus};
+use koko_protocol::{ArchiveSettledAfter, EventPayload, OlderAfter, Thread, ThreadId, ThreadStatus};
 use koko_store::OlderRow;
 
 use super::{Orchestrator, inbound, subagents};
@@ -26,17 +31,17 @@ use super::{Orchestrator, inbound, subagents};
 /// How often the sweep re-reads every thread. Inactivity is counted in days, so this only bounds how late a move is.
 pub(super) const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// When the Older sweep last ran, and with which setting.
+/// When the Older sweep last ran, and with which settings.
 #[derive(Default)]
-pub(super) struct OlderSweeps(Mutex<Option<(Instant, OlderAfter)>>);
+pub(super) struct OlderSweeps(Mutex<Option<(Instant, OlderAfter, ArchiveSettledAfter)>>);
 
 impl OlderSweeps {
-    /// Whether a sweep is due now: never ran, the setting changed, or [`SWEEP_EVERY`] passed. Records this run.
-    fn due(&self, setting: OlderAfter, now: Instant) -> bool {
+    /// Whether a sweep is due now: never ran, a setting changed, or [`SWEEP_EVERY`] passed. Records this run.
+    fn due(&self, setting: (OlderAfter, ArchiveSettledAfter), now: Instant) -> bool {
         let mut last = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let due = last.is_none_or(|(at, previous)| previous != setting || now.duration_since(at) >= SWEEP_EVERY);
+        let due = last.is_none_or(|(at, older, archive)| (older, archive) != setting || now.duration_since(at) >= SWEEP_EVERY);
         if due {
-            *last = Some((now, setting));
+            *last = Some((now, setting.0, setting.1));
         }
         due
     }
@@ -72,14 +77,54 @@ pub(super) fn plan(rows: &[OlderRow], after: Option<chrono::Duration>, now: Date
         .collect()
 }
 
+/// The settled threads one sweep archives: settled for the whole `after` time with no turn since,
+/// and nothing that still needs the person. A failed thread stays settled until the person deals
+/// with it or archives it by hand. `None` archives nothing.
+pub(super) fn plan_archive(rows: &[OlderRow], after: Option<chrono::Duration>, now: DateTime<Utc>) -> Vec<ThreadId> {
+    let Some(after) = after else { return Vec::new() };
+    rows.iter()
+        .filter(|row| {
+            row.status == ThreadStatus::Idle
+                && !row.pinned
+                && !row.keep_out_of_older
+                && !row.waiting
+                && !row.snoozed
+                && !row.schedule_kept
+                && row.older_at.is_some_and(|settled_at| row.active_at <= settled_at && now.signed_duration_since(settled_at) >= after)
+        })
+        .map(|row| row.thread_id)
+        .collect()
+}
+
 impl Orchestrator {
-    /// One pass of the Older rule, when one is due. Returns how many threads moved.
+    /// One pass of the Older rule, when one is due. Returns how many threads moved or archived.
     pub async fn sweep_older(&self) -> Result<usize> {
-        let setting = self.inner.settings.get().older_after;
+        let settings = self.inner.settings.get();
+        let setting = (settings.older_after, settings.archive_settled_after);
         if !self.inner.older_sweeps.due(setting, Instant::now()) {
             return Ok(0);
         }
-        self.apply_older(setting.duration(), Utc::now())
+        let now = Utc::now();
+        let moved = self.apply_older(setting.0.duration(), now)?;
+        let archived = self.apply_archive_settled(setting.1.duration(), now).await?;
+        Ok(moved + archived)
+    }
+
+    /// Archive every thread [`plan_archive`] picks, through the person's own archive cascade, so
+    /// finished children go with it and the usual cleanup rules apply. One failure leaves that
+    /// thread settled for the next sweep and does not stop the rest.
+    pub(super) async fn apply_archive_settled(&self, after: Option<chrono::Duration>, now: DateTime<Utc>) -> Result<usize> {
+        let mut archived = 0;
+        for thread_id in plan_archive(&self.inner.store.older_candidates()?, after, now) {
+            match self.archive_thread_seen(thread_id, None).await {
+                Ok(_) => archived += 1,
+                Err(error) => tracing::warn!(%thread_id, %error, "could not archive a long-settled thread"),
+            }
+        }
+        if archived > 0 {
+            tracing::debug!(count = archived, "archived long-settled threads");
+        }
+        Ok(archived)
     }
 
     /// Apply [`plan`] to every candidate thread as of `now`.
@@ -234,6 +279,8 @@ mod tests {
             waiting: false,
             settled_manually: false,
             quiet_settled: false,
+            snoozed: false,
+            schedule_kept: false,
         }
     }
 
@@ -333,13 +380,52 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_archives_only_after_staying_settled_the_whole_time() {
+        let now = Utc::now();
+        let settled_for = |days: i64| {
+            let mut row = row(days + 7, now);
+            row.older_at = Some(now - chrono::Duration::days(days));
+            row
+        };
+        let month = Some(chrono::Duration::days(30));
+        let mut almost = settled_for(30);
+        almost.older_at = Some(now - chrono::Duration::days(30) + chrono::Duration::seconds(1));
+        let exactly = settled_for(30);
+        let long = settled_for(90);
+        assert_eq!(plan_archive(&[almost, exactly.clone(), long.clone()], month, now), vec![exactly.thread_id, long.thread_id]);
+        assert!(plan_archive(std::slice::from_ref(&long), None, now).is_empty(), "Never archives nothing");
+        assert!(plan_archive(&[row(90, now)], month, now).is_empty(), "idle but not settled stays");
+        let mut turned = settled_for(40);
+        turned.active_at = now - chrono::Duration::hours(1);
+        assert!(plan_archive(&[turned], month, now).is_empty(), "a turn after settling restarts the wait");
+        for lift in [
+            |row: &mut OlderRow| row.pinned = true,
+            |row: &mut OlderRow| row.keep_out_of_older = true,
+            |row: &mut OlderRow| row.waiting = true,
+            |row: &mut OlderRow| row.snoozed = true,
+            |row: &mut OlderRow| row.schedule_kept = true,
+            |row: &mut OlderRow| row.status = ThreadStatus::Failed,
+            |row: &mut OlderRow| row.status = ThreadStatus::Running,
+        ] {
+            let mut kept = settled_for(40);
+            lift(&mut kept);
+            assert!(plan_archive(&[kept], month, now).is_empty());
+        }
+    }
+
+    #[test]
     fn the_sweep_runs_again_after_its_interval_or_a_setting_change() {
         let sweeps = OlderSweeps::default();
         let start = Instant::now();
-        assert!(sweeps.due(OlderAfter::SevenDays, start), "the first pass runs");
-        assert!(!sweeps.due(OlderAfter::SevenDays, start + Duration::from_secs(30)));
-        assert!(sweeps.due(OlderAfter::ThreeDays, start + Duration::from_secs(60)), "a new setting applies at once");
-        assert!(!sweeps.due(OlderAfter::ThreeDays, start + Duration::from_secs(90)));
-        assert!(sweeps.due(OlderAfter::ThreeDays, start + Duration::from_secs(60) + SWEEP_EVERY));
+        let week = (OlderAfter::SevenDays, ArchiveSettledAfter::Never);
+        assert!(sweeps.due(week, start), "the first pass runs");
+        assert!(!sweeps.due(week, start + Duration::from_secs(30)));
+        let three = (OlderAfter::ThreeDays, ArchiveSettledAfter::Never);
+        assert!(sweeps.due(three, start + Duration::from_secs(60)), "a new setting applies at once");
+        assert!(!sweeps.due(three, start + Duration::from_secs(90)));
+        let archive = (OlderAfter::ThreeDays, ArchiveSettledAfter::ThirtyDays);
+        assert!(sweeps.due(archive, start + Duration::from_secs(100)), "the archive setting applies at once too");
+        assert!(!sweeps.due(archive, start + Duration::from_secs(130)));
+        assert!(sweeps.due(archive, start + Duration::from_secs(100) + SWEEP_EVERY));
     }
 }

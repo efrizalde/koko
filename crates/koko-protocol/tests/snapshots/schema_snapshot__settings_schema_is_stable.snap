@@ -279,6 +279,11 @@ expression: schema_for!(Settings)
       "$ref": "#/$defs/OlderAfter",
       "default": "seven_days"
     },
+    "archive_settled_after": {
+      "description": "How long a settled thread stays settled before it archives on its own. Off by default:\nsettling alone never archives. A thread an enabled schedule keeps never archives this way,\nsince archiving makes its scheduled runs fail.",
+      "$ref": "#/$defs/ArchiveSettledAfter",
+      "default": "never"
+    },
     "acp_idle_limit": {
       "description": "How long an ACP agent may go without turn progress before Koko fails the turn as\nstopped responding. Applies to turns started after the change.",
       "$ref": "#/$defs/AcpIdleLimit",
@@ -1046,6 +1051,16 @@ expression: schema_for!(Settings)
         "three_days",
         "seven_days",
         "thirty_days"
+      ]
+    },
+    "ArchiveSettledAfter": {
+      "description": "Archive a settled thread once it has stayed settled this long, counted from when it settled\n(`Thread.older_at`), by hand or on its own. The optional third stage after Settled: off unless\nthe person picks a time, and archived threads follow the usual archive rules.",
+      "type": "string",
+      "enum": [
+        "never",
+        "seven_days",
+        "thirty_days",
+        "ninety_days"
       ]
     },
     "AcpIdleLimit": {

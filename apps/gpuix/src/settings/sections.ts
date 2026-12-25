@@ -155,6 +155,8 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('archived-worktree-cleanup', 'general', 'general-worktrees', 'Remove eligible archived worktrees', 'cleanup clean merged archive automatic'),
   control('generate-titles', 'general', 'general-threads', 'Generate thread titles', 'names first message rename'),
   control('title-agent', 'general', 'general-threads', 'Title agent', 'thread agent recaps summaries'),
+  control('auto-settle', 'general', 'general-threads', 'Auto-settle inactive threads', 'settled group older inactive idle automatic'),
+  control('archive-settled', 'general', 'general-threads', 'Archive settled threads', 'archive settled automatic cleanup old threads'),
   control('tell-agents', 'general', 'general-threads', 'Tell agents about Koko', 'guide sessions images notes tasks'),
   control('ask-before-closing', 'general', 'general-threads', 'Ask before closing while threads work', 'quit confirmation close window stop agents'),
   control('wrap-lines', 'general', 'files', 'Wrap lines', 'file tabs editor sideways scroll soft wrap'),
