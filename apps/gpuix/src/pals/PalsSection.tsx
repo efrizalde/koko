@@ -19,7 +19,7 @@ import { accent, accentActive, INSET } from '../sidebar/rows.tsx'
 import { iconGap, rowIndent } from '../sidebar/marks.tsx'
 import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { usePalMark } from './marks.tsx'
+import { palMarkSummaryLabel, PalMarkSummaryRow, summarizePalMarks, usePalMark, usePalMarks } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
 import { SectionToggle, usePalSectionOpen } from './SectionToggle.tsx'
@@ -102,8 +102,12 @@ export function PalsSection() {
   const choice = selectedChoice(choices, selected)
   const importPal = useImportPal(choice.machineId)
   const open = usePalSectionOpen('pals')
+  // What the fold hides, for the header summary: the Pals the open section would show, on this computer or the chosen one.
+  const remoteChoice = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
+  const foldedPals = open ? [] : remoteChoice ? (remoteChoice.pals ?? []) : showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
+  const summary = summarizePalMarks(usePalMarks(foldedPals))
   if (supported !== true) return null
-  const remote = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
+  const remote = remoteChoice
   const newLabel = newPalLabel(choice)
   const defaultCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
   const allCards = orderPals(defaultCards, savedOrder)
@@ -114,7 +118,7 @@ export function PalsSection() {
   return (
     <div testId="pals-section" style={{ display: 'flex', flexDirection: 'column', paddingTop: 6, paddingBottom: 2 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
-        <SectionToggle section="pals" label="Pals" color={muted(t, 0.58)} />
+        <SectionToggle section="pals" label="Pals" color={muted(t, 0.58)} summary={<PalMarkSummaryRow summary={summary} />} summaryLabel={palMarkSummaryLabel(summary)} />
         {showComputerFilter(choices) ? <ComputerFilter choices={choices} choice={choice} /> : null}
         <div style={{ flexGrow: 1 }} />
         <Tip label={newLabel} side="bottom">

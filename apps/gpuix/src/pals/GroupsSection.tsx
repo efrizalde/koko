@@ -22,10 +22,24 @@ export function PalGroupsArea() {
   const groups = useGroups((s) => s.groups)
   const open = usePalSectionOpen('groups')
   if (supported !== true) return null
+  // The dot a group row shows while its Pals talk, kept on the header while the section is folded.
+  const talking = open ? 0 : groups.filter((group) => group.round).length
   return (
     <div testId="pal-groups" style={{ display: 'flex', flexDirection: 'column', paddingTop: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
-        <SectionToggle section="groups" label="Groups" color={muted(t, 0.5)} size={12} />
+      <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
+        <SectionToggle
+          section="groups"
+          label="Groups"
+          color={muted(t, 0.5)}
+          size={12}
+          summary={talking > 0 ? (
+            <div testId="groups-section-summary" style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 2, pointerEvents: 'none' }}>
+              <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.link, flexShrink: 0 }} />
+              {talking > 1 ? <Label color={muted(t, 0.72)} size={11} weight={600} style={{ pointerEvents: 'none' }}>{String(talking)}</Label> : null}
+            </div>
+          ) : undefined}
+          summaryLabel={talking > 0 ? (talking === 1 ? '1 group with Pals talking' : `${talking} groups with Pals talking`) : undefined}
+        />
         <div style={{ flexGrow: 1 }} />
         <Tip label="New group" side="bottom">
           <IconButton icon={N.plus} label="New group" size="sm" glyph={14} testId="pal-groups-new" onClick={openCreateGroup} />
