@@ -263,3 +263,46 @@ describe('rebindable tab cycling', () => {
     }
   })
 })
+
+describe('bindable thread panel toggle', () => {
+  test('the shipped chord toggles, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    set({ sidebarOpen: true })
+    press('b', { cmd: true })
+    expect(getState().sidebarOpen).toBe(false)
+    setCommandBinding('toggle-thread-panel', 'mod+shift+y')
+    press('b', { cmd: true })
+    expect(getState().sidebarOpen).toBe(false)
+    press('y', { cmd: true, shift: true })
+    expect(getState().sidebarOpen).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    // Notes keep their layout, exactly where the fixed chord stood down.
+    setNav({ page: 'notes' })
+    press('y', { cmd: true, shift: true })
+    expect(getState().sidebarOpen).toBe(true)
+    setNav({ page: 'home' })
+    setCommandBinding('toggle-thread-panel', null)
+    press('y', { cmd: true, shift: true })
+    expect(getState().sidebarOpen).toBe(true)
+    resetAllBindings()
+    press('b', { cmd: true })
+    expect(getState().sidebarOpen).toBe(false)
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    set({ sidebarOpen: true })
+    noteTerminalFocus(true)
+    try {
+      press('b', { ctrl: true })
+      expect(getState().sidebarOpen).toBe(true)
+      setCommandBinding('toggle-thread-panel', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getState().sidebarOpen).toBe(false)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
