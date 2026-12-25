@@ -144,7 +144,7 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
     const contiguous = window.every(
       (line, j) => j === 0 || lineNo(line, base.side) === lineNo(window[j - 1]!, base.side)! + 1,
     );
-    if (contiguous && sameQuote(window, base.quoted)) matches.push(lineNo(window[0]!, base.side)!);
+    if (contiguous && sameQuote(window.map((line) => ({ kind: line.kind as QuotedKind, text: line.text })), base.quoted)) matches.push(lineNo(window[0]!, base.side)!);
   }
   if (matches.length === 1) {
     const startLine = matches[0]!;
