@@ -2336,6 +2336,7 @@ pub async fn run() -> Result<()> {
                 let key = match &cmd {
                     folders::FoldersCmd::List { project }
                     | folders::FoldersCmd::Add { project, .. }
+                    | folders::FoldersCmd::ImportWorkspace { project, .. }
                     | folders::FoldersCmd::Access { project, .. }
                     | folders::FoldersCmd::Locate { project, .. }
                     | folders::FoldersCmd::LocateMain { project, .. }
