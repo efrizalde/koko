@@ -879,6 +879,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject,
   activityProjectName,
   settle,
+  compareLabel,
   last = false,
   rails = 0,
   selected,
@@ -897,6 +898,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject?: Project | null
   activityProjectName?: string
   settle?: 'settle' | 'reopen'
+  compareLabel?: string
   last?: boolean
   rails?: number
   selected: boolean
@@ -987,7 +989,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
           aria-description={statusLabel ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
@@ -1077,6 +1079,11 @@ export const ThreadRow = memo(function ThreadRow({
               <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
                 {`Snoozed ${wakeLabel(thread)}`}
               </Label>
+            )}
+            {compareLabel && !renaming && !tagging && (
+              <div testId={`compare-label-${thread.id}`} style={{ display: 'flex', flexShrink: 4, minWidth: 0 }}>
+                <Label color={secondary} size={11} truncate style={{ minWidth: 0 }}>{compareLabel}</Label>
+              </div>
             )}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
             {badge && (
