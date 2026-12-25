@@ -19,9 +19,10 @@
 // (SBOMs included) into integrity.json, which is then signed and attested
 // with everything else. `verify` re-hashes a downloaded set, requires a
 // .koko.sig beside every listed asset and the manifest itself, checks the
-// SBOMs name the expected commit and tag, and, given the independently
-// provisioned public key, verifies each signature with openssl, the APK
-// for this tag version included. An altered
+// manifest and SBOMs agree on version, commit, tag, workflow, platform
+// mapping and build inputs, and, given the independently provisioned
+// public key, verifies each signature with openssl, the APK for this
+// tag version included. An altered
 // asset, a missing signature or SBOM, an unlisted file, or a mismatched
 // commit fails verification.
 import { execFileSync } from 'node:child_process'
@@ -319,14 +320,31 @@ export function verifyRelease({ dir, tag, commit, publicKey }) {
   if (!existsSync(manifestPath)) throw new Error(`${INTEGRITY_NAME} is missing from ${dir}`)
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   if (manifest.format !== 'koko-integrity/1') problems.push(`unexpected integrity format ${manifest.format}`)
+  if (manifest.version !== version) problems.push(`integrity manifest is for version ${manifest.version}, not ${version}`)
   if (manifest.commit !== commit) problems.push(`integrity manifest is for commit ${manifest.commit}, not ${commit}`)
   if (manifest.tag !== tag) problems.push(`integrity manifest is for tag ${manifest.tag}, not ${tag}`)
 
   const present = new Set(readdirSync(dir).filter(name => statSync(join(dir, name)).isFile()))
-  const listed = new Map((manifest.assets ?? []).map(asset => [asset.name, asset]))
+  const listed = new Map()
+  for (const asset of manifest.assets ?? []) {
+    if (listed.has(asset.name)) problems.push(`integrity manifest lists asset ${asset.name} more than once`)
+    listed.set(asset.name, asset)
+  }
   for (const name of sbomNames()) {
     if (!listed.has(name)) problems.push(`integrity manifest does not list SBOM ${name}`)
   }
+  const mappedSboms = new Map((manifest.sboms ?? []).map(sbom => [sbom.platform, sbom.name]))
+  for (const platform of PLATFORMS) {
+    if (mappedSboms.get(platform.id) !== sbomName(platform.id)) {
+      problems.push(`integrity manifest does not map SBOM ${sbomName(platform.id)} to platform ${platform.id}`)
+    }
+  }
+  for (const [platform, name] of mappedSboms) {
+    if (!PLATFORMS.some(known => known.id === platform)) {
+      problems.push(`integrity manifest maps SBOM ${name} to unknown platform ${platform}`)
+    }
+  }
+  const manifestInputs = new Map((manifest.buildInputs ?? []).map(input => [input.path, input.sha256]))
   for (const [name, asset] of listed) {
     if (!present.has(name)) { problems.push(`missing asset ${name}`); continue }
     const data = readFileSync(join(dir, name))
@@ -373,6 +391,26 @@ export function verifyRelease({ dir, tag, commit, publicKey }) {
     if (props['koko:platform'] !== platform.id) problems.push(`SBOM ${name} names platform ${props['koko:platform']}`)
     if (props['koko:commit'] !== commit) problems.push(`SBOM ${name} is for commit ${props['koko:commit']}, not ${commit}`)
     if (props['koko:tag'] !== tag) problems.push(`SBOM ${name} is for tag ${props['koko:tag']}, not ${tag}`)
+    const component = sbom.metadata?.component
+    if (component?.name !== 'koko' || component?.version !== version) {
+      problems.push(`SBOM ${name} is for version ${component?.version}, not ${version}`)
+    }
+    if (manifest.workflow && props['koko:workflow'] !== manifest.workflow) {
+      problems.push(`SBOM ${name} names workflow ${props['koko:workflow']}, not ${manifest.workflow}`)
+    }
+    // The SBOM and the manifest record the same build inputs. A mismatch
+    // means they were generated from different trees, even when both name
+    // the expected commit and tag.
+    for (const path of BUILD_INPUTS) {
+      if (props[`koko:build-input:${path}`] !== manifestInputs.get(path)) {
+        problems.push(`SBOM ${name} build input ${path} does not match the integrity manifest`)
+      }
+    }
+    for (const prop of Object.keys(props)) {
+      if (prop.startsWith('koko:build-input:') && !manifestInputs.has(prop.slice('koko:build-input:'.length))) {
+        problems.push(`SBOM ${name} names build input ${prop.slice('koko:build-input:'.length)} the integrity manifest does not`)
+      }
+    }
   }
 
   if (publicKey) {
