@@ -346,7 +346,7 @@ The borrowing host keeps active credentials in memory and can supply them to the
 
 ## Review changes and rich output
 
-Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host.
+Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host. If the instance serves HTTPS on a nonstandard port, register `host:port` instead. SSH remotes then use that port for the web and API address, since an SSH remote cannot name it.
 
 ```sh
 git config --global --add koko.gitLabHost gitlab.example.com
