@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use koko_drivers::DriverEvent;
-use koko_protocol::ProviderKind;
+use koko_protocol::{AcpIdleLimit, ProviderKind};
 
 /// How long a turn may make no real progress before it fails. The same
 /// generous budget the ACP flavors use, so a slow model thinking in
@@ -39,28 +39,32 @@ const HOST_SLEEP_TOLERANCE: Duration = Duration::from_secs(10);
 
 /// Whether this harness still needs the daemon watch. Cursor, Antigravity,
 /// Grok Build, and ACP agents run on the ACP core, which fails a silent
-/// turn in the driver and honors the user's idle-limit setting there;
-/// watching them again here would override that setting.
+/// turn in the driver; watching them again here would double-guard them.
+/// Both guards honor the same saved idle-limit setting and pin.
 pub(super) fn needs_watch(kind: ProviderKind) -> bool {
     matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp)
 }
 
-/// The budget for one turn of `kind`, given the override's raw value.
-pub(super) fn limit_for(kind: ProviderKind, raw: Option<&str>) -> Option<Duration> {
+/// The budget for one turn of `kind`: a readable environment pin wins,
+/// then the saved setting, then the default. An unreadable or absurd pin
+/// (over about a year) pins nothing, so it cannot disable the watch by
+/// accident. The setting is read when the turn starts, so a change
+/// applies to new turns only.
+pub(super) fn limit_for(kind: ProviderKind, raw: Option<&str>, setting: AcpIdleLimit) -> Option<Duration> {
     if !needs_watch(kind) {
         return None;
     }
     match raw.map(str::trim).filter(|raw| !raw.is_empty()).map(str::parse::<u64>) {
         Some(Ok(0)) => None,
         Some(Ok(secs)) if secs <= MAX_LIMIT_SECS => Some(Duration::from_secs(secs)),
-        _ => Some(DEFAULT_LIMIT),
+        _ => setting.resolve(Some(DEFAULT_LIMIT)),
     }
 }
 
-/// The budget for a turn starting now, reading the override from the
-/// daemon's environment.
-pub(super) fn limit_now(kind: ProviderKind) -> Option<Duration> {
-    limit_for(kind, std::env::var(LIMIT_ENV).ok().as_deref())
+/// The budget for a turn starting now, reading the pin from the daemon's
+/// environment and the saved choice from settings.
+pub(super) fn limit_now(kind: ProviderKind, setting: AcpIdleLimit) -> Option<Duration> {
+    limit_for(kind, std::env::var(LIMIT_ENV).ok().as_deref(), setting)
 }
 
 /// A silence budget as a person reads it ("15 minutes", "90 seconds").
@@ -301,22 +305,37 @@ mod tests {
     #[test]
     fn only_harnesses_without_a_driver_guard_are_watched() {
         for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp] {
-            assert_eq!(limit_for(kind, None), Some(DEFAULT_LIMIT), "{kind:?} gets the default budget");
+            assert_eq!(limit_for(kind, None, AcpIdleLimit::ProviderDefault), Some(DEFAULT_LIMIT), "{kind:?} gets the default budget");
         }
         for kind in [ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild, ProviderKind::Acp] {
-            assert_eq!(limit_for(kind, None), None, "{kind:?} keeps its driver guard");
-            assert_eq!(limit_for(kind, Some("60")), None, "the override never double-guards {kind:?}");
+            assert_eq!(limit_for(kind, None, AcpIdleLimit::FiveMinutes), None, "{kind:?} keeps its driver guard");
+            assert_eq!(limit_for(kind, Some("60"), AcpIdleLimit::FiveMinutes), None, "the pin never double-guards {kind:?}");
         }
     }
 
     #[test]
+    fn the_saved_setting_bounds_the_daemon_watch_and_the_pin_wins() {
+        let kind = ProviderKind::ClaudeCode;
+        assert_eq!(limit_for(kind, None, AcpIdleLimit::FiveMinutes), Some(Duration::from_secs(5 * 60)));
+        assert_eq!(limit_for(kind, None, AcpIdleLimit::TwoHours), Some(Duration::from_secs(120 * 60)));
+        assert_eq!(limit_for(kind, None, AcpIdleLimit::Off), None, "off is honored outside ACP too");
+        assert_eq!(limit_for(kind, Some("3600"), AcpIdleLimit::Off), Some(Duration::from_secs(3600)), "the pin wins over off");
+        assert_eq!(limit_for(kind, Some("0"), AcpIdleLimit::FiveMinutes), None, "a pinned off wins over the setting");
+    }
+
+    #[test]
     fn the_budget_can_be_raised_or_turned_off_but_not_broken_by_a_bad_value() {
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("3600")), Some(Duration::from_secs(3600)));
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("0")), None);
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("soon")), Some(DEFAULT_LIMIT));
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("  ")), Some(DEFAULT_LIMIT));
+        let setting = AcpIdleLimit::ProviderDefault;
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("3600"), setting), Some(Duration::from_secs(3600)));
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("0"), setting), None);
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("soon"), setting), Some(DEFAULT_LIMIT));
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("  "), setting), Some(DEFAULT_LIMIT));
         let absurd = (MAX_LIMIT_SECS + 1).to_string();
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some(&absurd)), Some(DEFAULT_LIMIT), "over about a year keeps the default");
+        assert_eq!(
+            limit_for(ProviderKind::ClaudeCode, Some(&absurd), AcpIdleLimit::TenMinutes),
+            Some(Duration::from_secs(10 * 60)),
+            "over about a year pins nothing, so the saved setting decides"
+        );
     }
 
     #[test]
