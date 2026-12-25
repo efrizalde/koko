@@ -47,6 +47,7 @@ export type BottomBarSection = {
 };
 
 export const BOTTOM_BAR_SECTIONS: Record<BottomBarSectionId, BottomBarSection> = {
+  pals: { title: "Pals", short: "Pals", icon: "person", href: "/pals" },
   tasks: { title: "Tasks", short: "Tasks", icon: "checklist", href: "/todo" },
   notes: { title: "Notes", short: "Notes", icon: "doc.text", href: "/notes" },
   projects: { title: "Projects", short: "Projects", icon: "folder", href: "/projects" },
@@ -68,6 +69,7 @@ export const BOTTOM_BAR_SECTIONS: Record<BottomBarSectionId, BottomBarSection> =
 };
 
 const SECTION_PATHS: Record<string, BottomBarSectionId> = {
+  "/pals": "pals",
   "/todo": "tasks",
   "/notes": "notes",
   "/projects": "projects",

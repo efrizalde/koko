@@ -5,6 +5,7 @@
 // and a section never appears twice, so preferences survive app updates.
 
 export const BOTTOM_BAR_SECTION_IDS = [
+  "pals",
   "tasks",
   "notes",
   "projects",

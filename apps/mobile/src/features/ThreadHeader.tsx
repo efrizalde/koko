@@ -10,6 +10,8 @@ import { useLists } from "../state/useLists";
 import { Icon, IconButton, T, Tap } from "../ui/primitives";
 import { space, useTheme } from "../ui/theme";
 import { MachineGlyph } from "./MachineGlyph";
+import { PalAvatar } from "./Pals";
+import { usePalForThread } from "../state/pals";
 import { compactHeaderText, headerSubtitle, mainConversation } from "./threadHeaderModel";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
@@ -42,6 +44,15 @@ export function ThreadHeader({
   const host = hostId && machineParity(hostId) ? view.machines.find((m) => m.machineId === hostId) : undefined;
   const hostLine = threadMachineLine(view.machines.length, host);
   const openDetails = () => router.push({ pathname: "/workspace", params: { threadId, tab: "More" } });
+  // A Pal's conversation (#248) wears the Pal's face and name; tapping them opens the Pal's panel.
+  const pal = usePalForThread(threadId);
+  const palWord = pal
+    ? pal.status === "paused"
+      ? "Paused"
+      : pal.status === "error" || pal.attention
+        ? "Needs attention"
+        : "Pal"
+    : "";
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm, paddingVertical: 6 }}>
       {regular ? (
@@ -53,6 +64,29 @@ export function ThreadHeader({
           onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
         />
       )}
+      {pal ? (
+        <View style={{ flex: 1, minWidth: 0, paddingHorizontal: space.xs }}>
+          <Tap
+            label={`${pal.profile.name}, ${palWord}. Open Pal settings`}
+            feedback="none"
+            onPress={() => router.push({ pathname: "/pal", params: { palId: pal.id } })}
+            style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, alignSelf: "flex-start", maxWidth: "100%", minWidth: 0 }}
+          >
+            <PalAvatar pal={pal} size={30} />
+            <View style={{ flexShrink: 1, minWidth: 0 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, maxWidth: "100%", minWidth: 0 }}>
+                <T variant="headline" numberOfLines={1} ellipsizeMode="tail" style={{ flexShrink: 1, minWidth: 0 }}>
+                  {pal.profile.name}
+                </T>
+                <Icon name="chevron.right" size={10} color={colors.muted} />
+              </View>
+              <T variant="footnote" tone="secondary" numberOfLines={1} ellipsizeMode="tail">
+                {palWord}
+              </T>
+            </View>
+          </Tap>
+        </View>
+      ) : (
       <View style={{ flex: 1, minWidth: 0, paddingHorizontal: space.xs }}>
         <Tap
           label={`${title}. Open thread details`}
@@ -101,6 +135,7 @@ export function ThreadHeader({
           </Tap>
         )}
       </View>
+      )}
       {isCoordinatorThread(thread) && thread && (
         <IconButton
           name="book.pages"

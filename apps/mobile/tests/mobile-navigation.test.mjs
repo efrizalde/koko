@@ -52,7 +52,7 @@ test("a new Free chat can choose a model and send before the first Free chat pro
 });
 
 test("every secondary dock list has room to scroll its last row above the dock", () => {
-  for (const route of ["sessions", "settings-detail", "notes", "todo", "menu", "projects", "library", "schedules", "activity"]) {
+  for (const route of ["pals", "sessions", "settings-detail", "notes", "todo", "menu", "projects", "library", "schedules", "activity"]) {
     const page = source(`app/${route}.tsx`);
     assert.match(page, /useDockInset\(/);
     assert.match(page, /(?:paddingBottom:|bottomClearance=)[^}]*dockInset/);

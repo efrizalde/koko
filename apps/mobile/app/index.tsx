@@ -28,6 +28,7 @@ import {
   type ActivityEntry,
 } from "../src/state/activitySections";
 import { homeReach } from "../src/state/homeReach";
+import { usePalThreadIds } from "../src/state/pals";
 import { useLayout } from "../src/state/layout";
 import { attentionSignals, useListState } from "../src/state/listState";
 import { useMachineFilter } from "../src/state/machineFilter";
@@ -202,10 +203,12 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
   useEffect(() => {
     if (!connected && answering) loadSpacesThroughNetwork();
   }, [connected, answering, machines.version]);
+  // A Pal's conversations show under the Pal, not in the Home thread feed (#248).
+  const palThreads = usePalThreadIds();
   const { sections, total } = useMemo(
     () =>
       activitySections({
-        threads: lists.threads,
+        threads: lists.threads.filter((t) => !palThreads.has(t.id)),
         projects: lists.projects,
         activity: lists.activity,
         spaceId,
@@ -217,7 +220,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
             ? undefined
             : app.omitted,
       }),
-    [lists, list, spaceId, machine, machines.machines, app.omitted],
+    [lists, list, spaceId, machine, machines.machines, app.omitted, palThreads],
   );
   const ordered = useMemo(
     () =>
