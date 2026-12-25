@@ -116,6 +116,7 @@ import {
   adjustFoldedPastes,
   draftWithPasteSentinels,
   expandFoldedPastes,
+  foldableSeed,
   pastePreview,
   pastedTextName,
   scanLargePaste,
@@ -1052,18 +1053,47 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (focusOnOpen && !disabled) input.current?.focus();
   }, [focusOnOpen, disabled]);
-  // Text seeded from outside the composer (a file quote) lands above
-  // whatever is drafted, unsent, and takes the keyboard.
+  // Text seeded from outside the composer (a file quote, a shared prompt
+  // link) lands above whatever is drafted, unsent, and takes the keyboard.
+  // A seed at the large-paste threshold folds into the same chip a paste
+  // makes (#41), with the same notice and inline undo, instead of landing
+  // as a wall of inline text.
   const seed = useComposerSeed(thread?.id ?? "new");
   useEffect(() => {
     if (!seed) return;
     onReveal?.();
     clearComposerSeed(thread?.id ?? "new");
-    // The seed lands above the draft, so folded pastes shift down with it.
-    setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
-    setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    const folded = foldableSeed(seed);
+    if (folded) {
+      const held = draftRef.current;
+      const paste: FoldedPaste = {
+        id: randomUUID(),
+        name: pastedTextName([
+          ...held.attachments.flatMap((entry) =>
+            entry.part.type === "attachment" ? [entry.part.name] : [],
+          ),
+          ...uploads.map((entry) => entry.meta.name),
+          ...held.foldedPastes.map((entry) => entry.name),
+        ]),
+        text: folded.text,
+        bytes: folded.bytes,
+        lines: folded.lines,
+        at: 0,
+      };
+      const separator = held.text.trim() ? 2 : 0;
+      setFoldedPastes((prev) => [
+        paste,
+        ...prev.map((entry) => ({ ...entry, at: entry.at + separator })),
+      ]);
+      setPasteNoticeId(paste.id);
+      setText((current) => (current.trim() ? `\n\n${current}` : ""));
+    } else {
+      // The seed lands above the draft, so folded pastes shift down with it.
+      setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
+      setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    }
     input.current?.focus();
-  }, [seed, thread?.id]);
+  }, [seed, thread?.id, uploads]);
   // Citation chips from long-pressed messages (#39): held in the draft
   // store, so they survive this composer remounting, and persisted on the
   // device, so they survive the app restarting; the restore is synchronous
