@@ -60,19 +60,51 @@ export function summarize(samples) {
 // A workload named in thresholds but absent from the report is a violation:
 // silently passing because a measurement stopped running is how a baseline
 // suite rots.
+const THRESHOLD_CHECKS = [
+  ['median_max', 'median'],
+  ['p95_max', 'p95'],
+  ['max_max', 'max'],
+]
+
+// A typo'd key, a string limit, an empty file, or a non-object file must fail
+// loudly. Any of those otherwise reads as "no violations" and the gate passes
+// on nothing.
+export function validateThresholds(thresholds) {
+  if (thresholds == null || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
+    throw new Error('thresholds must be an object mapping workload names to limits')
+  }
+  if (Object.keys(thresholds).length === 0) throw new Error('thresholds set no limits')
+  for (const [name, limits] of Object.entries(thresholds)) {
+    if (limits == null || typeof limits !== 'object' || Array.isArray(limits)) {
+      throw new Error(`thresholds for ${name} must be an object of limits`)
+    }
+    const keys = Object.keys(limits)
+    if (keys.length === 0) throw new Error(`thresholds for ${name} set no limits`)
+    for (const key of keys) {
+      if (!THRESHOLD_CHECKS.some(([check]) => check === key)) {
+        throw new Error(`unknown threshold ${key} for ${name}; use median_max, p95_max, or max_max`)
+      }
+      if (!Number.isFinite(limits[key]) || limits[key] < 0) {
+        throw new Error(`threshold ${key} for ${name} must be a non-negative number`)
+      }
+    }
+  }
+  return thresholds
+}
+
 export function evaluateThresholds(workloads, thresholds) {
+  // No thresholds at all is a plain report run. An explicitly empty set is a
+  // gate that checks nothing, so validateThresholds rejects it.
+  if (thresholds == null) return []
+  validateThresholds(thresholds)
   const violations = []
-  for (const [name, limits] of Object.entries(thresholds ?? {})) {
+  for (const [name, limits] of Object.entries(thresholds)) {
     const summary = workloads?.[name]?.summary
     if (!summary) {
       violations.push({ workload: name, check: 'present', limit: null, actual: null })
       continue
     }
-    for (const [key, field] of [
-      ['median_max', 'median'],
-      ['p95_max', 'p95'],
-      ['max_max', 'max'],
-    ]) {
+    for (const [key, field] of THRESHOLD_CHECKS) {
       if (limits[key] != null && summary[field] > limits[key]) {
         violations.push({ workload: name, check: key, limit: limits[key], actual: summary[field] })
       }
@@ -89,14 +121,14 @@ export function parseFrameTimes(text) {
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
       values.push(Number(trimmed))
       continue
     }
     try {
       const parsed = JSON.parse(trimmed)
       const value = parsed.ms ?? parsed.frame_ms ?? parsed.duration_ms
-      if (Number.isFinite(value)) values.push(value)
+      if (Number.isFinite(value) && value >= 0) values.push(value)
     } catch {
       // Non-frame log lines around the samples are expected; skip them.
     }
@@ -113,7 +145,7 @@ export function parseHistoryBench(text) {
     if (start < 0) continue
     try {
       const parsed = JSON.parse(line.slice(start))
-      if (typeof parsed.workload === 'string' && Number.isFinite(parsed.rpc_ms)) {
+      if (typeof parsed.workload === 'string' && Number.isFinite(parsed.rpc_ms) && parsed.rpc_ms >= 0) {
         ;(grouped[parsed.workload] ??= []).push(parsed)
       }
     } catch {
@@ -502,6 +534,20 @@ function workload(unit, raw, extra = {}) {
 }
 
 export async function buildReport(options) {
+  // Ingest files are parsed before anything spawns: an empty capture fails
+  // in seconds instead of after a soak, and never publishes as a baseline.
+  const frameSamples = options.frameTimesFile
+    ? parseFrameTimes(readFileSync(options.frameTimesFile, 'utf8'))
+    : null
+  if (frameSamples && frameSamples.length === 0) {
+    throw new Error(`no frame samples found in ${options.frameTimesFile}`)
+  }
+  const historyRows = options.historyBenchFile
+    ? parseHistoryBench(readFileSync(options.historyBenchFile, 'utf8'))
+    : null
+  if (historyRows && Object.keys(historyRows).length === 0) {
+    throw new Error(`no history bench rows found in ${options.historyBenchFile}`)
+  }
   const workloads = {}
   const limitations = [
     'Simulated agents stand in for provider processes for capacity shape only.',
@@ -589,7 +635,7 @@ export async function buildReport(options) {
     }
   }
   if (options.frameTimesFile) {
-    const frames = parseFrameTimes(readFileSync(options.frameTimesFile, 'utf8'))
+    const frames = frameSamples
     workloads['frame-ms'] = workload('ms', frames, {
       gaps_over_16_7ms: frames.filter(value => value > 16.7).length,
       gaps_over_33ms: frames.filter(value => value > 33).length,
@@ -597,7 +643,7 @@ export async function buildReport(options) {
     })
   }
   if (options.historyBenchFile) {
-    const grouped = parseHistoryBench(readFileSync(options.historyBenchFile, 'utf8'))
+    const grouped = historyRows
     for (const [name, rows] of Object.entries(grouped)) {
       workloads[`history-${name}-rpc-ms`] = workload(
         'ms',
@@ -717,9 +763,11 @@ export function parseArgs(argv) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const options = parseArgs(process.argv.slice(2))
+  const thresholds = options.thresholdsFile
+    ? validateThresholds(JSON.parse(readFileSync(options.thresholdsFile, 'utf8')))
+    : null
   const report = await buildReport(options)
-  if (options.thresholdsFile) {
-    const thresholds = JSON.parse(readFileSync(options.thresholdsFile, 'utf8'))
+  if (thresholds) {
     report.thresholds = { file: options.thresholdsFile, violations: evaluateThresholds(report.workloads, thresholds) }
   }
   const text = `${JSON.stringify(report, null, 2)}\n`

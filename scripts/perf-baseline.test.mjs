@@ -13,6 +13,7 @@ import {
   parseHistoryBench,
   sampleProcess,
   summarize,
+  validateThresholds,
 } from './perf-baseline.mjs'
 
 test('summarize reports nearest-rank percentiles and variance', () => {
@@ -128,6 +129,38 @@ test('report carries provenance, raw samples, and honest limitations', async () 
 test('parseArgs rejects unknown flags and bad repetitions', () => {
   assert.throws(() => parseArgs(['--nope']), /unknown argument/)
   assert.throws(() => parseArgs(['--runs', '0']), /positive integer/)
+})
+
+test('bad thresholds fail loudly instead of passing on nothing', () => {
+  const workloads = { 'frame-ms': { summary: summarize([999]) } }
+  assert.throws(() => evaluateThresholds(workloads, { 'frame-ms': { median_min: 1 } }), /unknown threshold/)
+  assert.throws(() => evaluateThresholds(workloads, { 'frame-ms': { median_max: '1' } }), /non-negative number/)
+  assert.throws(() => evaluateThresholds(workloads, { 'frame-ms': {} }), /set no limits/)
+  assert.throws(() => validateThresholds({}), /set no limits/)
+  assert.throws(() => evaluateThresholds(workloads, {}), /set no limits/)
+  assert.deepEqual(evaluateThresholds(workloads), [])
+  assert.throws(() => validateThresholds([]), /must be an object/)
+  assert.throws(() => validateThresholds(null), /must be an object/)
+  assert.deepEqual(validateThresholds({ 'frame-ms': { p95_max: 33 } }), { 'frame-ms': { p95_max: 33 } })
+})
+
+test('negative frame and RPC samples are corrupt data, not measurements', () => {
+  assert.deepEqual(parseFrameTimes('-5\n{"ms": -2}\n16.7\n'), [16.7])
+  assert.deepEqual(parseHistoryBench('{"workload":"x","rpc_ms":-3}'), {})
+})
+
+test('empty ingest files fail before anything spawns', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'koko-perf-'))
+  const frames = join(dir, 'frames.log')
+  const history = join(dir, 'history.log')
+  writeFileSync(frames, 'noise only\n')
+  writeFileSync(history, 'running 1 test\n')
+  const base = parseArgs(['--runs', '1', '--agents', '1', '--agent-seconds', '0.1'])
+  await assert.rejects(buildReport({ ...base, frameTimesFile: frames }), /no frame samples/)
+  await assert.rejects(buildReport({ ...base, historyBenchFile: history }), /no history bench rows/)
 })
 
 test('connect endpoint parses host, bracketed IPv6, and rejects bad ports', () => {
