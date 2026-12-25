@@ -5032,30 +5032,37 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The provider stopped mid-turn. A steer that already returned pending and
+    /// The turn settled badly (failed, stopped, or the provider exited) with a
+    /// steer still unanswered. A steer that already returned pending and
     /// never settled is queued here, unless the driver saw it delivered. A steer
     /// whose `steer()` call is still in flight is left to that call's result
     /// (`PendingSteerState::Drained`), so it is never both delivered and queued.
     /// `turn_fails` says the turn ends Failed. Either way the queue pauses
     /// once the turn settles (`queue_hold.rs`) until the person resumes it,
     /// sends manually, or empties it; the wording below says which.
-    fn drain_pending_steers_on_exit(
+    fn drain_pending_steers(
         &self,
         thread_id: ThreadId,
         live: &Arc<LiveSession>,
         turn_id: Option<TurnId>,
         turn_fails: bool,
+        only_turn: Option<TurnId>,
     ) -> Result<()> {
         let mut drained: Vec<PendingSteer> = Vec::new();
         {
             let mut pending = live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner());
-            let unsettled: Vec<MessageId> =
-                pending.iter().filter(|(_, entry)| entry.state == PendingSteerState::Pending).map(|(id, _)| *id).collect();
+            // A settled turn cancels only its own unanswered steers: a stale
+            // failure must never cancel a newer turn's delivery (#197).
+            let unsettled: Vec<MessageId> = pending
+                .iter()
+                .filter(|(_, entry)| entry.state == PendingSteerState::Pending && only_turn.is_none_or(|turn| entry.turn_id == turn))
+                .map(|(id, _)| *id)
+                .collect();
             for id in unsettled {
                 drained.extend(pending.remove(&id));
             }
             for entry in pending.values_mut() {
-                if entry.state == PendingSteerState::Submitting {
+                if entry.state == PendingSteerState::Submitting && only_turn.is_none_or(|turn| entry.turn_id == turn) {
                     entry.state = PendingSteerState::Drained { turn_fails };
                 }
             }
@@ -5699,6 +5706,9 @@ impl Orchestrator {
             let mut t = thread;
             t.status = ThreadStatus::Failed;
             self.update_thread(t)?;
+            if let Err(error) = self.drain_pending_steers(thread_id, &live, Some(turn_id), true, Some(turn_id)) {
+                tracing::warn!(%thread_id, %error, "failed to drain pending steers after delivery failed");
+            }
             self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
             return Err(e.into());
         }
@@ -5924,7 +5934,7 @@ impl Orchestrator {
             // The turn is settled even when closing or restoring tasks fails: nothing
             // else will (the pump and a failed delivery leave it to this cleanup).
             let closed = live.session.close().await;
-            if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, None, false) {
+            if let Err(error) = self.drain_pending_steers(thread_id, live, None, false, None) {
                 tracing::warn!(%thread_id, %error, "failed to drain pending steers during forced interrupt");
             }
             live.continuation.lock().await.take();
@@ -8790,7 +8800,7 @@ impl Orchestrator {
         {
             tracing::error!(%thread_id, %error, "failed to recover tasks from the exited provider");
         }
-        if let Err(error) = self.drain_pending_steers_on_exit(thread_id, &live, None, true) {
+        if let Err(error) = self.drain_pending_steers(thread_id, &live, None, true, None) {
             tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
         }
         let shutting_down = self.shutting_down();
@@ -9048,6 +9058,11 @@ impl Orchestrator {
         if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id) {
             t.status = ThreadStatus::Failed;
             let _ = self.update_thread(t);
+        }
+        // The Exited drain usually took these; one submitted after it still
+        // settles here instead of waiting on the dead session (#197).
+        if let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), true, Some(turn_id)) {
+            tracing::warn!(%thread_id, %error, "failed to drain pending steers after the provider exited");
         }
         self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
     }
@@ -9909,6 +9924,15 @@ impl Orchestrator {
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Idle;
                 let t = self.update_thread(t)?;
+                // A stopped or errored turn cancels its own unanswered steers
+                // in the same step that settles it (#197): they queue paused
+                // behind the hold this settlement just created, instead of
+                // waiting forever on a delivery that will never be confirmed.
+                if matches!(stop_reason, StopReason::Interrupted | StopReason::Error)
+                    && let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), false, Some(turn_id))
+                {
+                    tracing::warn!(%thread_id, %error, "failed to drain pending steers after the turn stopped");
+                }
                 self.save_account_binding(&t)?;
                 if stop_reason == StopReason::Completed {
                     if let Err(error) = self.record_background_anchor(&t, turn_id, &anchors) {
@@ -10098,6 +10122,14 @@ impl Orchestrator {
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Failed;
                 let t = self.update_thread(t)?;
+                // Same step, same reason as a stopped turn (#197): this
+                // turn's unanswered steers queue paused, never wait behind
+                // a delivery the failed turn will never confirm. A late
+                // failure for a settled turn returns above and drains
+                // nothing, so a newer turn's steers are untouched.
+                if let Err(error) = self.drain_pending_steers(thread_id, live, Some(turn_id), true, Some(turn_id)) {
+                    tracing::warn!(%thread_id, %error, "failed to drain pending steers after the turn failed");
+                }
                 if live.session.instructions_delivered() == Some(true)
                     && live.instructions_unconfirmed.swap(false, Ordering::SeqCst)
                     && let Some(session_id) = &t.provider_session_id
@@ -10190,7 +10222,7 @@ impl Orchestrator {
             }
             DriverEvent::Exited { code, error } => {
                 // A failed drain must not skip the rest of exit handling.
-                if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, turn_id, true) {
+                if let Err(error) = self.drain_pending_steers(thread_id, live, turn_id, true, None) {
                     tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
                 }
                 // A user's turn the exit ends settles with this same headline
@@ -15066,6 +15098,74 @@ mod tests {
             notices,
             vec!["Cursor stopped before it confirmed your messages. They're queued and paused; resume them when you're ready."]
         );
+    }
+
+    /// A turn that fails or is stopped while a steer is still unanswered
+    /// cancels that delivery in the same step (#197): the steer queues
+    /// paused behind the hold, with one notice, instead of waiting forever
+    /// on a confirmation the settled turn will never send. A drain naming
+    /// another turn (a stale failure) leaves the delivery alone.
+    #[tokio::test]
+    async fn failed_or_stopped_turn_drains_its_pending_steers_into_the_paused_queue() {
+        for failed in [true, false] {
+            let fixture = Fixture::new();
+            let thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Cursor);
+            let messages = Arc::new(Mutex::new(Vec::new()));
+            let send_notify = Arc::new(tokio::sync::Notify::new());
+            let live = fixture
+                .active_session(
+                    &thread,
+                    TestSession {
+                        messages: messages.clone(),
+                        steer_pending: true,
+                        send_notify: Some(send_notify.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while messages.lock().await.is_empty() {
+                    send_notify.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+            let prompt = methods::QueuedMessage {
+                id: Uuid::now_v7(),
+                thread_id: thread.id,
+                message: UserMessage::text("Unanswered"),
+                paused: false,
+            };
+            fixture.orchestrator.steer(prompt.clone()).await.unwrap();
+
+            // A stale settlement naming another turn cancels nothing.
+            fixture.orchestrator.drain_pending_steers(thread.id, &live, None, true, Some(Uuid::now_v7())).unwrap();
+            assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "failed={failed}: stale drain queued the steer");
+
+            let event = if failed {
+                DriverEvent::TurnFailed { error: "boom".into(), problem: None, accounting: None }
+            } else {
+                DriverEvent::TurnCompleted {
+                    stop_reason: StopReason::Interrupted,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    duration_ms: 1,
+                    anchors: TurnAnchors::default(),
+                    partial: false,
+                }
+            };
+            fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+
+            let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+            assert_eq!(queue.iter().map(|m| m.id).collect::<Vec<_>>(), vec![prompt.id], "failed={failed}");
+            let holds = fixture.orchestrator.queue_holds(&queue).unwrap();
+            assert_eq!(holds.len(), 1, "failed={failed}: drained steer waits paused for Resume");
+            assert_eq!(
+                unconfirmed_steer_notices(&fixture, &thread),
+                vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."],
+                "failed={failed}"
+            );
+        }
     }
 
     fn unconfirmed_steer_notices(fixture: &Fixture, thread: &Thread) -> Vec<String> {
