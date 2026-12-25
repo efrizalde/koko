@@ -345,7 +345,7 @@ function PaletteDialog() {
             keywords: 'snooze wake later remind tomorrow sleep defer thread',
             group: 'Suggested' as const,
             icon: <Icon source={isSnoozed(selectedThread) ? N.wake : N.moon} size={15} color={muted(t, 1)} />,
-            meta: isSnoozed(selectedThread) ? undefined : kbd(shortcutCaps(SHORTCUT.snooze)),
+            meta: isSnoozed(selectedThread) || !commandChord('snooze-thread') ? undefined : kbd(chordCaps(commandChord('snooze-thread')!)),
             run: () => isSnoozed(selectedThread)
               ? void wakeThread(selectedThread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: selectedThread.project_id }))
               : showDialog({ kind: 'snooze', threadId: selectedThread.id }),
