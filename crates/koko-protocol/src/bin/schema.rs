@@ -357,6 +357,8 @@ fn main() {
     method::<GithubStar>(&mut methods);
     method::<WorktreeInspect>(&mut methods);
     method::<WorktreeRemove>(&mut methods);
+    method::<WorktreeMergePreview>(&mut methods);
+    method::<WorktreeMerge>(&mut methods);
     method::<FilesSearch>(&mut methods);
     method::<FilesList>(&mut methods);
     method::<FilesRead>(&mut methods);

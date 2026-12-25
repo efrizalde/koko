@@ -191,6 +191,10 @@ pub mod features {
     /// switching to daemons listing it, so an older daemon never gets an
     /// unguarded switch.
     pub const GIT_SWITCH_BRANCH_V1: &str = "git.switch_branch.v1";
+    /// `threads.worktree.merge_preview` and `threads.worktree.merge`:
+    /// preview a worktree branch and fast-forward it into a local branch.
+    /// Clients only offer the action to daemons listing it.
+    pub const WORKTREE_MERGE_V1: &str = "threads.worktree.merge.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.

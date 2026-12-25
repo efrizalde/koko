@@ -11,6 +11,7 @@ type Dialog =
   /** #997: the main folder plus additional folders anywhere on the same machine. */
   | { kind: 'folders'; projectId: string }
   | { kind: 'worktree'; threadId: string; machineId?: string }
+  | { kind: 'worktree-merge'; threadId: string; machineId?: string }
   /** Export a thread as a ZIP (`dialogs/ExportThread.tsx`); built on the thread's machine. */
   | { kind: 'export'; threadId: string; machineId?: string }
   /** Fork a thread from a settled turn on this machine (`transcript/ForkFromTurnDialog.tsx`); no `turnId` forks the whole thread. */

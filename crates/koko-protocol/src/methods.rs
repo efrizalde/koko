@@ -6926,6 +6926,74 @@ pub struct WorktreeRemoveParams {
 }
 method!(WorktreeRemove, "threads.worktree.remove", Some(Scope::OrchestrationOperate), WorktreeRemoveParams, WorktreeInspectResult);
 
+/// `threads.worktree.merge_preview`: can this thread's worktree branch
+/// fast-forward into a local branch? Daemons listing
+/// [`crate::network::features::WORKTREE_MERGE_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergePreviewParams {
+    pub thread_id: ThreadId,
+    /// Local branch to preview against. Absent: the project checkout's
+    /// branch first, then the newest other local branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeMergeVerdict {
+    FastForward,
+    AlreadyMerged,
+    Diverged,
+    DirtyWorktree,
+    DirtyTarget,
+    TargetCheckedOut,
+    SameBranch,
+    NoTarget,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeCommit {
+    pub id: String,
+    pub subject: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergePreviewResult {
+    pub source_branch: String,
+    /// Local branch choices, project checkout branch first, source excluded.
+    pub targets: Vec<String>,
+    pub target_branch: Option<String>,
+    /// Commits in `target..source`, newest first, capped.
+    pub commits: Vec<WorktreeMergeCommit>,
+    pub commit_count: u32,
+    pub verdict: WorktreeMergeVerdict,
+    /// Plain-words verdict for the dialog status line.
+    pub message: String,
+    pub source_head: String,
+    pub target_head: Option<String>,
+}
+method!(
+    WorktreeMergePreview,
+    "threads.worktree.merge_preview",
+    Some(Scope::OrchestrationRead),
+    WorktreeMergePreviewParams,
+    WorktreeMergePreviewResult
+);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeParams {
+    pub thread_id: ThreadId,
+    pub target_branch: String,
+    /// Heads from the preview. Confirm refuses when either moved.
+    pub expected_source_head: String,
+    pub expected_target_head: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeResult {
+    pub target_branch: String,
+    /// The target branch head after the merge.
+    pub head: String,
+    pub already_merged: bool,
+    pub inspect: WorktreeInspectResult,
+}
+method!(WorktreeMerge, "threads.worktree.merge", Some(Scope::OrchestrationOperate), WorktreeMergeParams, WorktreeMergeResult);
+
 // ---- files ----
 
 /// Find files in a project by fuzzy path match, for @mentions in the composer.
@@ -9372,6 +9440,8 @@ registry!(
     GithubStar,
     WorktreeInspect,
     WorktreeRemove,
+    WorktreeMergePreview,
+    WorktreeMerge,
     FilesSearch,
     FilesSearchContent,
     FilesList,

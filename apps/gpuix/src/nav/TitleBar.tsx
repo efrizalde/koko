@@ -37,7 +37,7 @@ import { useEditMenu } from '../kit/EditMenu.tsx'
 import { Swap, SwapOnChange } from '../motion/kit.tsx'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-client/src/subagents.ts'
-import { THREAD_GOAL_FEATURE, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { THREAD_GOAL_FEATURE, WORKTREE_MERGE_FEATURE, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { loadProviders } from './live.ts'
@@ -360,6 +360,9 @@ function ancestorsOf(thread: Thread): Thread[] {
 function goalSupported(thread: Thread): boolean {
   return !!threadClientOrNull(thread.id, (thread as StateThread).machineId)?.info?.features?.includes(THREAD_GOAL_FEATURE)
 }
+function mergeSupported(thread: Thread): boolean {
+  return !!threadClientOrNull(thread.id, (thread as StateThread).machineId)?.info?.features?.includes(WORKTREE_MERGE_FEATURE)
+}
 
 function openGoal(thread: Thread) {
   showDialog({ kind: 'goal', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })
@@ -579,6 +582,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               )}
             </>
           )}
+          {thread.worktree && !thread.subagent && mergeSupported(thread) && <MenuItem id="merge-branch" testId="header-worktree-merge" icon={A.mergeBranch} motion="mergeBranch" label="Merge branch…" onSelect={() => showDialog({ kind: 'worktree-merge', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
           {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={A.removeWorktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
           {thread.coordinator_project_id && !thread.subagent && <><MenuSeparator /><RefreshContextItem thread={thread} /></>}
           {!thread.subagent && goalSupported(thread) && <GoalMenuItem thread={thread} />}

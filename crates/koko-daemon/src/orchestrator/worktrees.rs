@@ -26,6 +26,15 @@ pub(super) fn landing_explanation(landing: koko_git::Landing) -> Option<String> 
     }
 }
 
+fn fast_forward_verdict(target: &str, commit_count: u32, is_ancestor: bool) -> (WorktreeMergeVerdict, String) {
+    if is_ancestor {
+        let noun = if commit_count == 1 { "commit" } else { "commits" };
+        (WorktreeMergeVerdict::FastForward, format!("Fast-forward. {commit_count} {noun} will land on {target}."))
+    } else {
+        (WorktreeMergeVerdict::Diverged, format!("{target} has moved. A fast-forward is no longer possible."))
+    }
+}
+
 impl Orchestrator {
     pub async fn worktree_inspect(&self, id: ThreadId) -> Result<WorktreeInspectResult> {
         let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
@@ -211,6 +220,160 @@ impl Orchestrator {
             source.delete_branch_landed(&state.branch, "HEAD").await?;
         }
         Ok(WorktreeInspectResult { exists: false, eligible: false, ..state })
+    }
+
+    /// The thread, project and worktree a branch merge may act on. Every
+    /// guard that does not depend on the chosen target lives here, so the
+    /// preview and the confirm refuse the same way.
+    async fn worktree_merge_context(&self, id: ThreadId) -> Result<(Thread, Project, WorktreeInfo)> {
+        let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        ensure!(thread.delegation.is_none() && thread.subagent.is_none(), "Use this agent’s worktree controls instead.");
+        let wt =
+            thread.worktree.clone().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree branch to merge."))?;
+        ensure!(!group_git::is_group(&thread), "This chat spans several repositories. Merge each branch in its own project.");
+        ensure!(
+            !thread.roots.iter().any(|root| root.worktree.is_some()),
+            "This chat also has worktrees of additional folders. Merge those branches with Git for now."
+        );
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+        ensure!(
+            self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
+            "This folder is not a Koko-managed worktree. Merge its branch with Git after checking its owners."
+        );
+        ensure!(Path::new(&wt.path).exists(), "This worktree folder is missing. Restore it before merging its branch.");
+        let actual = std::fs::canonicalize(&wt.path)?;
+        let managed = std::fs::canonicalize(&self.inner.paths.worktrees)?;
+        ensure!(
+            actual.starts_with(managed) && !std::fs::symlink_metadata(&wt.path)?.file_type().is_symlink(),
+            "This worktree points outside the managed folders. Inspect it with Git before merging."
+        );
+        let source_common =
+            crate::github::run(Path::new(&project.path), "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        let tree_common =
+            crate::github::run(Path::new(&wt.path), "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        ensure!(
+            std::fs::canonicalize(source_common)? == std::fs::canonicalize(tree_common)?,
+            "This folder belongs to another repository. Inspect it with Git before merging."
+        );
+        ensure!(
+            Repo::new(&wt.path).current_branch().await.as_deref() == Some(wt.branch.as_str()),
+            "The checked-out branch changed outside Koko. Restore the conversation’s branch before merging."
+        );
+        ensure!(
+            !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+            "Stop the running turn before merging its branch."
+        );
+        ensure!(self.inner.store.queue_list(Some(id))?.is_empty(), "Remove queued messages before merging the branch.");
+        let owners = self.inner.store.threads_list(Some(thread.project_id), true)?;
+        ensure!(
+            !owners.iter().any(|t| {
+                t.id != id
+                    && t.subagent.is_none()
+                    && (Path::new(&t.cwd).starts_with(&wt.path) || t.worktree.as_ref().is_some_and(|w| w.branch == wt.branch))
+            }),
+            "Another conversation owns this folder or branch. Keep the worktree while it is shared."
+        );
+        Ok((thread, project, wt))
+    }
+
+    pub async fn worktree_merge_preview(&self, p: WorktreeMergePreviewParams) -> Result<WorktreeMergePreviewResult> {
+        let (_thread, project, wt) = self.worktree_merge_context(p.thread_id).await?;
+        let repo = Repo::new(&project.path);
+        let source_head = repo.rev_parse(&format!("refs/heads/{}", wt.branch)).await?;
+        let mut targets: Vec<String> = repo.branches().await?.into_iter().map(|b| b.name).filter(|name| name != &wt.branch).collect();
+        // The branch the task tracks is the project checkout branch, the
+        // same branch cleanup judges merged state against. It goes first.
+        if let Some(current) = repo.current_branch().await
+            && let Some(pos) = targets.iter().position(|name| name == &current)
+        {
+            let current = targets.remove(pos);
+            targets.insert(0, current);
+        }
+        let chosen = match &p.target_branch {
+            Some(target) => {
+                ensure!(target == &wt.branch || targets.contains(target), "Choose a local branch in this repository.");
+                Some(target.clone())
+            }
+            None => targets.first().cloned(),
+        };
+        let base = WorktreeMergePreviewResult {
+            source_branch: wt.branch.clone(),
+            targets,
+            target_branch: chosen.clone(),
+            commits: Vec::new(),
+            commit_count: 0,
+            verdict: WorktreeMergeVerdict::NoTarget,
+            message: "There is no other local branch to merge into.".into(),
+            source_head: source_head.clone(),
+            target_head: None,
+        };
+        let Some(target) = chosen else { return Ok(base) };
+        let target_head = repo.rev_parse(&format!("refs/heads/{target}")).await?;
+        let (commits, commit_count) = repo.range_commits(&target_head, &source_head, 20).await?;
+        let mut result = WorktreeMergePreviewResult {
+            commits: commits.into_iter().map(|(id, subject)| WorktreeMergeCommit { id, subject }).collect(),
+            commit_count,
+            target_head: Some(target_head.clone()),
+            ..base
+        };
+        let (verdict, message) = if target == wt.branch {
+            (WorktreeMergeVerdict::SameBranch, "Choose a different branch to merge into.".into())
+        } else if !Repo::new(&wt.path).is_clean().await? {
+            (WorktreeMergeVerdict::DirtyWorktree, "This worktree has uncommitted changes. Commit or discard them first.".into())
+        } else if repo.branch_landing(&source_head, &target_head).await?.is_some() {
+            (WorktreeMergeVerdict::AlreadyMerged, format!("Already merged into {target}."))
+        } else if let Some((folder, _)) = repo.checked_out_branches().await?.into_iter().find(|(_, branch)| branch == &target) {
+            let project_dir = std::fs::canonicalize(&project.path)?;
+            let folder = std::fs::canonicalize(&folder)?;
+            if project_dir == folder || project_dir.starts_with(&folder) {
+                if Repo::new(&project.path).is_clean().await? {
+                    fast_forward_verdict(&target, commit_count, repo.is_ancestor(&target_head, &source_head).await?)
+                } else {
+                    (WorktreeMergeVerdict::DirtyTarget, format!("{target} has uncommitted changes in the project checkout."))
+                }
+            } else {
+                (
+                    WorktreeMergeVerdict::TargetCheckedOut,
+                    format!("{target} is checked out in another worktree. Merge there or choose another branch."),
+                )
+            }
+        } else {
+            fast_forward_verdict(&target, commit_count, repo.is_ancestor(&target_head, &source_head).await?)
+        };
+        result.verdict = verdict;
+        result.message = message;
+        Ok(result)
+    }
+
+    pub async fn worktree_merge(&self, p: WorktreeMergeParams) -> Result<WorktreeMergeResult> {
+        let _workspace = self.inner.workspace_ops.lock().await;
+        let admission = self.session_admission(p.thread_id).await;
+        let _session = admission.lock().await;
+        let _checkpoint = self.checkpoint_lock(p.thread_id).lock_owned().await;
+        // Preview is advisory: every check runs again here, under the locks.
+        let preview = self
+            .worktree_merge_preview(WorktreeMergePreviewParams { thread_id: p.thread_id, target_branch: Some(p.target_branch.clone()) })
+            .await?;
+        ensure!(
+            preview.source_head == p.expected_source_head && preview.target_head.as_deref() == Some(p.expected_target_head.as_str()),
+            "The branch moved since the preview. Refresh and try again."
+        );
+        let (_thread, project, _wt) = self.worktree_merge_context(p.thread_id).await?;
+        let head = match preview.verdict {
+            WorktreeMergeVerdict::FastForward => {
+                Repo::new(&project.path)
+                    .fast_forward_branch(&p.target_branch, &p.expected_target_head, &p.expected_source_head, Some(Path::new(&project.path)))
+                    .await?
+            }
+            WorktreeMergeVerdict::AlreadyMerged => p.expected_target_head.clone(),
+            _ => return Err(anyhow!("{}", preview.message)),
+        };
+        Ok(WorktreeMergeResult {
+            target_branch: p.target_branch,
+            head,
+            already_merged: preview.verdict == WorktreeMergeVerdict::AlreadyMerged,
+            inspect: self.worktree_inspect(p.thread_id).await?,
+        })
     }
 
     /// Called under workspace_ops before admitting a send. A missing directory

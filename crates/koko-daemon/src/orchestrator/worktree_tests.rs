@@ -838,3 +838,70 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
     let fallback = fixture.orchestrator.create_thread(create(None, true)).await.unwrap();
     assert!(!has_dev(&fallback));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worktree_merge_previews_fast_forwards_and_refuses_dirty_diverged_and_stale() {
+    use methods::{WorktreeMergeParams, WorktreeMergePreviewParams, WorktreeMergeVerdict};
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let path = PathBuf::from(&thread.cwd);
+    let project_branch = Repo::new(&fixture.root).current_branch().await.unwrap();
+    std::fs::write(path.join("tracked.txt"), "committed work\n").unwrap();
+    run_git(&path, &["add", "."]);
+    run_git(&path, &["commit", "-qm", "task work"]);
+    run_git(&fixture.root, &["branch", "side"]);
+    let preview = |target: Option<&str>| WorktreeMergePreviewParams { thread_id: thread.id, target_branch: target.map(str::to_string) };
+    let merge_params = |p: &methods::WorktreeMergePreviewResult| WorktreeMergeParams {
+        thread_id: thread.id,
+        target_branch: p.target_branch.clone().unwrap(),
+        expected_source_head: p.source_head.clone(),
+        expected_target_head: p.target_head.clone().unwrap(),
+    };
+
+    // Project checkout branch first, one commit would land, fast-forward.
+    let clean = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(clean.targets.first().map(String::as_str), Some(project_branch.as_str()));
+    assert_eq!(clean.verdict, WorktreeMergeVerdict::FastForward);
+    assert_eq!(clean.commit_count, 1);
+    assert_eq!(clean.commits[0].subject, "task work");
+
+    // Dirty worktree refuses and changes nothing.
+    std::fs::write(path.join("dirty.txt"), "dirty\n").unwrap();
+    let dirty = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(dirty.verdict, WorktreeMergeVerdict::DirtyWorktree);
+    assert!(fixture.orchestrator.worktree_merge(merge_params(&dirty)).await.is_err());
+    std::fs::remove_file(path.join("dirty.txt")).unwrap();
+
+    // Dirty target checkout refuses.
+    std::fs::write(fixture.root.join("tracked.txt"), "dirty target\n").unwrap();
+    let dirty_target = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(dirty_target.verdict, WorktreeMergeVerdict::DirtyTarget);
+    assert!(fixture.orchestrator.worktree_merge(merge_params(&dirty_target)).await.is_err());
+    run_git(&fixture.root, &["checkout", "--", "tracked.txt"]);
+
+    // Diverged target refuses: move `side` to a commit off the base.
+    let tree = run_git(&fixture.root, &["rev-parse", "side^{tree}"]);
+    let moved = run_git(&fixture.root, &["commit-tree", &tree, "-p", "side", "-m", "side work"]);
+    run_git(&fixture.root, &["update-ref", "refs/heads/side", &moved]);
+    let diverged = fixture.orchestrator.worktree_merge_preview(preview(Some("side"))).await.unwrap();
+    assert_eq!(diverged.verdict, WorktreeMergeVerdict::Diverged);
+    assert!(fixture.orchestrator.worktree_merge(merge_params(&diverged)).await.is_err());
+    assert_eq!(Repo::new(&fixture.root).rev_parse("side").await.unwrap(), moved);
+
+    // Stale preview refuses: expected heads no longer match.
+    let mut stale = merge_params(&clean);
+    stale.expected_target_head = moved.clone();
+    assert!(fixture.orchestrator.worktree_merge(stale).await.is_err());
+
+    // Clean fast-forward into the project branch, then already merged.
+    let merged = fixture.orchestrator.worktree_merge(merge_params(&clean)).await.unwrap();
+    assert!(!merged.already_merged);
+    assert_eq!(merged.head, clean.source_head);
+    assert_eq!(std::fs::read_to_string(fixture.root.join("tracked.txt")).unwrap(), "committed work\n");
+    assert!(merged.inspect.merged, "cleanup sees the merged branch");
+    let again = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(again.verdict, WorktreeMergeVerdict::AlreadyMerged);
+    let again_merged = fixture.orchestrator.worktree_merge(merge_params(&again)).await.unwrap();
+    assert!(again_merged.already_merged);
+    assert_eq!(again_merged.head, clean.source_head);
+}
