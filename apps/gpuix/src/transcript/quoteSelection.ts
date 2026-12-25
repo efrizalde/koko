@@ -13,7 +13,7 @@ import { useSyncExternalStore } from 'react'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import type { QuoteRole } from '../composer/quotes.ts'
 import { getPane } from '../state.ts'
-import { cleanSelectionCopy, quotedSelectionCopy } from './selectionCopy.ts'
+import { cleanSelectionCopy, codeSelectionLanguage, quotedSelectionCopy } from './selectionCopy.ts'
 import { inlineCodeExpansion } from './inlineCodeSelection.ts'
 import type { TextSelectionRange } from '../native/api.ts'
 
@@ -37,6 +37,8 @@ export interface QuoteSelection extends SelectionScope {
   text: string
   /** The copy form when it differs: quote markers restored (#717). Quoting keeps `text`. */
   copyText?: string
+  /** Set when the selection lies inside a fenced code block: its language, '' when unnamed (#312). */
+  codeLanguage?: string
   x: number
   y: number
 }
@@ -127,7 +129,8 @@ export function noteQuoteMouseUp(
     }
   }
   const copyText = sourceText ? quotedSelectionCopy(text, sourceText) ?? undefined : undefined
-  setQuoteSelection({ ...where, ...selectionScope(source), text, ...(copyText ? { copyText } : {}), x: event.x ?? 0, y: event.y ?? 0 })
+  const codeLanguage = sourceText ? codeSelectionLanguage(text, sourceText) ?? undefined : undefined
+  setQuoteSelection({ ...where, ...selectionScope(source), text, ...(copyText ? { copyText } : {}), ...(codeLanguage !== undefined ? { codeLanguage } : {}), x: event.x ?? 0, y: event.y ?? 0 })
 }
 
 // ---- the right-click message menu ----
@@ -143,13 +146,15 @@ export interface MessageMenuState extends SelectionScope {
   selection: string | null
   /** The selection's copy form when quote markers were restored (#717). */
   selectionCopy?: string | null
+  /** Set when the captured selection lies inside a fenced code block (#312). */
+  codeLanguage?: string | null
   x: number
   y: number
 }
 
 export function menuSelection(menu: MessageMenuState): QuoteSelection | null {
-  const { paneId, threadId, machineId, generation, seq, role, selection, selectionCopy, x, y } = menu
-  return selection ? { paneId, threadId, machineId, generation, seq, role, text: selection, ...(selectionCopy ? { copyText: selectionCopy } : {}), x, y } : null
+  const { paneId, threadId, machineId, generation, seq, role, selection, selectionCopy, codeLanguage, x, y } = menu
+  return selection ? { paneId, threadId, machineId, generation, seq, role, text: selection, ...(selectionCopy ? { copyText: selectionCopy } : {}), ...(codeLanguage != null ? { codeLanguage } : {}), x, y } : null
 }
 
 let menu: MessageMenuState | null = null
@@ -191,6 +196,7 @@ export function messageMenuHandlers(
 ) {
   let captured: string | null = null
   let capturedCopy: string | null = null
+  let capturedCode: string | null = null
   let scope: SelectionScope | undefined
   return {
     onMouseDown: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number; clickCount?: number }) => {
@@ -205,15 +211,17 @@ export function messageMenuHandlers(
           && current.machineId === scopeAtPress.machineId && current.generation === scopeAtPress.generation)
         captured = samePane && text?.trim() ? text : null
         capturedCopy = captured ? quotedSelectionCopy(captured, source.sourceText) : null
+        capturedCode = captured ? codeSelectionLanguage(captured, source.sourceText) : null
         scope = captured ? scopeAtPress : undefined
       }
     },
     onAuxClick: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number }) => {
       if (!event.isRightClick && event.button !== 2) return
-      openMessageMenu({ ...source, ...scope, selection: captured, ...(capturedCopy ? { selectionCopy: capturedCopy } : {}), x: event.x ?? 0, y: event.y ?? 0 })
+      openMessageMenu({ ...source, ...scope, selection: captured, ...(capturedCopy ? { selectionCopy: capturedCopy } : {}), ...(capturedCode !== null ? { codeLanguage: capturedCode } : {}), x: event.x ?? 0, y: event.y ?? 0 })
       scope = undefined
       captured = null
       capturedCopy = null
+      capturedCode = null
     },
   }
 }
