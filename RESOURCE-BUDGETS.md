@@ -49,7 +49,10 @@ not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 | Preview proxy request and answer | Streamed both ways, never buffered whole; no byte cap | Connect waits 2 s; a read idle for 30 s ends the stream |
 | Preview tickets | 64 held, 10 min sliding expiry, 2 h hard cap | Oldest ticket is evicted; expired tickets answer 404 |
 
-The small JSON routes carry their own budget because the daemon wide limit is sized for
+Typed path segments and query strings settle inside the handler, after
+authentication where the route has it, with one fixed line (`invalid path`, `invalid query`): the extractor's own rejection quotes the
+value it could not parse, and malformed input never echoes content. The small JSON
+routes carry their own budget because the daemon wide limit is sized for
 asset uploads, and a body extractor buffers the whole body before a handler can
 authenticate. The preview proxy is the one surface with no byte cap: it forwards a dev
 server page to a ticket holder, and buffering or capping it would break large pages and
