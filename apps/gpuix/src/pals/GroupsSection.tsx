@@ -26,6 +26,13 @@ export function PalGroupsArea() {
     <div testId="pal-groups" style={{ display: 'flex', flexDirection: 'column', paddingTop: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
         <SectionToggle section="groups" label="Groups" color={muted(t, 0.5)} size={12} />
+        {!open && groups.some((group) => group.round) && (
+          <Tip label="Pals are talking" side="bottom" size={15}>
+            <div testId="groups-collapsed-talking" aria-label="Pals are talking" style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+              <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.link, pointerEvents: 'none' }} />
+            </div>
+          </Tip>
+        )}
         <div style={{ flexGrow: 1 }} />
         <Tip label="New group" side="bottom">
           <IconButton icon={N.plus} label="New group" size="sm" glyph={14} testId="pal-groups-new" onClick={openCreateGroup} />

@@ -19,7 +19,7 @@ import { accent, accentActive, INSET } from '../sidebar/rows.tsx'
 import { iconGap, rowIndent } from '../sidebar/marks.tsx'
 import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { usePalMark } from './marks.tsx'
+import { PalSectionMark, usePalMark, usePalsMark } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
 import { SectionToggle, usePalSectionOpen } from './SectionToggle.tsx'
@@ -102,11 +102,15 @@ export function PalsSection() {
   const choice = selectedChoice(choices, selected)
   const importPal = useImportPal(choice.machineId)
   const open = usePalSectionOpen('pals')
-  if (supported !== true) return null
   const remote = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
   const newLabel = newPalLabel(choice)
   const defaultCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
   const allCards = orderPals(defaultCards, savedOrder)
+  // Folded, the header carries one summary glyph for the Pals inside, so waiting, a problem, work or unread
+  // never folds away unseen. Another computer's rows only ever say waiting, so its summary says the same.
+  const remoteSections = remote ? palSections(remote.pals ?? []) : null
+  const foldedMark = usePalsMark(remoteSections ? [...remoteSections.tiles, ...remoteSections.rows] : allCards)
+  if (supported !== true) return null
   const allCardIds = allCards.map((pal) => pal.id)
   const shownCards = expanded ? allCards : allCards.slice(0, CARD_LIMIT)
   const rows = chunkRows(shownCards, COLS)
@@ -115,6 +119,7 @@ export function PalsSection() {
     <div testId="pals-section" style={{ display: 'flex', flexDirection: 'column', paddingTop: 6, paddingBottom: 2 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
         <SectionToggle section="pals" label="Pals" color={muted(t, 0.58)} />
+        {!open && <PalSectionMark mark={remote && foldedMark === 'error' ? 'waiting' : foldedMark} />}
         {showComputerFilter(choices) ? <ComputerFilter choices={choices} choice={choice} /> : null}
         <div style={{ flexGrow: 1 }} />
         <Tip label={newLabel} side="bottom">
