@@ -18,6 +18,8 @@ import { Alert } from "../ui/Alert";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
+import * as Clipboard from "expo-clipboard";
+import { threadCopyReference } from "../../../../packages/koko-client/src/threadReferences";
 import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
 
 /** The snooze a thread had, kept so an Undo can put it back. */
@@ -283,6 +285,14 @@ export function threadMenuItems(
       onPress: () =>
         router.push({ pathname: "/thread-tags", params: { threadId: thread.id, tags: (thread.tags ?? []).join(", ") } }),
     });
+  items.push({
+    title: "Copy reference",
+    icon: "doc.on.doc",
+    onPress: () =>
+      void Clipboard.setStringAsync(threadCopyReference(thread, machineHub().machineOfThread(thread.id) ?? undefined))
+        .then(() => showToast("Reference copied"))
+        .catch(() => showToast("Could not copy the reference")),
+  });
   items.push({ title: "Export thread", icon: "arrow.down.circle", onPress: () => void exportThread(thread) });
   items.push(
     archived

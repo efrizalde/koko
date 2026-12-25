@@ -3,6 +3,7 @@ import {
   BROLL_LOOP_SEC,
   buildGargantuaGrid,
   buildGargantuaLut,
+  computeBackdropGridMetrics,
   renderGargantuaCameraFrame,
   renderGargantuaFrame,
   sampleBannerCamera,
@@ -184,5 +185,28 @@ describe('gargantuaEngine', () => {
     for (let i = 0; i < 40; i++) renderGargantuaCameraFrame(compactGrid, compactCam, i * 0.24, true)
     const compactMeanMs = (performance.now() - t1) / 40
     expect(compactMeanMs).toBeLessThan(2)
+  })
+
+  test('computeBackdropGridMetrics covers 100% of every desktop and fullscreen viewport within cell budget', () => {
+    const viewports = [
+      [1280, 800],
+      [1440, 900],
+      [1920, 1080],
+      [1920, 1200],
+      [2560, 1440],
+      [3440, 1440],
+    ] as const
+    for (const [w, h] of viewports) {
+      const m = computeBackdropGridMetrics(w, h)
+      // Must cover edge-to-edge with zero right/bottom clipping.
+      expect(m.gridW).toBeGreaterThanOrEqual(w)
+      expect(m.gridH).toBeGreaterThanOrEqual(h)
+      expect(m.offsetLeft).toBeLessThanOrEqual(0)
+      expect(m.offsetTop).toBeLessThanOrEqual(0)
+      expect(m.offsetLeft + m.gridW).toBeGreaterThanOrEqual(w - 1)
+      expect(m.offsetTop + m.gridH).toBeGreaterThanOrEqual(h - 1)
+      // Must stay within ~14k cells so 12.5 fps rendering remains effortless on 2K/4K/ultrawide displays.
+      expect(m.cols * m.rows).toBeLessThanOrEqual(14200)
+    }
   })
 })

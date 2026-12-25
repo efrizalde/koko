@@ -1,7 +1,9 @@
 //! Archiving a thread with its finished children (#457).
 //!
 //! A person's archive (`threads.archive`) takes the thread and every finished
-//! delegated child below it, nested included, in one batch. A child that is
+//! delegated child and side chat below it, nested included, in one batch:
+//! archiving the parent cascades to its side chats (#51), while a promoted
+//! side chat or an ordinary fork is a normal thread and stays. A child that is
 //! pinned, snoozed, in another project, still running or starting, waiting
 //! on an approval or a question, waiting for a usage limit to reset, queued,
 //! or never started stays active, and its whole subtree stays with it. Each
@@ -131,7 +133,9 @@ impl Orchestrator {
         let mut seen = HashSet::from([root.id]);
         let mut frontier = vec![root.id];
         while let Some(parent) = frontier.pop() {
-            for child in self.inner.store.delegation_children(parent)? {
+            let mut children = self.inner.store.delegation_children(parent)?;
+            children.extend(self.inner.store.side_chat_children(parent)?);
+            for child in children {
                 if !seen.insert(child.id) {
                     continue;
                 }
@@ -168,8 +172,11 @@ impl Orchestrator {
         match child.delegation.as_ref().map(|info| info.status) {
             // Running covers starting: a delegation is running from creation
             // until its outcome lands, so a never-started child stays too.
-            Some(DelegationStatus::Running) | None => return Ok(true),
-            Some(_) => {}
+            // A side chat has no delegation; the checks above and below
+            // (running, waiting, queued) are what keep it active.
+            Some(DelegationStatus::Running) => return Ok(true),
+            None if !is_side_chat(child) => return Ok(true),
+            _ => {}
         }
         if self.pending_wait(child.id)?.is_some() {
             return Ok(true);
@@ -179,4 +186,10 @@ impl Orchestrator {
         }
         Ok(self.inner.store.approvals_pending(Some(child.id))?.iter().any(|approval| approval.thread_id == child.id))
     }
+}
+
+/// Whether the thread is a live side chat: forked as one and not promoted
+/// since (promotion clears the marker to `false`).
+fn is_side_chat(thread: &Thread) -> bool {
+    thread.forked_from.as_ref().is_some_and(|lineage| lineage.side_chat == Some(true))
 }

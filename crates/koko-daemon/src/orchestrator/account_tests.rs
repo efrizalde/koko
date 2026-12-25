@@ -660,6 +660,70 @@ async fn repeated_native_task_ids_keep_both_owners_and_translate_targeted_contro
 }
 
 #[tokio::test]
+async fn child_task_updates_reconcile_onto_the_original_turn_after_session_replacement() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let turn_id = Uuid::now_v7();
+    let (outgoing, _) = fixture.park(&thread, Instant::now()).await;
+    let task = agent_task("reconciled-child", None, None);
+    let started = fixture.orchestrator.persist_runtime_task_start(thread.id, &outgoing, Some(turn_id), task).await.unwrap();
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &outgoing,
+            DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status(started.id.clone(), RuntimeTaskStatus::Completed)),
+        )
+        .await
+        .unwrap();
+
+    // The stopped child resumes under a replacement session that never saw
+    // its start. The resume lands on the stored task and its first turn,
+    // not on a new task under the newest turn.
+    let (incoming, _) = fixture.park(&thread, Instant::now()).await;
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &incoming,
+            DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
+                id: started.id.clone(),
+                status: Some(RuntimeTaskStatus::Running),
+                detail: None,
+                backgrounded: None,
+                last_tool_name: None,
+                usage: None,
+                stats: None,
+                capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+            }),
+        )
+        .await
+        .unwrap();
+    let stored = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].status, RuntimeTaskStatus::Running);
+    assert_eq!(stored[0].origin_turn_id, turn_id);
+    assert!(stored[0].completed_at.is_none());
+    assert!(incoming.tasks.lock().await.contains_key(&started.id));
+
+    // The live child then finishes under another replacement session.
+    let (next, _) = fixture.park(&thread, Instant::now()).await;
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &next,
+            DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status(started.id.clone(), RuntimeTaskStatus::Completed)),
+        )
+        .await
+        .unwrap();
+    let stored = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].status, RuntimeTaskStatus::Completed);
+    assert_eq!(stored[0].origin_turn_id, turn_id);
+}
+
+#[tokio::test]
 async fn stale_quota_failure_cannot_switch_a_newer_turn() {
     let fixture = Fixture::new();
     let thread = fixture.thread(ThreadStatus::Running);

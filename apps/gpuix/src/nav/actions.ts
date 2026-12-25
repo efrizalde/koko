@@ -428,7 +428,7 @@ export async function resumeSession(
 
 /** Add a project folder (`addProject`) and open its draft. */
 export async function addProject(folder: string) {
-  await addProjectToCurrentSpace(folder)
+  return addProjectToCurrentSpace(folder)
 }
 
 /**

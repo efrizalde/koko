@@ -36,7 +36,7 @@ import type { LoginRecipe } from '../../../../packages/koko-client/src/loginReci
 // compact subagent and delegation groups. Labels and icons come from the
 // desktop's own helpers.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { toolLine, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { shellWriteContent, toolLine, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { toolDiff } from '../../../../packages/koko-client/src/toolDiff.ts'
 import { toolPreview, rawToolOutput } from '../../../../packages/koko-client/src/toolPreview.ts'
 import { numberedSource, previewText, previewTitle } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
@@ -735,15 +735,18 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
   const t = useTheme()
   const [all, setAll] = useRowState(`result:${block.id}`, false)
   const [raw, setRaw] = useState(false)
+  const [terminal, setTerminal] = useState(false)
   useEffect(() => {
     if (block.outputOmitted || block.streamOmitted) void hydrateToolOutput(threadId, block)
   }, [threadId, block])
   // Wait for the saved result before falling back to the edit arguments.
-  const diff = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
+  const patch = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
     ? null : toolDiff(activity.kind, block.call.input, block.output), [surface, item, activity.kind, block])
+  const shellWrite = useMemo(() => !!patch && !!shellWriteContent(block.call.input), [patch, block.call.input])
+  const target = useFindTarget(block.seq, 'tool_output')
+  const diff = shellWrite && (terminal || target) ? null : patch
   const rich = useMemo(() => diff || surface || block.outputOmitted || block.streamOmitted
     ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, block])
-  const target = useFindTarget(block.seq, 'tool_output')
   const out = useMemo(() => {
     if (raw) return rawToolOutput(block.output, block.stream) || 'No output'
     if (diff) return diff
@@ -774,7 +777,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
   const { preview, hidden } = view
   const path = !raw && rich?.kind === 'read' ? rich.path : undefined
   const numberedDiff = !!diff && typeof record(record(block.output).details).diff === 'string'
-  const title = raw ? 'Raw output' : diff ? 'Changes' : previewTitle(rich)
+  const title = raw ? 'Raw output' : diff ? shellWrite ? 'Lines written' : 'Changes' : previewTitle(rich)
   const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 8, minWidth: 0 }}>
@@ -804,6 +807,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6, paddingTop: 5, paddingBottom: 5, borderBottomWidth: 1, borderColor: t.borderLight, backgroundColor: t.surface }}>
             <Icon source={glyph} size={14} color={muted(t)} />
             <Label size={12} weight={600} color={fg(t, 0.9)} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+            {shellWrite && !raw && !target && <Button size="sm" variant="ghost" onClick={() => setTerminal(!terminal)}>{terminal ? 'Lines written' : 'Terminal'}</Button>}
             <Button size="sm" variant="ghost" onClick={() => setRaw(!raw)}>{raw ? 'Back to preview' : 'View raw'}</Button>
             <IconButton size="sm" icon={T.copyOutput} motion="copyOutput" label="Copy output" onClick={() => copyText(out)} />
             <IconButton size="sm" icon={A.expandOutput} motion="expandOutput" label="Expand output" onClick={() => setAll(true)} />
