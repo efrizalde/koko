@@ -19,6 +19,11 @@ use crate::{DriverError, DriverEvent, Result, SessionConfig};
 pub(crate) const LOAD_REPLAY_IDLE: Duration = Duration::from_secs(2);
 /// The longest Koko waits for `session/load` (or a quiet replay) before giving up.
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a `session/load` may make no replay progress before it counts as wedged, for an
+/// agent whose load has no total bound because a big conversation replays for a long time.
+/// Progress resets it, so a long replay is never cut off; only silence fails. The same
+/// generous bound as a silent turn.
+pub(crate) const LOAD_STALL: Duration = DEFAULT_INACTIVITY;
 
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
@@ -71,6 +76,9 @@ pub(crate) struct Timings {
     pub(crate) replay_idle: Option<Duration>,
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     pub(crate) load_timeout: Option<Duration>,
+    /// How long `session/load` may make no replay progress before it fails as wedged;
+    /// `None` only for a flavor whose total load bound already covers silence.
+    pub(crate) load_stall: Option<Duration>,
     pub(crate) cancel_grace: Duration,
     /// The longest one startup step may go unanswered; `None` waits as long as the agent takes.
     pub(crate) startup: Option<Duration>,
@@ -98,6 +106,7 @@ impl Timings {
         let timings = Self {
             replay_idle: F::REPLAY_IDLE,
             load_timeout: F::LOAD_TIMEOUT,
+            load_stall: F::LOAD_STALL,
             cancel_grace: CANCEL_GRACE,
             startup: F::STARTUP_TIMEOUT,
             inactivity: F::INACTIVITY_LIMIT,
@@ -110,6 +119,7 @@ impl Timings {
                 // Only a flavor that has a quiet rule can shorten it.
                 replay_idle: timings.replay_idle.map(|idle| ms(TEST_REPLAY_IDLE_MS).unwrap_or(idle)),
                 load_timeout: timings.load_timeout,
+                load_stall: timings.load_stall,
                 cancel_grace: ms(TEST_CANCEL_GRACE_MS).unwrap_or(timings.cancel_grace),
                 startup: ms(TEST_STARTUP_MS).map(Some).unwrap_or(timings.startup),
                 inactivity: timings.inactivity,
@@ -554,13 +564,16 @@ pub(crate) enum LoadOutcome<T> {
 }
 
 /// Wait for `load`, but count it done once a replay has started and been quiet for `idle_gap`; give up after
-/// `timeout`. `None` for either turns that rule off.
+/// `timeout`, or after `stall` with no replay progress (counted from the wait's start until the
+/// first replay chunk). `None` for any of them turns that rule off.
 pub(crate) async fn await_session_load<T>(
     load: impl Future<Output = T>,
     last_replay: &std::sync::Mutex<Option<tokio::time::Instant>>,
     idle_gap: Option<Duration>,
     timeout: Option<Duration>,
+    stall: Option<Duration>,
 ) -> LoadOutcome<T> {
+    let started = tokio::time::Instant::now();
     let mut load = std::pin::pin!(load);
     let mut deadline = std::pin::pin!(async {
         match timeout {
@@ -574,10 +587,12 @@ pub(crate) async fn await_session_load<T>(
             answered = &mut load => return LoadOutcome::Answered(answered),
             _ = &mut deadline => return LoadOutcome::TimedOut,
             _ = tick.tick() => {
-                let quiet = idle_gap
-                    .is_some_and(|gap| last_replay.lock().ok().and_then(|last| *last).is_some_and(|last| last.elapsed() >= gap));
-                if quiet {
+                let last = last_replay.lock().ok().and_then(|last| *last);
+                if idle_gap.is_some_and(|gap| last.is_some_and(|last| last.elapsed() >= gap)) {
                     return LoadOutcome::ReplayIdle;
+                }
+                if stall.is_some_and(|stall| last.unwrap_or(started).elapsed() >= stall) {
+                    return LoadOutcome::TimedOut;
                 }
             }
         }
@@ -633,6 +648,33 @@ mod tests {
                 }),
             ))
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replay_progress_resets_the_load_stall_bound() {
+        // A replay longer than the stall bound in total, with no silent gap reaching it,
+        // is a big conversation, not a wedge: the answer still lands.
+        let stall = Duration::from_secs(900);
+        let last = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let replaying = last.clone();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                *replaying.lock().unwrap() = Some(tokio::time::Instant::now());
+            }
+        });
+        let late = async {
+            tokio::time::sleep(Duration::from_secs(2000)).await;
+            7
+        };
+        assert_eq!(await_session_load(late, &last, None, None, Some(stall)).await, LoadOutcome::Answered(7));
+
+        // The same bound with progress that stops: the load fails one stall after the
+        // last replay chunk, not one stall after the wait began.
+        let last = std::sync::Mutex::new(Some(tokio::time::Instant::now()));
+        let started = tokio::time::Instant::now();
+        assert_eq!(await_session_load(std::future::pending::<()>(), &last, None, None, Some(stall)).await, LoadOutcome::TimedOut);
+        assert!(started.elapsed() >= stall);
     }
 
     #[tokio::test(start_paused = true)]

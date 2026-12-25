@@ -297,9 +297,12 @@ impl AgentDriver for CursorAcpDriver {
 pub(crate) struct Cursor;
 
 impl AcpFlavor for Cursor {
-    // Cursor always answers `session/load`, however long a big chat takes to replay.
+    // Cursor always answers `session/load`, however long a big chat takes to replay, so the
+    // load has no total bound and no quiet rule. Silence is still bounded: no replay
+    // progress for the stall bound means the agent wedged, not that the chat is big.
     const REPLAY_IDLE: Option<Duration> = None;
     const LOAD_TIMEOUT: Option<Duration> = None;
+    const LOAD_STALL: Option<Duration> = Some(crate::acp::LOAD_STALL);
     type Completion = std::convert::Infallible;
     const KIND: ProviderKind = ProviderKind::Cursor;
     const CLOSED: &'static str = "cursor session closed";
@@ -708,7 +711,8 @@ mod flavor_tests {
         );
     }
 
-    // Cursor answers `session/load` however long a big chat takes to replay: no quiet rule, no limit.
+    // Cursor answers `session/load` however long a big chat takes to replay: no quiet rule
+    // and no total limit, so a late answer inside the stall bound still lands.
     #[tokio::test(start_paused = true)]
     async fn a_cursor_load_waits_through_long_replay_pauses_and_a_late_answer() {
         use crate::acp::{LoadOutcome, await_session_load};
@@ -717,8 +721,21 @@ mod flavor_tests {
             tokio::time::sleep(Duration::from_secs(600)).await;
             7
         };
-        let outcome = await_session_load(late, &last, Cursor::REPLAY_IDLE, Cursor::LOAD_TIMEOUT).await;
+        let outcome = await_session_load(late, &last, Cursor::REPLAY_IDLE, Cursor::LOAD_TIMEOUT, Cursor::LOAD_STALL).await;
         assert_eq!(outcome, LoadOutcome::Answered(7));
+    }
+
+    // Alive but silent through a resume is a wedge, not a big chat: with no replay progress
+    // at all, the load fails at the stall bound instead of holding the thread forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_cursor_load_with_no_replay_progress_fails_at_the_stall_bound() {
+        use crate::acp::{LoadOutcome, await_session_load};
+        let last = std::sync::Mutex::new(None);
+        let started = tokio::time::Instant::now();
+        let outcome =
+            await_session_load(std::future::pending::<()>(), &last, Cursor::REPLAY_IDLE, Cursor::LOAD_TIMEOUT, Cursor::LOAD_STALL).await;
+        assert_eq!(outcome, LoadOutcome::TimedOut);
+        assert!(started.elapsed() >= Cursor::LOAD_STALL.expect("cursor names a stall bound"));
     }
 }
 
