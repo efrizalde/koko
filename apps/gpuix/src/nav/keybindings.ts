@@ -54,6 +54,15 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
 ]
 
+/** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
+ *  ship as defaults on every platform, so a person whose terminal or window
+ *  manager owns them can move or unassign them. The palette keeps its own
+ *  Control+Tab step while it is open (`nav/paletteTabs.ts`). */
+export const TAB_COMMANDS: readonly BindableCommand[] = [
+  { id: 'next-tab', label: 'Next tab', defaultChord: 'ctrl+tab', context: 'Thread tabs' },
+  { id: 'previous-tab', label: 'Previous tab', defaultChord: 'ctrl+shift+tab', context: 'Thread tabs' },
+]
+
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
  *  whose terminal or window manager owns them can move or unassign them.
  *  A focused terminal keeps the shipped chords; an explicit binding is the
@@ -91,7 +100,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...EFFORT_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
@@ -204,8 +213,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
   { chord: 'mod+0', label: 'Actual size' },
-  { chord: 'ctrl+tab', label: 'Next tab' },
-  { chord: 'ctrl+shift+tab', label: 'Previous tab' },
   ...Array.from({ length: 9 }, (_, i) => ({ chord: `mod+${i + 1}`, label: `Tab ${i + 1}` })),
 ]
 

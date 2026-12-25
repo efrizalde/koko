@@ -78,12 +78,26 @@ function subagentParent(): string | null {
 type Arrow = 'left' | 'right' | 'up' | 'down'
 const ARROWS = new Set<string>(['left', 'right', 'up', 'down'])
 
-/** The tab shortcuts that are not ⌘-only: ⌃Tab cycles, ⌘⌥ arrows (Alt+Shift off macOS) move between groups. */
+/** The tab cycle direction a press means, from the recorded chords (⌃Tab and
+ *  ⌃⇧Tab by default, rebindable in Settings), or 0. A bare hand-edited chord
+ *  does not steal typing in an editable field. */
+function tabCycleDirection(event: EventPayload): number {
+  const next = commandChord('next-tab')
+  const previous = commandChord('previous-tab')
+  const direction = next && chordMatches(next, event) ? 1 : previous && chordMatches(previous, event) ? -1 : 0
+  if (!direction) return 0
+  const chord = direction > 0 ? next! : previous!
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return 0
+  return direction
+}
+
+/** The tab shortcuts that are not ⌘-only: the recorded tab chords cycle, ⌘⌥ arrows (Alt+Shift off macOS) move between groups. */
 function tabShortcut(event: EventPayload): boolean {
   const m = event.modifiers
   const nav = getNav()
   if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
-  if (m?.ctrl && !m.cmd && !m.alt && event.key === 'tab') return cycleTabs(m.shift ? -1 : 1)
+  const direction = tabCycleDirection(event)
+  if (direction) return cycleTabs(direction)
   if (isFocusGroupModifier(m) && ARROWS.has(event.key ?? '')) return focusGroupToward(event.key as Arrow, paneRects())
   return false
 }
@@ -156,8 +170,12 @@ function zoomShortcut(event: EventPayload): boolean {
 /** Off macOS, while a terminal has focus: Ctrl+key without Shift (but not Ctrl+Tab or a zoom chord) and Alt+key are the shell's. */
 function terminalOwns(event: EventPayload): boolean {
   // The switcher chord itself is the window's even in a terminal (#553), and
-  // so are the keys that walk or settle its preview while it is up.
+  // so are the keys that walk or settle its preview while it is up. A recorded
+  // tab chord is the explicit override that reaches the app from a terminal;
+  // the shipped ⌃Tab pair already does, through the tab exemption below.
   if (switcherActive() || isSwitcherChord(event)) return false
+  const tabDirection = tabCycleDirection(event)
+  if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -252,11 +270,11 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (toggleReadShortcut(event) || settleShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !tabShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!shortcut(event) && !historyShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
@@ -265,7 +283,7 @@ const isShortcut = (event: EventPayload) => {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
-  if (m?.ctrl && !m.cmd && !m.alt && event.key === 'tab') return true
+  if (tabCycleDirection(event)) return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true

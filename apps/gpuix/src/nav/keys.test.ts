@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { EventPayload } from '@gpuix/react'
 import { setKeyPlatform } from '../platform/keys.ts'
-import { getState, set } from '../state.ts'
+import { getFocusedPaneId, getState, set, setPane } from '../state.ts'
+import { getGroup, startSplitView } from '../split/store.ts'
+import { openTab } from '../tabs/open.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
@@ -225,5 +227,39 @@ describe('assignable settle or reopen thread', () => {
     expect(getNav().settled['settle-b']).toBeUndefined()
     expect(getNav().keyboardNav).toBe(false)
     resetAllBindings()
+  })
+})
+
+describe('rebindable tab cycling', () => {
+  test('the shipped pair cycles, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'tab-cycle-a' })
+    openTab('tab-cycle-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    try {
+      expect(getGroup(leaf).active).toBe('preview')
+      press('tab', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('chat')
+      press('tab', { ctrl: true, shift: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      setCommandBinding('next-tab', 'mod+shift+y')
+      press('tab', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      press('y', { cmd: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+      // The palette keeps its keys: the recorded chord does not act under it.
+      setNav({ paletteOpen: true })
+      press('y', { cmd: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+      setNav({ paletteOpen: false })
+      setCommandBinding('next-tab', null)
+      press('y', { cmd: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      resetAllBindings()
+      setNav({ paletteOpen: false })
+    }
   })
 })
