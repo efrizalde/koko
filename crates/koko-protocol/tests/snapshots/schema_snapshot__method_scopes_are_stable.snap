@@ -152,6 +152,8 @@ expression: scopes
   - "orchestration:read"
 - - projects.roots.apply
   - "orchestration:operate"
+- - projects.locate_main
+  - "orchestration:operate"
 - - spaces.list
   - "orchestration:read"
 - - spaces.create

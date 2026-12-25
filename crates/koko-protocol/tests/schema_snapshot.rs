@@ -820,10 +820,12 @@ fn project_roots_contract_is_stable() {
     // shapes are a contract with desktop and mobile clients of either age.
     assert_eq!(scope_for("projects.roots.preview"), Some(Some(Scope::OrchestrationRead)));
     assert_eq!(scope_for("projects.roots.apply"), Some(Some(Scope::OrchestrationOperate)));
+    assert_eq!(scope_for("projects.locate_main"), Some(Some(Scope::OrchestrationOperate)));
     insta::assert_json_snapshot!("project_root", schema_for!(ProjectRoot));
     insta::assert_json_snapshot!("projects_roots_preview_params", schema_for!(ProjectsRootsPreviewParams));
     insta::assert_json_snapshot!("projects_roots_preview_result", schema_for!(ProjectsRootsPreviewResult));
     insta::assert_json_snapshot!("projects_roots_apply_params", schema_for!(ProjectsRootsApplyParams));
+    insta::assert_json_snapshot!("projects_locate_main_params", schema_for!(ProjectsLocateMainParams));
     insta::assert_json_snapshot!("root_issue", schema_for!(RootIssue));
 }
 

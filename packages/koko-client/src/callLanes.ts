@@ -79,6 +79,7 @@ export const SLOW_METHODS: readonly string[] = [
   "projects.map",
   "projects.roots.preview",
   "projects.roots.apply",
+  "projects.locate_main",
   "machines.info",
   "machines.load",
   "cursor.status",

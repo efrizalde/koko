@@ -19,6 +19,7 @@ import {
   removeRoot,
   saveBlocker,
   setRootAccess,
+  supportsLocateMain,
   supportsProjectRootsExistingProject,
   supportsProjectRootsLocate,
   withIssues,
@@ -67,6 +68,8 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
   const [locateKey, setLocateKey] = useState<string | null>(null);
   const [pickingProject, setPickingProject] = useState(false);
   const canLocate = supportsProjectRootsLocate(currentClient()?.info?.features);
+  const canLocateMain = supportsLocateMain(currentClient()?.info?.features);
+  const [mainMissing, setMainMissing] = useState(false);
   const canAddProject = supportsProjectRootsExistingProject(currentClient()?.info?.features);
   const generation = useRef(0);
   useEffect(
@@ -75,6 +78,18 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
     },
     [],
   );
+
+  // Ask the daemon whether the main folder is still there; only it can see the host's disk.
+  useEffect(() => {
+    let live = true;
+    rpc("projects.roots.preview", { project_id: project.id, paths: [], draft: draftPaths(draft) }, target).then(
+      (result) => { if (live) setMainMissing(!!result.main_missing); },
+      () => {},
+    );
+    return () => { live = false; };
+    // Once, when the screen opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const open = async (path?: string) => {
     const ticket = ++generation.current;
@@ -89,6 +104,23 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
 
   const add = async (path: string) => {
     const ticket = ++generation.current;
+    if (locateKey === "main") {
+      setBusy("adding");
+      setError("");
+      try {
+        await rpc("projects.locate_main", { project_id: project.id, path, draft: draftPaths(draft) }, target);
+        if (ticket !== generation.current) return;
+        setMainMissing(false);
+        setLocateKey(null);
+        setBrowse(null);
+        void refresh();
+      } catch (e) {
+        if (ticket === generation.current) setError(errorText(e, "locate the main folder"));
+      } finally {
+        if (ticket === generation.current) setBusy(null);
+      }
+      return;
+    }
     setBusy("adding");
     setError("");
     try {
@@ -168,7 +200,15 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
 
       <SectionHeader title="Main folder" inset first />
       <InsetGroup>
-        <ListRow title={project.name} subtitle={shortPath(project.path, home)} subtitleLines={1} leading="folder" meta="Read & write" />
+        <ListRow
+          title={project.name}
+          subtitle={mainMissing ? `${shortPath(project.path, home)} · Not found on disk.` : shortPath(project.path, home)}
+          subtitleLines={mainMissing ? 2 : 1}
+          leading={mainMissing ? "exclamationmark.triangle" : "folder"}
+          meta="Read & write"
+          menu={mainMissing && canLocateMain ? [{ title: "Locate folder…", onPress: () => { setLocateKey("main"); void open(); } } as MenuItem] : undefined}
+          menuTitle={project.name}
+        />
       </InsetGroup>
       <SectionFooter inset>{"Every chat works here. It is the project’s identity and can’t be removed here."}</SectionFooter>
 
@@ -182,7 +222,7 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
               { title: accessLabel("read_write"), subtitle: ACCESS_HINT.read_write, checked: row.access === "read_write", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_write")) },
               { title: accessLabel("read_only"), subtitle: ACCESS_HINT.read_only, checked: row.access === "read_only", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_only")) },
               ...(row.missing && canLocate
-                ? [{ title: "Locate folder…", onPress: () => { setLocateKey(row.key); void open(project.path); } } as MenuItem]
+                ? [{ title: "Locate folder…", onPress: () => { setLocateKey(row.key); void open(mainMissing ? undefined : project.path); } } as MenuItem]
                 : []),
               { title: "Move up", icon: "arrow.up.circle.fill", disabled: index === 0, onPress: () => setDraft((d) => moveRoot(d, row.key, -1)), inline: true },
               { title: "Move down", icon: "arrow.down.circle.fill", disabled: index === draft.rows.length - 1, onPress: () => setDraft((d) => moveRoot(d, row.key, 1)) },
@@ -236,7 +276,7 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
 
       {browse ? (
         <>
-          <SectionHeader title={locateKey ? `Locate ${draft.rows.find((row) => row.key === locateKey)?.alias ?? "folder"} in ${shortPath(browse.path, home)}` : `Choose a folder in ${shortPath(browse.path, home)}`} inset />
+          <SectionHeader title={locateKey ? `Locate ${locateKey === "main" ? project.name : draft.rows.find((row) => row.key === locateKey)?.alias ?? "folder"} in ${shortPath(browse.path, home)}` : `Choose a folder in ${shortPath(browse.path, home)}`} inset />
           <InsetGroup>
             <ListRow title={locateKey ? "Use this folder" : "Add this folder"} leading="folder.badge.plus" disabled={busy !== null || (!locateKey && full)} onPress={() => void add(browse.path)} />
             {browse.parent ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => void open(browse.parent!)} /> : null}

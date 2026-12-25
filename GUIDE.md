@@ -121,7 +121,7 @@ A new chat gets every folder that can be reached, at the project's access. The c
 - **Worktree chats** never write to a folder's shared checkout. Each read-write Git folder gets the chat's own worktree, on the chat's `koko/<thread>` branch. A plain folder can't be isolated, so it is read only. Removing the chat's worktree removes these worktrees too. Their work is kept first in the folder repository's `refs/koko/worktree-recovery/<thread>/folders/<folder>` refs.
 - **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push, staging, stash, branch and pull request rows use. In the Changes tab, the **Commit** source has a folder picker when the chat has Git folders, so its history and commit diffs read the folder you pick. Switching branches works in a folder's shared checkout; a folder with its own worktree for the chat keeps the chat's branch. A read-only folder shows its status, branches and stashes, but refuses commits, pushes, staging, stashes, branch switches and pull requests.
 
-If a folder moves, **Locate** in **Folders** points the same folder record at its new home, keeping its name and access. Chats that already started keep the old path and lose the folder; new chats get the new home.
+If a folder moves, **Locate** in **Folders** points the same folder record at its new home, keeping its name and access. Chats that already started keep the old path and lose the folder; new chats get the new home. The same goes for the main folder: when it is missing, **Locate** on the Main row points the same project at its new home, keeping its name, icon, chats and additional folders. A main folder that is still there never moves this way.
 
 From a shell:
 
@@ -130,6 +130,7 @@ koko projects folders list <project>
 koko projects folders add <project> ~/src/api ~/docs/specs --read-only
 koko projects folders access <project> specs read-write
 koko projects folders locate <project> specs ~/docs/specs
+koko projects folders locate-main <project> ~/src/web
 koko projects folders remove <project> specs
 koko new -p <project> --folder api --folder specs:ro "Update the checkout flow and its spec."
 koko new -p <project> --no-folders "Only the main folder this time."

@@ -18,11 +18,11 @@ use std::path::{Component, Path, PathBuf};
 
 use koko_git::Repo;
 use koko_protocol::methods::{
-    PROJECT_ROOTS_MAX, ProjectsRootsApplyParams, ProjectsRootsPreviewParams, ProjectsRootsPreviewResult, RootCandidate, RootIssue,
-    RootProblem, RootProblemKind,
+    PROJECT_ROOTS_MAX, ProjectsLocateMainParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams, ProjectsRootsPreviewResult,
+    RootCandidate, RootIssue, RootProblem, RootProblemKind,
 };
 use koko_protocol::rpc::{RpcError, codes};
-use koko_protocol::{MemberStatus, Project, ProjectRoot, ProjectRootId, RootAccess};
+use koko_protocol::{MemberStatus, Project, ProjectKind, ProjectRoot, ProjectRootId, RootAccess};
 use koko_store::{RootsApplyRefused, folder_name};
 use serde_json::json;
 use uuid::Uuid;
@@ -322,7 +322,8 @@ impl Orchestrator {
             }
             candidates.push(candidate);
         }
-        Ok(ProjectsRootsPreviewResult { candidates, revision: project.roots_revision })
+        let main_missing = !Path::new(&project.path).is_dir();
+        Ok(ProjectsRootsPreviewResult { candidates, revision: project.roots_revision, main_missing })
     }
 
     /// `projects.roots.apply`: validate the complete list again and save it in one write, only
@@ -450,6 +451,65 @@ impl Orchestrator {
                 }]));
             }
         }
+        self.publish_projects();
+        self.inner.store.project_get(project.id).map_err(RpcError::internal)?.ok_or_else(|| RpcError::not_found("project"))
+    }
+
+    /// `projects.locate_main`: point a project whose main folder is gone at its new home. The
+    /// project record itself moves, so its id, name, icon, chats, settings and additional
+    /// folders all stay; only `path` and the Git probe change. A main folder that is still
+    /// there never rebinds, and the new home must not overlap a saved or drafted additional
+    /// folder or already be another project's main folder.
+    pub async fn locate_project_main(&self, params: ProjectsLocateMainParams) -> Result<Project, RpcError> {
+        let mut project = self.roots_project(params.project_id)?;
+        if Path::new(&project.path).is_dir() {
+            return Err(RpcError::new(codes::INVALID_PARAMS, "The main folder is still on this computer, so it stays where it is."));
+        }
+        let refuse = |problem: RootProblem| invalid(vec![RootIssue { index: 0, root_id: None, problem }]);
+        let resolved = resolve(&params.path).map_err(refuse)?;
+        if self.classify_free_chat_path(&resolved.display).map_err(RpcError::internal)?.is_some() {
+            return Err(RpcError::new(
+                codes::INVALID_PARAMS,
+                "Free-chat folders can't become a project's main folder. Choose the project's own folder.",
+            ));
+        }
+        let mut earlier: Vec<Resolved> = project.roots.iter().filter_map(|root| resolve(&root.path).ok()).collect();
+        if let Some(draft) = &params.draft {
+            earlier.extend(draft.iter().filter_map(|path| resolve(path).ok()));
+        }
+        for other in &earlier {
+            if resolved.same(other) {
+                return Err(refuse(problem(
+                    RootProblemKind::Duplicate,
+                    "This folder is already an additional folder of the project. Remove it there first, or choose the main folder's new home.",
+                    Some(&other.display),
+                )));
+            }
+            if resolved.inside(other) || other.inside(&resolved) {
+                return Err(refuse(problem(
+                    RootProblemKind::Overlaps,
+                    format!("This folder overlaps {}. Keep one of the two.", other.display.display()),
+                    Some(&other.display),
+                )));
+            }
+        }
+        for other in self.inner.store.projects_list().map_err(RpcError::internal)? {
+            if other.id == project.id {
+                continue;
+            }
+            if resolve(&other.path).is_ok_and(|main| main.same(&resolved)) {
+                return Err(RpcError::new(codes::INVALID_PARAMS, format!("That folder is already the main folder of {}.", other.name)));
+            }
+        }
+        project.path = resolved.display.to_string_lossy().into_owned();
+        project.is_git = project.kind != ProjectKind::Group && Repo::is_repo(&resolved.display).await;
+        project.updated_at = chrono::Utc::now();
+        self.inner.store.project_update(&project).map_err(RpcError::internal)?;
+        if project.kind == ProjectKind::Group {
+            // Members are relative to the main folder: probe them at the new home.
+            self.refresh_group_members(&project).map_err(RpcError::internal)?;
+        }
+        self.spawn_repo_identity(project.id);
         self.publish_projects();
         self.inner.store.project_get(project.id).map_err(RpcError::internal)?.ok_or_else(|| RpcError::not_found("project"))
     }

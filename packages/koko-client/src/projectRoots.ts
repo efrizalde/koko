@@ -20,7 +20,7 @@ import type {
   RootIssue,
   RootProblem,
 } from "./types.ts";
-import { FREE_CHAT_PROJECT_ID, PROJECT_ROOTS_EXISTING_PROJECT_FEATURE, PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
+import { FREE_CHAT_PROJECT_ID, PROJECT_ROOTS_EXISTING_PROJECT_FEATURE, PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_LOCATE_MAIN_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
 
 /** A project's saved additional folders, in display order. */
 export const projectRoots = (project: Pick<Project, "roots"> | null | undefined): ProjectRoot[] => project?.roots ?? [];
@@ -33,6 +33,9 @@ export const supportsProjectRoots = (features: readonly string[] | null | undefi
 export const supportsProjectRootsLocate = (features: readonly string[] | null | undefined): boolean =>
   (features ?? []).includes(PROJECT_ROOTS_LOCATE_FEATURE);
 
+/** The daemon can point a missing main folder at its new home. Without it, hide that Locate. */
+export const supportsLocateMain = (features: readonly string[] | null | undefined): boolean =>
+  (features ?? []).includes(PROJECT_ROOTS_LOCATE_MAIN_FEATURE);
 /** The daemon refuses an existing project whose folders already reach this one. Without it, hide that picker. */
 export const supportsProjectRootsExistingProject = (features: readonly string[] | null | undefined): boolean =>
   (features ?? []).includes(PROJECT_ROOTS_EXISTING_PROJECT_FEATURE);

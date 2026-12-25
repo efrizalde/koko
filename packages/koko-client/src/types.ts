@@ -465,6 +465,17 @@ export interface ProjectsRootsPreviewResult {
   /** One per sent path, same order. */
   candidates: RootCandidate[];
   revision: number;
+  /** The main folder is gone from the daemon's machine, so the editor offers Locate for it. Absent from an older daemon means unknown. */
+  main_missing?: boolean;
+}
+
+/** Point a missing main folder at its new home (`projects.locate_main`). Needs `PROJECT_ROOTS_LOCATE_MAIN_FEATURE`. */
+export interface ProjectsLocateMainParams {
+  project_id: ProjectId;
+  /** Absolute folder on the daemon host: the main folder's new home. */
+  path: string;
+  /** Additional folders already in the editor's draft; absent means the saved folders. */
+  draft?: string[] | null;
 }
 
 export interface RootDraft {
@@ -4982,6 +4993,8 @@ export const PROJECT_ROOTS_EXISTING_PROJECT_FEATURE = "projects.roots.existing_p
 export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
 /** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
 export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
+/** `projects.locate_main`: a missing main folder can be pointed at its new home. Hide that Locate without it. */
+export const PROJECT_ROOTS_LOCATE_MAIN_FEATURE = "projects.roots.locate_main.v1";
 /** `git.log` and the commit source of `threads.diff` take `root_id`. Hide the folder history picker without it: an older daemon would show the main checkout. */
 export const PROJECT_ROOTS_GIT_HISTORY_FEATURE = "projects.roots.git_history.v1";
 
@@ -7685,6 +7698,7 @@ export interface Methods {
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
   "projects.roots.apply": [ProjectsRootsApplyParams, Project];
+  "projects.locate_main": [ProjectsLocateMainParams, Project];
   "spaces.list": [Empty, SpacesListResult];
   "spaces.place": [SpacesPlaceParams, SpacesListResult];
   "peer.spaces.sync": [PeerSpacesSyncParams, PeerSpacesSyncResult];

@@ -126,6 +126,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_EXISTING_PROJECT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_MAIN_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
@@ -604,6 +605,16 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 return Err(RpcError::forbidden("project access restricted"));
             }
             ok(state.orchestrator.apply_project_roots(p).await?)
+        }
+        ProjectsLocateMain::NAME => {
+            let p: ProjectsLocateMainParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            // Rebinding the main folder widens what the project's agents may reach, like
+            // `projects.roots.apply`: never from a project-scoped device.
+            if ctx.principal.allowed_projects.is_some() {
+                return Err(RpcError::forbidden("project access restricted"));
+            }
+            ok(state.orchestrator.locate_project_main(p).await?)
         }
         _ => {
             *slot = Some(params);

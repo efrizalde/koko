@@ -174,6 +174,7 @@ const SLOW: &[&str] = &[
     "projects.map",
     "projects.roots.preview",
     "projects.roots.apply",
+    "projects.locate_main",
     "machines.info",
     "machines.load",
     "cursor.status",

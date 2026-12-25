@@ -181,6 +181,7 @@ fn main() {
     method::<ProjectsInstructionsCreate>(&mut methods);
     method::<ProjectsRootsPreview>(&mut methods);
     method::<ProjectsRootsApply>(&mut methods);
+    method::<ProjectsLocateMain>(&mut methods);
     method::<SpacesList>(&mut methods);
     method::<SpacesCreate>(&mut methods);
     method::<SpacesUpdate>(&mut methods);

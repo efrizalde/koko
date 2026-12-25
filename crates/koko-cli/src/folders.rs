@@ -51,6 +51,14 @@ pub enum FoldersCmd {
         /// The folder's new home (relative paths are resolved against this directory).
         path: PathBuf,
     },
+    /// Point the project's main folder at its new home, when it is missing. The project, its
+    /// chats and its additional folders stay as they are.
+    LocateMain {
+        /// A project id, name or path.
+        project: String,
+        /// The main folder's new home (relative paths are resolved against this directory).
+        path: PathBuf,
+    },
     /// Remove a folder from the project. Its files are not touched.
     Remove {
         /// A project id, name or path.
@@ -142,6 +150,19 @@ pub async fn run(client: &Client, project_id: ProjectId, cmd: FoldersCmd, json: 
                 }
             }
             apply(client, project_id, preview.revision, drafts).await?
+        }
+        FoldersCmd::LocateMain { path, .. } => {
+            require_feature(client, features::PROJECT_ROOTS_LOCATE_MAIN_V1).await?;
+            let here = std::env::current_dir()?;
+            let saved = client
+                .call::<ProjectsLocateMain>(ProjectsLocateMainParams { project_id, path: absolute(&here, &path), draft: None })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&saved)?);
+            } else {
+                println!("{} main folder: {}", saved.name, saved.path);
+            }
+            return Ok(());
         }
         FoldersCmd::Remove { folder, .. } => {
             let id = find(&project.roots, &folder)?.id;

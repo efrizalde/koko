@@ -19,6 +19,10 @@ expression: schema_for!(ProjectsRootsPreviewResult)
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "main_missing": {
+      "description": "The main folder is gone from this machine, so the editor offers Locate for it\n(`projects.locate_main`). Absent from an older daemon means unknown, not present.",
+      "type": "boolean"
     }
   },
   "required": [
