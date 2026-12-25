@@ -795,8 +795,8 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 #[cfg(test)]
 mod tests {
     use super::{
-        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range,
-        parse_snapshot_params, png_name,
+        ByteRange, MAX_SMALL_JSON_BYTES, PairClaimRequest, PairRequest, allowed_asset_origin, asset_preflight, budgeted,
+        is_markdown_blob_path, parse_byte_range, parse_json_body, parse_snapshot_params, png_name,
     };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
