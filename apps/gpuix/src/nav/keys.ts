@@ -251,6 +251,8 @@ function dockShortcut(event: EventPayload): boolean {
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   toggleDock(true)
   return true
+}
+
 /** Sidebar undo (#35, #47): mod+z by default, rebindable in Settings.
  *  Text editing keeps its own undo, and the chord is consumed only when
  *  an action actually undoes. */
@@ -294,8 +296,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (dockShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
-  if (undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -304,8 +305,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'toggle-dock']) {
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'toggle-dock', 'undo-sidebar-action']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

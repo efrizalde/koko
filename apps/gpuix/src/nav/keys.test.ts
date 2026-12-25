@@ -302,6 +302,13 @@ describe('bindable dock toggle', () => {
       setCommandBinding('toggle-dock', 'ctrl+shift+y')
       press('y', { ctrl: true, shift: true })
       expect(getDock(null).open).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable sidebar undo', () => {
   test('the shipped chord undoes, a recorded chord moves it, unassign stops it', async () => {
     restore = setKeyPlatform('darwin')
