@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! The pure parts of a Pal group chat, ported from Cindy's local bot group engine
+//! The pure parts of a Pal group chat, ported from the upstream local bot group engine
 //! (`botGroupChatService.ts`): who a message mentions, who answers it, the order of a
 //! round's turns, and the prompt each turn sends. Nothing here touches threads or the
 //! database, so the rules are tested on their own; `orchestrator/pal_groups.rs` runs them.
@@ -26,7 +26,7 @@ pub(crate) const MAX_PAL_REPLY_CHARS: usize = 16_000;
 /// keep mentioning each other cannot hold the round.
 pub(crate) const MAX_MENTION_WAKES_PER_ROUND: u32 = 6;
 
-/// Words that address everyone (Cindy's `EVERYONE_LABELS`).
+/// Words that address everyone (the upstream `EVERYONE_LABELS`).
 const EVERYONE_LABELS: [&str; 6] = ["所有人", "所有伙伴", "全員", "모두", "everyone", "all"];
 
 /// Who a user message addresses.
@@ -55,7 +55,7 @@ fn ends_at_boundary(label: &str, next: Option<char>) -> bool {
     !(latin_word(last) && latin_word(next))
 }
 
-/// Cindy's `resolveGroupMentions`: mentions picked in the composer win; otherwise each
+/// Upstream `resolveGroupMentions`: mentions picked in the composer win; otherwise each
 /// `@label` in the text is matched against the members' names (longest first). A label
 /// two members share is never resolved from text, an `@` inside an email is skipped, and
 /// `@everyone` (or `@all` and its translations) sets `all`.
@@ -97,7 +97,7 @@ pub(crate) fn resolve_mentions(text: &str, structured: &[PalId], structured_all:
     Mentions { all, pal_ids: if picked.is_empty() { ordered } else { picked } }
 }
 
-/// Cindy's `respondersFor`: the mentioned active Pals, or with no mention every active
+/// Upstream `respondersFor`: the mentioned active Pals, or with no mention every active
 /// Pal in member order (reply mode `all`) or nobody (`mentioned`).
 pub(crate) fn responders_for(reply_mode: PalGroupReplyMode, members: &[(PalId, bool)], mentions: &Mentions) -> Vec<PalId> {
     let active: HashSet<PalId> = members.iter().filter(|(_, active)| *active).map(|(id, _)| *id).collect();
@@ -119,7 +119,7 @@ pub(crate) fn starts_round(reply_mode: PalGroupReplyMode, mentions: &Mentions) -
     true
 }
 
-/// The Pals a Pal's reply addresses with `@name` (Cindy's mention wake): resolved like a
+/// The Pals a Pal's reply addresses with `@name` (the upstream mention wake): resolved like a
 /// user message's text mentions, without the Pal itself. A broadcast word wakes nobody.
 pub(crate) fn pal_reply_mentions(text: &str, author: PalId, members: &[(PalId, String)]) -> Vec<PalId> {
     resolve_mentions(text, &[], false, members).pal_ids.into_iter().filter(|id| *id != author).collect()
@@ -138,7 +138,7 @@ pub(crate) fn parallel_first_circle(speaking_mode: PalGroupSpeakingMode, mention
     speaking_mode == PalGroupSpeakingMode::Auto && responders > 1 && (mentions.all || mentions.pal_ids.is_empty())
 }
 
-/// Cindy's `rotateResponders`: each circle starts one Pal further along.
+/// Upstream `rotateResponders`: each circle starts one Pal further along.
 pub(crate) fn rotate(responders: &[PalId], circle: usize) -> Vec<PalId> {
     if responders.is_empty() {
         return Vec::new();
@@ -173,11 +173,11 @@ pub(crate) enum RoundStep {
     End { round_end: bool },
 }
 
-/// Cindy's `runRound` as a state machine fed with turn results: up to three circles
+/// Upstream `runRound` as a state machine fed with turn results: up to three circles
 /// (one for a single Pal) in an order that rotates each circle, at most ten Pal messages,
 /// ending early when a whole circle stayed quiet. A failed Pal sits out the rest.
 ///
-/// A Pal whose reply mentions another Pal wakes it (Cindy's agent-to-agent mention
+/// A Pal whose reply mentions another Pal wakes it (the upstream agent-to-agent mention
 /// wake): the mentioned Pal answers next, before the rest of the circle, and joins the
 /// round if it was not in it. A Pal that answered a mention skips its regular turn in
 /// that circle. Wakes still run after the last circle, within the message cap, so a
@@ -327,7 +327,7 @@ pub(crate) fn notice_code(notice: PalGroupNotice) -> &'static str {
     }
 }
 
-/// Cindy's `isBotGroupNoReplyText`: an empty reply or exactly the sentinel.
+/// Upstream `isBotGroupNoReplyText`: an empty reply or exactly the sentinel.
 pub(crate) fn is_no_reply(text: &str) -> bool {
     let text = text.trim();
     text.is_empty() || text == PAL_GROUP_NO_REPLY
@@ -408,7 +408,7 @@ impl DeltaMessage {
     }
 }
 
-/// Cindy's `untrustedJsonBlock`: JSON with control, line-separator and bidi characters
+/// Upstream `untrustedJsonBlock`: JSON with control, line-separator and bidi characters
 /// escaped and markup neutralized, fenced as untrusted data.
 pub(crate) fn untrusted_json_block<T: Serialize>(value: &T) -> String {
     let json = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
@@ -429,7 +429,7 @@ pub(crate) fn untrusted_json_block<T: Serialize>(value: &T) -> String {
     format!("<untrusted-data>\n{payload}\n</untrusted-data>")
 }
 
-/// Cindy's `buildMemberTurnPrompt`, the input of one Pal's turn: what happened in the
+/// Upstream `buildMemberTurnPrompt`, the input of one Pal's turn: what happened in the
 /// group since its last turn and how to answer, with the server engine's mention-wake
 /// line. Pals cannot post files to the group yet, so the lines on sending files are
 /// left out.
@@ -500,7 +500,7 @@ pub(crate) fn turn_prompt(input: &TurnPromptInput) -> String {
     lines.join("\n")
 }
 
-/// Cindy's group-lane instructions block, appended to a Pal's persona in its group
+/// Upstream group-lane instructions block, appended to a Pal's persona in its group
 /// conversation when the group has instructions.
 pub(crate) fn group_instructions(prompt: &str) -> Option<String> {
     let prompt = prompt.trim();

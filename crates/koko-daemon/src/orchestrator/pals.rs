@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Koko Pals work that needs threads (#248): the canonical conversation, lifecycle
-//! actions and deletion. Ported from Cindy's `botCanonicalSessionEnsure.ts` and
+//! actions and deletion. Ported from the upstream `botCanonicalSessionEnsure.ts` and
 //! `botLifecycleCore.ts`.
 
 use anyhow::{Result, anyhow};

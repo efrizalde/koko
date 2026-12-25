@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Koko Pals pieces shared by the list, the chat header and the panel (#248): a Pal's avatar, its one status mark, the
 // row menu (pin, hide, duplicate, delete) and the memory receipts under its replies.

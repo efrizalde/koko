@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Saved memories (#248 §2): one scope's entries (`memory.list`), the scopes Settings offers (`memory.scopes`), search, and the
 // reads and writes the entry editor makes. Lists re-read on `memory.changed` for their scope (the feed in `store.ts` follows it).

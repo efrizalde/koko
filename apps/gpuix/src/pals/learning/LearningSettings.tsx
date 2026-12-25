@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // The learning rows in a Pal's settings drawer (#248): the nightly review switch (on while memory is on), the weekly tidy switch
 // (one for every Pal), the last review and Run review now.

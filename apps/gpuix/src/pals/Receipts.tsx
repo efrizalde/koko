@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Memory receipts under a Pal's reply (#248 §2, §6): each entry a turn saved reads "Remembered: <title>" and opens the entry in
 // place; every read, search and list collapses into one "Read N memories" line that opens the Pal's Memory settings. They come
@@ -34,7 +34,7 @@ function ReceiptRows({ group, threadId, palId, homeDir }: { group: TurnGroup; th
       : []),
     palId,
   ), [group.work, palId])
-  // "Learned skill: <name>" for each skill the turn wrote under the Pal's skills folder (#248, Cindy's learning tracker).
+  // "Learned skill: <name>" for each skill the turn wrote under the Pal's skills folder (#248, the upstream learning tracker).
   const skills = useMemo(() => palSkillReceipts(
     group.work.flatMap((block) => block.kind === 'tool' ? [{ name: block.call.name, input: block.call.input, isError: block.isError, complete: block.complete }] : []),
     homeDir,

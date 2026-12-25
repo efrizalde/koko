@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Chat-app connections at work (#248), ported from Cindy's bot connection runtime and
+//! Chat-app connections at work (#248), ported from the upstream bot connection runtime and
 //! companion lane runtime: the supervisor that keeps each enabled connection running, and
 //! the path of one message from a chat to the Pal's lane thread and back.
 //!
@@ -394,7 +394,7 @@ impl Orchestrator {
         Ok(thread.id)
     }
 
-    /// Cindy's ambient reply judge: should the Pal speak up unasked? Unknown is no.
+    /// Upstream ambient reply judge: should the Pal speak up unasked? Unknown is no.
     async fn pal_channel_judge(
         &self,
         pal_id: koko_protocol::PalId,

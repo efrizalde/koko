@@ -13,8 +13,8 @@
 //! account-level "About you" scope shared by every Pal, and one private scope
 //! per Pal. The methods are in `methods.rs`.
 //!
-//! The behavior follows the companion implementation of Cindy
-//! (<https://github.com/makecindy/cindy>, Apache-2.0); see `THIRD_PARTY_NOTICES.md`.
+//! The behavior follows an upstream companion implementation (Apache-2.0);
+//! see `THIRD_PARTY_NOTICES.md`.
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -538,7 +538,7 @@ pub const PAL_MEMORY_TOOL: &str = "koko_memory";
 // ---- groups ----
 //
 // A Pal group chat: the user and up to six Pals in one timeline. A user message starts a
-// round in which the responding Pals take turns (Cindy's local bot group engine). Each
+// round in which the responding Pals take turns (the upstream local bot group engine). Each
 // Pal speaks through its own conversation for the group, so its persona and memory
 // stay its own; only the group timeline below is shared.
 
@@ -595,7 +595,7 @@ pub enum PalGroupMemberStatus {
     Inactive,
 }
 
-/// Per-Pal settings inside one group (Cindy's per-bot group settings, for a single owner).
+/// Per-Pal settings inside one group (the upstream per-bot group settings, for a single owner).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PalGroupBotSettings {
     /// The model this Pal uses in this group instead of its own. Applies to the Pal's

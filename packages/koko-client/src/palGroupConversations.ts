@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Pal group conversations (#248) as clients show them: a plan card's status line, its steps and the actions the plan
-// allows now (Cindy's plan actions), the "Keep talking" line of a round the Pals added by themselves, and the composer's
+// allows now (the upstream plan actions), the "Keep talking" line of a round the Pals added by themselves, and the composer's
 // attachment checks. Pure: no store, no transport.
 
 import {

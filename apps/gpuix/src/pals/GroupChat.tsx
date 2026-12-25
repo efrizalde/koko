@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Main-stage Pal group chat (#248 §3): opens directly in the main conversation canvas just like a 1-on-1 Pal chat,
 // with a floating top-center member avatar cluster + frosted name/status chip, a centered group timeline where every

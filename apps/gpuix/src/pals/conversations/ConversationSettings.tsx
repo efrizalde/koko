@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // A Pal group's conversation settings (#248), inside the group's Settings view: the organizer who splits requests into a
 // plan, whether a plan's next step starts by itself, and "Keep talking", which lets the Pals go on for a few rounds

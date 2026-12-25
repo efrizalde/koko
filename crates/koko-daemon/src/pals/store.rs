@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! The Pals database, `<data dir>/pals/pals.sqlite`, ported from Cindy's bot tables
+//! The Pals database, `<data dir>/pals/pals.sqlite`, ported from the upstream bot tables
 //! (`bot_profiles`, `bot_profile_versions`, `bot_session_links`, `bot_runtime_snapshots`,
 //! `bot_lifecycle_events`). Kept apart from the main store so Pals never touch its schema.
 
@@ -350,7 +350,7 @@ impl PalDb {
             params![id.to_string(), next, serde_json::to_string(profile)?, source_str(source), now],
         )?;
         tx.execute("UPDATE pals SET current_version = ?2, updated_at = ?3 WHERE id = ?1", params![id.to_string(), next, now])?;
-        // Every link follows the new version except kept history (Cindy keeps delegation and history pinned).
+        // Every link follows the new version except kept history (upstream keeps delegation and history pinned).
         tx.execute(
             "UPDATE pal_session_links SET pinned_version = ?2 WHERE pal_id = ?1 AND role != 'history'",
             params![id.to_string(), next],

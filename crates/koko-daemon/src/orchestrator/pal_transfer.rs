@@ -1,13 +1,13 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Pal packages and moves that need threads and schedules (#248).
 //!
 //! **Packages.** A Pal's routines are schedules kept in its conversation, so export reads them
 //! here and install and update add them here: always switched off, in the Pal's canonical
-//! conversation, for the user to turn on (Cindy's package routines carry
+//! conversation, for the user to turn on (the upstream package routines carry
 //! `enabledByDefault: false`).
 //!
-//! **Moving a Pal** (Cindy's home transfer, `companion-cloud`). `pals.move` runs on the Pal's
+//! **Moving a Pal** (the upstream home transfer, `companion-cloud`). `pals.move` runs on the Pal's
 //! home computer:
 //!
 //! 1. Refused when the Pal changed since the user looked (`expected_version`), when it is the
@@ -18,7 +18,7 @@
 //!    on/off choices), plus its package origin. A thread move needs the project's repository on
 //!    the target, and a Pal's conversation lives in free chat, so the conversation does not
 //!    travel as a thread: the latest [`PAL_TRANSFER_CARRY_OVER_MESSAGES`] messages, at most
-//!    [`PAL_TRANSFER_CARRY_OVER_BYTES`], go along as a carry-over (Cindy's rotation handoff).
+//!    [`PAL_TRANSFER_CARRY_OVER_BYTES`], go along as a carry-over (the upstream rotation handoff).
 //! 3. The target makes the Pal (`peer.pals.adopt`), opens its new conversation and seeds its
 //!    first turn with the carry-over, in the provider's copy only.
 //! 4. Only after the target confirmed, and only while the Pal is still the version that was
@@ -72,7 +72,7 @@ fn has_feature(features: &Option<Vec<String>>, feature: &str) -> bool {
     features.as_ref().is_some_and(|list| list.iter().any(|listed| listed == feature))
 }
 
-/// The carry-over preamble, after Cindy's rebuild note (`agentHandoff.ts`).
+/// The carry-over preamble, after the upstream rebuild note (`agentHandoff.ts`).
 fn carry_over_note(from: &str, body: &str) -> String {
     format!(
         "[Pal moved · internal context]\nYou moved to this computer from {from}. Below is a compact carry-over of the most recent \

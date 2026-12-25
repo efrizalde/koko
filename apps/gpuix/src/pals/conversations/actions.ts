@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Pal group conversations (#248): plan actions and step edits, and uploading the files a group message carries. Each
 // action puts the group the daemon answers with back into the groups store, so the plan card updates at once.

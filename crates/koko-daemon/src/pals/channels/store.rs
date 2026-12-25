@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Chat-app tables in the Pals database, ported from Cindy's bot connection store and
-//! its companion lanes. Lanes are keyed by the SHA-256 of their route (Cindy's
+//! Chat-app tables in the Pals database, ported from the upstream bot connection store and
+//! its companion lanes. Lanes are keyed by the SHA-256 of their route (the upstream
 //! `laneKeyHash`): no raw chat or user id is a key here. Delivered messages keep only a
 //! hash of the platform message id. Tokens are never in this database.
 

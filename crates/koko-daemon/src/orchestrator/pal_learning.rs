@@ -1,11 +1,11 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Koko Pals learning (#248): a Pal drafted from a description, the nightly learning review
-//! and the weekly memory tidy. Ported from Cindy's `botCreationDraft.ts`,
+//! and the weekly memory tidy. Ported from the upstream `botCreationDraft.ts`,
 //! `botProjectMemoryReview.ts`, `globalMemoryTidy.ts` and `memoryTidyTurnCore.ts`.
 //!
 //! - The draft is one model call down the same helper chain as thread titles and recaps
-//!   (`one_shot_chain`), with Cindy's 90 s budget; an answer that is not a valid draft moves
+//!   (`one_shot_chain`), with the upstream 90 s budget; an answer that is not a valid draft moves
 //!   on to the next helper.
 //! - A review or tidy is a turn of the Pal itself in its hidden review conversation
 //!   ([`LinkRole::Review`]), so it has its persona, its memory tool and its folder, and
@@ -39,7 +39,7 @@ use crate::schedules::wake::{self, WakeGate};
 
 /// How long a review turn may run before it is stopped.
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// How long one Pal's tidy turn may run (Cindy: 3 min a candidate, at least 6).
+/// How long one Pal's tidy turn may run (upstream: 3 min a candidate, at least 6).
 const TIDY_TURN_TIMEOUT: Duration = Duration::from_secs(6 * 60);
 /// How often the loop samples the clock and the session (the wake gate needs 30 s or less).
 const LOOP_SAMPLE: Duration = Duration::from_secs(20);
@@ -274,7 +274,7 @@ impl Orchestrator {
 
     /// Human messages to the Pal in `(since, until]`, counting up to `cap`: the person's own
     /// turns in its conversations (not messages from other threads or Pals) and what the
-    /// user wrote in its group chats (Cindy counts both).
+    /// user wrote in its group chats (upstream counts both).
     fn pal_human_messages(&self, pal_id: PalId, since: DateTime<Utc>, until: DateTime<Utc>, cap: u32) -> u32 {
         let mut count = 0;
         for (thread_id, role) in self.pals().threads(pal_id).unwrap_or_default() {
@@ -349,7 +349,7 @@ impl Orchestrator {
     }
 
     /// Whether another conversation of the Pal moved while a run went on (its edits then
-    /// wait for the next run, as Cindy's watermarks do).
+    /// wait for the next run, as the upstream watermarks do).
     fn pal_active_elsewhere(&self, pal_id: PalId, lane: ThreadId, since: DateTime<Utc>) -> bool {
         self.pals().threads(pal_id).unwrap_or_default().into_iter().any(|(thread_id, _)| {
             thread_id != lane && self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| thread.updated_at > since)
@@ -494,7 +494,7 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The weekly tidy: pick the Pals with the most backlog (at most four) and run Cindy's
+    /// The weekly tidy: pick the Pals with the most backlog (at most four) and run the upstream
     /// tidy as each one's own turn.
     async fn pal_tidy(&self, now: DateTime<Utc>) {
         let pals = self.pals();

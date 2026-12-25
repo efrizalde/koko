@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // The "Chat apps" section of a Pal's settings drawer (#248): talk to the Pal from Telegram, Discord or Slack. Each connection
 // shows its status in plain words, takes its tokens once (they go to the daemon's secret store and never come back), and sets who

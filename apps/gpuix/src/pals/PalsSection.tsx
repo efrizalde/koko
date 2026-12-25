@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // The sidebar's Pals section (#248 §1): responsive 4-column card grid (pinned first, then by last activity), each card
 // pairing the Pal's state-ringed avatar with its name. Every Pal shares the same menu from right-click, Shift+F10, or

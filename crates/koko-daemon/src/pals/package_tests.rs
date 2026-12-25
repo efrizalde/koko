@@ -201,7 +201,7 @@ fn a_damaged_package_is_refused_before_anything_is_installed() {
     assert!(error_of(parse_package(no_skill_file, PackageUse::Package)).contains("no SKILL.md"));
 
     let mut wrong_format = good.clone();
-    wrong_format.format = "cindy.bot".into();
+    wrong_format.format = "other.bot".into();
     assert!(error_of(parse_package(wrong_format, PackageUse::Package)).contains("not a Koko Pal package"));
     let mut newer = good;
     newer.format_version = PAL_PACKAGE_FORMAT_VERSION + 1;

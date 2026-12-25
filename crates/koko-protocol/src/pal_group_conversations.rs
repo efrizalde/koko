@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Koko Pals (#248) group conversations: attachments on group messages and the
-//! organizer's plan ("division of work"), ported from Cindy's local bot group engine
+//! organizer's plan ("division of work"), ported from the upstream local bot group engine
 //! (`botGroupChatService.ts`, `botGroupDivision.ts`, `botGroupPlanDecider.ts`).
 //!
 //! A plan splits one user request into at most six steps, each done by one Pal in
@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::model::AssetId;
 use crate::pals::{PalGroupId, PalId};
 
-/// Most attachments on one user message (Cindy's `BOT_GROUP_ATTACHMENTS_MAX`).
+/// Most attachments on one user message (the upstream `BOT_GROUP_ATTACHMENTS_MAX`).
 pub const PAL_GROUP_ATTACHMENTS_MAX: usize = 20;
-/// Most attachments one Pal turn carries (Cindy's `MAX_TURN_ATTACHMENTS`).
+/// Most attachments one Pal turn carries (the upstream `MAX_TURN_ATTACHMENTS`).
 pub const PAL_GROUP_TURN_ATTACHMENTS_MAX: usize = 40;
 /// Most steps in a plan.
 pub const PAL_GROUP_PLAN_MAX_STEPS: usize = 6;
@@ -55,7 +55,7 @@ pub enum PalGroupPlanStatus {
 }
 
 impl PalGroupPlanStatus {
-    /// Whether the plan still takes part in the group (Cindy's open plan).
+    /// Whether the plan still takes part in the group (the upstream open plan).
     pub fn is_open(self) -> bool {
         matches!(self, Self::Proposed | Self::Running | Self::Waiting)
     }

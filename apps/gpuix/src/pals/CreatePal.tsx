@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // New Pal (#248 §1, §5): visible preset card grid up front (with Riri's bundled portrait and an inline "Describe with AI"
 // card), required explicit Model selection (never falls back to default agent), identity fields, and personality.

@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Plans in the Pals database (Cindy's `bot_group_plans` and `bot_group_plan_steps`;
+//! Plans in the Pals database (the upstream `bot_group_plans` and `bot_group_plan_steps`;
 //! Koko keeps a plan's steps as JSON in its row) and the conversations plan steps run in.
 
 use chrono::{DateTime, Utc};

@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // One page of a Pal's panel with an explicit Save (#248): Profile (name, introduction, emoji), Personality (its soul),
 // or What you know about me. Save sends only what changed, naming the version the page started from. When a newer

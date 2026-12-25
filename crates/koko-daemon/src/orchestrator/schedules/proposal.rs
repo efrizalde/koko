@@ -92,7 +92,7 @@ impl Orchestrator {
             enabled: false,
         };
         // A Pal's routine runs in its own conversation, with its persona and memory (#248),
-        // as Cindy's persistent-session routines do.
+        // as the upstream persistent-session routines do.
         let pal_routine = self.pals().link_of(caller.id).is_some();
         let draft = if pal_routine { ScheduleDraft { thread_policy: ScheduleThreadPolicy::Continue, ..draft } } else { draft };
         let now = Utc::now();

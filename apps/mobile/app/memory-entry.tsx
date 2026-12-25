@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // One memory (#248 §2), opened from a Pal's memory list or from a receipt under its reply: read it, edit its title and
 // text with an explicit Save, or delete it. Save and delete name the time the entry was opened at; when a Pal changed

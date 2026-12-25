@@ -12,8 +12,8 @@
 //! "About you" memory in its prompt, and its memory tool refuses every call unless the
 //! owner allowed guests to write memory for this connection.
 //!
-//! The behavior follows the chat-app channel design of Cindy
-//! (<https://github.com/makecindy/cindy>, Apache-2.0); see `THIRD_PARTY_NOTICES.md`.
+//! The behavior follows an upstream chat-app channel design (Apache-2.0);
+//! see `THIRD_PARTY_NOTICES.md`.
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;

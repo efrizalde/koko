@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! A Pal's folder on its home machine, `<data dir>/pals/<id>/` (Cindy's `botProfileFolder.ts`):
+//! A Pal's folder on its home machine, `<data dir>/pals/<id>/` (the upstream `botProfileFolder.ts`):
 //!
 //! - `SOUL.md`: identity. `memories/USER.md`: what the Pal knows about the user.
 //! - `system_prompt.md`: optional advanced instructions.
@@ -20,7 +20,7 @@ use serde_json::json;
 use super::PalError;
 use super::prompt::OwnSkill;
 
-/// Largest file read back from the folder, in bytes (Cindy: 64 KiB).
+/// Largest file read back from the folder, in bytes (upstream: 64 KiB).
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SKILLS: usize = 64;
 

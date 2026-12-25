@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Telegram through the Bot API with long polling (`getUpdates`), ported from Cindy's
+//! Telegram through the Bot API with long polling (`getUpdates`), ported from the upstream
 //! Telegram adapter. Outbound only: the bot asks Telegram for new messages; Koko never
 //! sets a webhook.
 

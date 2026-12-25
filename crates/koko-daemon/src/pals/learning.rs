@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! How a Pal is drafted from a description and how it keeps learning (#248), ported from
-//! Cindy's `botCreationDraft.ts` / `botInvitationDraft.ts` (the draft),
+//! Upstream `botCreationDraft.ts` / `botInvitationDraft.ts` (the draft),
 //! `botProjectMode.ts` / `botProjectMemoryReview.ts` (the nightly review and its gate) and
 //! `globalMemoryTidy.ts` (the weekly tidy across Pals).
 //!
@@ -27,13 +27,13 @@ use unicode_normalization::UnicodeNormalization as _;
 use super::store::PalDb;
 use super::{PalError, PalResult, PalService};
 
-// ---- the draft (Cindy's botCreationDraft.ts) ----
+// ---- the draft (the upstream botCreationDraft.ts) ----
 
-/// Largest model answer read as a draft, in characters (Cindy: 40000).
+/// Largest model answer read as a draft, in characters (upstream: 40000).
 pub(crate) const DRAFT_OUTPUT_MAX_CHARS: usize = 40_000;
-/// How long the model call may take (Cindy: 90 s).
+/// How long the model call may take (upstream: 90 s).
 pub(crate) const DRAFT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
-/// Most drafts kept at once; the oldest goes first (Cindy: 32).
+/// Most drafts kept at once; the oldest goes first (upstream: 32).
 pub(crate) const DRAFTS_KEPT: usize = 32;
 const BACKGROUND_MAX_CHARS: usize = 4_000;
 const STYLE_MAX_CHARS: usize = 1_000;
@@ -43,7 +43,7 @@ const SKILL_DESCRIPTION_MAX_CHARS: usize = 280;
 const SKILL_STEPS_MAX_CHARS: usize = 6_000;
 const SKILL_SLUG_MAX_CHARS: usize = 48;
 
-/// Cindy's `botInvitationPrompt` with the paragraph `generateBotCreationDraft` appends,
+/// Upstream `botInvitationPrompt` with the paragraph `generateBotCreationDraft` appends,
 /// translated for Koko: an emoji instead of a portrait brief (Koko makes no images), no
 /// capability catalog (a Pal's own skills start empty) and the sketch's language instead
 /// of the app locale.
@@ -132,7 +132,7 @@ fn emoji_avatar(value: Option<&str>) -> PalAvatar {
     }
 }
 
-/// Read the model's answer as a draft with Cindy's limits: at most 40000 characters, an
+/// Read the model's answer as a draft with the upstream limits: at most 40000 characters, an
 /// optional Markdown fence, then the keys and lengths of `botInvitationDraftSchema`. A
 /// sentence around the JSON object is tolerated (one-shot CLIs sometimes add one).
 pub(crate) fn parse_draft(raw: &str) -> Result<DraftBody, String> {
@@ -185,7 +185,7 @@ pub(crate) fn parse_draft(raw: &str) -> Result<DraftBody, String> {
     })
 }
 
-/// Cindy's creation identity: `background`, `conversationStyle` and the current profile.
+/// Upstream creation identity: `background`, `conversationStyle` and the current profile.
 pub(crate) fn compose_soul(background: &str, style: &str, name: &str, description: &str) -> String {
     format!("{}\n\n{}\n\nCurrent profile:\n{}\n{}", background.trim(), style.trim(), name.trim(), description.trim())
 }
@@ -194,7 +194,7 @@ fn normalize_name(name: &str) -> String {
     name.nfkc().collect::<String>().trim().to_lowercase()
 }
 
-/// Cindy's `availableBotName`: the name, or the name with the first free number after it.
+/// Upstream `availableBotName`: the name, or the name with the first free number after it.
 pub(crate) fn available_name(name: &str, taken: &[String]) -> String {
     let used: HashSet<String> = taken.iter().map(|name| normalize_name(name)).collect();
     let base: String = name.trim().chars().take(PAL_NAME_MAX_CHARS.saturating_sub(4)).collect();
@@ -228,7 +228,7 @@ struct DraftEntry {
     body: DraftBody,
 }
 
-/// Drafts waiting to be applied, kept in the daemon only (Cindy keeps them in memory too):
+/// Drafts waiting to be applied, kept in the daemon only (upstream keeps them in memory too):
 /// each for an hour, at most [`DRAFTS_KEPT`], and one generation at a time.
 #[derive(Default)]
 pub(crate) struct DraftCache {
@@ -308,7 +308,7 @@ pub(crate) fn skill_file(skill: &PalDraftSkill) -> String {
     format!("---\nname: {}\ndescription: {}\n---\n\n{}\n", one_line(&skill.name), one_line(&skill.description), skill.steps.trim())
 }
 
-/// Write the draft's skills into a new Pal's folder. An existing skill is kept (Cindy seeds
+/// Write the draft's skills into a new Pal's folder. An existing skill is kept (upstream seeds
 /// only missing ones).
 fn seed_skills(home: &Path, skills: &[PalDraftSkill]) -> Result<(), String> {
     for skill in skills {
@@ -328,19 +328,19 @@ fn seed_skills(home: &Path, skills: &[PalDraftSkill]) -> Result<(), String> {
     Ok(())
 }
 
-// ---- the nightly review (Cindy's teammate memory review and its pre-run check) ----
+// ---- the nightly review (the upstream teammate memory review and its pre-run check) ----
 
-/// Human messages since the last review that make a review worth running (Cindy: 20).
+/// Human messages since the last review that make a review worth running (upstream: 20).
 pub(crate) const REVIEW_MIN_HUMAN_MESSAGES: u32 = 20;
 /// With fewer messages, changed memory or skills still run a review, at most this often.
 pub(crate) const REVIEW_FILE_CHANGE_WAIT: Duration = Duration::days(7);
-/// The review starts at 03:30 in this machine's time zone (Cindy's cron `30 3 * * *`) and,
+/// The review starts at 03:30 in this machine's time zone (the upstream cron `30 3 * * *`) and,
 /// when the computer was asleep then, still runs until 07:00.
 pub(crate) const NIGHT_START: (i8, i8) = (3, 30);
 pub(crate) const NIGHT_END_HOUR: i8 = 7;
-/// Changed files listed in a review prompt (Cindy: 40).
+/// Changed files listed in a review prompt (upstream: 40).
 const REVIEW_CHANGED_LISTED: usize = 40;
-/// Folder entries a changed-file walk looks at (Cindy: 2000).
+/// Folder entries a changed-file walk looks at (upstream: 2000).
 const WALK_BUDGET: usize = 2_000;
 
 /// The local day if `now` falls in the night window, as `YYYY-MM-DD`.
@@ -370,7 +370,7 @@ pub(crate) enum ReviewCheck {
     Evaluate { day: String, messages_since: DateTime<Utc>, files_since: Option<DateTime<Utc>> },
 }
 
-/// Cindy's schedule and its guards, before anything is counted: the review is on, memory
+/// Upstream schedule and its guards, before anything is counted: the review is on, memory
 /// is on, the Pal is active (never while paused), it is night here, and today has not been
 /// looked at yet (once a day at most, a manual run included).
 pub(crate) fn review_check(now: DateTime<Utc>, zone: &jiff::tz::TimeZone, pal: &ReviewCandidate) -> ReviewCheck {
@@ -402,7 +402,7 @@ fn local_day(at: DateTime<Utc>, zone: &jiff::tz::TimeZone) -> Option<String> {
     Some(stamp.to_zoned(zone.clone()).date().to_string())
 }
 
-/// Cindy counts from the last completed review, else from when the review was set up (here,
+/// upstream counts from the last completed review, else from when the review was set up (here,
 /// when the Pal was made), else over the last day.
 pub(crate) fn messages_since(now: DateTime<Utc>, pal: &ReviewCandidate) -> DateTime<Utc> {
     match pal.row.reviewed_at {
@@ -417,7 +417,7 @@ pub(crate) fn files_baseline(row: &LearningRow) -> Option<DateTime<Utc>> {
     row.reviewed_at.max(row.files_since)
 }
 
-/// Run the review or skip it, with the line Cindy's check prints.
+/// Run the review or skip it, with the line the upstream check prints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReviewDecision {
     /// Run, with the context that goes into the prompt.
@@ -430,7 +430,7 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Cindy's rule: run with 20 human messages since the last review, or with changed memory
+/// Upstream rule: run with 20 human messages since the last review, or with changed memory
 /// or skills once a week has passed since the last one (or there never was one).
 pub(crate) fn review_decision(
     now: DateTime<Utc>,
@@ -474,7 +474,7 @@ pub(crate) struct Conversation {
     pub label: &'static str,
 }
 
-/// Cindy's teammate memory review prompt, translated for a Pal's memory tool and skills
+/// Upstream teammate memory review prompt, translated for a Pal's memory tool and skills
 /// folder, followed by the check's context and the conversations to read.
 pub(crate) fn review_prompt(name: &str, pal_id: PalId, home: &str, context: &str, conversations: &[Conversation]) -> String {
     let name = if name.trim().is_empty() { "Pal" } else { name.trim() };
@@ -490,7 +490,7 @@ pub(crate) fn review_prompt(name: &str, pal_id: PalId, home: &str, context: &str
     text
 }
 
-// ---- the weekly tidy (Cindy's globalMemoryTidy.ts) ----
+// ---- the weekly tidy (the upstream globalMemoryTidy.ts) ----
 
 pub(crate) const TIDY_MIN_HUMAN_MESSAGES: u32 = 30;
 pub(crate) const TIDY_FILE_CHANGE_MIN_AGE: Duration = Duration::days(14);
@@ -498,7 +498,7 @@ pub(crate) const TIDY_CORE_INDEX_SOFT_BYTES: usize = 2_048;
 pub(crate) const TIDY_MAX_PALS_PER_RUN: usize = 4;
 pub(crate) const TIDY_INTERVAL: Duration = Duration::days(7);
 pub(crate) const TIDY_ERROR_BACKOFF: Duration = Duration::hours(6);
-/// How often the tidy looks for backlog (Cindy: every 6 h, first 5 min after start).
+/// How often the tidy looks for backlog (upstream: every 6 h, first 5 min after start).
 pub(crate) const TIDY_CHECK_INTERVAL: Duration = Duration::hours(6);
 pub(crate) const TIDY_FIRST_CHECK_DELAY: Duration = Duration::minutes(5);
 const TIDY_CHANGED_LISTED: usize = 30;
@@ -544,7 +544,7 @@ pub(crate) fn tidy_messages_since(now: DateTime<Utc>, state: &TidyState, reviewe
     }
 }
 
-/// Cindy's backlog rules and urgency, then the top four. Returns the chosen Pals and how
+/// Upstream backlog rules and urgency, then the top four. Returns the chosen Pals and how
 /// many more had backlog.
 pub(crate) fn tidy_candidates(now: DateTime<Utc>, pals: &[TidyPal], manual: bool) -> (Vec<TidyPal>, usize) {
     let mut eligible: Vec<(i64, TidyPal)> = Vec::new();
@@ -567,7 +567,7 @@ pub(crate) fn tidy_candidates(now: DateTime<Utc>, pals: &[TidyPal], manual: bool
     (eligible.into_iter().take(TIDY_MAX_PALS_PER_RUN).map(|(_, pal)| pal).collect(), omitted)
 }
 
-/// Cindy's tidy prompt (header and rules verbatim but for Koko's names), for one Pal: each
+/// Upstream tidy prompt (header and rules verbatim but for Koko's names), for one Pal: each
 /// Pal's memory is reached only through its own memory tool, so the pass runs as that
 /// Pal's turn, with the other Pals' outlines to spot duplicates across them.
 pub(crate) fn tidy_prompt(pal: &TidyPal, home: &str, omitted: usize, outlines: &[(PalId, String, String)]) -> String {
@@ -637,7 +637,7 @@ pub(crate) fn says_no_changes(text: &str) -> bool {
 }
 
 /// Files under `skills/` changed after `after` (all of them when `after` is `None`), walked
-/// level by level within Cindy's budget, skipping dot files, dependencies and caches.
+/// level by level within the upstream budget, skipping dot files, dependencies and caches.
 pub(crate) fn changed_skill_files(home: &Path, after: Option<DateTime<Utc>>) -> Vec<String> {
     let mut changed = Vec::new();
     let mut queue: VecDeque<(std::path::PathBuf, String)> = VecDeque::from([(home.join("skills"), "skills".to_owned())]);
@@ -676,10 +676,10 @@ pub(crate) struct LearningRow {
     /// The user's switch; absent means on (it runs only while memory is on).
     #[serde(default)]
     pub nightly_review: Option<bool>,
-    /// When the last completed review started (Cindy's `reviewedAt`).
+    /// When the last completed review started (the upstream `reviewedAt`).
     #[serde(default)]
     pub reviewed_at: Option<DateTime<Utc>>,
-    /// Files changed after this are new material (Cindy's `since`).
+    /// Files changed after this are new material (the upstream `since`).
     #[serde(default)]
     pub files_since: Option<DateTime<Utc>>,
     /// The local day a scheduled tick last looked at this Pal.

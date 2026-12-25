@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
-// "Describe your Pal" in New Pal (#248, Cindy's creation draft): the user describes the Pal, a model drafts a name, a
+// "Describe your Pal" in New Pal (#248, the upstream creation draft): the user describes the Pal, a model drafts a name, a
 // personality, an emoji and starter skills, and the preview's Use this draft fills the form below. Nothing is saved until
 // Create; the draft's skills are written then. Koko makes no avatar images, so the draft suggests an emoji.
 import { useState } from 'react'

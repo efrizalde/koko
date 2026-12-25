@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // The Pals other computers publish (#248, "Multi-computer list shape"). The app already holds a client for every member of
 // the machine network (`machines/`); each one is asked for `pals.list` and read again on its `pals.changed`. A daemon without

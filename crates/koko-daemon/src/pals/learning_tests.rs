@@ -45,7 +45,7 @@ fn a_draft_parses_with_or_without_a_fence_and_drops_the_greeting() {
 }
 
 #[test]
-fn a_draft_keeps_cindys_limits() {
+fn a_draft_keeps_upstream_limits() {
     assert!(parse_draft(&draft_json(PAL_DRAFT_SKILLS_MAX)).is_ok());
     assert!(parse_draft(&draft_json(PAL_DRAFT_SKILLS_MAX + 1)).unwrap_err().contains("skills"));
     let huge = format!("{}{}", draft_json(0), " ".repeat(DRAFT_OUTPUT_MAX_CHARS));
@@ -73,7 +73,7 @@ fn a_draft_falls_back_to_the_default_emoji() {
 }
 
 #[test]
-fn the_soul_and_names_follow_cindy() {
+fn the_soul_and_names_follow_upstream() {
     assert_eq!(compose_soul("Bg", "Style", "Atlas", "Me"), "Bg\n\nStyle\n\nCurrent profile:\nAtlas\nMe");
     let taken = vec!["Atlas".to_owned(), "atlas 2".to_owned()];
     assert_eq!(available_name("Atlas", &taken), "Atlas 3");
@@ -235,7 +235,7 @@ fn the_review_counts_from_the_last_review_or_the_pals_creation() {
 }
 
 #[test]
-fn the_review_thresholds_match_cindy() {
+fn the_review_thresholds_match_upstream() {
     let now = at("2026-12-19T21:00:00Z");
     let since = at("2026-12-18T21:00:00Z");
     let never = LearningRow::default();
@@ -387,7 +387,7 @@ fn the_tidy_is_due_weekly_with_backoff_and_a_six_hour_check() {
 }
 
 #[test]
-fn the_tidy_prompt_keeps_cindys_rules() {
+fn the_tidy_prompt_keeps_upstream_rules() {
     let pal = TidyPal { human_messages: 31, changed_memory: vec!["memories/feedback_a.md".into()], ..tidy_pal("Mira") };
     let other = uuid::Uuid::now_v7();
     let outlines =

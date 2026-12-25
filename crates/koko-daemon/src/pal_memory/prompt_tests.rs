@@ -13,7 +13,7 @@ fn shard(kind: MemoryType, slug: &str, title: &str) -> Shard {
 }
 
 #[test]
-fn renders_cindy_index() {
+fn renders_pal_index() {
     let index = render_index(&[
         shard(MemoryType::Project, "b", "B"),
         shard(MemoryType::User, "lang", "Language"),

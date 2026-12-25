@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! `koko_memory`, the one memory tool of a Pal session: Cindy's typed
+//! `koko_memory`, the one memory tool of a Pal session: the upstream typed
 //! `bot_memory` tool (`packages/lizi-mcps/src/memory`) with an `action`
 //! argument, over the Pal's own scope and the shared "About you" scope.
 

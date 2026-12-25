@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! One connection's life (Cindy's `botImConnectionRuntimeCore.ts`): check the tokens,
+//! One connection's life (the upstream `botImConnectionRuntimeCore.ts`): check the tokens,
 //! connect, hand messages on, and reconnect with backoff after a drop. A refused token or
 //! a bot set up wrong stops it with the reason; the owner's next change starts it again.
 

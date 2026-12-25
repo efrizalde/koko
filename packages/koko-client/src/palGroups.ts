@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Pal group chats (#248) as clients show them: the composer's @-mention picker (which members match what is typed after
 // an `@`, inserting a picked name, and keeping only the picks still written in the text when sending), the words for a
@@ -84,7 +84,7 @@ export function noticeLine(notice: PalGroupNotice | null | undefined, detail: st
   }
 }
 
-/** Cindy's `canContinue`: no round running and the newest message is a round end. */
+/** Upstream `canContinue`: no round running and the newest message is a round end. */
 export function canContinue(group: PalGroup | null | undefined, messages: readonly PalGroupMessage[]): boolean {
   if (!group || group.round) return false;
   const last = messages.length ? messages[messages.length - 1] : group.last_message;

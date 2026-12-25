@@ -1,8 +1,8 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! The text a Pal's session receives at start, next to the "Working in Koko" guide.
 //!
-//! Ported from Cindy's `botSystemPrompt.ts` and `botProfileRuntime.ts`: identity first,
+//! Ported from the upstream `botSystemPrompt.ts` and `botProfileRuntime.ts`: identity first,
 //! then the guidance for what the Pal can do (each block switched on by a capability),
 //! the identity-versus-engine framing, the user's own system prompt, the Pal's skills and
 //! teammates, its memory index and what it knows about the user. The text depends only on
@@ -13,7 +13,7 @@ use koko_protocol::{PalCapabilities, PalId, ThreadId};
 
 /// The provider bridge refuses instructions over 64 KiB; stay well under it.
 pub(crate) const MAX_PROMPT_BYTES: usize = 60 * 1024;
-/// Longest roster role, in characters (Cindy: 160).
+/// Longest roster role, in characters (upstream: 160).
 const ROSTER_ROLE_MAX_CHARS: usize = 160;
 /// Longest skill index, in bytes.
 const SKILL_INDEX_MAX_BYTES: usize = 4 * 1024;
@@ -52,7 +52,7 @@ pub(crate) struct PromptInput {
     pub group_instructions: Option<String>,
 }
 
-/// The identity used when the soul is empty (Cindy's `buildDefaultBotIdentity`).
+/// The identity used when the soul is empty (the upstream `buildDefaultBotIdentity`).
 pub(crate) fn default_identity(name: &str, description: &str) -> String {
     let description = description.trim();
     if !description.is_empty() {
@@ -115,7 +115,7 @@ Your working directory is where you put outputs and working files when no projec
     )
 }
 
-/// Cindy's identity-versus-engine framing, adapted for Koko.
+/// Upstream identity-versus-engine framing, adapted for Koko.
 fn profile_context(name: &str) -> String {
     let name = if name.trim().is_empty() { "Pal" } else { name.trim() };
     format!(

@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Pal packages (#248): the `.kokopal` file a Pal is exported to and installed from, ported
-//! from Cindy's native bot package (`main/bot-import/nativePackage.ts`) and its export, adapted
+//! from the upstream native bot package (`main/bot-import/nativePackage.ts`) and its export, adapted
 //! to one JSON file because Koko ships no zip reader.
 //!
 //! - [`parse_package_text`] checks a package completely before anything is written: format and

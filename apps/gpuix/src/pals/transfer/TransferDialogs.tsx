@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // The Pal package and move dialogs (#248), mounted once by the Pals layer:
 // - Export: choose whether the package brings the Pal's memory and what it knows about you (both off unless chosen), then save.

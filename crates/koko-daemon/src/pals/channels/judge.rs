@@ -1,12 +1,12 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! The ambient reply judge (Cindy's `ambientReplyJudge.ts`): in a group chat set to
+//! The ambient reply judge (the upstream `ambientReplyJudge.ts`): in a group chat set to
 //! ambient replies, a short model call decides whether the Pal speaks up when nobody
 //! addressed it. Unknown counts as no: silence is the safe default.
 
 use std::time::Duration;
 
-/// The whole judge call, across every model tried (Cindy: 8 seconds).
+/// The whole judge call, across every model tried (upstream: 8 seconds).
 pub(crate) const JUDGE_BUDGET: Duration = Duration::from_secs(8);
 const DESCRIPTION_MAX_CHARS: usize = 600;
 const CONTEXT_MAX_CHARS: usize = 4_000;
@@ -50,7 +50,7 @@ fn clip(value: &str, max: usize) -> String {
     }
 }
 
-/// Cindy's `buildAmbientJudgePrompt`, with the system prompt in front: Koko's one-shot
+/// Upstream `buildAmbientJudgePrompt`, with the system prompt in front: Koko's one-shot
 /// helpers take a single prompt.
 pub(crate) fn prompt(input: &JudgeInput<'_>) -> String {
     let mut lines: Vec<String> = vec![SYSTEM_PROMPT.to_owned(), String::new()];
@@ -81,7 +81,7 @@ pub(crate) fn prompt(input: &JudgeInput<'_>) -> String {
     lines.join("\n")
 }
 
-/// Cindy's `parseAmbientJudgeVerdict`: `None` unless the answer is short and says one of
+/// Upstream `parseAmbientJudgeVerdict`: `None` unless the answer is short and says one of
 /// the two words.
 pub(crate) fn parse(text: &str) -> Option<Verdict> {
     let normalized = text.trim().to_uppercase();

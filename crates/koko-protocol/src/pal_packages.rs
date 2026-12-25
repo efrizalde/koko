@@ -17,8 +17,7 @@
 //! the old computer only after the new one confirmed. Whatever a budget left out is reported
 //! as a gap, never dropped silently.
 //!
-//! The format follows Cindy's native bot package (<https://github.com/makecindy/cindy>,
-//! Apache-2.0), adapted to one file; see `THIRD_PARTY_NOTICES.md`.
+//! The format follows the upstream native bot package (Apache-2.0), adapted to one file; see `THIRD_PARTY_NOTICES.md`.
 
 use std::collections::BTreeMap;
 

@@ -1,9 +1,9 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Talking to a Pal from chat apps (#248): Slack, Telegram and Discord, ported from
-//! Cindy's chat-app channel layer (`apps/desktop/src/main/im`: the bot connection
+//! Upstream chat-app channel layer (`apps/desktop/src/main/im`: the bot connection
 //! store and runtime, the companion lane runtime, the guest gate and the ambient reply
-//! judge). Cindy has no Slack; it is built here in the same shape.
+//! judge). Upstream has no Slack; it is built here in the same shape.
 //!
 //! Every connection is outbound only: Slack Socket Mode, Telegram long polling and the
 //! Discord Gateway. Nothing here listens on a port.
@@ -12,7 +12,7 @@
 //! - [`secrets`]: bot tokens, kept only in the daemon's secret store.
 //! - [`slack`], [`telegram`], [`discord`]: each platform's parsing and connection.
 //! - [`supervisor`]: runs one connection with backoff and a clean stop.
-//! - [`judge`]: Cindy's ambient reply judge for group chats.
+//! - [`judge`]: the upstream ambient reply judge for group chats.
 //! - This module: the routing and guest rules every platform shares.
 //!
 //! The turn itself (lane thread, waiting for the reply) is `orchestrator/pal_channels.rs`.
@@ -260,7 +260,7 @@ pub(crate) fn reply_decision(row: &ChannelRow, message: &InboundMessage) -> Repl
     }
 }
 
-/// The lane a message belongs to, as text (Cindy's `companionLaneRouteKey`). Only its hash
+/// The lane a message belongs to, as text (the upstream `companionLaneRouteKey`). Only its hash
 /// is stored. The owner's direct messages get their own lane, the only kind whose prompt
 /// carries the owner's "About you" memory.
 pub(crate) fn lane_route(channel_id: PalChannelId, message: &InboundMessage, who: Speaker) -> String {
@@ -324,7 +324,7 @@ fn fitting_prefix(text: &str, budget: usize) -> usize {
 }
 
 /// Split a reply into pieces of at most `limit` UTF-16 units, at line breaks first, then at
-/// spaces, keeping code fences balanced in every piece (Cindy's `chunkDiscordText`).
+/// spaces, keeping code fences balanced in every piece (the upstream `chunkDiscordText`).
 pub(crate) fn split_reply(text: &str, limit: usize) -> Vec<String> {
     let text = text.trim();
     if text.is_empty() {
@@ -486,7 +486,7 @@ pub(crate) fn channel_instructions(provider: PalChannelProvider, shared: bool) -
     out
 }
 
-/// Cindy's idle-guest limit: consecutive guest replies in one lane before the Pal waits
+/// Upstream idle-guest limit: consecutive guest replies in one lane before the Pal waits
 /// for the owner. Counts live in memory; the owner speaking resets them.
 #[derive(Debug, Default)]
 pub(crate) struct GuestStreaks {

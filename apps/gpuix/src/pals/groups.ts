@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Pal group chats (#248 §3): the groups the sidebar lists and the timeline of each open group, kept fresh by
 // `pals.groups.changed` (a grown timeline reads only what came after the last message held), plus the actions and the open

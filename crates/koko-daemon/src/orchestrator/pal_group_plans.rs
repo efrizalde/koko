@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! A Pal group's plan (#248), ported from Cindy's division of work
+//! A Pal group's plan (#248), ported from the upstream division of work
 //! (`botGroupChatService.ts`: planning, plan actions, `beginStep`, `runStep`;
 //! `botGroupPlanDecider.ts`).
 //!
@@ -89,7 +89,7 @@ fn plan_summary(steps: &[plans::PlanStep], name_of: impl Fn(PalId) -> String) ->
 }
 
 impl Orchestrator {
-    /// Cindy's `effectiveOrganizer`: the chosen organizer while it can answer, else the
+    /// Upstream `effectiveOrganizer`: the chosen organizer while it can answer, else the
     /// first active Pal.
     pub(super) fn pal_group_organizer(&self, group: &GroupRow) -> Option<PalId> {
         let active = |pal_id: PalId| group.members.iter().any(|member| member.pal_id == pal_id && self.pal_group_member_active(member));
@@ -135,7 +135,7 @@ impl Orchestrator {
         });
     }
 
-    /// Cindy's plan decider: one helper-model call, its answer read as the decision JSON
+    /// Upstream plan decider: one helper-model call, its answer read as the decision JSON
     /// (an answer that does not parse moves on to the next helper model).
     async fn pal_group_decide(
         &self,
@@ -370,7 +370,7 @@ impl Orchestrator {
         Ok(lane)
     }
 
-    /// Cindy's `beginStep`: run step `position` of a plan already marked running there.
+    /// Upstream `beginStep`: run step `position` of a plan already marked running there.
     pub(super) fn pal_group_begin_step(&self, group_id: PalGroupId, plan_id: uuid::Uuid, position: usize, kind: Option<NoteKind>) {
         let step = self.pals().groups().start_step(group_id);
         let this = self.clone();
@@ -392,7 +392,7 @@ impl Orchestrator {
             .filter(|plan| plan.state.status == PalGroupPlanStatus::Running && plan.state.current_step == Some(position))
     }
 
-    /// Cindy's `runStep`: brief the step's Pal, wait for its turn, deliver notes that
+    /// Upstream `runStep`: brief the step's Pal, wait for its turn, deliver notes that
     /// came in meanwhile, then post the hand-off (or the failure) and move the plan on.
     async fn pal_group_run_step(
         &self,
@@ -555,7 +555,7 @@ impl Orchestrator {
             };
             self.pals().group_append(group_id, &end)?;
         } else if done && self.pals().group_row(group_id).is_ok_and(|group| group.auto_continue_plan) {
-            // Cindy's auto-continue: the next step starts by itself.
+            // Upstream auto-continue: the next step starts by itself.
             let next = plan.state.continue_next().map_err(conflict)?;
             self.pals().plan_save(plan)?;
             self.pal_group_begin_step(group_id, plan.id, next, None);

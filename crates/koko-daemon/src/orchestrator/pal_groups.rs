@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Pal group chats (#248): sending, rounds and each Pal's turn, ported from Cindy's
+//! Pal group chats (#248): sending, rounds and each Pal's turn, ported from the upstream
 //! local bot group engine (`botGroupChatService.ts`: `sendMessage`, `runRound`,
 //! `runMemberTurn`, `dispatchAndWait`, `continueRound`, `stopRound`).
 //!
@@ -12,7 +12,7 @@
 //!
 //! Pals talk to each other: each turn carries the replies other Pals posted since the
 //! Pal's last turn, and a reply that mentions another Pal (`@Name`) wakes it to answer
-//! next (Cindy's mention wake). With "Keep talking" on, a round that ended with posts is
+//! next (the upstream mention wake). With "Keep talking" on, a round that ended with posts is
 //! followed by up to three more rounds of the same Pals without the user.
 
 use std::time::Duration;
@@ -37,7 +37,7 @@ use crate::pals::rounds::{
 };
 use crate::pals::{ActiveRound, GroupRow, LaneTurnEnd, LinkRole, MemberRow, NewMessage, PalError};
 
-/// How long one Pal's turn may run (Cindy: two hours). Time spent waiting for the user
+/// How long one Pal's turn may run (upstream: two hours). Time spent waiting for the user
 /// to answer an approval does not count.
 const TURN_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 /// How often a waiting turn looks at its thread, to count time and to notice an end the
@@ -48,7 +48,7 @@ const LANE_FREE_WAIT: Duration = Duration::from_secs(30);
 /// Longest failure detail kept in a notice, in characters.
 pub(super) const FAILURE_DETAIL_MAX_CHARS: usize = 300;
 /// A Pal's group conversation idle this long is archived and replaced by a fresh one
-/// on its next turn (Cindy archives idle group sub-lanes after 14 days).
+/// on its next turn (upstream archives idle group sub-lanes after 14 days).
 const LANE_IDLE_ARCHIVE: chrono::TimeDelta = chrono::TimeDelta::days(14);
 
 /// How one Pal's turn ended (shared with chat-app lanes, `pal_channels.rs`).
@@ -77,7 +77,7 @@ pub(super) fn turn_message(prompt: String, attachments: &[PalGroupAttachment]) -
     UserMessage { parts }
 }
 
-/// Cindy's turn attachments: unique by file across the new messages, the newest
+/// Upstream turn attachments: unique by file across the new messages, the newest
 /// [`PAL_GROUP_TURN_ATTACHMENTS_MAX`] kept. Returns them, the names of those on messages
 /// before `recent_from` (the omitted ones), and how many were left out.
 pub(super) fn turn_attachments(messages: &[&PalGroupMessage], recent_from: usize) -> (Vec<PalGroupAttachment>, Vec<String>, usize) {
@@ -162,7 +162,7 @@ impl Orchestrator {
         }
     }
 
-    /// Cindy's `sendMessage`: record the user's message, stop the running round and
+    /// Upstream `sendMessage`: record the user's message, stop the running round and
     /// planning, post a notice for each mentioned Pal that cannot answer, then route the
     /// message: a chat round, the organizer's planning, or the open plan (a revision, a
     /// note for the running step, or a rerun of the waiting one).
@@ -246,7 +246,7 @@ impl Orchestrator {
         Ok(posted)
     }
 
-    /// Cindy's `continueRound`: after a round ended, the same Pals (those still active)
+    /// Upstream `continueRound`: after a round ended, the same Pals (those still active)
     /// go on, taking turns.
     pub(crate) async fn pal_group_continue(&self, group_id: PalGroupId) -> Result<PalGroup> {
         let serial = self.pals().groups().serial(group_id);
@@ -271,7 +271,7 @@ impl Orchestrator {
         Ok(self.pals().group_get(group_id)?)
     }
 
-    /// Cindy's `stopRound`: stop the round, the planning and a running plan step.
+    /// Upstream `stopRound`: stop the round, the planning and a running plan step.
     pub(crate) async fn pal_group_stop(&self, group_id: PalGroupId) -> Result<PalGroup> {
         let serial = self.pals().groups().serial(group_id);
         let _guard = serial.lock().await;
@@ -364,7 +364,7 @@ impl Orchestrator {
         self.pal_group_start_round(group_id, active, Mentions::default(), false, next);
     }
 
-    /// Cindy's `runRound`, driven by [`RoundState`]. Returns the round-end marker's
+    /// Upstream `runRound`, driven by [`RoundState`]. Returns the round-end marker's
     /// `seq` and the round's Pals when it posted one.
     async fn pal_group_run_round(
         &self,
@@ -479,7 +479,7 @@ impl Orchestrator {
         (result, message.mentions)
     }
 
-    /// Cindy's `takeTurn` and `runMemberTurn`: build the Pal's delta prompt from what it
+    /// Upstream `takeTurn` and `runMemberTurn`: build the Pal's delta prompt from what it
     /// has not seen, send it to the Pal's group conversation and wait for the answer.
     async fn pal_group_take_turn(
         &self,
@@ -550,7 +550,7 @@ impl Orchestrator {
                             attachments: message.attachments.iter().map(|attachment| attachment.name.clone()).collect(),
                         })
                     }
-                    // Only another Pal's failed attempt is worth telling (Cindy keeps notices with a failure detail).
+                    // Only another Pal's failed attempt is worth telling (upstream keeps notices with a failure detail).
                     (PalGroupMessageKind::Notice, Some(notice @ (PalGroupNotice::MemberFailed | PalGroupNotice::MemberTimeout))) => {
                         Some(DeltaMessage::Failure {
                             from,
@@ -656,7 +656,7 @@ impl Orchestrator {
         Ok(thread.id)
     }
 
-    /// Cindy's `dispatchAndWait`: send the turn, then wait for it to settle, to be
+    /// Upstream `dispatchAndWait`: send the turn, then wait for it to settle, to be
     /// stopped, or to run out of time (not counting time spent awaiting approval).
     pub(super) async fn pal_group_dispatch(
         &self,
@@ -747,7 +747,7 @@ impl Orchestrator {
         }
     }
 
-    /// Cindy's `settleLaneTurn`: the turn's final reply, or silence, or the failure.
+    /// Upstream `settleLaneTurn`: the turn's final reply, or silence, or the failure.
     fn pal_group_outcome(
         &self,
         lane: ThreadId,

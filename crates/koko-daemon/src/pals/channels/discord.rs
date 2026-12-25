@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Discord through the Gateway (an outbound WebSocket) and the REST API, ported from
-//! Cindy's Discord adapter: identify with the message intents, heartbeat, resume after a
+//! Upstream Discord adapter: identify with the message intents, heartbeat, resume after a
 //! drop, read `MESSAGE_CREATE`, and post with the create-message endpoint.
 
 use std::collections::HashMap;

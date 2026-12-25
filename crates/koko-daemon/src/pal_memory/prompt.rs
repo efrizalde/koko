@@ -1,8 +1,8 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! The memory text a Pal session sees: the derived index (Cindy's
+//! The memory text a Pal session sees: the derived index (the upstream
 //! `renderMemoryIndex`), the block injected at session start and the memory
-//! guidance for the Pal's persona prompt (Cindy's `MEMORY_GUIDANCE` and the
+//! guidance for the Pal's persona prompt (the upstream `MEMORY_GUIDANCE` and the
 //! rules of its `system-prompt.md`).
 
 use koko_protocol::MemoryType;
@@ -55,7 +55,7 @@ After a successful save, Koko shows a memory notice under the reply, so there is
 - Use only the current speaker's own preferences, and do not infer a lasting preference from a single choice or from your own suggestion.
 - In a delegated worker session memory is read-only: report durable findings to the lead instead."#;
 
-/// Cindy's index: entries grouped by type, one line each, ending with the day
+/// Upstream index: entries grouped by type, one line each, ending with the day
 /// the entry was last updated.
 pub(crate) fn render_index(shards: &[Shard]) -> String {
     let mut lines: Vec<String> = vec![MEMORY_INDEX_HEADING.to_string(), String::new()];
@@ -123,7 +123,7 @@ fn section_body(index: &str) -> String {
         .to_string()
 }
 
-/// Cindy's prompt truncation: whole lines within the byte budget, then a footer.
+/// Upstream prompt truncation: whole lines within the byte budget, then a footer.
 pub(crate) fn truncate_index(index: &str) -> String {
     if index.len() <= PROMPT_INDEX_MAX_BYTES {
         return index.to_string();

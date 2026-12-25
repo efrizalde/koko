@@ -1,5 +1,5 @@
 //! Slack through Socket Mode, built in the shape of the Telegram and Discord connections
-//! (Cindy has no Slack). `apps.connections.open` with the app-level `xapp-` token gives a
+//! (no upstream Slack adapter). `apps.connections.open` with the app-level `xapp-` token gives a
 //! WebSocket URL; every envelope is acknowledged at once; replies go out with
 //! `chat.postMessage` and the bot's `xoxb-` token. Nothing listens for Slack: no Request
 //! URL is needed.

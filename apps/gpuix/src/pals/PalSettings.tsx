@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // A Pal's calm two-pane settings panel (#248 redesign): opened from its floating chat chip or sidebar card menu, saving
 // on its own. Status pills live in the header tray and jump straight to their section; the left rail switches cleanly

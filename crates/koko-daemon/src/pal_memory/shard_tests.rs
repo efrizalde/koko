@@ -59,7 +59,7 @@ fn hand_written_files_parse_leniently() {
 }
 
 #[test]
-fn addresses_normalize_like_cindy() {
+fn addresses_normalize_like_upstream() {
     let kind = MemoryType::Project;
     for raw in ["foo", "project_foo", "project_foo.md", " foo "] {
         assert_eq!(address(kind, raw).as_deref(), Ok("project_foo"), "{raw}");

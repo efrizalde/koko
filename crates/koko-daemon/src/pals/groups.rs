@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Pal group chats: groups, members and the timeline ([`PalService`]'s share), plus
-//! the in-memory state of running rounds ([`GroupRuntime`]). Ported from Cindy's
+//! the in-memory state of running rounds ([`GroupRuntime`]). Ported from the upstream
 //! `botGroupChatService.ts` housekeeping (`createGroup`, `updateGroup`, `listMessages`).
 //! Rounds themselves run in `orchestrator/pal_groups.rs`, since they drive threads.
 
@@ -74,7 +74,7 @@ impl ActiveRound {
     }
 }
 
-/// The organizer deciding whether to split a request (Cindy's planning state).
+/// The organizer deciding whether to split a request (the upstream planning state).
 #[derive(Debug, Clone)]
 pub(crate) struct ActivePlanning {
     pub id: uuid::Uuid,
@@ -95,7 +95,7 @@ pub(crate) struct GroupRuntime {
     changed: broadcast::Sender<PalGroupsChangedNotification>,
     lane_turns: broadcast::Sender<LaneTurnEnd>,
     rounds: Mutex<HashMap<PalGroupId, ActiveRound>>,
-    /// One send, continue or stop at a time per group (Cindy's per-group queue).
+    /// One send, continue or stop at a time per group (the upstream per-group queue).
     serial: Mutex<HashMap<PalGroupId, Arc<tokio::sync::Mutex<()>>>>,
     /// Conversations whose last turn was stopped before it was posted.
     interrupted: Mutex<HashSet<ThreadId>>,

@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // A Pal group's plan (#248), as a card in the timeline where the organizer proposed it: the status line, the steps (who,
 // what, how far) and the actions the plan allows now (Start, Dismiss, Next step, Try again, Stop). While the plan is

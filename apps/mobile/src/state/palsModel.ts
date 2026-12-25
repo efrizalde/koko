@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Koko Pals on the phone (#248): what a Pal row says, how the list sorts, which threads belong to Pals, the create and
 // edit drafts, memory groups, and the memory receipts under a Pal's replies. Pure, so the rules are tested alone; the

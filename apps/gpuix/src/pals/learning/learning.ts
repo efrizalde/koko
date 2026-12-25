@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Koko Pals learning (#248): drafting a Pal from a description, and a Pal's learning switches (`pals.learning.*`), re-read on
 // `pals.changed`. A daemon without these methods answers "method not found": the surfaces that need them stay away.

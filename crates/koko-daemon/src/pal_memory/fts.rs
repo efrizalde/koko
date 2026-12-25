@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! The full-text index over every memory scope: one SQLite database with an
-//! FTS5 table keyed by scope and entry name, and Cindy's ranking
+//! FTS5 table keyed by scope and entry name, and the upstream ranking
 //! (`packages/maker-core/src/memory/fts.ts`): an exact phrase match first, a
 //! substring pass for text the tokenizer splits poorly (CJK), then a per-term
 //! fallback that keeps hits covering at least half of the terms.
@@ -108,7 +108,7 @@ impl Index {
         tx.commit().map_err(io)
     }
 
-    /// Cindy's search over one scope.
+    /// Upstream search over one scope.
     pub fn search(&self, scope: &str, query: &str, kind: Option<MemoryType>, limit: usize) -> Result<Vec<RawHit>, MemoryError> {
         let parsed = parse_query(query);
         if parsed.terms.is_empty() {
@@ -249,7 +249,7 @@ struct BodyHit {
     len: usize,
 }
 
-/// Cindy's rescoring of substring candidates: title +12, description +6, the
+/// Upstream rescoring of substring candidates: title +12, description +6, the
 /// body by occurrence density normalized by length; keep hits covering at
 /// least half the terms.
 pub(crate) fn rank_like_rows(rows: Vec<LikeRow>, terms: &[String], limit: usize) -> Vec<RawHit> {

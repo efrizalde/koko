@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Koko Pals memory (#248), ported from Cindy's memory engine
+//! Koko Pals memory (#248), ported from the upstream memory engine
 //! (`packages/maker-core/src/memory`, `packages/lizi-mcps/src/memory`).
 //!
 //! Two kinds of scope, each a folder of plain Markdown entries
@@ -328,7 +328,7 @@ impl MemoryEngine {
 
     // ---- index and prompt ----
 
-    /// Cindy's derived index of `scope`.
+    /// Upstream derived index of `scope`.
     #[allow(dead_code, reason = "used by Pal group chats, where the About you index is withheld, and by tests")]
     pub fn render_index(&self, scope: MemoryScope) -> MemoryResult<String> {
         let _state = self.lock();

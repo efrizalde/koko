@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // What a Pal remembers (#248 §2): its own memory and About you (shared by every Pal), grouped as About you, Your
 // preferences, Projects and References, newest first. Search uses the daemon's memory search. A tap opens the entry to

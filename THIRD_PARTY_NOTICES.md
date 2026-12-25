@@ -83,7 +83,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-**Cindy.** Koko Pals (#248) adapt the companion design of [Cindy](https://github.com/makecindy/cindy) at `d837dfcc`: the Pal profile, version and session-link model, the Pal folder, the session prompt and its guidance text, the memory engine and its search, presets of behavior, and the desktop and mobile flows. Adapted files carry a header naming Cindy, and each was modified for Koko. Cindy is licensed under the Apache License 2.0; its full text and `NOTICE` are in [third_party/cindy](third_party/cindy/).
+**Pals upstream (Apache-2.0).** Koko Pals (#248) adapt an upstream companion design: the Pal profile, version and session-link model, the Pal folder, the session prompt and its guidance text, the memory engine and its search, presets of behavior, and the desktop and mobile flows. Adapted files carry a header with the upstream copyright, and each was modified for Koko. The upstream work is licensed under the Apache License 2.0; its full text and `NOTICE`, retained verbatim, are in [third_party/pals-upstream](third_party/pals-upstream/).
 
 ```text
 Cindy

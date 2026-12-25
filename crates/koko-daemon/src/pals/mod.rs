@@ -1,7 +1,7 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Koko Pals (#248): long-lived named agents with a soul, memory and one continuous
-//! conversation, ported from Cindy's companion ("bot") implementation.
+//! conversation, ported from the upstream companion ("bot") implementation.
 //!
 //! [`PalService`] owns Pal state: the database ([`store`]), each Pal's folder
 //! ([`folder`]), its session prompt ([`prompt`]) and the memory engine
@@ -133,7 +133,7 @@ fn check_profile(profile: &PalProfile) -> PalResult<()> {
     Ok(())
 }
 
-/// The blockers that ask for the user, classified from an error's words (Cindy keeps
+/// The blockers that ask for the user, classified from an error's words (upstream keeps
 /// 13 failure reasons; only these four raise attention).
 pub(crate) fn attention_reason(message: &str) -> Option<koko_protocol::PalAttentionReason> {
     use koko_protocol::PalAttentionReason::*;
@@ -263,7 +263,7 @@ impl PalService {
         Ok(PalsListResult { pals, presets: presets::all() })
     }
 
-    /// The built-in Pal, Riri, is made once; deleting it is final (Cindy's `.initial-companion` receipt).
+    /// The built-in Pal, Riri, is made once; deleting it is final (the upstream `.initial-companion` receipt).
     fn ensure_built_in(&self) -> PalResult<()> {
         if self.with_db(|db| db.meta(BUILT_IN_CREATED))?.is_some() {
             return Ok(());
@@ -553,7 +553,7 @@ impl PalService {
         Ok(())
     }
 
-    /// Bring hand edits of the Pal's folder in as a new version (Cindy's folder sync).
+    /// Bring hand edits of the Pal's folder in as a new version (the upstream folder sync).
     /// An over-limit or unreadable file keeps the stored profile and is reported.
     fn sync_folder(&self, row: &PalRow) -> PalRow {
         let home = self.home(row.id);
@@ -695,7 +695,7 @@ impl PalService {
     }
 
     /// Record why the Pal needs the user (or clear it with `None`). Only blockers the user
-    /// can act on raise it (Cindy's `botAttentionServiceCore.ts`).
+    /// can act on raise it (the upstream `botAttentionServiceCore.ts`).
     pub(crate) fn set_attention(&self, id: PalId, message: Option<&str>) {
         let attention = message.and_then(|message| {
             attention_reason(message).map(|reason| koko_protocol::PalAttention { reason, message: message.to_owned(), at: Utc::now() })

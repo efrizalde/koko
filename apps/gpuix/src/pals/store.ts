@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Koko Pals (#248): the list the sidebar shows, kept fresh by `pals.changed`, and the actions on a Pal. A daemon without the
 // Pals methods answers "method not found": `supported` turns false and every Pals surface stays away, with no error shown.

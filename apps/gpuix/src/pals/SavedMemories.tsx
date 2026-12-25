@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Saved memories (#248 §2): one scope's entries grouped About you, Preferences, Projects and References, each with its title and
 // opening line; search through `memory.search`; and an entry opened in place to read and edit, saving as you type. A save

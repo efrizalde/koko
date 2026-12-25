@@ -1,9 +1,9 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
 // Koko Pals learning (#248), the parts clients compute themselves:
 // - a Pal drafted from a description (`pals.drafts.create`) filled into the New Pal form, and the create call that applies it;
 // - "Learned skill: <name>" receipts, derived from a turn's file tool calls that write under the Pal's `skills/` folder
-//   (Cindy's `botLearningTracker.ts` reads the same Write, Edit and file-change calls; no wire type is needed);
+//   (the upstream `botLearningTracker.ts` reads the same Write, Edit and file-change calls; no wire type is needed);
 // - the line the settings drawer shows for the last learning review.
 import type { PalDraft as GeneratedPalDraft, PalLearningRun, PalsCreateParams } from "./types.ts"
 import { palCreateParams, type PalDraft, type PalDraftField } from "./pals.ts"

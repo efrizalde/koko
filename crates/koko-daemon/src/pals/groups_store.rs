@@ -1,6 +1,6 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
-//! Group chat tables in the Pals database, ported from Cindy's `bot_groups`,
+//! Group chat tables in the Pals database, ported from the upstream `bot_groups`,
 //! `bot_group_members` and `bot_group_messages`. Created with `IF NOT EXISTS`, so a
 //! database from before groups gains them on its next open; columns added later are
 //! added by [`ensure_group_columns`].

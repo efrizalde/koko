@@ -1,4 +1,4 @@
-// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+// Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 
 //! Koko Pals (#248): creating a Pal from a description, and how a Pal keeps learning.
 //!
@@ -6,10 +6,10 @@
 //!   suggested name and emoji, up to eight suggested skills and the composed soul) from the
 //!   user's description. A draft lives in the daemon for an hour; `pals.create` with its
 //!   `draft_id` applies it. There is no generated greeting: the first message stays a fixed
-//!   line and the Pal speaks for real on the first turn (Cindy's `botCreationDraft.ts`).
+//!   line and the Pal speaks for real on the first turn (the upstream `botCreationDraft.ts`).
 //! - The nightly learning review runs a Pal's own turn, at night in this machine's time zone,
 //!   once enough has happened since the last one; the weekly memory tidy goes over the Pals
-//!   with the most backlog (Cindy's `botProjectMemoryReview.ts` and `globalMemoryTidy.ts`).
+//!   with the most backlog (the upstream `botProjectMemoryReview.ts` and `globalMemoryTidy.ts`).
 //!   `pals.learning.*` reads and changes their switches and runs a review now. A change is
 //!   announced with `pals.changed` for the Pal.
 //!
@@ -22,11 +22,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::pals::{PalAvatar, PalId};
 
-/// Longest description a draft is made from, in characters (Cindy: 4000).
+/// Longest description a draft is made from, in characters (upstream: 4000).
 pub const PAL_DRAFT_DESCRIPTION_MAX_CHARS: usize = 4_000;
-/// Most skills a draft suggests (Cindy: 8).
+/// Most skills a draft suggests (upstream: 8).
 pub const PAL_DRAFT_SKILLS_MAX: usize = 8;
-/// How long a draft can be applied, in seconds (Cindy: one hour).
+/// How long a draft can be applied, in seconds (upstream: one hour).
 pub const PAL_DRAFT_TTL_SECS: u64 = 60 * 60;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
