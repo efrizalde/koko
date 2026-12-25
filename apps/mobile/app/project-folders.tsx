@@ -26,8 +26,11 @@ import {
   type RootsDraft,
 } from "../../../packages/koko-client/src/projectRoots";
 import { PROJECT_ROOTS_MAX, codes, type ProjectsBrowseResult, type RootIssue } from "../../../packages/koko-client/src/types";
+import { FolderBrowser } from "../src/features/FolderBrowser";
+import { addFoldersLabel, parseInitialPaths, toggleFolder } from "../src/state/folderSelection";
 import { homeOf, shortPath } from "../src/state/projectList";
-import { currentClient, errorText, machineHub, refresh, rpc } from "../src/state/runtime";
+import { errorText, machineHub, refresh, rpc } from "../src/state/runtime";
+import { machineClient } from "../src/state/machineRequests";
 import { useLists } from "../src/state/useLists";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
@@ -39,7 +42,7 @@ import { space } from "../src/ui/theme";
 // computer joins by its main folder alone. Both are previewed by the daemon, reviewed
 // (access, order, removal) and saved once with the revision the draft started from. Back discards the draft.
 export default function ProjectFolders() {
-  const { projectId } = useLocalSearchParams<{ projectId: string }>();
+  const { projectId, initialPaths } = useLocalSearchParams<{ projectId: string; initialPaths?: string }>();
   const lists = useLists(null);
   const project = lists.projects.find((p) => p.id === projectId);
   if (!project)
@@ -49,28 +52,29 @@ export default function ProjectFolders() {
         <T tone="secondary">This project is no longer on your computer.</T>
       </Page>
     );
-  return <FoldersEditor key={project.id} project={project} projects={lists.projects} />;
+  return <FoldersEditor key={project.id} project={project} projects={lists.projects} initialPaths={parseInitialPaths(initialPaths)} />;
 }
 
 /** The host's case rule for comparing paths: Windows and macOS fold case. */
 const foldCaseOf = (path: string) => /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("/Users/");
 
-function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<typeof useLists>["projects"][number]>; projects: ReturnType<typeof useLists>["projects"] }) {
+function FoldersEditor({ project, projects, initialPaths }: { project: NonNullable<ReturnType<typeof useLists>["projects"][number]>; projects: ReturnType<typeof useLists>["projects"]; initialPaths: string[] }) {
   const target = machineHub().routeFor({ project_id: project.id });
   const hostId = target ?? "here";
-  const home = homeOf(currentClient()?.info?.data_dir);
+  const home = homeOf(machineClient(target)?.info?.data_dir);
   const foldCase = foldCaseOf(project.path);
   const [draft, setDraft] = useState<RootsDraft>(() => draftFromProject(project, hostId));
   const [busy, setBusy] = useState<"adding" | "saving" | null>(null);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [browse, setBrowse] = useState<ProjectsBrowseResult | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [locateKey, setLocateKey] = useState<string | null>(null);
   const [pickingProject, setPickingProject] = useState(false);
-  const canLocate = supportsProjectRootsLocate(currentClient()?.info?.features);
-  const canLocateMain = supportsLocateMain(currentClient()?.info?.features);
+  const canLocate = supportsProjectRootsLocate(machineClient(target)?.info?.features);
+  const canLocateMain = supportsLocateMain(machineClient(target)?.info?.features);
   const [mainMissing, setMainMissing] = useState(false);
-  const canAddProject = supportsProjectRootsExistingProject(currentClient()?.info?.features);
+  const canAddProject = supportsProjectRootsExistingProject(machineClient(target)?.info?.features);
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -79,12 +83,17 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
     [],
   );
 
-  // Ask the daemon whether the main folder is still there; only it can see the host's disk.
+  // Ask the daemon whether the main folder is still there; only it can see the host's disk. Folders
+  // picked with a new project preview into the draft in the same call, for review before Save.
   useEffect(() => {
     let live = true;
-    rpc("projects.roots.preview", { project_id: project.id, paths: [], draft: draftPaths(draft) }, target).then(
-      (result) => { if (live) setMainMissing(!!result.main_missing); },
-      () => {},
+    rpc("projects.roots.preview", { project_id: project.id, paths: initialPaths, draft: draftPaths(draft) }, target).then(
+      (result) => {
+        if (!live) return;
+        setMainMissing(!!result.main_missing);
+        if (initialPaths.length) setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, foldCase));
+      },
+      (e) => { if (live && initialPaths.length) setError(errorText(e, "check those folders")); },
     );
     return () => { live = false; };
     // Once, when the screen opens.
@@ -113,7 +122,7 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
         setMainMissing(false);
         setLocateKey(null);
         setBrowse(null);
-        void refresh();
+        void refresh(target);
       } catch (e) {
         if (ticket === generation.current) setError(errorText(e, "locate the main folder"));
       } finally {
@@ -124,15 +133,34 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
     setBusy("adding");
     setError("");
     try {
-      const others = locateKey ? draft.rows.filter((row) => row.key !== locateKey && !row.problem).map((row) => row.path) : draftPaths(draft);
-      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [path], draft: others });
+      const others = draft.rows.filter((row) => row.key !== locateKey && !row.problem).map((row) => row.path);
+      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [path], draft: others }, target);
       if (ticket !== generation.current) return;
-      if (locateKey && result.candidates[0]) setDraft((current) => relocateRoot(current, locateKey, result.candidates[0]));
-      else setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, foldCase));
+      if (result.candidates[0]) setDraft((current) => relocateRoot(current, locateKey, result.candidates[0]));
       setLocateKey(null);
       setBrowse(null);
     } catch (e) {
       if (ticket === generation.current) setError(errorText(e, "check that folder"));
+    } finally {
+      if (ticket === generation.current) setBusy(null);
+    }
+  };
+
+  // One batch, one preview: ticked folders join the draft together, duplicates
+  // and folders that cannot join are shown as rows, and only Save writes.
+  const addBatch = async () => {
+    if (!selected.length || busy) return;
+    const ticket = ++generation.current;
+    setBusy("adding");
+    setError("");
+    try {
+      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: selected, draft: draftPaths(draft) }, target);
+      if (ticket !== generation.current) return;
+      setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, foldCase));
+      setSelected([]);
+      setBrowse(null);
+    } catch (e) {
+      if (ticket === generation.current) setError(errorText(e, "check those folders"));
     } finally {
       if (ticket === generation.current) setBusy(null);
     }
@@ -162,9 +190,9 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
     setError("");
     setStale(false);
     try {
-      await rpc("projects.roots.apply", applyParams(draft));
+      await rpc("projects.roots.apply", applyParams(draft), target);
       if (ticket !== generation.current) return;
-      void refresh();
+      void refresh(target);
       router.back();
     } catch (e) {
       if (ticket !== generation.current) return;
@@ -202,8 +230,9 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
       <InsetGroup>
         <ListRow
           title={project.name}
-          subtitle={mainMissing ? `${shortPath(project.path, home)} · Not found on disk.` : shortPath(project.path, home)}
-          subtitleLines={mainMissing ? 2 : 1}
+          subtitle={mainMissing ? `${project.path} · Not found on disk.` : project.path}
+          subtitleLines={2}
+          subtitleEllipsize="middle"
           leading={mainMissing ? "exclamationmark.triangle" : "folder"}
           meta="Read & write"
           menu={mainMissing && canLocateMain ? [{ title: "Locate folder…", onPress: () => { setLocateKey("main"); void open(); } } as MenuItem] : undefined}
@@ -232,8 +261,9 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
               <ListRow
                 key={row.key}
                 title={row.alias}
-                subtitle={[shortPath(row.path, home), row.branch, note].filter(Boolean).join(" · ")}
+                subtitle={[row.path, row.branch, note].filter(Boolean).join(" · ")}
                 subtitleLines={2}
+                subtitleEllipsize="middle"
                 leading={row.isGit ? "arrow.triangle.branch" : "folder"}
                 meta={accessLabel(row.access)}
                 destructive={!!row.problem}
@@ -259,8 +289,9 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
                 <ListRow
                   key={choice.id}
                   title={choice.name}
-                  subtitle={shortPath(choice.path, home)}
-                  subtitleLines={1}
+                  subtitle={choice.path}
+                  subtitleLines={2}
+                  subtitleEllipsize="middle"
                   leading={choice.is_git ? "arrow.triangle.branch" : "folder"}
                   disabled={busy !== null || full}
                   onPress={() => void addProject(choice)}
@@ -275,18 +306,27 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
       ) : null}
 
       {browse ? (
-        <>
-          <SectionHeader title={locateKey ? `Locate ${locateKey === "main" ? project.name : draft.rows.find((row) => row.key === locateKey)?.alias ?? "folder"} in ${shortPath(browse.path, home)}` : `Choose a folder in ${shortPath(browse.path, home)}`} inset />
-          <InsetGroup>
-            <ListRow title={locateKey ? "Use this folder" : "Add this folder"} leading="folder.badge.plus" disabled={busy !== null || (!locateKey && full)} onPress={() => void add(browse.path)} />
-            {browse.parent ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => void open(browse.parent!)} /> : null}
-            {browse.directories.map((d) => (
-              <ListRow key={d.path} title={d.name} leading="folder" chevron onPress={() => void open(d.path)} />
-            ))}
-            {!browse.directories.length ? <Empty variant="inline" title="No subfolders here." /> : null}
-          </InsetGroup>
-          {browse.has_more ? <SectionFooter inset>{"Some folders aren’t listed. Open a folder to see inside it."}</SectionFooter> : null}
-        </>
+        <FolderBrowser
+          browse={browse}
+          home={home}
+          title={
+            locateKey
+              ? `Locate ${locateKey === "main" ? project.name : draft.rows.find((row) => row.key === locateKey)?.alias ?? "folder"} in ${shortPath(browse.path, home)}`
+              : undefined
+          }
+          onOpen={(path) => void open(path)}
+          choose={locateKey ? { title: "Use this folder", disabled: busy !== null, onPress: () => void add(browse.path) } : undefined}
+          selection={
+            locateKey
+              ? undefined
+              : {
+                  selected,
+                  onToggle: (path) => setSelected((current) => toggleFolder(current, path)),
+                  already: [project.path, ...draft.rows.map((row) => row.path)],
+                  full: draft.rows.length + selected.length >= PROJECT_ROOTS_MAX,
+                }
+          }
+        />
       ) : null}
 
       <View style={{ gap: space.md, marginTop: space.lg }}>
@@ -305,15 +345,28 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
           <Button role="plain" onPress={() => setPickingProject(false)}>
             Done choosing
           </Button>
-        ) : (
+        ) : locateKey ? (
           <Button role="plain" onPress={() => { setLocateKey(null); setBrowse(null); }}>
-            Done browsing
+            Cancel
           </Button>
+        ) : (
+          <>
+            <Button role="prominent" busy={busy === "adding"} disabled={!selected.length || busy !== null} onPress={() => void addBatch()}>
+              {selected.length ? addFoldersLabel(selected.length) : "Add folders"}
+            </Button>
+            <Button role="plain" disabled={busy !== null} onPress={() => { setSelected([]); setBrowse(null); }}>
+              Cancel
+            </Button>
+          </>
         )}
-        <Button busy={busy === "saving"} disabled={!draftChanged(draft) || !!blocker || busy !== null} onPress={() => void save()}>
-          Save
-        </Button>
-        {blocker && draftChanged(draft) ? <T tone="secondary">{blocker}</T> : null}
+        {!browse ? (
+          <>
+            <Button busy={busy === "saving"} disabled={!draftChanged(draft) || !!blocker || busy !== null} onPress={() => void save()}>
+              Save
+            </Button>
+            {blocker && draftChanged(draft) ? <T tone="secondary">{blocker}</T> : null}
+          </>
+        ) : null}
       </View>
     </Page>
   );
