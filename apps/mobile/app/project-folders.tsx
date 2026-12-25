@@ -19,6 +19,7 @@ import {
   removeRoot,
   saveBlocker,
   setRootAccess,
+  setRootAlias,
   supportsLocateMain,
   supportsProjectRootsExistingProject,
   supportsProjectRootsLocate,
@@ -29,6 +30,7 @@ import { PROJECT_ROOTS_MAX, codes, type ProjectsBrowseResult, type RootIssue } f
 import { homeOf, shortPath } from "../src/state/projectList";
 import { currentClient, errorText, machineHub, refresh, rpc } from "../src/state/runtime";
 import { useLists } from "../src/state/useLists";
+import { Alert } from "../src/ui/Alert";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
 import { Button, Empty, ErrorBanner, Page, T } from "../src/ui/primitives";
@@ -37,7 +39,7 @@ import { space } from "../src/ui/theme";
 // A project's additional folders on the phone (#997): the same one-batch draft as the desktop's Folders dialog
 // (`projectRoots.ts`). Folders are picked from the host's own folder browser, or an existing project on the same
 // computer joins by its main folder alone. Both are previewed by the daemon, reviewed
-// (access, order, removal) and saved once with the revision the draft started from. Back discards the draft.
+// (name, access, order, removal) and saved once with the revision the draft started from. Back discards the draft.
 export default function ProjectFolders() {
   const { projectId } = useLocalSearchParams<{ projectId: string }>();
   const lists = useLists(null);
@@ -179,6 +181,27 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
     }
   };
 
+  // Rename edits the draft only, like access and order. A name another folder already uses stays
+  // on the row with its problem note and blocks Save, so the clash is visible before anything saves.
+  const rename = (row: (typeof draft.rows)[number]) =>
+    Alert.prompt(
+      `Rename “${row.alias}”`,
+      "This name is only in this project. The folder on disk keeps its name.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Rename",
+          onPress: (value?: string) => {
+            const alias = value?.trim();
+            if (!alias || alias === row.alias) return;
+            setDraft((d) => setRootAlias(d, row.key, alias));
+          },
+        },
+      ],
+      "plain-text",
+      row.alias,
+    );
+
   const blocker = saveBlocker(draft);
   const full = draft.rows.length >= PROJECT_ROOTS_MAX;
   const sameMachine = projects.filter((choice) => machineHub().routeFor({ project_id: choice.id }) === target);
@@ -219,6 +242,7 @@ function FoldersEditor({ project, projects }: { project: NonNullable<ReturnType<
             const alias = aliasProblem(draft, row.key);
             const note = row.problem?.message ?? alias ?? (row.missing ? "Not found on disk." : row.isGit ? null : PLAIN_FOLDER_NOTE);
             const menu: MenuItem[] = [
+              { title: "Rename…", icon: "pencil.line", onPress: () => rename(row) },
               { title: accessLabel("read_write"), subtitle: ACCESS_HINT.read_write, checked: row.access === "read_write", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_write")) },
               { title: accessLabel("read_only"), subtitle: ACCESS_HINT.read_only, checked: row.access === "read_only", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_only")) },
               ...(row.missing && canLocate
