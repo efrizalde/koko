@@ -21,6 +21,8 @@ Settle a thread when its work is done but its history and worktree should stay p
 
 **Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A project can use its own time instead under **Settings, Projects, When a thread settles**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
 
+**Settings → General → Archive settled threads** is off by default. Pick 7, 30 or 90 days and a thread that stays settled that long archives on its own, with its finished children, like archiving it by hand. Snoozed and failed threads stay settled, and so does a thread an enabled scheduled task keeps. Archived threads can be brought back from the Archived list.
+
 <a id="while-it-works"></a>
 
 ## Talk to an agent while it works

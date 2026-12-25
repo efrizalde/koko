@@ -4368,6 +4368,8 @@ export interface Settings {
   compaction?: CompactionSettings;
   /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
+  /** "Archive settled threads". Absent: never, settled threads stay settled. */
+  archive_settled_after?: ArchiveSettledAfter;
   /** How long an ACP agent may go without turn progress before its turn fails as stopped
    * responding. Absent: each agent's own default bound. Applies to new turns only. */
   acp_idle_limit?: AcpIdleLimit;
@@ -4416,6 +4418,9 @@ export interface UsageSettings {
 
 /** How long a top-level thread goes without a turn before it auto-settles. */
 export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
+
+/** How long a settled thread stays settled before it archives on its own. */
+export type ArchiveSettledAfter = "never" | "seven_days" | "thirty_days" | "ninety_days";
 
 /** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
  * minutes without progress, or off (a wedged agent then holds its turn until stopped). */

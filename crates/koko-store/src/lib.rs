@@ -344,6 +344,12 @@ pub struct OlderRow {
     /// A scheduled check with no reply settled it quietly (`quiet_settled:` meta): it belongs in
     /// Older/Settled at once, not after the inactivity period, until a safeguard lifts it out.
     pub quiet_settled: bool,
+    /// Snoozed right now, until a time still ahead or indefinitely: the person asked to be
+    /// reminded later, so it never archives on its own while settled.
+    pub snoozed: bool,
+    /// An enabled schedule keeps this thread for its runs: archiving it would make those runs
+    /// fail, so it never archives on its own while settled.
+    pub schedule_kept: bool,
 }
 
 /// A thread that could owe settle cleanup (`Store::settle_candidates`).
@@ -1350,12 +1356,14 @@ impl Store {
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
                           OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
-                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id),
+                        t.snoozed_indefinitely OR (t.snoozed_until IS NOT NULL AND t.snoozed_until > ?1),
+                        EXISTS (SELECT 1 FROM schedules s WHERE s.thread_id = t.id AND s.enabled = 1)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.parent_thread_id IS NULL AND t.subagent IS NULL AND t.delegation IS NULL
                    AND t.inbound IS NULL AND t.coordinator_project_id IS NULL",
             )?;
-            let rows = st.query_map([], |r| {
+            let rows = st.query_map([Utc::now().to_rfc3339()], |r| {
                 let status: String = r.get(3)?;
                 let created_at = parse_time(r.get(7)?)?;
                 let last_turn = r.get::<_, Option<String>>(9)?.map(parse_time).transpose()?;
@@ -1371,6 +1379,8 @@ impl Store {
                     waiting: r.get(10)?,
                     settled_manually: r.get(8)?,
                     quiet_settled: r.get(11)?,
+                    snoozed: r.get(12)?,
+                    schedule_kept: r.get(13)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

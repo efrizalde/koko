@@ -4307,6 +4307,11 @@ pub struct Settings {
     pub compaction: CompactionSettings,
     /// How long a thread goes without a turn before it auto-settles.
     pub older_after: OlderAfter,
+    /// How long a settled thread stays settled before it archives on its own. Off by default:
+    /// settling alone never archives. A thread an enabled schedule keeps never archives this way,
+    /// since archiving makes its scheduled runs fail.
+    #[serde(default)]
+    pub archive_settled_after: ArchiveSettledAfter,
     /// How long an ACP agent may go without turn progress before Koko fails the turn as
     /// stopped responding. Applies to turns started after the change.
     #[serde(default)]
@@ -4614,6 +4619,31 @@ impl OlderAfter {
             Self::ThreeDays => Some(chrono::Duration::days(3)),
             Self::SevenDays => Some(chrono::Duration::days(7)),
             Self::ThirtyDays => Some(chrono::Duration::days(30)),
+        }
+    }
+}
+
+/// Archive a settled thread once it has stayed settled this long, counted from when it settled
+/// (`Thread.older_at`), by hand or on its own. The optional third stage after Settled: off unless
+/// the person picks a time, and archived threads follow the usual archive rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveSettledAfter {
+    #[default]
+    Never,
+    SevenDays,
+    ThirtyDays,
+    NinetyDays,
+}
+
+impl ArchiveSettledAfter {
+    /// How long a thread stays settled before it archives, or `None` when settled threads stay put.
+    pub fn duration(self) -> Option<chrono::Duration> {
+        match self {
+            Self::Never => None,
+            Self::SevenDays => Some(chrono::Duration::days(7)),
+            Self::ThirtyDays => Some(chrono::Duration::days(30)),
+            Self::NinetyDays => Some(chrono::Duration::days(90)),
         }
     }
 }
@@ -5165,6 +5195,7 @@ impl Default for Settings {
             network: NetworkSettings::default(),
             compaction: CompactionSettings::default(),
             older_after: OlderAfter::default(),
+            archive_settled_after: ArchiveSettledAfter::default(),
             acp_idle_limit: AcpIdleLimit::default(),
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),

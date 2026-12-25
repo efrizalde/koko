@@ -1,6 +1,6 @@
 // General: what a new thread starts with, and how agents behave on this computer.
 import { ASK_DEADLINE_DEFAULTS, askDeadlineOptions } from "../../../../../packages/koko-client/src/requestCards";
-import { OLDER_AFTER_CHOICES, olderAfter } from "../../../../../packages/koko-client/src/older";
+import { ARCHIVE_SETTLED_AFTER_CHOICES, OLDER_AFTER_CHOICES, archiveSettledAfter, olderAfter } from "../../../../../packages/koko-client/src/older";
 import { ACP_IDLE_LIMIT_CHOICES, acpIdleLimit, acpIdleLimitHint } from "../../../../../packages/koko-client/src/acpIdleLimit";
 import { providerDisplayName, type Settings } from "../../state/protocol";
 import { useSettingsProviders } from "../../state/machineProviders";
@@ -98,6 +98,18 @@ function GeneralBody() {
               onPress: () => set({ older_after: choice.value }),
             }))}
           />
+          {settings.archive_settled_after !== undefined ? (
+            <ListRow
+              title="Archive settled threads"
+              subtitle="Snoozed, failed and schedule threads stay settled."
+              value={ARCHIVE_SETTLED_AFTER_CHOICES.find((choice) => choice.value === archiveSettledAfter(settings))?.label}
+              valueMenu={ARCHIVE_SETTLED_AFTER_CHOICES.map((choice) => ({
+                title: choice.label,
+                checked: choice.value === archiveSettledAfter(settings),
+                onPress: () => set({ archive_settled_after: choice.value }),
+              }))}
+            />
+          ) : null}
         </Section>
       ) : null}
       <Section
