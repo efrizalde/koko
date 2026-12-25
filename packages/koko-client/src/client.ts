@@ -210,6 +210,8 @@ interface EventSubscription {
   /** An `events.subscribe` call is in flight; a lagged burst reissues once, not per frame. */
   issuing: boolean;
   lagged: boolean;
+  /** Nobody is showing this thread: kept for its cursor, but not subscribed, so a reconnect reads no snapshot for it (#434). */
+  paused: boolean;
 }
 /** One subscription's replay, bounded by its own progress and by an overall cap. */
 interface ReplayPass {
@@ -226,6 +228,12 @@ interface ReplayPass {
 export type SnapshotHandler = (snapshot: ThreadsGetResult, headSeq: number) => void;
 export interface Subscription {
   unsubscribe(): void;
+  /**
+   * Pause a subscription nobody is showing: the remote subscription ends and a reconnect does not
+   * resubscribe it, so an exited thread's snapshot read cannot delay home reconciliation (#434).
+   * The cursor is kept; unpausing resubscribes from it, snapshot included when the gap is large.
+   */
+  setPaused(paused: boolean): void;
   readonly lastSeq: number | undefined;
 }
 
@@ -685,6 +693,7 @@ export class KokoClient {
       replay: undefined,
       issuing: false,
       lagged: false,
+      paused: false,
       lastSeq: params.after_seq,
       remoteId: undefined,
       generation: 0,
@@ -696,6 +705,26 @@ export class KokoClient {
         this.subscriptions.delete(sub);
         this.endReplay(sub);
         sub.generation++;
+        if (sub.remoteId) {
+          this.byRemoteId.delete(sub.remoteId);
+          void this.call("events.unsubscribe", {
+            subscription_id: sub.remoteId,
+          }).catch(() => {});
+          sub.remoteId = undefined;
+        }
+      },
+      setPaused: (paused) => {
+        if (sub.paused === paused || !this.subscriptions.has(sub)) return;
+        sub.paused = paused;
+        if (!paused) {
+          if (this._status === "open") void this.issueSubscribe(sub);
+          return;
+        }
+        // End the remote side now; a subscribe still in flight is invalidated by the generation
+        // bump, and its answer unsubscribes itself instead of reviving a paused thread.
+        sub.generation++;
+        this.endReplay(sub);
+        sub.ready = undefined;
         if (sub.remoteId) {
           this.byRemoteId.delete(sub.remoteId);
           void this.call("events.unsubscribe", {
@@ -942,7 +971,7 @@ export class KokoClient {
           clearTimeout(this.openTimer);
           this.openedAt = this.now();
           this.setStatus("open");
-          for (const sub of this.subscriptions) void this.issueSubscribe(sub);
+          for (const sub of this.subscriptions) if (!sub.paused) void this.issueSubscribe(sub);
           this.scheduleHeartbeat();
         } catch {
           if (this.ws === socket && !this.stopped)
@@ -1196,6 +1225,7 @@ export class KokoClient {
   }
 
   private async issueSubscribe(sub: EventSubscription) {
+    if (sub.paused) return;
     const generation = ++sub.generation;
     sub.issuing = true;
     sub.lagged = false;

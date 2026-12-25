@@ -14,7 +14,7 @@ import { writeFileSync } from 'node:fs'
 writeFileSync(process.env.KOKO_DATA_DIR! + '/daemon.port', '1')
 writeFileSync(process.env.KOKO_DATA_DIR! + '/daemon.token', 'fixture')
 KokoClient.prototype.connect = () => {}
-KokoClient.prototype.subscribeEvents = (() => ({ unsubscribe() {}, lastSeq: 0 })) as typeof KokoClient.prototype.subscribeEvents
+KokoClient.prototype.subscribeEvents = (() => ({ unsubscribe() {}, setPaused() {}, lastSeq: 0 })) as typeof KokoClient.prototype.subscribeEvents
 KokoClient.prototype.call = (async (method: string, p: { thread_id?: string }) => {
   if (method === 'subagents.messages') return []
   if (method === 'threads.get') return { thread: threads.find(t => t.id === p.thread_id), transcript: [], pending_approvals: [], notes: '' }
