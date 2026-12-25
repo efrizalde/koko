@@ -6,6 +6,10 @@ import { harness } from '../dialogs/gpuixHarness.tsx'
 
 const { MarkdownPreview } = await import('./MarkdownPreview.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
+const { armedPreviewCopy } = await import('./previewCopy.ts')
+const { onWindowKeyDown } = await import('../nav/keys.ts')
+const { setKeyPlatform } = await import('../platform/keys.ts')
+const { noteWindowSelectionChange } = await import('../transcript/quoteSelection.ts')
 
 const filler = (word: string, count = 40) => Array.from({ length: count }, (_, i) => `${word} paragraph ${i}.\n`).join('\n')
 type Harness = ReturnType<typeof harness>
@@ -102,4 +106,42 @@ test('the outline is one tab stop, arrows move focus, and a folded entry counts 
     expect(tab(0)).toBe(-1)
     h.fire(h.find('md-outline-depth-6')!, { eventType: 'click' })
   } finally { h.close() }
+})
+
+test('a press outside ends the Select All claim, and a drag entering claims it again', async () => {
+  const restore = setKeyPlatform('darwin')
+  const h = harness()
+  const selectAll = () => onWindowKeyDown({ key: 'a', modifiers: { cmd: true } } as never)
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+  try {
+    h.render(<ThemeProvider><MarkdownPreview source={SOURCE} file="notes.md" /></ThemeProvider>)
+    const root = h.find('markdown-preview')!
+    h.fire(root, { eventType: 'focus' })
+    selectAll()
+    expect(armedPreviewCopy('First')).toBe(SOURCE.trimEnd())
+    // A right press outside opens a menu whose Copy still takes the armed copy.
+    h.fire(root, { eventType: 'mouseDownOutside', button: 2, isRightClick: true })
+    await tick()
+    expect(armedPreviewCopy('First')).toBe(SOURCE.trimEnd())
+    // A left press outside ends the claim, but only after the tick, so a
+    // press on a menu Copy item copies the whole file before it ends.
+    h.fire(root, { eventType: 'mouseDownOutside', button: 0 })
+    expect(armedPreviewCopy('First')).toBe(SOURCE.trimEnd())
+    await tick()
+    expect(armedPreviewCopy('First')).toBeNull()
+    // Select All after the outside press arms nothing: the claim is gone,
+    // so a word picked outside the preview copies only that word.
+    selectAll()
+    expect(armedPreviewCopy('First')).toBeNull()
+    // A drag that started outside claims the preview as it enters, so its
+    // covered sections stay painted and Select All arms this preview again.
+    // A drag carrying no text selection, a tab say, claims nothing.
+    h.fire(root, { eventType: 'mouseMove', pressedButton: 0 })
+    selectAll()
+    expect(armedPreviewCopy('First')).toBeNull()
+    noteWindowSelectionChange(true)
+    h.fire(root, { eventType: 'mouseMove', pressedButton: 0 })
+    selectAll()
+    expect(armedPreviewCopy('First')).toBe(SOURCE.trimEnd())
+  } finally { noteWindowSelectionChange(false); h.close(); restore() }
 })
