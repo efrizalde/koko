@@ -17,7 +17,7 @@ Start with [installation and a first session](README.md#start-a-session). Return
 
 ## Keep the thread list short
 
-Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread or stops what it started.
+Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread. It stops what the thread started only when the project asks for that under **Settings, Projects, When a thread settles**.
 
 **Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
 
@@ -107,6 +107,8 @@ A project can include more folders than its main one: a service in another check
 
 Open the project's **Folders**: on the desktop, use **Add projects or folders…** in the project's menu, or the same command in the palette; on the phone, use **Folders** on the project's screen. Then add the folders, and choose an access for each:
 
+**Add a project…** in **Folders** adds another project on the same computer by its main folder alone. Its own additional folders, chats and settings stay its own, and a project that already includes this one is refused, so access never goes through a cycle.
+
 | Access | What an agent can do |
 | :--- | :--- |
 | Read and write | Read and edit the folder. This is the default for a Git checkout. |
@@ -117,7 +119,7 @@ A new chat gets every folder that can be reached, at the project's access. The c
 - **Harnesses.** Claude Code and Codex receive additional folders, and both enforce read-only access. Other harnesses don't receive them, so the default leaves the folders out, and an explicit choice is refused.
 - **Full access** can't keep a folder read-only, so read-only folders stay out of a Full access chat.
 - **Worktree chats** never write to a folder's shared checkout. Each read-write Git folder gets the chat's own worktree, on the chat's `koko/<thread>` branch. A plain folder can't be isolated, so it is read only. Removing the chat's worktree removes these worktrees too. Their work is kept first in the folder repository's `refs/koko/worktree-recovery/<thread>/folders/<folder>` refs.
-- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push, staging, stash, branch and pull request rows use. Switching branches works in a folder's shared checkout; a folder with its own worktree for the chat keeps the chat's branch. A read-only folder shows its status, branches and stashes, but refuses commits, pushes, staging, stashes, branch switches and pull requests.
+- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push, staging, stash, branch and pull request rows use. In the Changes tab, the **Commit** source has a folder picker when the chat has Git folders, so its history and commit diffs read the folder you pick. Switching branches works in a folder's shared checkout; a folder with its own worktree for the chat keeps the chat's branch. A read-only folder shows its status, branches and stashes, but refuses commits, pushes, staging, stashes, branch switches and pull requests.
 
 If a folder moves, **Locate** in **Folders** points the same folder record at its new home, keeping its name and access. Chats that already started keep the old path and lose the folder; new chats get the new home.
 
@@ -150,6 +152,7 @@ Enable the terminal command from **Settings → About**. The Mac symlink goes to
 koko status
 koko providers
 koko new -p . --worktree "Trace how the first screen opens."
+koko new -p . --interaction plan "Plan the export change before touching code."
 koko threads
 koko send <thread-id> "Summarize the changes and their checks."
 koko ls <project-id> src

@@ -54,6 +54,7 @@ import {
   wikiKey,
   type AlertKind,
 } from "../../../../packages/koko-client/src/mdDialects";
+import { requestPinJump, threadLinkSeq } from "../state/pinsModel";
 import { useNotes } from "../state/notes";
 import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
@@ -217,6 +218,10 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                     // Seeding prepends, so words already drafted there stay. Nothing sends.
                     if (target.text) seedComposerText(target.threadId, target.text);
                     if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
+                    // A saved excerpt's From link names its message: land on it,
+                    // paging older history in the same way a pin jump does (#312).
+                    const seq = threadLinkSeq(link[2]!);
+                    if (seq) requestPinJump(target.threadId, { seq });
                     router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   }
                   else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");

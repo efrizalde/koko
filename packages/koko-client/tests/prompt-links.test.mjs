@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePromptLink, promptLinkHref } from "../src/promptLinks.ts";
+import { parsePromptLink, promptLinkFromParams, promptLinkHref } from "../src/promptLinks.ts";
 import { chatLink } from "../src/chatLinks.ts";
 import { parseThreadLink, threadLinkHref } from "../src/forkMachine.ts";
 
@@ -59,4 +59,20 @@ test("thread prompt links strip invisible characters and ignore dangerous parame
   assert.deepEqual(parseThreadLink(`koko://thread/${id}#?text=hi`), { threadId: id });
   assert.deepEqual(parseThreadLink(`koko://thread/${id}?text=%20#&send=1`), { threadId: id });
   assert.equal(parseThreadLink(`koko://thread/not-a-uuid?text=hi`), null);
+});
+
+test("router-decoded prompt link params follow the same rules as the raw link", () => {
+  // How a mobile deep link arrives: query already decoded, repeats as arrays.
+  const parsed = promptLinkFromParams({
+    text: ["hi\u200bthere", "second value is not read"],
+    repo: "koko", provider: "codex", model: "gpt-5", pr: "efrizalde/koko#45",
+    permission: "full-access", branch: "main", worktree: "1", send: "1",
+  });
+  assert.deepEqual(parsed, {
+    text: "hithere", repo: "koko", provider: "codex", model: "gpt-5",
+    pullRequest: "efrizalde/koko#45", removedInvisible: 1,
+  });
+  assert.equal(promptLinkFromParams({}), null);
+  assert.equal(promptLinkFromParams({ text: "  " }), null);
+  assert.equal(promptLinkFromParams({ text: [] }), null);
 });

@@ -5,8 +5,10 @@ import { transcriptMarkdownStyle } from '../native/markdown.ts'
 // chevron. Values cite `chatTypography.ts` and `kit.css`.
 
 import type { StyleDesc } from '@gpuix/react'
+import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { Icon } from '../icons.tsx'
 import { currentSvgFor } from '../icons/iconSets.ts'
+import { controlsFor } from '../kit/controls.ts'
 import { FONT_MONO, FONT_UI, type Theme } from '../theme.ts'
 import { ink, Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
@@ -40,6 +42,12 @@ export function alpha(color: string, a: number): string {
   if (!m) return color
   const [r, g, b, base = '1'] = m[1].split(/[\s,]+/)
   return `rgba(${r}, ${g}, ${b}, ${Number(Math.min(1, Number(base) * a).toFixed(3))})`
+}
+
+/** The brand accent (`brand-accent`, DESIGN.md) at an opacity: lime in dark and olive in light, since lime vanishes on bone.
+ *  Any other color theme uses its own accent, at the contrast that keeps it readable as text. */
+export function brandAccent(t: Theme, a = 1): string {
+  return alpha(!t.isDefaultKoko ? controlsFor(t).accentFg : t.variant === 'dark' ? KOKO_COLORS.lime : '#526d28', a)
 }
 
 /** `text-destructive` at an opacity. */

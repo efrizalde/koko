@@ -11,6 +11,7 @@ import {
   MAX_DIFF_COMMENTS,
   parseStoredDiffComments,
   reanchorComment,
+  renamedCommentPath,
   type DiffComment,
 } from './diffComments.ts'
 
@@ -65,7 +66,10 @@ export function createDiffCommentQueue(
       const queue = commentsFor(threadId)
       let changed = false
       const next = queue.map((comment) => {
-        if (comment.path !== path || comment.source !== source) return comment
+        // A renamed file revalidates under its new path, so its comments
+        // follow the rename instead of stranding on the old path.
+        if (comment.source !== source) return comment
+        if (comment.path !== path && renamedCommentPath(comment.path, patch) !== path) return comment
         const reanchored = reanchorComment(comment, patch)
         if (reanchored !== comment) changed = true
         return reanchored

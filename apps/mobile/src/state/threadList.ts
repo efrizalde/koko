@@ -10,6 +10,7 @@ import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
 import { reconcileRestoredPlaces, restoredSortTime } from "./restoredPlace.ts";
+import { isSideChat } from "./sideChatModel.ts";
 import { effectiveUpdatedAt, type LiveProgressOf } from "../../../../packages/koko-client/src/liveProgress.ts";
 import {
   isFreeChatProject,
@@ -82,6 +83,9 @@ export function filterThreads({
   return threads
     .filter((t) => {
       if (isChildThread(t)) return false;
+      // Side chats live beside their parent, not in the main list (#51);
+      // a closed one stays findable under Archived.
+      if (!filter.archived && isSideChat(t)) return false;
       if (filter.archived ? t.status !== "archived" : t.status === "archived") return false;
       if (!inSpace(t.project_id, projects, spaceId)) return false;
       if (filter.agent && t.provider.kind !== filter.agent) return false;

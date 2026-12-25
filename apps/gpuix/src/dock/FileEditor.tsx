@@ -12,6 +12,7 @@ import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Button } from '../kit/Button.tsx'
 import { expandReplacement, findMatches, offsetOfLine, parseGoToLine, replaceAllText, type FindOptions } from './fileFind.ts'
@@ -200,6 +201,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
     caretLine: () => node.current ? lineOf(text.current, caps().getInputSelection(node.current.id).start) : 1,
   }
   const closeFind = () => { setFind(null); if (node.current) renderer.focusElement?.(node.current.id) }
+  const editMenu = useEditMenu({ value: () => text.current, testId: 'file-editor', elementId: () => node.current?.id ?? null, focus: () => { if (node.current) renderer.focusElement?.(node.current.id) } })
   // While the editor or its find field has focus, ⌘F and ⌘G are the file's, not the thread's (`find/keys.ts`).
   const ownerRef = useKeyboardOwnerRef()
   const focused = useRef(false)
@@ -254,6 +256,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
         <Button size="sm" variant="ghost" testId="file-replace-all" disabled={!find.count} onClick={replaceAll}>Replace all</Button>
       </div>}
     </div>}
+    <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <CodeEditorInput
       ref={(element) => { node.current = element; ownerRef(element) }}
       testId="file-editor"
@@ -288,5 +291,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
       }}
       style={{ flexGrow: 1, minHeight: 0, minWidth: 0, height: '100%', paddingTop: 4, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20, color: t.text }}
     />
+    </div>
+    {editMenu.menu}
   </div>
 }

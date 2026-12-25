@@ -1,7 +1,9 @@
 // "Folders" (#997): the main project plus additional folders anywhere on the same machine, edited as one draft and saved
 // once. Main is pinned first and can't be removed; it keeps the project's identity, icon and default working directory.
 // "Add folders…" opens the system picker with several folders at once (or, when the platform has none, or the project is
-// on another computer, the in-app browser over `projects.browse`, where checkboxes select and rows navigate). Every batch
+// on another computer, the in-app browser over `projects.browse`, where checkboxes select and rows navigate).
+// "Add a project…" picks existing projects on the same computer; only each main folder joins, never its own
+// additional folders or chats, and the daemon refuses one that already reaches this project. Every batch
 // is previewed by the daemon and lands in the draft with its problems shown; nothing is saved until Save, which sends the
 // complete list with the revision the draft started from. Cancel drops the draft; a failed save keeps it.
 import { useWindowSize } from '@gpuix/react'
@@ -12,11 +14,13 @@ import {
   PLAIN_FOLDER_NOTE,
   accessLabel,
   addCandidates,
+  addExistingProjects,
   aliasProblem,
   applyParams,
   draftChanged,
   draftFromProject,
   draftPaths,
+  existingProjectChoices,
   moveRoot,
   relocateRoot,
   removeRoot,
@@ -24,6 +28,7 @@ import {
   setRootAccess,
   setRootAlias,
   supportsProjectRoots,
+  supportsProjectRootsExistingProject,
   supportsProjectRootsLocate,
   withIssues,
   writableCount,
@@ -83,8 +88,10 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
   const [client] = useState(() => { try { return projectClient(project.id) } catch { return null } })
   const supported = supportsProjectRoots(client?.info?.features)
   const canLocate = supportsProjectRootsLocate(client?.info?.features)
+  const canAddProject = supportsProjectRootsExistingProject(client?.info?.features)
+  const allProjects = useApp((s) => s.projects)
   const [draft, setDraft] = useState<RootsDraft>(() => draftFromProject(project, hostId))
-  const [mode, setMode] = useState<'list' | 'browse'>('list')
+  const [mode, setMode] = useState<'list' | 'browse' | 'projects'>('list')
   const [locateKey, setLocateKey] = useState<string | null>(null)
   const [busy, setBusy] = useState<'adding' | 'saving' | null>(null)
   const [error, setError] = useState('')
@@ -108,6 +115,22 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
       setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, FOLD_CASE))
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check those folders' }))
+    } finally {
+      if (ticket === generation.current) setBusy(null)
+    }
+  }
+
+  const previewProjects = async (picks: Project[]) => {
+    if (!client || !picks.length) return
+    const ticket = ++generation.current
+    setBusy('adding'); setError('')
+    try {
+      const result = await client.call('projects.roots.preview', { project_id: project.id, paths: picks.map((pick) => pick.path), draft: draftPaths(draft) })
+      if (ticket !== generation.current) return
+      const zipped = picks.flatMap((pick, index) => (result.candidates[index] ? [{ project: pick, candidate: result.candidates[index] }] : []))
+      setDraft((current) => addExistingProjects(current, { hostId, projectId: project.id }, zipped, FOLD_CASE))
+    } catch (e) {
+      if (ticket === generation.current) setError(problemLine(e, { action: 'check those projects' }))
     } finally {
       if (ticket === generation.current) setBusy(null)
     }
@@ -179,6 +202,19 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
 
   useEffect(() => () => { generation.current++ }, [])
 
+  if (mode === 'projects') {
+    const sameMachine = allProjects.filter((choice) => (machineOfProjectId(choice.id) ?? 'local') === hostId)
+    return (
+      <ProjectPicker
+        project={project}
+        choices={existingProjectChoices(sameMachine, project, draft, FOLD_CASE)}
+        local={local}
+        onCancel={() => setMode('list')}
+        onAdd={(picks) => { setMode('list'); void previewProjects(picks) }}
+      />
+    )
+  }
+
   if (mode === 'browse' && client) {
     return (
       <FolderBrowser
@@ -237,6 +273,11 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
           {local && supported && (
             <Button testId="folders-browse" variant="ghost" size="sm" icon={A.browseFolders} motion="browseFolders" disabled={!!busy} onClick={() => setMode('browse')}>
               Browse in Koko
+            </Button>
+          )}
+          {supported && canAddProject && (
+            <Button testId="folders-add-project" variant="ghost" size="sm" disabled={!!busy || draft.rows.length >= PROJECT_ROOTS_MAX} onClick={() => setMode('projects')}>
+              Add a project…
             </Button>
           )}
           <div style={{ flexGrow: 1 }} />
@@ -442,6 +483,69 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
         <Button testId="folders-browse-cancel" variant="secondary" onClick={onCancel}>Back</Button>
         <Button testId="folders-browse-add" variant="primary" kbd="⌘↵" disabled={locateAlias ? count !== 1 : !count} onClick={() => onAdd(selected)}>
           {locateAlias ? 'Use this folder' : count ? `Add ${count} ${count === 1 ? 'folder' : 'folders'}` : 'Add folders'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Existing projects on the same computer, ticked in one batch like the folder browser. Only each
+ * project's main folder joins; its own folders, chats and settings stay its own. A project that
+ * already reaches this one comes back from preview as a problem row, so the refusal is visible.
+ */
+function ProjectPicker({ project, choices, local, onCancel, onAdd }: {
+  project: Project
+  choices: Project[]
+  local: boolean
+  onCancel: () => void
+  onAdd: (picks: Project[]) => void
+}) {
+  const t = useTheme()
+  const c = useControls()
+  const window = useWindowSize({ intervalMs: 250 })
+  const [selected, setSelected] = useState<string[]>([])
+  const toggle = (id: string) => setSelected((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]))
+  const picks = choices.filter((choice) => selected.includes(choice.id))
+  const count = picks.length
+
+  return (
+    <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers) && count) onAdd(picks) }} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <Label color={t.text} size={17} lineHeight={22} weight={600}>{`Add a project to ${project.name}`}</Label>
+        <Label color={t.textSecondary} size={13} lineHeight={19}>Tick the projects to add. Only each main folder joins; its other folders and chats stay its own.</Label>
+      </div>
+      <div testId="folders-projects-list" role="list" aria-label="Projects on this computer" style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 4, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, backgroundColor: c.ink(0.015), overflowY: 'scroll', height: Math.max(180, Math.min(380, window.height - 340)) }}>
+        {choices.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>No other projects on this computer can be added.</Label>}
+        {choices.map((choice) => {
+          const checked = selected.includes(choice.id)
+          const path = local ? tildify(choice.path, homedir()) : choice.path
+          return (
+            <div key={choice.id} role="listitem" testId={`folders-project-${choice.name}`} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderRadius: RADIUS.md, ...(checked ? { backgroundColor: c.ink(0.04) } : {}) }}>
+              <Checkbox checked={checked} onCheckedChange={() => toggle(choice.id)} aria-label={`Select ${choice.name}`} testId={`folders-project-check-${choice.name}`} />
+              <div role="button" tabIndex={0} aria-label={`Select ${choice.name}`} aria-pressed={checked} onClick={() => toggle(choice.id)} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle(choice.id) }} style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, cursor: 'pointer' }}>
+                <Icon source={choice.is_git ? N.repo : N.folder} size={14} color={t.textSecondary} />
+                <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
+                  <Label color={t.text} size={13} lineHeight={18} truncate>{choice.name}</Label>
+                  <Label color={t.textTertiary} size={11.5} lineHeight={16} font={FONT_MONO} truncate>{path}</Label>
+                </div>
+                {!choice.is_git && <Badge variant="outline" size="sm">Folder</Badge>}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {count > 0 && (
+        <div testId="folders-projects-selected" aria-live="polite">
+          <Label color={t.textSecondary} size={12} lineHeight={17} truncate>
+            {`${count} selected: ${picks.map((pick) => pick.name).join(', ')}`}
+          </Label>
+        </div>
+      )}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        <Button testId="folders-projects-cancel" variant="secondary" onClick={onCancel}>Back</Button>
+        <Button testId="folders-projects-add" variant="primary" kbd="⌘↵" disabled={!count} onClick={() => onAdd(picks)}>
+          {count ? `Add ${count} ${count === 1 ? 'project' : 'projects'}` : 'Add projects'}
         </Button>
       </div>
     </div>
