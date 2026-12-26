@@ -35,7 +35,7 @@ import {
   useSchedulesFeed,
 } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
-import { scheduleActionSpoken, type ScheduleAction } from './scheduleActionSpoken.ts'
+import { openScheduleAction, scheduleActionSpoken, type ScheduleAction } from './scheduleActionSpoken.ts'
 
 export function SchedulesPage({ width }: { width?: number }) {
   const t = useTheme()
@@ -122,33 +122,36 @@ export function SchedulesBar() {
   const t = useTheme()
   const schedule = useSchedules((s) => (s.openId && !s.creating ? s.schedules[s.openId] ?? null : null))
   const creating = useSchedules((s) => s.creating)
-  const [action, setAction] = useState<(ScheduleAction & { id: string }) | null>(null)
+  const [action, setAction] = useState<ScheduleAction>(null)
   const busy = !!action && !action.landed
+  const ownAction = openScheduleAction(action, schedule ? listKey(schedule.holder, schedule.id) : null)
+  const ownBusy = !!ownAction && !ownAction.landed
   const repoState = schedule?.repo ? scheduleRepoState(schedule.repo) : null
   const runnable = !repoState || repoState === 'approved'
   const toggle = async () => {
     if (!schedule || busy) return
     const kind = schedule.enabled ? 'pause' : 'resume'
-    setAction({ kind, name: schedule.name, id: schedule.id })
+    const key = listKey(schedule.holder, schedule.id)
+    setAction({ kind, name: schedule.name, key })
     const landed = await setScheduleEnabled(schedule, !schedule.enabled)
-    setAction(landed ? { kind, name: schedule.name, id: schedule.id, landed: true } : null)
+    setAction(landed ? { kind, name: schedule.name, key, landed: true } : null)
   }
   const run = async () => {
     if (!schedule || busy) return
-    setAction({ kind: 'run', name: schedule.name, id: schedule.id })
+    setAction({ kind: 'run', name: schedule.name, key: listKey(schedule.holder, schedule.id) })
     try { await runScheduleNow(schedule) } finally { setAction(null) }
   }
   return (
     <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingRight: 8 }}>
-      <div testId="schedule-action-announcer" role="status" aria-live="polite" aria-label={scheduleActionSpoken(action && schedule && action.id === schedule.id ? action : null)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <div testId="schedule-action-announcer" role="status" aria-live="polite" aria-label={scheduleActionSpoken(ownAction)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} size={13} lineHeight={19.5} weight={500} truncate>{creating ? 'New schedule' : schedule?.name ?? 'Schedules'}</Label>
       <div style={{ flexGrow: 1 }} />
       {creating && <Button testId="schedule-cancel" variant="ghost" onClick={() => setSchedules({ creating: null })}>Cancel</Button>}
       {schedule && !schedule.unavailable && (
         <>
           {/* A shared schedule (#300) pauses, resumes and runs only once this computer approved its current content. */}
-          {runnable && <Button testId="schedule-toggle" variant="ghost" busy={busy && action?.kind !== 'run'} disabled={busy && action?.kind === 'run'} onClick={() => void toggle()}>{schedule.enabled ? 'Pause' : 'Resume'}</Button>}
-          {runnable && <Button testId="schedule-run-now" busy={busy && action?.kind === 'run'} disabled={busy && action?.kind !== 'run'} onClick={() => void run()}>Run now</Button>}
+          {runnable && <Button testId="schedule-toggle" variant="ghost" busy={ownBusy && ownAction?.kind !== 'run'} disabled={busy && !(ownBusy && ownAction?.kind !== 'run')} onClick={() => void toggle()}>{schedule.enabled ? 'Pause' : 'Resume'}</Button>}
+          {runnable && <Button testId="schedule-run-now" busy={ownBusy && ownAction?.kind === 'run'} disabled={busy && !(ownBusy && ownAction?.kind === 'run')} onClick={() => void run()}>Run now</Button>}
           <Menu
             testId="schedule-more"
             align="end"

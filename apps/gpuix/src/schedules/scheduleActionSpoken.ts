@@ -1,4 +1,9 @@
-export type ScheduleAction = { kind: 'run' | 'pause' | 'resume' | 'delete'; name: string; landed?: boolean } | null
+export type ScheduleAction = { kind: 'run' | 'pause' | 'resume' | 'delete'; name: string; key?: string; landed?: boolean } | null
+
+/** The pinned action only belongs to the open schedule when their full list keys match. */
+export function openScheduleAction(action: ScheduleAction, openKey: string | null): ScheduleAction {
+  return action?.key && action.key === openKey ? action : null
+}
 
 export function scheduleActionSpoken(action: ScheduleAction): string {
   if (!action) return ''
