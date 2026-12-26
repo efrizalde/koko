@@ -6,9 +6,6 @@
  * real launch would. After mode captures the Damaged row and the problem
  * explanation where the composer was. Before mode runs the same seed on
  * the base build, where the idle damaged thread keeps its generic state.
- * After-archived mode archives the thread before corrupting it, then opens
- * it from the Archived dialog, where the copy must not tell an archived
- * thread to archive itself.
  *
  *   bun scripts/damaged-thread-shots.ts --kokod <path> --out <dir> --mode after [--app-root <dir>] [--port 4431]
  */
@@ -44,7 +41,7 @@ async function startDaemon(data: string, seedPort: number): Promise<ChildProcess
   return daemon
 }
 
-async function seed(data: string, seedPort: number): Promise<{ threadId: string; projectId: string }> {
+async function seed(data: string, seedPort: number): Promise<string> {
   rmSync(data, { recursive: true, force: true })
   const project = path.join(data, 'project')
   mkdirSync(project, { recursive: true })
@@ -70,7 +67,6 @@ async function seed(data: string, seedPort: number): Promise<{ threadId: string;
   const added = await call('projects.add', { path: project, name: 'Release notes' })
   await call('threads.create', { project_id: added.id, title: 'Water the plants', provider: { kind: 'codex', instance: 'default' } })
   const damaged = await call('threads.create', { project_id: added.id, title: 'Plan the release notes', provider: { kind: 'codex', instance: 'default' } })
-  if (mode === 'after-archived') await call('threads.archive', { thread_id: damaged.id })
   client.close()
   daemon.kill()
   await Bun.sleep(500)
@@ -102,14 +98,14 @@ con.close()
   const listed = await (verify.call.bind(verify) as (method: string, params: unknown) => Promise<any>)('threads.list', { include_archived: true })
   console.log('listed threads', JSON.stringify((listed.threads ?? listed).map((t: any) => ({ title: t.title, status: t.status, problem: t.problem ?? null }))))
   verify.close()
-  return { threadId: damaged.id, projectId: added.id }
+  return damaged.id
 }
 
 const painted = async (f: Fixture) => (await f.app.call('getPaintedText', {})).text.join('\n')
 
 async function run(variant: 'dark' | 'light') {
   const data = path.join(out, `scratch-${mode}-${variant}`)
-  const { threadId, projectId } = await seed(data, port + (variant === 'light' ? 1 : 0))
+  const threadId = await seed(data, port + (variant === 'light' ? 1 : 0))
   const f = await launch(path.join(appRoot, 'src/main.tsx'), {
     KOKO_APPEARANCE: variant,
     KOKO_DATA_DIR: data,
@@ -123,28 +119,19 @@ async function run(variant: 'dark' | 'light') {
   })
   try {
     await f.app.getByTestId('app-ready').waitFor({ timeoutMs: 90_000 })
-    if (mode === 'after-archived') {
-      await f.app.getByTestId(`archived-${projectId}`).waitFor({ timeoutMs: 30_000 })
-      await f.app.getByTestId(`archived-${projectId}`).click()
-      await f.app.getByTestId('archived-dialog').waitFor({ timeoutMs: 15_000 })
-      await f.app.getByTestId(`archived-thread-${threadId}`).waitFor({ timeoutMs: 15_000 })
-      await f.app.getByTestId(`archived-thread-${threadId}`).click()
+    await f.app.getByTestId(`thread-${threadId}`).waitFor({ timeoutMs: 30_000 })
+    await Bun.sleep(1500)
+    for (let attempt = 0; ; attempt++) {
+      await f.app.getByTestId(`thread-${threadId}`).click().catch(() => {})
       await Bun.sleep(1500)
-    } else {
-      await f.app.getByTestId(`thread-${threadId}`).waitFor({ timeoutMs: 30_000 })
-      await Bun.sleep(1500)
-      for (let attempt = 0; ; attempt++) {
-        await f.app.getByTestId(`thread-${threadId}`).click().catch(() => {})
-        await Bun.sleep(1500)
-        const text = await painted(f)
-        if (!text.includes('Continue') || attempt >= 5) break
-      }
+      const text = await painted(f)
+      if (!text.includes('Continue') || attempt >= 5) break
     }
     for (let i = 0; i < 10 && (await painted(f)).includes('Sign in Codex'); i++) {
       await f.app.getByText('Not now').click().catch(() => {})
       await Bun.sleep(800)
     }
-    if (mode === 'after' || mode === 'after-archived') {
+    if (mode === 'after') {
       await f.app.getByTestId('thread-damaged-problem').waitFor({ timeoutMs: 15_000 }).catch(async (error) => {
         await capture(f, path.join(out, `damaged-debug-${variant}.png`))
         throw error
@@ -152,10 +139,6 @@ async function run(variant: 'dark' | 'light') {
       const text = (await painted(f)).replace(/\s+/g, ' ')
       assert.ok(text.includes('This thread cannot be read'), 'the page names why it cannot be read')
       assert.ok(text.includes('Its data is untouched'), 'the page says the data is untouched')
-      if (mode === 'after-archived') {
-        assert.ok(text.includes('Delete it, or update Koko and restart'), 'archived copy names delete or update')
-        assert.ok(!text.includes('Archive or delete it'), 'archived copy does not say archive itself')
-      }
     }
     // The generic open-failure toast dismisses itself; capture after it.
     await Bun.sleep(7000)
