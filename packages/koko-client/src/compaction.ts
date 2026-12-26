@@ -35,11 +35,11 @@ export function idleCompactionDetail(mode: IdleCompaction): string {
 export const AUTO_COMPACT_CHOICES: readonly (number | null)[] = [null, 100_000, 150_000, 200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000]
 
 /** Harnesses whose own auto-compact limit Koko can set (`autoCompactWindow`, `model_auto_compact_token_limit`,
- * `compaction.buffer`, `compaction.thresholdTokens`). Pi, Cursor, Antigravity and Grok Build have none. */
+ * `compaction.buffer`, `compaction.thresholdTokens`). Pi, Cursor, Antigravity, Grok Build and Muse Code have none. */
 export const AUTO_COMPACT_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "omp"]
 
 /** Harnesses with a fixed manual compaction the daemon accepts (`is_compact_message`'s gate). */
-export const MANUAL_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp", "cursor", "grok-build"]
+export const MANUAL_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp", "cursor", "grok-build", "muse"]
 
 /**
  * Whether the compact action is offered: a fixed harness once it has a session, or a generic ACP

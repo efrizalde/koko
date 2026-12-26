@@ -29,6 +29,15 @@ describe('savedMessageMarkdown', () => {
     expect(body).toStartWith('> ````\n> echo ```done```\n> ````')
   })
 
+  test('a comment sits between the quote and the link', () => {
+    expect(savedMessageMarkdown('warm the cache', 'Thread', id, 7, {}, '  this fixed the cold start  '))
+      .toBe('> warm the cache\n\nthis fixed the cold start\n\n[From Thread](koko://thread/t1?seq=7)')
+    expect(savedMessageMarkdown('warm the cache', 'Thread', id, 7, undefined, 'whole message, same idea'))
+      .toBe('> warm the cache\n\nwhole message, same idea\n\n[From Thread](koko://thread/t1?seq=7)')
+    expect(savedMessageMarkdown('warm the cache', 'Thread', id, 7, {}, '   '))
+      .toBe('> warm the cache\n\n[From Thread](koko://thread/t1?seq=7)')
+  })
+
   test('a long excerpt is bounded and says so', () => {
     const body = savedMessageMarkdown('x'.repeat(5000), 'Thread', id, 7, {})
     expect(body).toContain('x'.repeat(4000))

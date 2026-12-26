@@ -18,6 +18,7 @@ import { toast } from '../shell/toasts.tsx'
 import { projectClient, projectClientOrNull, threadClient, threadClientOrNull, useApp, useProjectLive, useThreadLive } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { addSecretSpoken } from './addSecretSpoken.ts'
 
 const NAME_RULE = /^[A-Z_][A-Z0-9_]*$/
 
@@ -50,24 +51,27 @@ function AddSecretSheet({ threadId, projectId, close, busy, setBusy }: { threadI
   const { renderer } = useGpuix()
   const valueInput = useRef<PublicInstance | null>(null)
   const editMenu = useEditMenu({ value: () => value.current, disabled: busy, secure: !revealed, testId: 'add-secret-value', elementId: () => valueInput.current?.id ?? null, focus: () => { if (valueInput.current) renderer?.focusElement?.(valueInput.current.id) } })
-  const [check, setCheck] = useState<SecretsTargetResult | { error: string } | null>(null)
+  const [checkState, setCheckState] = useState<{ key: string; check: SecretsTargetResult | { error: string } } | null>(null)
+  const [savingName, setSavingName] = useState('')
   const valid = NAME_RULE.test(name)
   const threadLive = useThreadLive(threadId), projectLive = useProjectLive(threadId ? null : projectId)
   const live = threadLive && projectLive
 
   useEffect(() => {
     const client = threadId ? threadClientOrNull(threadId) : projectClientOrNull(projectId)
-    if (!client || !valid || !file.trim()) { setCheck(null); return }
+    if (!client || !valid || !file.trim()) { setCheckState(null); return }
+    const key = `${name}\n${file.trim()}`
     let alive = true
     const timer = setTimeout(() => {
       client.call('secrets.target', { ...workspace, env_key: name, file: file.trim() })
-        .then((result) => { if (alive) setCheck(result) })
-        .catch((e) => { if (alive) setCheck({ error: problemLine(e, { action: 'check that file' }) }) })
+        .then((result) => { if (alive) setCheckState({ key, check: result }) })
+        .catch((e) => { if (alive) setCheckState({ key, check: { error: problemLine(e, { action: 'check that file' }) } }) })
     }, 200)
     return () => { alive = false; clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name, file, valid, threadId, projectId, live])
 
+  const check = checkState?.key === `${name}\n${file.trim()}` ? checkState.check : null
   const result = check && !('error' in check) ? check : null
   const blocked = !check || (!!check && 'error' in check) || !!result?.tracked || (!!result && !result.ignored)
   const message = !valid || !check ? null
@@ -80,7 +84,7 @@ function AddSecretSheet({ threadId, projectId, close, busy, setBusy }: { threadI
 
   const save = async () => {
     if (busy || !valid || !hasValue || blocked) return
-    setBusy(true); setError('')
+    setBusy(true); setSavingName(name); setError('')
     try {
       const client = threadId ? threadClient(threadId) : projectClient(projectId)
       if (!client) throw new Error('Reconnect and try again.')
@@ -94,8 +98,10 @@ function AddSecretSheet({ threadId, projectId, close, busy, setBusy }: { threadI
     }
   }
 
+  const spoken = addSecretSpoken({ error, busy, savingName, invalidName: !!name && !valid, message })
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 16 }}>
+      <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <Label color={t.text} size={17} lineHeight={22} weight={600}>Add a secret</Label>
         <Label color={t.textSecondary} size={12.5} lineHeight={17}>{projectName ? `For ${projectName}. ` : ''}{SECRET_REQUEST_COPY.footnote}</Label>

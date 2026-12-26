@@ -120,6 +120,13 @@ impl Orchestrator {
         Ok(true)
     }
 
+    /// Acknowledge a turn by id, before it settles: `pal_join.rs` uses it for
+    /// a turn a Koko restart cut off.
+    pub(super) fn acknowledge_turn_hold(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<()> {
+        self.inner.store.meta_set(&ack_key(thread_id), &turn_id.to_string())?;
+        Ok(())
+    }
+
     /// Emptying the queue acknowledges the hold: follow-ups queued later
     /// are new work, not the paused ones, and dispatch normally.
     pub(super) fn acknowledge_queue_hold(&self, thread_id: ThreadId) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { isAltGrText, isAltOnly, isBackKey, isEmacsCtrl, isFocusGroupModifier, isForwardKey, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord, isPrimaryNotAltGr, isSpaceModifier, keyCaps, setKeyPlatform, SHORTCUT, shortcutCaps, shortcutLabel } from './keys.ts'
+import { isAltGrText, isAltOnly, isBackKey, isEmacsCtrl, isFocusGroupModifier, isForwardKey, isOtherCommand, isPrimary, isPrimaryChord, isPrimaryNotAltGr, isSpaceModifier, keyCaps, setKeyPlatform, SHORTCUT, shortcutCaps, shortcutLabel } from './keys.ts'
 
 let restore: (() => void) | null = null
 const on = (platform: NodeJS.Platform) => { restore?.(); restore = setKeyPlatform(platform) }
@@ -29,10 +29,9 @@ describe('macOS', () => {
     expect(isBackKey({ key: '[', modifiers: { cmd: true } })).toBe(true)
     expect(isBackKey({ key: 'left', modifiers: { alt: true } })).toBe(false)
     expect(isForwardKey({ key: ']', modifiers: { cmd: true } })).toBe(true)
-    expect(isOpenParentKey({ key: 'up', modifiers: { cmd: true } })).toBe(true)
     expect(isSpaceModifier({ ctrl: true })).toBe(true)
     expect(isSpaceModifier({ alt: true })).toBe(false)
-    expect([SHORTCUT.back, SHORTCUT.forward, SHORTCUT.openParent, SHORTCUT.space, SHORTCUT.terminalCopy, SHORTCUT.terminalLatest]).toEqual(['⌘[', '⌘]', '⌘↑', '⌃', '⌘C', '⌘End'])
+    expect([SHORTCUT.back, SHORTCUT.forward, SHORTCUT.space, SHORTCUT.terminalCopy, SHORTCUT.terminalLatest]).toEqual(['⌘[', '⌘]', '⌃', '⌘C', '⌘End'])
   })
 })
 
@@ -90,15 +89,13 @@ for (const platform of ['win32', 'linux'] as const) describe(platform, () => {
     expect(isBackKey({ key: '[', modifiers: { ctrl: true } })).toBe(false)
     expect(isBackKey({ key: 'left', modifiers: { alt: true, ctrl: true } })).toBe(false)
     expect(isForwardKey({ key: 'right', modifiers: { alt: true } })).toBe(true)
-    expect(isOpenParentKey({ key: 'up', modifiers: { alt: true } })).toBe(true)
-    expect(isOpenParentKey({ key: 'up', modifiers: { ctrl: true } })).toBe(false)
     expect(isSpaceModifier({ alt: true })).toBe(true)
     expect(isSpaceModifier({ ctrl: true })).toBe(false)
     expect(shortcutLabel(SHORTCUT.terminalCopy)).toBe('Ctrl+Shift+C')
     expect(shortcutLabel(SHORTCUT.terminalPaste)).toBe('Ctrl+Shift+V')
     expect(shortcutLabel(SHORTCUT.terminalFind)).toBe('Ctrl+Shift+F')
     expect(shortcutLabel(SHORTCUT.terminalLatest)).toBe('Ctrl+Shift+End')
-    expect(shortcutLabel(SHORTCUT.openParent)).toBe('Alt+↑')
+    expect(shortcutLabel('⌥↑')).toBe('Alt+↑')
   })
 })
 
