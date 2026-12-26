@@ -12,7 +12,7 @@ import {
   quoteIntoThread,
   quotePart,
 } from "../src/state/quote";
-import { selectedQuoteText } from "../src/state/quoteChipsModel";
+import { selectedCodeLanguage, selectedQuoteText } from "../src/state/quoteChipsModel";
 import { errorText, getState, useListedThread } from "../src/state/runtime";
 import { sideChatRefusal } from "../src/state/sideChatModel";
 import { failedToast } from "../src/ui/failedToast";
@@ -61,13 +61,16 @@ export default function QuotePart() {
   };
   // The excerpt lands in a new note in the source thread's project, with
   // the same From link a whole-message save writes, so opening it jumps
-  // back to this message. A failed save keeps the sheet and its selection.
+  // back to this message. Like desktop, the excerpt is bounded to the
+  // quote cap and a selection inside a code block stays code. A failed
+  // save keeps the sheet and its selection.
   const saveToNote = async () => {
     if (!selected || saving) return;
     setSaving(true);
     try {
       const thread = getState().threads.find((candidate) => candidate.id === pending.source.threadId);
-      const body = savedMessageMarkdown(selected, thread?.title ?? "", pending.source.threadId, pending.source.seq);
+      const codeLanguage = selectedCodeLanguage(pending.text, selection) ?? undefined;
+      const body = savedMessageMarkdown(selected, thread?.title ?? "", pending.source.threadId, pending.source.seq, { codeLanguage });
       const note = await createNote({ projectId: thread?.project_id ?? null, body });
       clearPendingQuotePart();
       router.back();

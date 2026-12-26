@@ -20,7 +20,7 @@ import { TextArea } from '../kit/TextArea.tsx'
 import { TokenChip } from '../kit/TokenChip.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { openSystemSettings, systemSettingsFailure } from './external.ts'
-import { DRIVER_NAME, INSTALL_CHECKS, checkTitle, OWN_ROW_CHECKS, PANE_ACCESSIBILITY, PANE_SCREEN, activeDriver, computerOs, driverHint, driverSetting, noteKey, offeredDrivers, readyHint, safetyNote, thisComputer } from './computerModel.ts'
+import { COMPUTER_UNSUPPORTED, COMPUTER_UNSUPPORTED_TITLE, DRIVER_NAME, INSTALL_CHECKS, checkTitle, OWN_ROW_CHECKS, PANE_ACCESSIBILITY, PANE_SCREEN, activeDriver, computerOs, computerSpoken, driverHint, driverSetting, noteKey, offeredDrivers, readyHint, safetyNote, thisComputer } from './computerModel.ts'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -80,19 +80,21 @@ export function ComputerUse() {
     }
   }
   if (!settings) return null
-  if (loadError && !status) return <Section title="Computer use"><div style={{ padding: 16 }}><ProblemLine error={loadError} action="check computer use" retry={() => setRefreshKey((key) => key + 1)} testId="computer-problem" /></div></Section>
-  if (status && !status.supported) return <Section title="Computer use"><Row title="Not available here" description="Computer use is not supported on this operating system yet." /></Section>
   const needsInstall = !!status && (!status.installed || status.checks.some((check) => INSTALL_CHECKS.includes(check.name) && check.name !== 'installed' && !check.ok))
+  const needsInstallMessage = status?.checks.find((check) => !check.ok && INSTALL_CHECKS.includes(check.name))?.message
+  const readiness = !enabled ? undefined : status?.ready ? readyHint(os) : status ? 'Finish setup below to start.' : undefined
+  const announcer = <div role="status" aria-live="polite" aria-label={computerSpoken({ failed: !!loadError, supported: status ? status.supported : null, busy, driverName: DRIVER_NAME[driver], update: !!status?.installed, enabled, ready: !!status?.ready, installed: !!status?.installed, needsInstall, readiness, installMessage: needsInstall ? needsInstallMessage : undefined })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  if (loadError && !status) return <>{announcer}<Section title="Computer use"><div style={{ padding: 16 }}><ProblemLine error={loadError} action="check computer use" retry={() => setRefreshKey((key) => key + 1)} testId="computer-problem" /></div></Section></>
+  if (status && !status.supported) return <>{announcer}<Section title="Computer use"><Row title={COMPUTER_UNSUPPORTED_TITLE} description={COMPUTER_UNSUPPORTED} /></Section></>
   // Only macOS has permissions to grant; Windows and Linux show the doctor's checks instead.
   const permissions = os === 'macos' && !!status && status.enabled && status.installed && !needsInstall
   const missingPermission = !!permissions && (status.accessibility !== 'granted' || status.screen_recording !== 'granted')
   const problems = status?.checks.filter((check) => !check.ok && !OWN_ROW_CHECKS.includes(check.name)) ?? []
-  const readiness = !enabled ? undefined : status?.ready ? readyHint(os) : status ? 'Finish setup below to start.' : undefined
   const onChooseDriver = (value: string) => update({ driver: driverSetting(value as ComputerDriver, offered) })
   const openPane = (address: string, pane: string) => void openSystemSettings(address).catch((error) => toast.problem('Couldn’t open System Settings', { tone: 'warning', icon: 'lock', description: systemSettingsFailure(pane, '').replace(/^Couldn’t open System Settings\. /, ''), secondary: { label: 'Copy', onClick: () => { void writeClipboardText(errorMessage(error)).catch(() => {}) } } }))
   const update = (patch: Partial<NonNullable<typeof computer>>) => void updateSettings({ computer_use: { enabled, foreground: 'ask', ...latestSettings()?.computer_use, ...patch } })
-  const needsInstallMessage = status?.checks.find((check) => !check.ok && INSTALL_CHECKS.includes(check.name))?.message
-  return <>
+    return <>
+    {announcer}
     <Section id="computer-access" title="Access">
       <Row title={`Let agents use apps on ${where}`} description="Agents can read an app’s window and click and type in it. You approve each app the first time a conversation uses it." status={readiness}><Switch testId="computer-enabled" aria-label={`Let agents use apps on ${where}`} checked={enabled} onCheckedChange={(checked) => update({ enabled: checked })} /></Row>
       <Row title="Your cursor and keyboard" description="Agents work in the background and leave your cursor alone. When a step needs the real cursor, or you ask to watch, they can ask to take over for that app."><Select testId="computer-foreground" label="Your cursor and keyboard" value={computer?.foreground ?? 'ask'} onChange={(foreground) => update({ foreground: foreground as 'ask' | 'never' })} options={[{ value: 'ask', label: 'Ask first' }, { value: 'never', label: 'Never' }]} /></Row>

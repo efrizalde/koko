@@ -89,6 +89,7 @@ Daemon menjalankan agent dan menyimpan riwayat sesi. Ponsel, terminal, dan deskt
 | Pi dan Oh My Pi | [RPC lewat standard I/O](GUIDE.md#pi-and-oh-my-pi) |
 | Antigravity | [CLI agy](GUIDE.md#antigravity), dengan ACP pada versi yang mendukung |
 | Grok Build (dulu Cursor) | [ACP lewat standard I/O](GUIDE.md#grok-build) |
+| Muse Code | [Muse Session Protocol lewat standard I/O](GUIDE.md#muse-code) |
 | Agent ACP lain | Agent Client Protocol, lewat **More agents** di Settings |
 
 Model, metode login, dan pilihan persetujuan mengikuti harness yang terpasang.
