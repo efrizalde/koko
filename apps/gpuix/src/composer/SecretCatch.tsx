@@ -25,10 +25,12 @@ import { Label, useTheme } from '../ui.tsx'
 import { projectClient, projectClientOrNull, threadClient, threadClientOrNull, useProjectLive, useThreadLive } from '../state.ts'
 
 /** What the strip stores into: the open thread, or the project's folder for a chat that has not started. */
-export interface SecretWorkspace { thread_id?: string; project_id?: string }
-const workspaceClient = (workspace: SecretWorkspace) => workspace.thread_id ? threadClient(workspace.thread_id) : projectClient(workspace.project_id)
+export interface SecretWorkspace { thread_id?: string; project_id?: string; machine_id?: string }
+const workspaceClient = (workspace: SecretWorkspace) => workspace.thread_id ? threadClient(workspace.thread_id, workspace.machine_id) : projectClient(workspace.project_id, workspace.machine_id)
 /** The checks run while the form is open: `null` while the machine is away, and they run again once it is back. */
-const workspaceClientOrNull = (workspace: SecretWorkspace) => workspace.thread_id ? threadClientOrNull(workspace.thread_id) : projectClientOrNull(workspace.project_id)
+const workspaceClientOrNull = (workspace: SecretWorkspace) => workspace.thread_id ? threadClientOrNull(workspace.thread_id, workspace.machine_id) : projectClientOrNull(workspace.project_id, workspace.machine_id)
+/** Machine identity picks the client only; the daemon params name the thread or project on that machine. */
+const workspaceParams = (workspace: SecretWorkspace) => workspace.thread_id ? { thread_id: workspace.thread_id } : { project_id: workspace.project_id }
 
 export const CATCH_FILES = ['.env.local', '.env'] as const
 const NAME_RULE = /^[A-Z_][A-Z0-9_]*$/
@@ -67,7 +69,7 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
   const inFlight = useRef(false)
   const checked = useRef(false)
   const valid = NAME_RULE.test(name)
-  const threadLive = useThreadLive(workspace.thread_id), projectLive = useProjectLive(workspace.thread_id ? null : workspace.project_id)
+  const threadLive = useThreadLive(workspace.thread_id, workspace.machine_id), projectLive = useProjectLive(workspace.thread_id ? null : workspace.project_id, workspace.machine_id)
   const live = threadLive && projectLive
 
   // The first look picks the file: an existing git-ignored env file first, else `.env.local`. After the person chooses, it stays.
@@ -77,7 +79,7 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
     if (!client || !valid) return
     void (async () => {
       try {
-        const results = await Promise.all(CATCH_FILES.map(async f => [f, await client.call('secrets.target', { ...workspace, env_key: name, file: f }).catch(() => null)] as const))
+        const results = await Promise.all(CATCH_FILES.map(async f => [f, await client.call('secrets.target', { ...workspaceParams(workspace), env_key: name, file: f }).catch(() => null)] as const))
         if (!alive) return
         if (!picked.current && !inFlight.current) {
           const best = results.find(([f, r]) => f === '.env' && r?.exists && r.ignored && !r.tracked) ?? results.find(([f, r]) => f === '.env.local' && r?.exists && r.ignored && !r.tracked)
@@ -100,12 +102,12 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
     const delay = checked.current ? 200 : 0
     checked.current = true
     const timer = setTimeout(() => {
-      client.call('secrets.target', { ...workspace, env_key: name, file })
+      client.call('secrets.target', { ...workspaceParams(workspace), env_key: name, file })
         .then(result => { if (alive) setCheckState({ key, check: result }) })
         .catch(e => { if (alive) setCheckState({ key, check: { error: problemLine(e, { action: 'check that file' }) } }) })
     }, delay)
     return () => { alive = false; clearTimeout(timer) }
-  }, [name, file, valid, workspace.thread_id, workspace.project_id, live])
+  }, [name, file, valid, workspace.thread_id, workspace.project_id, workspace.machine_id, live])
 
   const check = checkState?.key === secretCatchCheckKey(workspace, name, file) ? checkState.check : null
   const result = check && !('error' in check) ? check : null
@@ -124,7 +126,7 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
       // The person asked: a machine that is away says so ("SatyaMas is offline") instead of doing nothing.
       const client = workspaceClient(workspace)
       if (!client) throw new Error('Reconnect and try again.')
-      const stored = await client.call('secrets.store', { ...workspace, env_key: name, value: match.value, file, add_to_gitignore: addIgnore })
+      const stored = await client.call('secrets.store', { ...workspaceParams(workspace), env_key: name, value: match.value, file, add_to_gitignore: addIgnore })
       onStored(secretId, { name: stored.env_key, file: stored.file, gitignoreUpdated: stored.gitignore_updated })
     } catch (e) {
       const line = problemSentence(e, { action: 'store the key' })

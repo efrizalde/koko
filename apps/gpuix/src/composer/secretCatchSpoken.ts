@@ -5,8 +5,8 @@
 // key value itself never speaks. A stored key keeps the composer feedback
 // line as the single spoken source.
 /** A target check belongs to one workspace, name, and file. Switching any of them clears it. */
-export function secretCatchCheckKey(workspace: { thread_id?: string; project_id?: string }, name: string, file: string): string {
-  return `${workspace.thread_id ?? ''}\n${workspace.project_id ?? ''}\n${name}\n${file}`
+export function secretCatchCheckKey(workspace: { thread_id?: string; project_id?: string; machine_id?: string }, name: string, file: string): string {
+  return JSON.stringify([workspace.machine_id ?? 'local', workspace.thread_id ?? '', workspace.project_id ?? '', name, file])
 }
 
 export function secretCatchSpoken(input: {

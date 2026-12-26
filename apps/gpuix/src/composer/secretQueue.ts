@@ -36,12 +36,15 @@ export function beginHeldSecretStore(
 export interface SecretStoreWorkspace {
   thread_id?: string
   project_id?: string
+  /** The owning machine; unset is the machine the user is at. Thread and project ids repeat across machines. */
+  machine_id?: string
 }
 
 /** The workspace a store belongs to, whichever composer instance shows it. */
 export function secretStoreWorkspaceKey(workspace: SecretStoreWorkspace | null): string | null {
-  if (workspace?.thread_id) return `thread:${workspace.thread_id}`
-  if (workspace?.project_id) return `project:${workspace.project_id}`
+  const machine = workspace?.machine_id ?? 'local'
+  if (workspace?.thread_id) return JSON.stringify([machine, 'thread', workspace.thread_id])
+  if (workspace?.project_id) return JSON.stringify([machine, 'project', workspace.project_id])
   return null
 }
 

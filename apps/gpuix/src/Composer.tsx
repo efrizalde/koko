@@ -358,6 +358,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       readOnly={palNeedsModel}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
+      workspaceMachineId={thread.machineId}
       currentThreadId={threadId}
       thread={thread}
       placeholder={
@@ -594,6 +595,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       draftKey={`${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`}
       placeholder={extras.placeholder ?? (coordinator ? 'Describe the outcome, constraints, and what success looks like' : undefined)}
       projectId={projectId ?? undefined}
+      workspaceProjectId={machine.chosen?.projectId ?? projectId ?? undefined}
+      workspaceMachineId={machine.machineId}
       above={tray}
       launch
       allowEmptySend={!!extras.task}
@@ -1024,6 +1027,10 @@ export interface ComposerViewProps {
   draftKey: string
   /** Enables @ files and the skill catalog (`views/Composer.tsx` `projectId`). */
   projectId?: ProjectId
+  /** The project id on `workspaceMachineId`, when it differs from the listed `projectId` (a draft aimed at another machine). */
+  workspaceProjectId?: ProjectId
+  /** The machine that owns the thread or draft project; unset is the machine the user is at. Ids repeat across machines. */
+  workspaceMachineId?: MachineId
   currentThreadId?: string
   /** The open thread: its slash commands (`composer/commands.ts`) replace the home screen's. */
   thread?: StateThread
@@ -1218,10 +1225,15 @@ export function ComposerView(input: ComposerViewProps) {
   const composerInstanceRef = useRef<string | null>(null)
   if (composerInstanceRef.current === null) composerInstanceRef.current = crypto.randomUUID()
   const composerInstanceId = composerInstanceRef.current
-  const secretWorkspace = useMemo<SecretWorkspace | null>(
-    () => props.currentThreadId ? { thread_id: props.currentThreadId } : props.projectId ? { project_id: props.projectId } : null,
-    [props.currentThreadId, props.projectId],
-  )
+  const secretWorkspace = useMemo<SecretWorkspace | null>(() => {
+    const machine_id = props.workspaceMachineId && props.workspaceMachineId !== machineHub().localMachineId ? props.workspaceMachineId : undefined
+    const workspace = props.currentThreadId
+      ? { thread_id: props.currentThreadId }
+      : (props.workspaceProjectId ?? props.projectId)
+        ? { project_id: props.workspaceProjectId ?? props.projectId }
+        : null
+    return workspace ? { ...workspace, ...(machine_id ? { machine_id } : {}) } : null
+  }, [props.currentThreadId, props.projectId, props.workspaceProjectId, props.workspaceMachineId])
   const secretWorkspaceKey = secretStoreWorkspaceKey(secretWorkspace)
   // A store outlives this composer in the shared registry, keyed by workspace
   // and held-secret token. Switching away and back remounts with an empty
@@ -2845,7 +2857,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
-            : <SecretNameForm key={secretCatch.id} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
+            : <SecretNameForm key={`${secretCatch.id}:${secretWorkspaceKey ?? ''}`} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
