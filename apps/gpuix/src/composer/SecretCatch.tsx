@@ -55,7 +55,7 @@ export function SecretDetected({ match, heldCount = 1, workspace, onStore, onKee
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** The form: name the variable, pick the file, and see what storing does. */
-export function SecretNameForm({ match, workspace, onCancel, onStored, onStoringChange }: { match: SecretMatch; workspace: SecretWorkspace; onCancel: () => void; onStored: (stored: StoredSecret) => void; onStoringChange: (storing: boolean) => void }) {
+export function SecretNameForm({ secretId, match, workspace, onCancel, onStored, onStoringChange }: { secretId: number; match: SecretMatch; workspace: SecretWorkspace; onCancel: () => void; onStored: (secretId: number, stored: StoredSecret) => void; onStoringChange: (secretId: number, storing: boolean) => boolean }) {
   const t = useTheme()
   const [name, setName] = useState(match.name)
   const [file, setFile] = useState<string>(CATCH_FILES[0])
@@ -114,21 +114,23 @@ export function SecretNameForm({ match, workspace, onCancel, onStored, onStoring
   const addIgnore = !!result && !result.ignored && !result.tracked
   const store = async () => {
     if (inFlight.current || !valid || blocked || !check) return
+    // The parent pins this held secret by id before the daemon call starts.
+    // If it is no longer the head, or another store owns the queue, do not call.
+    if (!onStoringChange(secretId, true)) return
     inFlight.current = true
     picked.current = true
-    onStoringChange(true)
     setBusy(true); setStoring({ name, file }); setError('')
     try {
       // The person asked: a machine that is away says so ("SatyaMas is offline") instead of doing nothing.
       const client = workspaceClient(workspace)
       if (!client) throw new Error('Reconnect and try again.')
       const stored = await client.call('secrets.store', { ...workspace, env_key: name, value: match.value, file, add_to_gitignore: addIgnore })
-      onStored({ name: stored.env_key, file: stored.file, gitignoreUpdated: stored.gitignore_updated })
+      onStored(secretId, { name: stored.env_key, file: stored.file, gitignoreUpdated: stored.gitignore_updated })
     } catch (e) {
       setError(problemSentence(e, { action: 'store the key' }))
     } finally {
       inFlight.current = false
-      onStoringChange(false)
+      onStoringChange(secretId, false)
       setBusy(false)
     }
   }
