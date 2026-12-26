@@ -24,6 +24,7 @@ import { findingFor, filterCounts, reviewFindings, reviewVerb, shortSha, timelin
 import { useReadingPosition } from '../useReadingPosition.ts'
 import { readView, saveView } from '../viewState.ts'
 import { useTimeline } from './useTimeline.ts'
+import { timelineSpoken } from './timelineSpoken.ts'
 import { CommentBox } from '../comment/CommentBox.tsx'
 import { isGitLabMergeRequest } from "../../../../../packages/koko-client/src/pullRequests.ts"
 import { commentEvents } from '../issues/model.ts'
@@ -95,14 +96,17 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
     current.saveDraft(draft)
     onSend()
   }, [onSend])
-  return <GithubImages value={target}><div testId="pr-timeline" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
+  const emptyText = filter === 'all' ? `Nothing has happened on this ${requestName} yet.` : `No ${filter} ${hasMore ? 'in what has loaded so far.' : `on this ${requestName}.`}`
+  const spoken = timelineSpoken({ filter, loaded: !!pr && !(loading && !loaded.length), failed: !!error && !loaded.length, entries: items.length, more: hasMore || full, emptyText })
+  return <GithubImages value={target}><div testId="pr-timeline" style={{ ...column, flexGrow: 1, minHeight: 0, position: 'relative' }}>
+    <div testId="pr-timeline-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ ...row, gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 16, paddingBottom: 10, flexShrink: 0 }}>
       <Segmented size="sm" aria-label="Timeline filter" value={filter} options={TIMELINE_FILTERS.map(f => ({ value: f.value, label: f.label, ...(review.detail?.timeline_counts || loaded.length ? { count: counts[f.value] } : {}) }))} onChange={v => { setFilter(v as TimelineFilter); if (viewKey) saveView(viewKey, { filter: v }) }} tone="neutral" testId="pr-timeline-filter" />
       <div style={{ flexGrow: 1 }} />
       <PickerChip size="sm" square quiet chevron={false} selected={inline} neutral testId="pr-timeline-inline" onClick={() => { setInline(!inline); if (viewKey) saveView(viewKey, { inline: !inline }) }}>Inline comments</PickerChip>
     </div>
     {error && !loaded.length ? <div style={{ padding: 24 }}><Problem error={error} projectId={projectId} noun="this pull request" refresh={review.refresh} /></div> : <virtual-list ref={scroll} {...PR_SCROLL_LAYOUT} testId="pr-timeline-entries" estimatedItemHeight={96} style={{ flexGrow: 1, minHeight: 0 }}>
-      {!pr || (loading && !loaded.length) ? <div key="loading" style={{ padding: 24 }}><PrLoading label="Loading timeline…" rows={5} /></div> : items.length === 0 ? <div key="empty" style={{ padding: 24 }}><Label color={t.textSecondary} size={13}>{filter === 'all' ? `Nothing has happened on this ${requestName} yet.` : `No ${filter} ${hasMore ? 'in what has loaded so far.' : `on this ${requestName}.`}`}</Label></div> : items.map((item, i) => <TimelineRow key={item.id} item={item} last={i === items.length - 1 && !hasMore && !full} inline={inline} selectable={selectable} selected={selected} onToggle={toggle} onAddress={selectable ? select : undefined} requestName={requestName} />)}
+      {!pr || (loading && !loaded.length) ? <div key="loading" style={{ padding: 24 }}><PrLoading label="Loading timeline…" rows={5} /></div> : items.length === 0 ? <div key="empty" style={{ padding: 24 }}><Label color={t.textSecondary} size={13}>{emptyText}</Label></div> : items.map((item, i) => <TimelineRow key={item.id} item={item} last={i === items.length - 1 && !hasMore && !full} inline={inline} selectable={selectable} selected={selected} onToggle={toggle} onAddress={selectable ? select : undefined} requestName={requestName} />)}
       {pr && <div key="more" style={{ ...row, gap: 8, paddingLeft: 24, paddingRight: 24, paddingBottom: 24, paddingTop: 4 }}>
         {error && <Label color={t.warning} size={12}>{problemSentence(error, { action: 'load more of the timeline' })}</Label>}
         {hasMore && <Button testId="pr-timeline-more" size="sm" busy={loading} disabled={loading} onClick={more}>{loading ? 'Loading…' : 'Load more'}</Button>}

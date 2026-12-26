@@ -2383,6 +2383,12 @@ impl Orchestrator {
         Ok(false)
     }
 
+    /// Whether a queued row is a schedule run's prompt, which keeps the queued delivery its run tracks.
+    pub(super) fn is_schedule_message(&self, message_id: MessageId) -> Result<bool> {
+        Ok(self.inner.store.meta_get(&queued_key(message_id))?.is_some()
+            || self.inner.store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}"))?.is_some())
+    }
+
     /// Before a queued message starts its turn: a `fresh_session` run clears the session first.
     pub(super) async fn schedule_before_queued_send(&self, thread_id: ThreadId, message_id: MessageId) {
         let key = queued_key(message_id);

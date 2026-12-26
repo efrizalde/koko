@@ -38,7 +38,8 @@ export function useRemotePals<T>(select: (s: RemotePalsState) => T): T {
 /** Show another computer's Pals, or this computer's with `null`. */
 export const selectComputer = (machineId: string | null) => publish({ selected: machineId })
 
-function setMachinePals(machineId: string, pals: Pal[] | null) {
+/** One computer's list, as its feed read it (also how tests seed it). */
+export function setMachinePals(machineId: string, pals: Pal[] | null) {
   const byMachine = new Map(state.byMachine)
   byMachine.set(machineId, pals)
   publish({ byMachine })
