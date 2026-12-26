@@ -22,6 +22,7 @@ import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { PageBlock, Row, Section } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useResource } from './resource.ts'
+import { toolsSpoken } from './toolsSpoken.ts'
 import { S } from './glyphs.ts'
 import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
 
@@ -57,14 +58,17 @@ export function Tools() {
   const searching = query.trim() !== ''
   const filtered = filterTools(servers, newlyFound, query)
   const nothingMatches = searching && !!view && !!found.data && !filtered.servers.length && !filtered.found.length
+  const emptyText = `No servers match “${query.trim()}”.`
+  const spoken = toolsSpoken({ query, servers: filtered.servers.length, found: filtered.found.length, hiddenAttention: filtered.hiddenAttention, loading: (!view && !gateway.error) || (!found.data && !found.error), failed: !view || !found.data, emptyText })
   const saved = (next: McpGatewayView) => { setLatest(next); gateway.refresh(); found.refresh() }
   return <>
+    <div testId="tools-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 24 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><SearchField testId="tools-search" label="Search servers" placeholder="Search servers" value={query} onChange={setQuery} width="100%" interceptKeys={query ? ['escape'] : undefined} onKeyDown={(event) => { if (event.key === 'escape' && query) { event.preventDefault(); setQuery('') } }} /></div>
         <Button testId="tools-add-server" size="sm" variant="secondary" disabled={!view || full} onClick={() => setEditing('new')}>Add server</Button>
       </div>
-      {searching && filtered.hiddenAttention > 0 && <div testId="tools-hidden-attention" role="status"><Label color={t.warning} size={13} lineHeight={19.5}>{`${filtered.hiddenAttention} hidden ${filtered.hiddenAttention === 1 ? 'server needs' : 'servers need'} attention.`}</Label></div>}
+      {searching && filtered.hiddenAttention > 0 && <div testId="tools-hidden-attention"><Label color={t.warning} size={13} lineHeight={19.5}>{`${filtered.hiddenAttention} hidden ${filtered.hiddenAttention === 1 ? 'server needs' : 'servers need'} attention.`}</Label></div>}
     </div></PageBlock>
     <Section id="tools-gateway" title="MCP gateway">
       <Row title="Offer these servers to agents" description="Set up an MCP server once and Koko gives its tools to the threads you choose, through Koko’s own connection. Agents never see its sign-ins or secret values. Changes apply from each thread’s next turn.">
@@ -94,7 +98,7 @@ export function Tools() {
       {filtered.found.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
     </Section>}
     {nothingMatches && <PageBlock><div testId="tools-no-matches" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 10, paddingBottom: 30 }}>
-      <Label color={t.textSecondary} size={14} lineHeight={21.7}>{`No servers match “${query.trim()}”.`}</Label>
+      <Label color={t.textSecondary} size={14} lineHeight={21.7}>{emptyText}</Label>
     </div></PageBlock>}
     {editing && <ServerSheet key={editing === 'new' ? 'new' : editing.server.name} entry={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
     {adding && <ServerSheet key={`found:${adding.harness}:${adding.name}`} entry={null} found={adding} onClose={() => setAdding(null)} onSaved={saved} />}
