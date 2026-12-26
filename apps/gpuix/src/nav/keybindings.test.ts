@@ -450,7 +450,7 @@ test('split right and down ship on mod+\\ and mod+shift+\\, listed and rebindabl
   expect(chordOwners(parseChord('mod+\\')!).commands.map((owner) => owner.command.id)).toEqual(['split-right'])
   expect(chordOwners(parseChord('mod+shift+\\')!).commands.map((owner) => owner.command.id)).toEqual(['split-down'])
   expect(searchCommands('split').map(command => command.id)).toEqual(['split-right', 'split-down'])
-  expect(searchCommands('mod+\\').map(command => command.id)).toEqual(['split-right'])
+  expect(searchCommands('mod+\\').map(command => command.id)).toEqual(['split-right', 'split-down'])
   expect(searchCommands('mod+shift+\\').map(command => command.id)).toEqual(['split-down'])
   setCommandBinding('split-right', 'alt+\\')
   expect(formatChord(commandChord('split-right')!)).toBe('alt+\\')
