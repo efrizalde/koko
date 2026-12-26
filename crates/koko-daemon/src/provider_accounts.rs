@@ -83,6 +83,10 @@ pub fn credential_keys(kind: ProviderKind) -> &'static [&'static str] {
 fn build_environment(settings: &ProviderSettings, kind: ProviderKind, instance: &str) -> Result<BTreeMap<String, String>> {
     let mut env = settings.env.clone();
     if instance == "default" {
+        // A key in the daemon's own environment is not one the person gave Koko, and Muse would bill it.
+        if kind == ProviderKind::Muse {
+            env.entry("META_API_KEY".into()).or_default();
+        }
         return Ok(env);
     }
     let account = settings
@@ -621,7 +625,8 @@ async fn harness_sign_out(state: &AppState, instance: &ProviderInstance) -> Resu
     })?;
     let binary = koko_drivers::binary::resolve(instance.kind, context.binary.as_ref()).map_err(|error| anyhow!(error.to_string()))?;
     let mut command = tokio::process::Command::new(binary).no_window();
-    command.args(args).envs(&context.env).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
+    command.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
@@ -1264,10 +1269,16 @@ mod grok_build_tests {
         provider.env.insert("META_API_KEY".into(), "key".into());
         let second = environment(&provider, ProviderKind::Muse, "second").unwrap();
         assert_eq!(PathBuf::from(&second["XDG_CONFIG_HOME"]), directory.join("config"));
-        // The driver drops a blank variable, so the key can't sign this account in as someone else.
+        // Left out of the process, so the key can't sign this account in as someone else.
         assert_eq!(second["META_API_KEY"], "");
+        let mut command = tokio::process::Command::new("muse");
+        command.env("META_API_KEY", "inherited");
+        koko_protocol::process::apply_spawn_env(&mut command, &second);
+        assert!(command.as_std().get_envs().any(|(key, value)| key == "META_API_KEY" && value.is_none()));
         assert!(!second.contains_key("XDG_DATA_HOME"), "conversations are shared, so a chat continues on another account");
         let default = environment(&provider, ProviderKind::Muse, "default").unwrap();
         assert_eq!((default["META_API_KEY"].as_str(), default.get("XDG_CONFIG_HOME")), ("key", None));
+        let unset = environment(&ProviderSettings::default(), ProviderKind::Muse, "default").unwrap();
+        assert_eq!(unset["META_API_KEY"], "", "one the daemon inherited is not used either");
     }
 }

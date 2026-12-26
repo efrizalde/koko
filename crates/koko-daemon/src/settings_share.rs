@@ -398,6 +398,20 @@ pub async fn share(state: &AppState, params: SettingsShareParams) -> Result<Sett
             });
             continue;
         }
+        // A machine that says it can't read a newer harness kind gets the rest of the change.
+        let mut patch = patch.clone();
+        if !member.features.is_empty() && !member.features.iter().any(|feature| feature == features::MUSE_V1) {
+            patch.fields.retain(|path, value| !names_newer_kind(path, value));
+        }
+        if patch.fields.is_empty() {
+            machines.push(SettingsShareTarget {
+                machine_id: member.id,
+                name: member.name,
+                state: SettingsShareState::Unsupported,
+                outbox_id: None,
+            });
+            continue;
+        }
         supersede_queued(state, &member.id, &patch);
         let item = crate::network::outbox::enqueue(
             state,
@@ -418,6 +432,20 @@ pub async fn share(state: &AppState, params: SettingsShareParams) -> Result<Sett
         });
     }
     Ok(SettingsShareResult { stamp, here, machines })
+}
+
+/// Whether a shared field names a harness kind older machines can't read, which fails the whole patch there.
+fn names_newer_kind(path: &str, value: &Value) -> bool {
+    let newer = |text: &str| ProviderKind::EVERY.iter().any(|kind| !kind.older_peers_read() && kind.as_str() == text);
+    fn any(value: &Value, newer: &dyn Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(text) => newer(text),
+            Value::Array(items) => items.iter().any(|item| any(item, newer)),
+            Value::Object(fields) => fields.iter().any(|(key, item)| newer(key) || any(item, newer)),
+            _ => false,
+        }
+    }
+    provider_of(path).is_some_and(|kind| !kind.older_peers_read()) || any(value, &newer)
 }
 
 /// Cancel what is queued for `target` that this patch replaces: a queued patch whose fields this one sets
@@ -711,6 +739,16 @@ mod tests {
         }
         let native = SettingsPatch { stamp, fields: BTreeMap::from([("default_provider".to_string(), serde_json::json!("codex"))]) };
         assert!(check_patch(&native).is_ok());
+    }
+
+    #[test]
+    fn a_field_that_names_a_newer_kind_is_found_wherever_the_kind_is() {
+        let names = |path: &str, value: Value| names_newer_kind(path, &value);
+        assert!(names("providers.muse.model", serde_json::json!("muse-spark-1.3")));
+        assert!(names("default_provider", serde_json::json!("muse")));
+        assert!(names("usage", serde_json::json!({ "untracked_providers": ["codex", "muse"] })));
+        assert!(!names("default_provider", serde_json::json!("codex")));
+        assert!(!names("providers.codex.model", serde_json::json!("gpt")));
     }
 
     #[test]

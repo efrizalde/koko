@@ -15,7 +15,8 @@ fn frames(text: &str) -> Vec<(String, Value)> {
 
 /// A session with its first turn sent, as `send_message` leaves it before Muse says anything.
 fn state(mode: PermissionMode) -> State {
-    let mut state = State::new(mode, Some("koko".into()));
+    let deletes = DeleteScope { cwd: "/work/app".into(), home: Some("/home/me".into()), workspace: Some("/work/app".into()) };
+    let mut state = State::new(mode, Some("koko".into()), deletes);
     state.session = "id1".into();
     state.begin("id2".into());
     state
@@ -108,8 +109,40 @@ fn allowed_for_this_session_covers_that_exact_request_until_the_mode_changes() {
     state.decide("a1", true, true, None).unwrap();
     assert!(answers(&mut state, "a2", "make test"));
     assert!(!answers(&mut state, "a3", "make clean"));
-    state.plan = true;
+    state.set_posture(PermissionMode::AcceptEdits, true);
     assert!(!answers(&mut state, "a4", "make test"), "Plan mode allows nothing on its own");
+    state.set_posture(PermissionMode::AcceptEdits, false);
+    assert!(answers(&mut state, "a5", "make test"));
+    state.set_posture(PermissionMode::Auto, false);
+    assert!(!answers(&mut state, "a6", "make test"), "another mode starts with nothing allowed");
+
+    // A delete Koko asks about every time is allowed once, whatever was chosen.
+    assert!(!answers(&mut state, "a7", "rm -rf ~"));
+    state.decide("a7", true, true, None).unwrap();
+    assert!(!answers(&mut state, "a8", "rm -rf ~"));
+}
+
+#[test]
+fn a_resumed_session_is_not_charged_again_for_its_earlier_turns() {
+    let cost = |state: &mut State, turn: &str, total: f64| {
+        state.on(
+            "session/tokenUsage",
+            &json!({ "sessionId": "id1", "turnId": turn, "usage": {}, "cumulative": { "cost": { "usd": total } } }),
+        );
+        let done = events(state.on("turn/completed", &json!({ "sessionId": "id1", "turnId": turn, "terminal": "completed" })));
+        let Some(DriverEvent::TurnCompleted { cost_usd, .. }) = done.last() else { panic!("{done:?}") };
+        *cost_usd
+    };
+    let mut resumed = state(PermissionMode::AcceptEdits);
+    assert_eq!(cost(&mut resumed, "id2", 4.5), None, "what of it is new isn't known");
+    resumed.begin("id3".into());
+    assert_eq!(cost(&mut resumed, "id3", 5.0), Some(0.5));
+
+    let mut fresh = state(PermissionMode::AcceptEdits);
+    fresh.turn = None;
+    fresh.fresh = true;
+    fresh.begin("id2".into());
+    assert_eq!(cost(&mut fresh, "id2", 0.25), Some(0.25));
 }
 
 #[test]
@@ -133,7 +166,27 @@ fn a_command_in_several_stages_is_allowed_as_the_whole_the_person_saw() {
 }
 
 #[test]
-fn koko_answers_only_for_its_own_tools_and_full_access() {
+fn a_command_the_person_refused_stays_refused_at_its_next_stage() {
+    let mut state = state(PermissionMode::AcceptEdits);
+    let stage = |index: u64| {
+        json!({
+            "sessionId": "id1", "approvalId": "a1", "toolName": "bash", "rawArgs": "{\"command\":\"make && make install\"}",
+            "subject": { "kind": "shell", "command": "make && make install" },
+            "currentRequirementId": { "approvalId": "a1", "sourceIndex": index },
+            "availableChoices": [
+                { "choiceId": "once", "decision": "approved", "scope": "once" }, { "choiceId": "abort", "decision": "abort" },
+            ],
+        })
+    };
+    state.on("approval/requested", &stage(0));
+    assert_eq!(state.decide("a1", false, false, None).unwrap()["choiceId"], "abort");
+    let next = state.on("approval/updated", &stage(1));
+    let [Action::Command("approval/decide", command)] = &next[..] else { panic!("{next:?}") };
+    assert_eq!(command["choiceId"], "abort");
+}
+
+#[test]
+fn the_driver_answers_only_for_kokos_own_tools() {
     let request = |tool: &str| {
         json!({
             "sessionId": "id1", "approvalId": "a1", "toolName": tool, "rawArgs": "{}", "subject": { "kind": "tool", "toolName": tool },
@@ -149,8 +202,7 @@ fn koko_answers_only_for_its_own_tools_and_full_access() {
     assert!(answers(PermissionMode::AcceptEdits, false, "mcp__koko__koko_note_read"));
     assert!(!answers(PermissionMode::AcceptEdits, false, "mcp__kokoro__speak"), "another server's name can start the same way");
     assert!(!answers(PermissionMode::Auto, false, "mcp__github__create_issue"));
-    assert!(answers(PermissionMode::FullAccess, false, "mcp__github__create_issue"));
-    assert!(!answers(PermissionMode::FullAccess, true, "mcp__github__create_issue"), "Plan mode allows nothing on its own");
+    assert!(!answers(PermissionMode::FullAccess, false, "mcp__github__create_issue"), "the daemon allows it, and records that");
 }
 
 #[test]
@@ -247,7 +299,7 @@ fn an_interrupted_turn_keeps_what_it_said() {
 
 #[test]
 fn a_message_behind_muses_own_turn_ends_with_its_own() {
-    let mut state = State::new(PermissionMode::AcceptEdits, None);
+    let mut state = State::new(PermissionMode::AcceptEdits, None, DeleteScope::default());
     state.session = "id1".into();
     let turn = |id: &str| json!({ "sessionId": "id1", "turnId": id, "terminal": "completed" });
     assert!(matches!(state.on("turn/started", &turn("wake"))[..], [Action::Emit(DriverEvent::ResponseStarted)]));
@@ -305,6 +357,17 @@ fn slash_commands_run_the_skills_muse_listed() {
     let parts = |text: &str| items::input_parts(&UserMessage::text(text), &skills);
     assert_eq!(parts("/review-pr 12"), [json!({ "type": "skill", "selector": "review-pr", "arguments": "12" })]);
     assert_eq!(parts("/unknown 12"), [json!({ "type": "text", "text": "/unknown 12" })]);
+    // Koko's own words come first, in a part of their own.
+    let text = |text: &str| ContentPart::Text { text: text.into() };
+    let mut prefixed = UserMessage { parts: vec![text("Plan mode."), text("/review-pr 12")] };
+    assert_eq!(items::command_part(&prefixed), Some(1));
+    let sent = items::input_parts(&prefixed, &skills);
+    assert_eq!(
+        sent,
+        [json!({ "type": "text", "text": "Plan mode." }), json!({ "type": "skill", "selector": "review-pr", "arguments": "12" })]
+    );
+    prefixed.parts.insert(1, ContentPart::FileMention { path: "a.md".into() });
+    assert_eq!(items::command_part(&prefixed), None, "a slash after what the person typed is not a command");
     assert_eq!(items::split_command(" /goal ship it "), Some(("goal", "ship it")));
 }
 
@@ -381,7 +444,7 @@ pub(crate) async fn verify_deny_and_cancel() {
             model: None,
             effort: None,
             applied_model: None,
-            applied: posture(PermissionMode::AcceptEdits, false),
+            applied: Some(posture(PermissionMode::AcceptEdits, false)),
         }),
         skills: Mutex::default(),
         root: "/workspace".into(),

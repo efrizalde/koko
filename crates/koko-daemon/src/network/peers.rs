@@ -1176,7 +1176,7 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         PeerSettingsGet::NAME => ok(crate::settings_share::peer_get(state)),
         PeerSettingsPatch::NAME => ok(crate::settings_share::apply_patch(state, parse(params)?)),
         // Federated notes and tasks (S2): read-only, so `machine:tools` is all it needs.
-        PeerFederatedRead::NAME => ok(super::federated::serve_read(state, parse(params)?).await?),
+        PeerFederatedRead::NAME => ok(super::federated::serve_read(state, &link.machine_id, parse(params)?).await?),
         // The login broker (S4) and keys pushed by another member. `machine:logins` is checked by the caller; the broker
         // checks for itself that this machine is the one the register names.
         PeerLoginBorrow::NAME

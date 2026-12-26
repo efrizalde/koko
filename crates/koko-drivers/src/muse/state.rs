@@ -11,6 +11,7 @@ use koko_protocol::{
 use serde_json::{Value, json};
 
 use super::items::{self, text};
+use crate::catastrophic::{DeleteScope, catastrophic_delete};
 use crate::{DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, TurnAccounting, TurnAnchors};
 
 /// Marks a task id as Muse's own, whose conversation Koko forwards to the agent's thread.
@@ -38,9 +39,10 @@ pub(super) enum Action {
 pub(super) struct Approval {
     pub requirement: Value,
     pub choices: Vec<Value>,
-    /// The requirement already answered. A command with several stages asks again for each.
-    pub answered: Option<Value>,
-    key: String,
+    /// The requirement already answered, and whether it was allowed. A command with several stages asks again for each.
+    pub answered: Option<(Value, bool)>,
+    /// What an answer for this session covers. `None` for a delete Koko asks about every time.
+    key: Option<String>,
     /// A subagent asks, not the turn.
     of_agent: bool,
 }
@@ -70,7 +72,9 @@ pub(super) struct Turn {
     pub id: String,
     started: Instant,
     usage: Usage,
-    cost_before: f64,
+    /// The session's cost when the turn began. `None` in a resumed session until Muse reports it: its count goes on
+    /// from the earlier turns, which must not be charged again.
+    cost_before: Option<f64>,
     /// Turns Muse started on its own that this one took over.
     joined: HashSet<String>,
 }
@@ -102,6 +106,9 @@ pub(super) struct State {
     launches: VecDeque<(String, String)>,
     /// The session's cost so far, as Muse counts it.
     cost: Option<f64>,
+    /// This session started here, so its cost began at zero.
+    pub fresh: bool,
+    deletes: DeleteScope,
     window: Option<u64>,
     /// The turn that ended last.
     last_turn: Option<String>,
@@ -142,7 +149,7 @@ pub(super) fn task_id(item: &str) -> String {
 }
 
 impl State {
-    pub fn new(mode: PermissionMode, server: Option<String>) -> Self {
+    pub fn new(mode: PermissionMode, server: Option<String>, deletes: DeleteScope) -> Self {
         Self {
             session: String::new(),
             mode,
@@ -158,20 +165,31 @@ impl State {
             children: HashMap::new(),
             launches: VecDeque::new(),
             cost: None,
+            fresh: false,
+            deletes,
             window: None,
             last_turn: None,
         }
     }
 
     pub fn begin(&mut self, id: String) {
-        let mut turn =
-            Turn { id, started: Instant::now(), usage: Usage::default(), cost_before: self.cost.unwrap_or(0.0), joined: HashSet::new() };
+        let cost_before = self.cost.or(self.fresh.then_some(0.0));
+        let mut turn = Turn { id, started: Instant::now(), usage: Usage::default(), cost_before, joined: HashSet::new() };
         // A turn Muse started by itself may still be running: Muse queues this one behind it.
         if let Some(running) = self.turn.take() {
             turn.joined.extend(running.joined);
             turn.joined.insert(running.id);
         }
         self.turn = Some(turn);
+    }
+
+    /// The mode Muse was told. What was allowed for the session ends with the mode it was allowed in.
+    pub fn set_posture(&mut self, mode: PermissionMode, plan: bool) {
+        if self.mode != mode {
+            self.remembered.clear();
+        }
+        self.mode = mode;
+        self.plan = plan;
     }
 
     /// A turn Muse refused to start.
@@ -324,7 +342,7 @@ impl State {
             out.push(Action::Emit(DriverEvent::PermissionWithdrawn { request_id: id, cause: Some("turn ended".into()) }));
         }
         let duration_ms = params["durationMs"].as_u64().unwrap_or_else(|| turn.started.elapsed().as_millis() as u64);
-        let cost_usd = self.cost.map(|cost| (cost - turn.cost_before).max(0.0));
+        let cost_usd = self.cost.zip(turn.cost_before).map(|(cost, before)| (cost - before).max(0.0));
         let anchors = TurnAnchors { turn_id: Some(turn.id.clone()), previous_end: Some(turn.id) };
         if params["terminal"] == "failed" {
             let error = &params["error"];
@@ -718,7 +736,9 @@ impl State {
             requirement: params["currentRequirementId"].clone(),
             choices: params["availableChoices"].as_array().cloned().unwrap_or_default(),
             answered: None,
-            key: items::request_key(params),
+            key: text(&params["subject"]["command"])
+                .is_none_or(|command| catastrophic_delete(&command, &self.deletes).is_none())
+                .then(|| items::request_key(params)),
             of_agent: params["subagentOrigin"].is_object(),
         };
         let allowed = self.allows(params);
@@ -760,26 +780,28 @@ impl State {
         }));
     }
 
-    /// Whether Koko answers this request itself: everything in Full access (a workflow's agents still ask
-    /// there), what the person allowed for this session, and Koko's own tools, which ask the person themselves
-    /// where they need to.
+    /// Whether the driver answers this request itself: what the person allowed for this session, and Koko's own
+    /// tools, which ask the person themselves where they need to. Full access is the daemon's to answer: it records
+    /// what it allows, and still asks before a destructive delete.
     fn allows(&self, params: &Value) -> bool {
         let of_koko = |tool: &str| {
             let of = tool.strip_prefix("mcp__").zip(self.server.as_deref()).and_then(|(tool, server)| tool.strip_prefix(server));
             of.is_some_and(|rest| rest.starts_with("__"))
         };
         let koko = params["subject"]["kind"] == "tool" && params["toolName"].as_str().is_some_and(of_koko);
-        koko || (!self.plan && (self.mode == PermissionMode::FullAccess || self.remembered.contains(&items::request_key(params))))
+        koko || (!self.plan && self.remembered.contains(&items::request_key(params)))
     }
 
-    /// The next stage of a command the person already allowed as a whole.
+    /// The next stage of a command the person already answered as a whole gets the same answer.
     fn approval_updated(&mut self, params: &Value, out: &mut Vec<Action>) {
         let Some(id) = params["approvalId"].as_str() else { return };
         let Some(approval) = self.approvals.get_mut(id) else { return };
         approval.requirement = params["currentRequirementId"].clone();
         approval.choices = params["availableChoices"].as_array().cloned().unwrap_or_default();
-        let next_stage = approval.answered.as_ref().is_some_and(|answered| *answered != approval.requirement);
-        if next_stage && let Some(command) = self.decide(id, true, false, None) {
+        let next_stage = approval.answered.as_ref().filter(|(answered, _)| *answered != approval.requirement).map(|(_, allowed)| *allowed);
+        if let Some(allowed) = next_stage
+            && let Some(command) = self.decide(id, allowed, false, None)
+        {
             out.push(Action::Command("approval/decide", command));
         }
     }
@@ -794,9 +816,9 @@ impl State {
         if let Some(feedback) = feedback.map(str::trim).filter(|feedback| !feedback.is_empty() && choice["acceptsFeedback"] == true) {
             command["feedback"] = json!(feedback);
         }
-        approval.answered = Some(approval.requirement.clone());
+        approval.answered = Some((approval.requirement.clone(), allow));
         if allow && remember {
-            self.remembered.insert(approval.key.clone());
+            self.remembered.extend(approval.key.clone());
         }
         Some(command)
     }

@@ -166,6 +166,56 @@ async fn a_fork_capable_rewind_is_labeled_forked() {
 }
 
 #[tokio::test]
+async fn muse_starts_fresh_when_the_kept_turn_has_no_native_name() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let _unnamed = settled_turn(&fixture, &thread, "first prompt").await;
+    let t2 = settled_turn(&fixture, &thread, "second prompt").await;
+    let mut second = fixture.store.checkpoint_get(thread.id, t2).unwrap().unwrap();
+    second.provider_turn_id = Some("turn-2".into());
+    fixture.store.checkpoint_upsert(&second).unwrap();
+    let mut bound = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    bound.provider = ProviderInstance::default_for(ProviderKind::Muse);
+    bound.provider_session_id = Some("session-a".into());
+    fixture.store.thread_upsert(&bound).unwrap();
+
+    let result = fixture.orchestrator.revert(thread.id, t2, false).await.unwrap();
+    assert_eq!(result.conversation, RewindConversation::FreshSession, "Muse has nothing to cut after");
+    assert!(fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().is_some_and(|v| !v.is_empty()));
+}
+
+#[tokio::test]
+async fn a_rewind_muse_refuses_goes_on_from_the_kept_messages_and_says_so() {
+    let script = ScriptedClaude { kind: Some(ProviderKind::Muse), refuse_rewind: true, ..Default::default() };
+    let (fixture, launches) = scripted_claude_with(script);
+    git_fixture(&fixture);
+    let mut thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Muse);
+    thread.permission_mode = PermissionMode::AcceptEdits;
+    fixture.store.thread_upsert(&thread).unwrap();
+    let t1 = settled_turn(&fixture, &thread, "first prompt").await;
+    let t2 = settled_turn(&fixture, &thread, "second prompt").await;
+    for (turn, native) in [(t1, "turn-1"), (t2, "turn-2")] {
+        let mut checkpoint = fixture.store.checkpoint_get(thread.id, turn).unwrap().unwrap();
+        checkpoint.provider_turn_id = Some(native.into());
+        fixture.store.checkpoint_upsert(&checkpoint).unwrap();
+    }
+
+    let result = fixture.orchestrator.revert(thread.id, t2, false).await.unwrap();
+    assert_eq!(result.conversation, RewindConversation::Forked, "only the fork itself can find out");
+    settled_turn(&fixture, &thread, "another way").await;
+
+    let messages = launches.lock().unwrap().last().unwrap().messages.clone();
+    let sent = messages.lock().await.last().unwrap().plain_text();
+    assert!(sent.contains("first prompt") && sent.contains("another way") && !sent.contains("second prompt"), "{sent}");
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    let told = events.iter().filter(
+        |event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.starts_with("Muse Code can't go back")),
+    );
+    assert_eq!(told.count(), 1);
+}
+
+#[tokio::test]
 async fn regenerate_resends_the_latest_turn_and_restarts_a_dead_session() {
     let (fixture, _launches) = scripted_claude(None, false);
     let thread = fixture.thread(ThreadStatus::Idle);
