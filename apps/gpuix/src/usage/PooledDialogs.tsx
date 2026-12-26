@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { MachineUsageStatus, ModelMapping, ModelPrice, ProviderKind, ProviderLimits, QuotaSourceInput, QuotaSourceView, Settings } from '../../../../packages/koko-client/src/types.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { PROVIDER_NAMES, limitLabel, updatedAgo } from '@/lib/providerUsage'
@@ -11,6 +11,11 @@ import { Select } from '../kit/Select.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { setSettings } from '../settings/store.ts'
 import { column, row } from './controls.tsx'
+import { pricingSpoken, quotaSpoken, redeemSpoken } from './usageDialogsSpoken.ts'
+
+function Announcer({ testId, label }: { testId: string; label: string }) {
+  return <div testId={testId} role="status" aria-live="polite" aria-label={label} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+}
 
 function Footer({ children }: { children: ReactNode }) {
   return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>{children}</div>
@@ -54,12 +59,15 @@ export function RedeemDialog({ entry, accountName, onDone, onClose }: { entry: P
   const [busy, setBusy] = useState(false)
   const [answer, setAnswer] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  const [using, setUsing] = useState<string | null>(null)
   const chosen = windows.find((window) => window.name === windowName)
   const run = async () => {
     const client = getClient()
-    if (!client || !chosen) return
+    if (!client || !chosen || busy) return
+    setUsing(chosen.label)
     setBusy(true)
     setAnswer(null)
+    setFailed(false)
     try {
       const result = await client.call('usage.reset_credit.redeem', { provider: { kind: entry.provider, instance: entry.instance ?? 'default' }, window: chosen.name, confirm: true })
       setAnswer(result.message)
@@ -73,6 +81,7 @@ export function RedeemDialog({ entry, accountName, onDone, onClose }: { entry: P
     }
   }
   return <Dialog testId="usage-redeem" onClose={() => { if (!busy) onClose() }}>
+    <Announcer testId="usage-redeem-announcer" label={redeemSpoken({ accountName, using, answer })} />
     <DialogHeader title="Use a reset credit?" description={`This spends one banked reset credit for ${accountName} on the ${chosen?.label ?? ''} window. It cannot be undone.`} onClose={onClose} />
     <Body>
       {windows.length > 1 && <Segmented aria-label="Window" value={windowName} options={windows.map((window) => ({ value: window.name, label: window.label }))} onChange={setWindowName} testId="usage-redeem-window" />}
@@ -101,6 +110,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
   const [to, setTo] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<string | null>(null)
   useEffect(() => {
     const client = getClient()
     if (!client) return
@@ -126,17 +136,21 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
     if (write1h !== null) price.cache_write_1h_per_million = write1h
     setPrices((current) => [...current.filter((entry) => entry.model !== price.model), price])
     setError(null)
+    setResult(`Price for ${price.model} added.`)
   }
   const addMapping = () => {
     if (!from.trim() || !to.trim()) { setError('A mapping needs both model ids.'); return }
     setMappings((current) => [...current.filter((entry) => entry.from !== from.trim()), { from: from.trim(), to: to.trim() }])
+    setResult(`Mapping ${from.trim()} to ${to.trim()} added.`)
     setFrom('')
     setTo('')
     setError(null)
   }
   const save = async () => {
     const client = getClient()
-    if (!client || !doc) return
+    if (!client || !doc || busy) return
+    setError(null)
+    setResult(null)
     setBusy(true)
     try {
       const saved = await client.call('settings.update', { settings: { ...doc, usage: { ...doc.usage, model_prices: prices, model_mappings: mappings } }, base: doc })
@@ -151,6 +165,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
   }
   const unpriced = models.filter((candidate) => !prices.some((price) => price.model === candidate))
   return <Dialog testId="usage-pricing" width={560} onClose={() => { if (!busy) onClose() }}>
+    <Announcer testId="usage-pricing-announcer" label={pricingSpoken({ loading: !doc, busy, error, result })} />
     <DialogHeader title="Model prices" description="Prices are USD per million tokens. Totals priced this way are API-equivalent estimates. A mapping counts one model's usage toward another's totals." onClose={onClose} />
     <Body>
       {error && <Label color={t.red} size={12} lineHeight={18}>{error}</Label>}
@@ -158,7 +173,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
         {prices.map((price) => <div key={price.model} style={{ ...column, gap: 2 }}>
           <div style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
             <Label color={t.text} size={13} truncate>{price.model}</Label>
-            <Button testId={`usage-price-remove-${price.model}`} variant="ghost" onClick={() => setPrices((current) => current.filter((entry) => entry.model !== price.model))}>Remove</Button>
+            <Button testId={`usage-price-remove-${price.model}`} variant="ghost" onClick={() => { setPrices((current) => current.filter((entry) => entry.model !== price.model)); setError(null); setResult(`Price for ${price.model} removed.`) }}>Remove</Button>
           </div>
           <Label color={t.textSecondary} size={12}>{`$${price.input_per_million} in · $${price.output_per_million} out${price.cache_read_per_million !== undefined ? ` · $${price.cache_read_per_million} cache read` : ''}${price.cache_write_per_million !== undefined ? ` · $${price.cache_write_per_million} cache write` : ''}${price.cache_write_1h_per_million !== undefined ? ` · $${price.cache_write_1h_per_million} cache write 1h` : ''}`}</Label>
         </div>)}
@@ -181,7 +196,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
       {mappings.length > 0 && <div style={{ ...column, gap: 8 }}>
         {mappings.map((mapping) => <div key={mapping.from} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
           <Label color={t.text} size={13}>{`${mapping.from} → ${mapping.to}`}</Label>
-          <Button testId={`usage-mapping-remove-${mapping.from}`} variant="ghost" onClick={() => setMappings((current) => current.filter((entry) => entry.from !== mapping.from))}>Remove</Button>
+          <Button testId={`usage-mapping-remove-${mapping.from}`} variant="ghost" onClick={() => { setMappings((current) => current.filter((entry) => entry.from !== mapping.from)); setError(null); setResult(`Mapping ${mapping.from} to ${mapping.to} removed.`) }}>Remove</Button>
         </div>)}
       </div>}
       <div style={{ ...column, gap: 8 }}>
@@ -210,6 +225,10 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
   const [editing, setEditing] = useState<QuotaSourceInput | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [action, setAction] = useState<{ kind: 'saving' | 'removing'; name: string } | null>(null)
+  const [result, setResult] = useState<string | null>(null)
+  const busyRef = useRef(false)
   const load = async () => {
     const client = getClient()
     if (!client) return
@@ -219,21 +238,30 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
       setStatus(Object.fromEntries((result.status ?? []).map((entry) => [entry.id, entry])))
     } catch (e) {
       setError(asError(e).message)
+    } finally {
+      setLoaded(true)
     }
   }
   useEffect(() => { void load() }, [])
-  const saveAll = async (next: QuotaSourceInput[]) => {
+  const saveAll = async (next: QuotaSourceInput[], nextAction: { kind: 'saving' | 'removing'; name: string }, resultLine: string) => {
     const client = getClient()
-    if (!client) return
+    if (!client || busyRef.current) return
+    busyRef.current = true
+    setAction(nextAction)
+    setError(null)
+    setResult(null)
     setBusy(true)
     try {
       await client.call('usage.quota_sources.set', { sources: next })
       setEditing(null)
       await load()
+      setResult(resultLine)
       onChanged()
     } catch (e) {
       setError(asError(e).message)
     } finally {
+      busyRef.current = false
+      setAction(null)
       setBusy(false)
     }
   }
@@ -242,11 +270,14 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
     if (!editing) return
     if (!editing.name.trim() || !editing.url.trim()) { setError('A quota source needs a name and a URL.'); return }
     const others = sources.filter((source) => source.id !== editing.id).map(asInput)
-    void saveAll([...others, editing])
+    void saveAll([...others, editing], { kind: 'saving', name: editing.name.trim() }, `Quota source ${editing.name.trim()} saved.`)
   }
-  const remove = (source: QuotaSourceView) => void saveAll(sources.filter((entry) => entry.id !== source.id).map(asInput))
+  const remove = (source: QuotaSourceView) => void saveAll(sources.filter((entry) => entry.id !== source.id).map(asInput), { kind: 'removing', name: source.name }, `Quota source ${source.name} removed.`)
   const now = Date.now()
+  const failing = sources.find((source) => status[source.id] && !status[source.id].ok)
+  const health = failing ? `${failing.name}: ${status[failing.id].error ?? 'Could not read this source.'}` : null
   return <Dialog testId="usage-quota-sources" width={560} onClose={() => { if (!busy) onClose() }}>
+    <Announcer testId="usage-quota-announcer" label={quotaSpoken({ loading: !loaded, action, error, result, health })} />
     <DialogHeader title="Quota sources" description="An HTTPS or HTTP endpoint returning versioned account windows. Its windows join the bound account's card." onClose={onClose} />
     <Body>
       {error && <Label color={t.red} size={12} lineHeight={18}>{error}</Label>}
@@ -257,8 +288,8 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
           <div style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
             <Label color={t.text} size={13} weight={500}>{source.name}</Label>
             <div style={row}>
-              <Button testId={`usage-quota-edit-${source.id}`} variant="ghost" onClick={() => setEditing(asInput(source))}>Edit</Button>
-              <Button testId={`usage-quota-remove-${source.id}`} variant="ghost" onClick={() => remove(source)}>Remove</Button>
+              <Button testId={`usage-quota-edit-${source.id}`} variant="ghost" disabled={busy} onClick={() => setEditing(asInput(source))}>Edit</Button>
+              <Button testId={`usage-quota-remove-${source.id}`} variant="ghost" disabled={busy} onClick={() => remove(source)}>Remove</Button>
             </div>
           </div>
           <Label color={t.textSecondary} size={12}>{`${PROVIDER_NAMES[source.provider] ?? source.provider}${source.instance ? ` · ${source.instance}` : ''} · ${source.url}`}</Label>
@@ -277,13 +308,13 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
         <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Bearer token (optional)</Label><TextField label="Bearer token (optional)" testId="usage-quota-bearer" value={editing.bearer ?? ''} onChange={(bearer) => setEditing({ ...editing, bearer })} placeholder={sources.find((source) => source.id === editing.id)?.has_bearer ? 'Stored, type to replace' : 'None'} /></div>
         <div style={row}>
           <Button testId="usage-quota-save" variant="primary" busy={busy} disabled={busy} onClick={saveEditing}>Save source</Button>
-          <Button testId="usage-quota-cancel-edit" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+          <Button testId="usage-quota-cancel-edit" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
         </div>
       </div>}
     </Body>
     <Footer>
-      {!editing && <Button testId="usage-quota-add" size="lg" onClick={() => setEditing({ name: '', url: '', provider: 'codex' })}>Add source</Button>}
-      <Button testId="usage-quota-close" size="lg" onClick={onClose}>Done</Button>
+      {!editing && <Button testId="usage-quota-add" size="lg" disabled={busy} onClick={() => setEditing({ name: '', url: '', provider: 'codex' })}>Add source</Button>}
+      <Button testId="usage-quota-close" size="lg" disabled={busy} onClick={onClose}>Done</Button>
     </Footer>
   </Dialog>
 }
