@@ -464,12 +464,14 @@ export async function repointSchedule(schedule: ListedSchedule, target: { thread
   }
 }
 
-export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean) {
+export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean): Promise<boolean> {
   try {
     putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.set_enabled', { id: schedule.id, enabled }))
     publish()
+    return true
   } catch (error) {
     toastProblem(error, { action: enabled ? 'resume the schedule' : 'pause the schedule' })
+    return false
   }
 }
 
