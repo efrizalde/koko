@@ -82,6 +82,7 @@ mod oversized;
 mod pal_channels;
 mod pal_group_plans;
 mod pal_groups;
+mod pal_heartbeat;
 mod pal_join;
 mod pal_learning;
 mod pal_transfer;
@@ -183,6 +184,30 @@ fn commit_message_prompt_diff(diff: &str, truncated: bool) -> String {
         shown.push_str("\n\n[Diff truncated: only the first part is shown. Describe only what is shown.]");
     }
     shown
+}
+
+/// Content-free summary of a recovery failure for one thread. Serde and
+/// SQLite messages can echo stored values, so the log gets the failure
+/// class and position only, never the message.
+fn recovery_failure(error: &anyhow::Error) -> String {
+    for cause in error.chain() {
+        if let Some(decode) = cause.downcast_ref::<serde_json::Error>() {
+            return format!("stored event could not be decoded at line {} column {}", decode.line(), decode.column());
+        }
+        if cause.downcast_ref::<rusqlite::Error>().is_some_and(|sql| sql.to_string().contains("malformed JSON")) {
+            return "stored event is not valid JSON".into();
+        }
+    }
+    "recovery step failed".into()
+}
+
+/// Whether a recovery failure is stored data this build cannot decode, as
+/// opposed to a store or write failure the next launch may get past.
+fn is_decode_failure(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<serde_json::Error>().is_some()
+            || cause.downcast_ref::<rusqlite::Error>().is_some_and(|sql| sql.to_string().contains("malformed JSON"))
+    })
 }
 
 impl Orchestrator {
@@ -1727,7 +1752,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 }
 
 fn resumes_settled_turns(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity | ProviderKind::Muse)
+    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity)
 }
 
 /// Harnesses with no system channel: Koko's instructions block is the start of the first prompt.
@@ -2461,69 +2486,114 @@ impl Orchestrator {
 
     /// Provider-owned tasks and turns cannot survive a daemon restart. Close
     /// both projections explicitly so clients never show immortal work.
+    ///
+    ///
+    /// One thread whose stored events cannot be decoded must not stop the
+    /// daemon: its recovery is isolated, it is marked with a named problem
+    /// state by thread row only, and every other thread recovers as usual.
+    /// The stored events stay untouched.
     pub async fn recover_after_restart(&self) -> Result<()> {
         self.forget_retired_resend_markers();
         self.fail_all_subagent_messages("Not delivered — native session ended before delivery could be confirmed.")?;
-        self.reconcile_open_work_after_restart().await?;
-        for mut t in self.inner.store.threads_running()? {
+        let mut damaged = HashSet::new();
+        self.reconcile_open_work_after_restart(&mut damaged).await?;
+        for t in self.inner.store.threads_running()? {
             // Record threads rest at Idle with their turn open, so the running list misses them;
             // their own recovery pass below closes the turn without the "send a message" notice.
             if t.inbound.is_some() {
                 continue;
             }
-            // Open-turn recovery ignores turns a rewind removed: closing one
-            // would write a fresh terminal row for work the person undid.
-            let events = self.inner.store.events_for_thread(t.id)?;
-            let removed = rewind_guard::removed_turn_ids(&events);
-            let last_turn = events.iter().rev().find_map(|e| match e.payload {
-                EventPayload::TurnStarted { .. } => e.turn_id.filter(|turn_id| !removed.contains(turn_id)),
-                _ => None,
-            });
-            for a in self.inner.store.approvals_pending(Some(t.id))? {
-                let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
-                if self.inner.store.approval_resolve(a.id, &decision)? {
-                    self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
-                }
+            if let Err(error) = self.recover_running_thread(t.clone()) {
+                self.isolate_recovery_failure(&mut damaged, &t, &error);
             }
-            // A restart is not the agent's failure: end the turn as interrupted and
-            // leave the thread idle so its queue keeps draining. A schedule run cut off this way
-            // settles host-stopped, not as a person's cancel.
-            if let Some(turn_id) = last_turn {
-                self.mark_schedule_host_stopped(turn_id);
-                self.pal_release_queue_after_host_stop(t.id, turn_id);
-            }
-            self.emit(
-                t.id,
-                last_turn,
-                EventPayload::TurnCompleted {
-                    stop_reason: StopReason::Interrupted,
-                    usage: Usage::default(),
-                    cost_usd: None,
-                    duration_ms: 0,
-                    terminal_message_id: None,
-                    quiet: false,
-                },
-            )?;
-            self.emit(
-                t.id,
-                last_turn,
-                EventPayload::ProviderNotice {
-                    level: NoticeLevel::Warning,
-                    text: "Koko restarted while this turn was running. Send a message to continue.".into(),
-                    data: None,
-                    problem: None,
-                },
-            )?;
-            t.status = ThreadStatus::Idle;
-            self.update_thread(t)?;
         }
-        self.inbound_recover_after_restart().await?;
+        self.inbound_recover_after_restart(&mut damaged).await?;
         self.delegation_recover_after_restart()?;
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
         self.rotation_recover_after_restart().await?;
-        self.checkpoint_open_work()?;
+        self.checkpoint_open_work(&damaged)?;
         Ok(())
+    }
+
+    fn recover_running_thread(&self, mut t: Thread) -> Result<()> {
+        // Open-turn recovery ignores turns a rewind removed: closing one
+        // would write a fresh terminal row for work the person undid.
+        let events = self.inner.store.events_for_thread(t.id)?;
+        let removed = rewind_guard::removed_turn_ids(&events);
+        let last_turn = events.iter().rev().find_map(|e| match e.payload {
+            EventPayload::TurnStarted { .. } => e.turn_id.filter(|turn_id| !removed.contains(turn_id)),
+            _ => None,
+        });
+        for a in self.inner.store.approvals_pending(Some(t.id))? {
+            let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
+            if self.inner.store.approval_resolve(a.id, &decision)? {
+                self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
+            }
+        }
+        // A restart is not the agent's failure: end the turn as interrupted and
+        // leave the thread idle so its queue keeps draining. A schedule run cut off this way
+        // settles host-stopped, not as a person's cancel.
+        if let Some(turn_id) = last_turn {
+            self.mark_schedule_host_stopped(turn_id);
+            self.pal_release_queue_after_host_stop(t.id, turn_id);
+        }
+        self.emit(
+            t.id,
+            last_turn,
+            EventPayload::TurnCompleted {
+                stop_reason: StopReason::Interrupted,
+                usage: Usage::default(),
+                cost_usd: None,
+                duration_ms: 0,
+                terminal_message_id: None,
+                quiet: false,
+            },
+        )?;
+        self.emit(
+            t.id,
+            last_turn,
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Warning,
+                text: "Koko restarted while this turn was running. Send a message to continue.".into(),
+                data: None,
+                problem: None,
+            },
+        )?;
+        t.status = ThreadStatus::Idle;
+        self.update_thread(t).map(|_| ())
+    }
+
+    /// Record one thread's recovery failure without stopping the pass.
+    /// Decode damage marks the named problem state from every pass,
+    /// including the whole-store scan, so an idle damaged thread is
+    /// marked too. Other failures keep the status so the next launch
+    /// retries.
+    fn isolate_recovery_failure(&self, damaged: &mut HashSet<ThreadId>, thread: &Thread, error: &anyhow::Error) {
+        tracing::warn!(
+            thread_id = %thread.id,
+            failure = %recovery_failure(error),
+            "could not recover a thread after the restart; other threads continue"
+        );
+        damaged.insert(thread.id);
+        if is_decode_failure(error) {
+            self.mark_thread_damaged(thread);
+        }
+    }
+
+    /// Mark a decode-damaged thread by thread row only: the problem marker
+    /// names why it cannot be read, status becomes Failed, and an archived
+    /// thread stays archived. No event is appended, so the damaged log
+    /// stays byte-identical. Best effort: a failed write warns and leaves
+    /// the thread for the next launch.
+    fn mark_thread_damaged(&self, thread: &Thread) {
+        if let Err(error) = self.inner.store.thread_mark_problem(thread.id, ThreadProblem::StoredEventUnreadable) {
+            tracing::warn!(
+                thread_id = %thread.id,
+                failure = %recovery_failure(&error),
+                "could not mark a damaged thread; it retries on the next start"
+            );
+        }
     }
 
     /// The daemon is stopping. A signal that stops the daemon reaches its agents too (a terminal's
@@ -2999,7 +3069,7 @@ impl Orchestrator {
         } else {
             Vec::new()
         };
-        let permission_mode = if session.id.starts_with("cursor-sdk:") || session.provider == ProviderKind::Muse {
+        let permission_mode = if session.id.starts_with("cursor-sdk:") {
             default_provider_permission(session.provider, settings.default_permission_mode)
         } else {
             settings.default_permission_mode
@@ -3038,6 +3108,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -3400,6 +3471,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: params.interaction_mode.unwrap_or_default(),
@@ -4181,7 +4253,6 @@ impl Orchestrator {
                         | ProviderKind::Cursor
                         | ProviderKind::ClaudeCode
                         | ProviderKind::GrokBuild
-                        | ProviderKind::Muse
                 )
             {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
@@ -10543,9 +10614,6 @@ fn merge_task_stats(current: &mut RuntimeTaskStats, update: RuntimeTaskStats) {
 fn default_provider_permission(provider: ProviderKind, mode: PermissionMode) -> PermissionMode {
     if provider == ProviderKind::Cursor && !matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess) {
         PermissionMode::Auto
-    } else if provider == ProviderKind::Muse && mode == PermissionMode::Supervised {
-        // Muse never asks before an edit: Allow edits still asks before each command.
-        PermissionMode::AcceptEdits
     } else {
         mode
     }
@@ -10616,7 +10684,7 @@ fn generic_runtime_task_for_provider(provider: ProviderKind, call: &ToolCall) ->
         ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Omp => None,
         // Antigravity's subagent calls stay tool cards: no guessed task rows or child threads.
         ProviderKind::Antigravity => None,
-        ProviderKind::GrokBuild | ProviderKind::Muse => None,
+        ProviderKind::GrokBuild => None,
         // The generic ACP contract has no subagents (T3 Code), so no guessed ones either.
         ProviderKind::Acp => None,
         ProviderKind::Opencode if task.kind == RuntimeTaskKind::Agent => None,
@@ -12142,8 +12210,6 @@ mod tests {
         assert_eq!(default_provider_permission(ProviderKind::Cursor, PermissionMode::AcceptEdits), PermissionMode::Auto);
         assert_eq!(default_provider_permission(ProviderKind::Cursor, PermissionMode::FullAccess), PermissionMode::FullAccess);
         assert_eq!(default_provider_permission(ProviderKind::ClaudeCode, PermissionMode::Supervised), PermissionMode::Supervised);
-        assert_eq!(default_provider_permission(ProviderKind::Muse, PermissionMode::Supervised), PermissionMode::AcceptEdits);
-        assert_eq!(default_provider_permission(ProviderKind::Muse, PermissionMode::Auto), PermissionMode::Auto);
     }
 
     #[tokio::test]
@@ -12218,6 +12284,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -12699,6 +12766,7 @@ mod tests {
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
                 last_turn_attention: None,
+                problem: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
@@ -13901,6 +13969,35 @@ mod tests {
         watchdog.abort();
         assert!(live.turn.lock().await.is_none(), "the turn is unwound");
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        assert!(fixture.has_session(&thread).await, "a session that answers the interrupt stays for the next message");
+    }
+
+    #[tokio::test]
+    async fn a_silent_turn_whose_interrupt_fails_closes_the_session() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let closes = Arc::new(AtomicUsize::new(0));
+        let live =
+            fixture.active_session(&thread, TestSession { closes: closes.clone(), broken_interrupt: true, ..Default::default() }).await;
+        live.turn.lock().await.as_mut().unwrap().progress_watch = super::turn_watchdog::ProgressWatch::new(Some(Duration::from_millis(50)));
+        let watchdog = tokio::spawn(fixture.orchestrator.clone().watch_turn_progress(thread.id, live.clone(), Duration::from_millis(10)));
+        // Wait for the observable end: the failed turn, then the closed session.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            if events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. }))
+                && !fixture.has_session(&thread).await
+                && closes.load(Ordering::SeqCst) == 1
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the silent session was never closed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        watchdog.abort();
+        assert!(live.turn.lock().await.is_none(), "the turn is unwound");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        assert!(fixture.orchestrator.releasing().is_empty(), "the close barrier cleared");
     }
 
     #[tokio::test]
@@ -18405,6 +18502,208 @@ for line in sys.stdin:
             && *is_error
             && *unknown
             && output == super::open_work::RESTART_TOOL_UNKNOWN));
+    }
+
+    fn seed_raw_event(fixture: &Fixture, thread_id: ThreadId, kind: &str, payload: &str) {
+        let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
+        conn.execute(
+            "INSERT INTO events(thread_id, turn_id, at, kind, payload) VALUES (?1, ?2, '2026-10-01T00:00:00Z', ?3, ?4)",
+            rusqlite::params![thread_id.to_string(), Uuid::now_v7().to_string(), kind, payload],
+        )
+        .unwrap();
+    }
+
+    fn raw_events(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String)> {
+        let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
+        let mut stmt = conn.prepare("SELECT kind, payload FROM events WHERE thread_id = ?1 ORDER BY seq").unwrap();
+        stmt.query_map([thread_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    fn healthy_running_thread(fixture: &Fixture) -> Thread {
+        let thread = fixture.thread(ThreadStatus::Running);
+        fixture
+            .orchestrator
+            .emit(
+                thread.id,
+                Some(Uuid::now_v7()),
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text("hello"),
+                    interaction_mode: Default::default(),
+                },
+            )
+            .unwrap();
+        thread
+    }
+
+    #[tokio::test]
+    async fn a_damaged_running_thread_does_not_block_restart_recovery() {
+        let fixture = Fixture::on_disk();
+        let healthy = healthy_running_thread(&fixture);
+        let damaged = fixture.thread(ThreadStatus::Running);
+        seed_raw_event(&fixture, damaged.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let before = raw_events(&fixture, damaged.id);
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        let healthy_kinds: Vec<_> = fixture.store.events_for_thread(healthy.id).unwrap().iter().map(|event| event.payload.kind()).collect();
+        assert!(healthy_kinds.contains(&"turn_completed") && healthy_kinds.contains(&"provider_notice"), "{healthy_kinds:?}");
+        let marked = fixture.store.thread_get(damaged.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, damaged.id), before, "damaged rows stay byte-identical");
+        assert!(fixture.store.events_for_thread(damaged.id).is_err(), "nothing was silently dropped or rewritten");
+
+        // A second start appends nothing to the damaged log either.
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        assert_eq!(raw_events(&fixture, damaged.id), before);
+        let marked = fixture.store.thread_get(damaged.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
+    }
+
+    #[tokio::test]
+    async fn a_damaged_record_thread_does_not_block_restart_recovery() {
+        let fixture = Fixture::on_disk();
+        let healthy = healthy_running_thread(&fixture);
+        let mut record = fixture.thread(ThreadStatus::Idle);
+        record.inbound = Some(Box::new(InboundInfo {
+            machine_id: Uuid::now_v7().to_string(),
+            thread_id: Uuid::now_v7(),
+            title: "Parent on caller".into(),
+        }));
+        fixture.store.thread_upsert(&record).unwrap();
+        seed_raw_event(&fixture, record.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let before = raw_events(&fixture, record.id);
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        let marked = fixture.store.thread_get(record.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, record.id), before);
+    }
+
+    #[tokio::test]
+    async fn damaged_idle_and_archived_threads_are_marked_by_the_whole_store_scan() {
+        let fixture = Fixture::on_disk();
+        let healthy = healthy_running_thread(&fixture);
+        let idle = fixture.thread(ThreadStatus::Idle);
+        seed_raw_event(&fixture, idle.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let idle_before = raw_events(&fixture, idle.id);
+        let archived = fixture.thread(ThreadStatus::Archived);
+        seed_raw_event(&fixture, archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let archived_before = raw_events(&fixture, archived.id);
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        let marked_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
+        assert_eq!(marked_idle.status, ThreadStatus::Failed);
+        assert_eq!(marked_idle.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, idle.id), idle_before);
+        let marked_archived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(marked_archived.status, ThreadStatus::Archived, "archived stays archived");
+        assert_eq!(marked_archived.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, archived.id), archived_before);
+    }
+
+    #[tokio::test]
+    async fn damaged_threads_sealed_by_an_old_checkpoint_are_marked_then_heal() {
+        let fixture = Fixture::on_disk();
+        let idle = fixture.thread(ThreadStatus::Idle);
+        seed_raw_event(&fixture, idle.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let archived = fixture.thread(ThreadStatus::Archived);
+        seed_raw_event(&fixture, archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let kept_archived = fixture.thread(ThreadStatus::Archived);
+        seed_raw_event(&fixture, kept_archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        // Seal the logs the way the old build did: a v1 checkpoint whose
+        // fingerprint covers shape only, not whether payloads decode. The
+        // first start on this build must validate them anyway.
+        for thread in [&idle, &archived, &kept_archived] {
+            let log = fixture.store.event_log_fingerprint(thread.id).unwrap();
+            let fingerprint = format!("{log}|{:?}|-|-", thread.status);
+            fixture.store.meta_set(&format!("open_work_reconcile:v1:{}", thread.id), &fingerprint).unwrap();
+        }
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        let marked_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
+        assert_eq!(marked_idle.status, ThreadStatus::Failed);
+        assert_eq!(marked_idle.problem, Some(ThreadProblem::StoredEventUnreadable));
+        let marked_archived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(marked_archived.status, ThreadStatus::Archived);
+        assert_eq!(marked_archived.problem, Some(ThreadProblem::StoredEventUnreadable));
+
+        // Unarchiving the marked thread leaves it Idle with the marker.
+        // A later build that can decode the rows again must heal that
+        // state too, instead of checkpointing the clean log with the
+        // marker stuck on.
+        assert!(fixture.store.thread_unarchive(archived.id, chrono::Utc::now()).unwrap());
+        let unarchived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(unarchived.status, ThreadStatus::Idle);
+        assert_eq!(unarchived.problem, Some(ThreadProblem::StoredEventUnreadable));
+
+        // A later build that can decode the rows again heals all three on
+        // the next start: markers cleared, idle and unarchived back to
+        // Idle, the one left archived stays archived.
+        let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
+        conn.execute(
+            "UPDATE events SET payload = ?1 WHERE kind = 'provider_notice'",
+            [r#"{"kind":"provider_notice","level":"info","text":"readable again"}"#],
+        )
+        .unwrap();
+        drop(conn);
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        let healed_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
+        assert_eq!(healed_idle.status, ThreadStatus::Idle);
+        assert_eq!(healed_idle.problem, None);
+        let healed_unarchived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(healed_unarchived.status, ThreadStatus::Idle);
+        assert_eq!(healed_unarchived.problem, None);
+        let healed_archived = fixture.store.thread_get(kept_archived.id).unwrap().unwrap();
+        assert_eq!(healed_archived.status, ThreadStatus::Archived);
+        assert_eq!(healed_archived.problem, None);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_tool_call_row_does_not_block_restart_recovery() {
+        let fixture = Fixture::on_disk();
+        let healthy = healthy_running_thread(&fixture);
+        let damaged = fixture.thread(ThreadStatus::Running);
+        // Expression indexes reject malformed JSON on insert; damage like
+        // this arrives by corruption, so drop them to seed the row.
+        let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
+        conn.execute_batch("DROP INDEX artifact_calls; DROP INDEX tool_start_identity;").unwrap();
+        drop(conn);
+        seed_raw_event(&fixture, damaged.id, "tool_call_started", "{not json");
+        let before = raw_events(&fixture, damaged.id);
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        let marked = fixture.store.thread_get(damaged.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, damaged.id), before);
+    }
+
+    #[test]
+    fn recovery_failure_summary_never_echoes_stored_content() {
+        let sentinel = "sentinel-secret-value";
+        let decode = serde_json::from_str::<EventPayload>(&format!(r#"{{"kind":"provider_notice","level":"{sentinel}"}}"#)).unwrap_err();
+        let error = anyhow::Error::from(decode);
+        assert!(super::is_decode_failure(&error));
+        let summary = super::recovery_failure(&error);
+        assert!(summary.contains("line") && summary.contains("column"), "{summary}");
+        assert!(!summary.contains(sentinel), "{summary}");
+
+        let other = anyhow::anyhow!("boom with {sentinel}");
+        assert!(!super::is_decode_failure(&other));
+        assert!(!super::recovery_failure(&other).contains(sentinel));
     }
 
     include!("orchestrator/antigravity_tests.rs");

@@ -80,7 +80,6 @@ export const isSpaceModifier = (m: KeyMods) => isMacKeys() ? !!m?.ctrl && !m.cmd
 export const SHORTCUT = {
   get back() { return isMacKeys() ? '⌘[' : '⌥←' },
   get forward() { return isMacKeys() ? '⌘]' : '⌥→' },
-  get snooze() { return '⌘⇧Z' },
   /** Focus the group toward an arrow; the arrow follows. */
   get focusGroup() { return isMacKeys() ? '⌘⌥' : '⌥⇧' },
   /** The space modifier glyph; the digit follows. */

@@ -32,6 +32,7 @@ import { useSettings } from "../state/settings";
 import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
 import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions";
 import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
+import { THREAD_PROBLEM_LABEL, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { threadMachineWord } from "../state/threadMachineModel";
 import { sameThreadRowShown, threadRowShown } from "../state/threadRowEquality";
 
@@ -358,8 +359,9 @@ function ThreadListRowView({
     unread = !stale && attention.unread;
     const running = !stale && threadHasActivity(thread, ctx.activity ?? appActivity);
     const waiting = !stale && (attention.kind === "blocked" || thread.status === "awaiting-approval");
-    const failed = !stale && attention.kind === "failed";
-    const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
+    const damaged = !stale && threadHasProblem(thread);
+    const failed = !stale && (attention.kind === "failed" || damaged);
+    const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : damaged ? THREAD_PROBLEM_LABEL : failed ? "Failed" : null;
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (

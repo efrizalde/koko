@@ -159,6 +159,8 @@ pub enum PalAttentionReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Pal {
     pub id: PalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat: Option<PalHeartbeat>,
     pub profile: PalProfile,
     /// The current profile version; name it as `expected_version` when updating.
     pub version: u32,
@@ -854,4 +856,58 @@ pub struct PalGroupsSendParams {
     /// Ask the organizer to split this request into a plan.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub split_work: bool,
+}
+
+/// Private, machine-local initiative. Never included in profiles or packages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalHeartbeat {
+    pub revision: u64,
+    pub enabled: bool,
+    pub interval_minutes: u16,
+    pub quiet_start: u8,
+    pub quiet_end: u8,
+    pub next_at: Option<DateTime<Utc>>,
+    pub intentions: Vec<PalIntention>,
+    pub history: Vec<HeartbeatRun>,
+    pub message: Option<HeartbeatMessage>,
+    pub month_tokens: u64,
+    pub preview: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalIntention {
+    pub id: uuid::Uuid,
+    pub text: String,
+    pub due: DateTime<Utc>,
+    pub expires: DateTime<Utc>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeartbeatRun {
+    pub at: DateTime<Utc>,
+    pub outcome: String,
+    pub tokens: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeartbeatMessage {
+    pub id: uuid::Uuid,
+    pub thread_id: ThreadId,
+    pub at: DateTime<Utc>,
+    pub text: String,
+    pub reason: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PalsHeartbeatParams {
+    pub pal_id: PalId,
+    pub revision: u64,
+    #[serde(flatten)]
+    pub action: HeartbeatAction,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum HeartbeatAction {
+    Configure { enabled: bool, interval_minutes: u16, quiet_start: u8, quiet_end: u8 },
+    Remember { text: String },
+    Forget { id: uuid::Uuid },
+    Dismiss { id: uuid::Uuid },
+    Later { id: uuid::Uuid },
+    Run,
 }

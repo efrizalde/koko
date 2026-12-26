@@ -17,6 +17,11 @@ describe('thread status label', () => {
     expect(threadStatusLabel('running', 'working', false, false, 'Pending approval')).toBe('Pending approval')
   })
 
+  test('a damaged thread names the damage, not the generic state', () => {
+    expect(threadStatusLabel('failed', undefined, false, false, null, true)).toBe('Damaged')
+    expect(threadStatusLabel('archived', undefined, false, false, null, true)).toBe('Damaged')
+  })
+
   test('archived names itself and idle read threads stay silent', () => {
     expect(threadStatusLabel('archived')).toBe('Archived')
     expect(threadStatusLabel('idle')).toBeNull()
