@@ -8,7 +8,6 @@ test('server sheet speaks validation, busy actions, and recent calls', () => {
   expect(toolsServerSheetSpoken({ problem: '', action: { kind: 'save', name: 'github' }, recent: { state: 'shown', count: 2 } })).toBe('Saving github.')
   expect(toolsServerSheetSpoken({ problem: '', action: { kind: 'add', name: 'linear' }, recent: null })).toBe('Adding linear.')
   expect(toolsServerSheetSpoken({ problem: '', action: { kind: 'remove', name: 'github' }, recent: { state: 'empty' } })).toBe('Removing github.')
-  expect(toolsServerSheetSpoken({ problem: '', action: null, recent: { state: 'loading' } })).toBe('Reading recent calls.')
   expect(toolsServerSheetSpoken({ problem: '', action: null, recent: { state: 'empty' } })).toBe('No calls yet.')
   expect(toolsServerSheetSpoken({ problem: '', action: null, recent: { state: 'shown', count: 5 } })).toBe('Recent calls: 5 shown.')
 })

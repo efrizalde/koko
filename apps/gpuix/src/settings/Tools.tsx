@@ -147,9 +147,8 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
   const toggleProject = (id: ProjectId, on: boolean) => { const current = form.projects ?? []; patch({ projects: on ? [...current, id] : current.filter((value) => value !== id) }) }
   const toggleHarness = (kind: ProviderKind, on: boolean) => { const current = form.harnesses ?? []; patch({ harnesses: on ? [...current, kind] : current.filter((value) => value !== kind) }) }
   const valueNoun = form.kind === 'stdio' ? 'Environment' : 'Headers'
-  const recent = !entry || operations.error && !operations.data ? null
-    : operations.data ? operations.data.operations.length ? { state: 'shown' as const, count: operations.data.operations.length } : { state: 'empty' as const }
-    : { state: 'loading' as const }
+  const recent = !entry || !operations.data || operations.loading && !operations.data.operations.length ? null
+    : operations.data.operations.length ? { state: 'shown' as const, count: operations.data.operations.length } : { state: 'empty' as const }
   return <Sheet open onOpenChange={(open) => { if (!open) onClose() }} width={520} testId="tools-server-sheet">
     <div testId="tools-server-sheet-announcer" role="status" aria-live="polite" aria-label={toolsServerSheetSpoken({ problem, action, recent })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <SheetHeader>
