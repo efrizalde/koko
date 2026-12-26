@@ -905,14 +905,8 @@ impl Orchestrator {
 }
 
 /// Harnesses whose accounts a delegated agent can be pinned to.
-const DELEGATION_KINDS: [ProviderKind; 6] = [
-    ProviderKind::ClaudeCode,
-    ProviderKind::Codex,
-    ProviderKind::Cursor,
-    ProviderKind::Antigravity,
-    ProviderKind::GrokBuild,
-    ProviderKind::Muse,
-];
+const DELEGATION_KINDS: [ProviderKind; 5] =
+    [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild];
 /// Longest a delegation waits for sign-in probes or another machine's account list.
 const DELEGATION_LOOKUP: Duration = Duration::from_secs(5);
 

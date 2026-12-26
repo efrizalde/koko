@@ -95,7 +95,6 @@ expression: schema_for!(ThreadsPrewarmParams)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

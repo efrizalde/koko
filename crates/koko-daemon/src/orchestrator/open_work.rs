@@ -25,8 +25,19 @@ pub(super) const AGENT_EXITED: &str = "The agent exited before finishing this wo
 /// The tool-call form of [`AGENT_EXITED`].
 pub(super) const AGENT_EXITED_TOOL: &str = "The agent exited before finishing this tool call.";
 
+struct OpenWorkScan {
+    thread: Thread,
+    tool_calls: Vec<OpenToolCall>,
+    open_turn_id: Option<TurnId>,
+    active_tasks: Vec<RuntimeTask>,
+}
+
 fn checkpoint_key(thread_id: ThreadId) -> String {
-    format!("open_work_reconcile:v1:{thread_id}")
+    // v2 is the validation epoch: a v1 checkpoint sealed logs by shape
+    // alone, before startup validated that every stored event decodes, so
+    // it must not skip the first scan on this build. Bumping the key makes
+    // that first start validate every log once, then checkpoint under v2.
+    format!("open_work_reconcile:v2:{thread_id}")
 }
 
 impl Orchestrator {
@@ -47,10 +58,23 @@ impl Orchestrator {
     /// Record that every current log has been reconciled, so the next start
     /// costs one fingerprint check per unchanged log instead of a scan.
     /// Called at the end of restart recovery, after every pass that appends.
-    pub(super) fn checkpoint_open_work(&self) -> Result<()> {
+    pub(super) fn checkpoint_open_work(&self, damaged: &HashSet<ThreadId>) -> Result<()> {
         for thread in self.inner.store.threads_list(None, true)? {
-            let fingerprint = self.open_work_fingerprint(&thread)?;
-            self.inner.store.meta_set(&checkpoint_key(thread.id), &fingerprint)?;
+            // A damaged thread is never checkpointed: sealing it would skip
+            // its scan on the next start and hide the damage for good.
+            if damaged.contains(&thread.id) {
+                continue;
+            }
+            let checkpoint = self
+                .open_work_fingerprint(&thread)
+                .and_then(|fingerprint| self.inner.store.meta_set(&checkpoint_key(thread.id), &fingerprint));
+            if let Err(error) = checkpoint {
+                tracing::warn!(
+                    thread_id = %thread.id,
+                    failure = %super::recovery_failure(&error),
+                    "could not checkpoint a thread after the restart; it is scanned again next start"
+                );
+            }
         }
         Ok(())
     }
@@ -151,6 +175,42 @@ impl Orchestrator {
         Ok(closed)
     }
 
+    fn scan_open_work(&self, mut thread: Thread) -> Result<Option<OpenWorkScan>> {
+        // A marked thread revalidates on every start, checkpoint or not:
+        // the copy tells the person to update and restart, so a build that
+        // can decode the log again must clear the marker and restore the
+        // thread instead of leaving it Damaged for good. Idle heals too:
+        // unarchiving a marked thread leaves it Idle with the marker, and
+        // without this its clean log would checkpoint with the marker
+        // stuck on. A running thread keeps its own pass.
+        if thread.problem == Some(ThreadProblem::StoredEventUnreadable)
+            && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed | ThreadStatus::Archived)
+        {
+            self.inner.store.thread_events_readable(thread.id)?;
+            self.inner.store.thread_clear_problem(thread.id)?;
+            thread.problem = None;
+            if thread.status == ThreadStatus::Failed {
+                thread.status = ThreadStatus::Idle;
+            }
+        }
+        let fingerprint = self.open_work_fingerprint(&thread)?;
+        if self.inner.store.meta_get(&checkpoint_key(thread.id))?.as_deref() == Some(fingerprint.as_str()) {
+            return Ok(None);
+        }
+        // Running and record threads get a full log read in their own
+        // recovery pass. Every other thread is checked here, so an idle
+        // or archived damaged log is marked instead of warning forever.
+        if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) && thread.inbound.is_none() {
+            self.inner.store.thread_events_readable(thread.id)?;
+        }
+        let open = self.inner.store.open_work(thread.id)?;
+        // A subagent thread's log also carries its own children's launch
+        // rows; those settle here too, without syncing a child twice.
+        let active_tasks =
+            self.inner.store.runtime_tasks_for_thread(thread.id)?.into_iter().filter(|task| task.status.is_active()).collect();
+        Ok(Some(OpenWorkScan { thread, tool_calls: open.tool_calls, open_turn_id: open.open_turn_id, active_tasks }))
+    }
+
     /// Restart reconcile for subagent rows, runtime tasks and tool calls.
     ///
     /// Nothing is retried or relaunched. Work owned by another machine is not
@@ -158,25 +218,17 @@ impl Orchestrator {
     /// machine's to end; a record thread only mirrors forwarded calls, whose
     /// outcome is likewise unknown). Logs whose checkpoint still matches are
     /// skipped after the fingerprint check.
-    pub(super) async fn reconcile_open_work_after_restart(&self) -> Result<()> {
-        struct Scan {
-            thread: Thread,
-            tool_calls: Vec<OpenToolCall>,
-            open_turn_id: Option<TurnId>,
-            active_tasks: Vec<RuntimeTask>,
-        }
+    pub(super) async fn reconcile_open_work_after_restart(&self, damaged: &mut HashSet<ThreadId>) -> Result<()> {
         let mut scans = Vec::new();
         for thread in self.inner.store.threads_list(None, true)? {
-            let fingerprint = self.open_work_fingerprint(&thread)?;
-            if self.inner.store.meta_get(&checkpoint_key(thread.id))?.as_deref() == Some(fingerprint.as_str()) {
-                continue;
+            // The scan marks decode damage itself: an idle damaged thread
+            // is in no later pass, and marking is idempotent for the
+            // running and record threads those passes revisit.
+            match self.scan_open_work(thread.clone()) {
+                Ok(Some(scan)) => scans.push(scan),
+                Ok(None) => {}
+                Err(error) => self.isolate_recovery_failure(damaged, &thread, &error),
             }
-            let open = self.inner.store.open_work(thread.id)?;
-            // A subagent thread's log also carries its own children's launch
-            // rows; those settle here too, without syncing a child twice.
-            let active_tasks =
-                self.inner.store.runtime_tasks_for_thread(thread.id)?.into_iter().filter(|task| task.status.is_active()).collect();
-            scans.push(Scan { thread, tool_calls: open.tool_calls, open_turn_id: open.open_turn_id, active_tasks });
         }
 
         // Tool calls first, in every log, so a child's calls close before its

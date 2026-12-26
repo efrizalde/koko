@@ -107,7 +107,6 @@ const PROVIDER_LABEL: Record<string, string> = {
   omp: 'Oh My Pi',
   cursor: 'Cursor',
   'grok-build': 'Grok Build',
-  muse: 'Muse Code',
 }
 export const providerLabel = (kind: string) => PROVIDER_LABEL[kind] ?? kind
 

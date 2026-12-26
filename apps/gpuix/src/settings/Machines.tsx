@@ -48,6 +48,7 @@ import { openUrl } from '../pulls/PrStates.tsx'
 import { MachineSetupSection } from '../machines/MachineSetup.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { addMachineCodeSpoken, type AddMachineCodeAction } from './addMachineCodeSpoken.ts'
+import { networkCheckSpoken } from './networkCheckSpoken.ts'
 
 /** The shape this page last loaded, per environment, within the session (#786): while the member list is on
  * its way again the gated sections reserve that space, so the controls below them stay put. A context switch
@@ -101,7 +102,10 @@ export function Machines() {
     {net.error && <Section title="Something went wrong"><Row title="" description={<ErrorText>{net.error}</ErrorText>} /></Section>}
     {removing && <RemoveDialog card={removing} others={cards.filter((card) => card.machineId !== removing.machineId && card.member)} onClose={() => setRemoving(null)} />}
   </>
+  const doctorNames = new Map(cards.map((card) => [card.machineId, card.name]))
+  const doctorSpoken = networkCheckSpoken(net.busy === 'doctor', net.doctor ? doctorSummary(net.doctor) : '', net.doctor ? doctorRows(net.doctor, doctorNames) : [])
   return <>
+    <div testId="network-check-announcer" role="status" aria-live="polite" aria-label={doctorSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <NameYourMachines cards={cards} />
     <Section id="machines-list" title="Machines" accessory={machines.length > 1 ? <Label color={t.textSecondary} size={13} lineHeight={19.5}>{footerText(cards.map((card) => card.row), waiting)}</Label> : undefined}>
       {cards.map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} infoPending={net.infos[card.machineId] === undefined && !card.row.offline} onRemove={() => setRemoving(card)} />)}
@@ -126,7 +130,7 @@ export function Machines() {
           onCheckedChange={(enabled) => void updateSettings({ network: { ...settingsState.settings!.network!, keep_network_data: enabled } })} />
       </Row>}
       <Row title="Check the network" description="Looks at Tailscale, the pairing and each machine, and says what to fix."><Button testId="machines-doctor" busy={net.busy === 'doctor'} onClick={() => void runDoctor()}>Run check</Button></Row>
-      {net.doctor && <DoctorResults report={net.doctor} names={new Map(cards.map((card) => [card.machineId, card.name]))} />}
+      {net.doctor && <DoctorResults report={net.doctor} names={doctorNames} />}
     </Section>}
     {reserve && <Reserve testId="machines-reserve-network" height={reserve.network} />}
     {net.error && !net.unavailable && <Section title="Something went wrong"><Row title="" description={<ErrorText>{net.error}</ErrorText>} /></Section>}
