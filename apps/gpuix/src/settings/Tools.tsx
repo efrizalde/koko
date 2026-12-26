@@ -25,6 +25,7 @@ import { useResource } from './resource.ts'
 import { toolsSpoken } from './toolsSpoken.ts'
 import { S } from './glyphs.ts'
 import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
+import { toolsServerSheetSpoken, type ServerSheetAction } from './toolsServerSheetSpoken.ts'
 
 export function Tools() {
   const t = useTheme()
@@ -125,31 +126,35 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
   const [problem, setProblem] = useState('')
   const [error, setError] = useState<Failure | null>(null)
   const [saving, setSaving] = useState(false)
+  const [action, setAction] = useState<ServerSheetAction | null>(null)
   const [confirming, setConfirming] = useState(false)
   const operations = useResource('mcp_gateway.operations', { server: entry?.server.name ?? '', limit: 5 }, !!entry)
   const patch = (next: Partial<ServerForm>) => { setForm((current) => ({ ...current, ...next })); setProblem('') }
   const setValue = (index: number, next: Partial<ServerForm['values'][number]>) => patch({ values: form.values.map((row, i) => i === index ? { ...row, ...next } : row) })
   const save = async () => {
     const built = serverFromForm(form)
-    if ('problem' in built) { setProblem(built.problem); return }
-    setSaving(true); setError(null)
+    if ('problem' in built) { setAction(null); setProblem(built.problem); return }
+    setSaving(true); setAction({ kind: entry ? 'save' : 'add', name: built.server.name }); setError(null)
     try {
       const server = found ? { ...built.server, enabled: false } : built.server
       const foundRef = found ? { harness: found.harness, name: found.name } : null
       onSaved(await requireClient().call('mcp_gateway.save_server', { server, previous_name: entry?.server.name ?? null, found: foundRef }))
       onClose()
-    } catch (e) { setError(failure(`save ${built.server.name}`, e)) } finally { setSaving(false) }
+    } catch (e) { setAction(null); setError(failure(`save ${built.server.name}`, e)) } finally { setSaving(false) }
   }
   const remove = async () => {
     if (!entry) return
-    setSaving(true); setError(null)
+    setSaving(true); setAction({ kind: 'remove', name: entry.server.name }); setError(null)
     try { onSaved(await requireClient().call('mcp_gateway.remove_server', { name: entry.server.name })); onClose() }
-    catch (e) { setError(failure(`remove ${entry.server.name}`, e)) } finally { setSaving(false) }
+    catch (e) { setAction(null); setError(failure(`remove ${entry.server.name}`, e)) } finally { setSaving(false) }
   }
   const toggleProject = (id: ProjectId, on: boolean) => { const current = form.projects ?? []; patch({ projects: on ? [...current, id] : current.filter((value) => value !== id) }) }
   const toggleHarness = (kind: ProviderKind, on: boolean) => { const current = form.harnesses ?? []; patch({ harnesses: on ? [...current, kind] : current.filter((value) => value !== kind) }) }
   const valueNoun = form.kind === 'stdio' ? 'Environment' : 'Headers'
+  const recent = !entry || !operations.data || operations.loading && !operations.data.operations.length ? null
+    : operations.data.operations.length ? { state: 'shown' as const, count: operations.data.operations.length } : { state: 'empty' as const }
   return <Sheet open onOpenChange={(open) => { if (!open) onClose() }} width={520} testId="tools-server-sheet">
+    <div testId="tools-server-sheet-announcer" role="status" aria-live="polite" aria-label={toolsServerSheetSpoken({ problem, action, recent })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <SheetHeader>
       <SheetTitle>{entry ? `Edit ${entry.server.name}` : found ? `Add ${found.name} from ${agent}` : 'Add server'}</SheetTitle>
       <SheetDescription>{entry ? 'Saving restarts the server. Threads pick up the change on their next turn.' : found ? `Check what ${agent}’s settings say, then add it. It stays off until you switch it on, and ${agent}’s settings stay as they are.` : 'Koko starts the server and lists its tools for the threads you choose.'}</SheetDescription>
