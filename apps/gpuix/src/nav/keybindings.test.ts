@@ -239,7 +239,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('')).toHaveLength(20)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -435,4 +435,20 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('copy link or path ships on mod+shift+c, listed and rebindable', () => {
+  resetAllBindings()
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
+  expect(searchCommands('copy link').map(command => command.id)).toEqual(['copy-surface'])
+  expect(chordOwners(parseChord('mod+shift+c')!)).toEqual({
+    commands: [{ command: expect.objectContaining({ id: 'copy-surface' }), custom: false }],
+    builtins: [],
+  })
+  setCommandBinding('copy-surface', 'mod+shift+y')
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+y')
+  setCommandBinding('copy-surface', null)
+  expect(commandChord('copy-surface')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
 })

@@ -67,6 +67,12 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // Copy link or path (#35): mod+shift+c ships as the default, so a person
+  // whose terminal or window manager owns it can move or unassign it. Off
+  // macOS the shipped chord is also the terminal copy chord and a terminal
+  // selection still wins; a recorded chord is the explicit override that
+  // reaches the app from a terminal (`nav/keys.ts`).
+  { id: 'copy-surface', label: 'Copy link or path', defaultChord: 'mod+shift+c', context: 'Everywhere' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -216,7 +222,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+u', label: 'Mark unread' },
   { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
-  { chord: 'mod+shift+c', label: 'Copy link or path' },
   { chord: 'mod+\\', label: 'Split' },
   { chord: 'mod+shift+\\', label: 'Split vertically' },
   { chord: 'mod+[', label: 'Back' },

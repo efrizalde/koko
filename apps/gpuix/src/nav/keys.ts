@@ -6,7 +6,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
-// or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
+// or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane, ⌘⇧T reopens the last closed one,
@@ -184,6 +184,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
+  const copySurface = commandChord('copy-surface')
+  if (copySurface && isCustomized('copy-surface') && chordMatches(copySurface, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -213,9 +215,6 @@ function shortcut(event: EventPayload): boolean {
     showDialog({ kind: 'snooze', threadId: id })
     return true
   }
-  // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
-  // with a quiet word when the active surface has no reference.
-  if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
@@ -312,13 +311,29 @@ function settleShortcut(event: EventPayload): boolean {
   return !!thread && toggleThreadSettled(thread)
 }
 
+/** Copy link or path (#35): mod+shift+c by default, rebindable in
+ *  Settings. It acts exactly where the fixed chord did: the palette and
+ *  open dialogs keep their keys, everywhere else the chord is consumed,
+ *  with a quiet word when the active surface has no reference. Surface
+ *  handlers run first, so a text or terminal selection still wins, and a
+ *  bare hand-edited chord does not steal typing. */
+function copySurfaceShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.paletteOpen || kitOverlayOpen()) return false
+  const chord = commandChord('copy-surface')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  void copyActiveSurface()
+  return true
+}
+
 export function onWindowKeyDown(event: EventPayload) {
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -327,7 +342,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action', 'copy-surface']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
@@ -336,7 +351,7 @@ const isShortcut = (event: EventPayload) => {
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'z')
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */

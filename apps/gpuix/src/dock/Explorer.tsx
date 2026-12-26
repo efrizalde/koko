@@ -57,7 +57,8 @@ import { MotionFileTreeRows, type TreeRow } from './MotionFileTree.tsx'
 import { TREE_ROW_HEIGHT, TREE_WINDOW_THRESHOLD, treeWindowRange } from './fileTreeMotion.ts'
 import { osLabels, revealQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
-import { isOtherCommand, isPrimary, SHORTCUT } from '../platform/keys.ts'
+import { isOtherCommand, isPrimary } from '../platform/keys.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { listScrollTop } from '../native/listScroll.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -436,6 +437,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
  */
 export const FileViewer = memo(function FileViewer({ projectId, threadId, path, line, instant = false }: { projectId?: string; threadId?: string; path: string; line?: number; instant?: boolean }) {
   const t = useTheme()
+  const copySurfaceChord = useCommandChord('copy-surface')
   const owner = projectId ? `p:${projectId}` : `t:${threadId}`
   // Decided when the viewer mounts: the loaded file enters as `t-pane` unless it was opened from the keyboard or is cached.
   const [play] = useState(() => !instant && !cachedRead(owner, path))
@@ -626,7 +628,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         <SendToMenu thread={projectId && !path.startsWith('/') ? thread : undefined} path={path} separated />
         <MenuItem id="copy-file" testId="file-action-copy-file" label="Copy file" disabled={!threadId || !!buffer?.gone} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'copy') }} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(path)} />
-        <MenuItem id="absolute" label="Copy absolute path" shortcut={SHORTCUT.copySurface} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
+        <MenuItem id="absolute" label="Copy absolute path" shortcut={copySurfaceChord ? chordCaps(copySurfaceChord).join('') : undefined} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
         {!isPdf && <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />}
       </Menu>
     </div>
