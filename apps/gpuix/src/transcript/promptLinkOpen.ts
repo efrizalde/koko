@@ -1,6 +1,6 @@
 // Opening a shareable prompt link (#45): prefill a new-thread draft, never send.
 // Permission mode, branch, and worktree stay exactly as the draft already had them.
-import type { PromptLink } from '../../../../packages/koko-client/src/promptLinks.ts'
+import { findPromptLinkProject, promptLinkRepoLabel, promptLinkRepoRemote, type PromptLink } from '../../../../packages/koko-client/src/promptLinks.ts'
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { patchDraft, seedComposerDraft } from '../composer/store.ts'
 import { newThread, openThread } from '../nav/history.ts'
@@ -10,16 +10,15 @@ import { requestPinJump } from './pinJump.ts'
 import { setNav } from '../nav/store.ts'
 
 export function openPromptLink(link: PromptLink) {
-  const repo = link.repo?.toLowerCase()
-  const project = repo
-    ? getState().projects.find(p => p.id.toLowerCase() === repo || p.name.toLowerCase() === repo || p.path.toLowerCase() === repo || p.path.toLowerCase().endsWith(`/${repo}`))
-    : undefined
+  // A vendor pull request URL names its repository when no repo does.
+  const namedRepo = link.repo ?? (promptLinkRepoRemote(link.pullRequest) ? link.pullRequest : undefined)
+  const project = findPromptLinkProject(getState().projects, namedRepo)
   if (project) newThread(project.id)
   else {
     setNav({ page: 'home', settingsOpen: false })
     selectDraft()
     patchDraft({ projectId: null })
-    if (link.repo) toast(`Project ${link.repo} is not added here. Draft opened without it.`)
+    if (namedRepo) toast(`Project ${promptLinkRepoLabel(namedRepo)} is not added here. Draft opened without it.`)
   }
   const provider = link.provider && (NATIVE_PROVIDER_KINDS as readonly string[]).includes(link.provider)
     ? link.provider as ProviderKind : undefined

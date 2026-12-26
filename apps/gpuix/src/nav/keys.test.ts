@@ -270,6 +270,46 @@ describe('bindable Settings shortcut', () => {
   })
 })
 
+describe('bindable New chat shortcut', () => {
+  test('the shipped chord opens a chat, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ page: 'notes', settingsOpen: true, paletteOpen: true })
+    press('n', { cmd: true })
+    expect(getNav().page).toBe('home')
+    expect(getNav().settingsOpen).toBe(false)
+    expect(getNav().paletteOpen).toBe(false)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('new-chat', 'alt+n')
+    setNav({ page: 'notes' })
+    press('n', { cmd: true })
+    expect(getNav().page).toBe('notes')
+    press('n', { alt: true })
+    expect(getNav().page).toBe('home')
+    setCommandBinding('new-chat', null)
+    setNav({ page: 'notes' })
+    press('n', { alt: true })
+    expect(getNav().page).toBe('notes')
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ page: 'notes' })
+    noteTerminalFocus(true)
+    try {
+      press('n', { ctrl: true })
+      expect(getNav().page).toBe('notes')
+      setCommandBinding('new-chat', 'ctrl+shift+n')
+      press('n', { ctrl: true, shift: true })
+      expect(getNav().page).toBe('home')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('rebindable tab cycling', () => {
   test('the shipped pair cycles, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
