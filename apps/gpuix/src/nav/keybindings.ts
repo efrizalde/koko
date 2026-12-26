@@ -120,6 +120,13 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // the shipped chord still reaches the app from a focused terminal, and a
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'close-pane', label: 'Close pane', defaultChord: 'mod+shift+w', context: 'Thread tabs' },
+  // Split right and down (#35): mod+\ and mod+shift+\ ship as defaults, so
+  // a person whose terminal or window manager owns them can move or
+  // unassign them. Off macOS a focused terminal keeps the shipped
+  // Ctrl+\ for its shell, Ctrl+Shift+\ still reaches the app, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'split-right', label: 'Split right', defaultChord: 'mod+\\', context: 'Thread tabs' },
+  { id: 'split-down', label: 'Split down', defaultChord: 'mod+shift+\\', context: 'Thread tabs' },
 ]
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
@@ -275,8 +282,6 @@ export function chordCaps(chord: Chord): string[] {
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
-  { chord: 'mod+\\', label: 'Split' },
-  { chord: 'mod+shift+\\', label: 'Split vertically' },
   { chord: 'mod+[', label: 'Back' },
   { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },

@@ -4,13 +4,13 @@ import { paneRects } from '../split/Workspace.tsx'
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
 // ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent (rebindable in Settings), ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
-// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane (rebindable in Settings), ⌘⇧T reopens the last closed one (rebindable in Settings),
-// ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
+// ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane; rebindable in Settings), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
 // macOS, `isFocusGroupModifier`) focus the next group. They work while typing, like the desktop's
 // `allowInInput`. Nothing they change animates: they set `keyboardNav` first.
 //
@@ -213,6 +213,10 @@ function terminalOwns(event: EventPayload): boolean {
   if (copySurface && isCustomized('copy-surface') && chordMatches(copySurface, event)) return false
   const parent = commandChord('open-parent-thread')
   if (parent && isCustomized('open-parent-thread') && chordMatches(parent, event)) return false
+  for (const id of ['split-right', 'split-down']) {
+    const split = commandChord(id)
+    if (split && isCustomized(id) && chordMatches(split, event)) return false
+  }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -224,7 +228,6 @@ function shortcut(event: EventPayload): boolean {
   const key = event.key
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
-  if (key === '\\' && home && !nav.paletteOpen) { splitActive(m?.shift ? 'vertical' : 'horizontal'); return true }
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
@@ -297,6 +300,24 @@ function dockShortcut(event: EventPayload): boolean {
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   toggleDock(true)
+  return true
+}
+
+/** Split right and down (#35): mod+\ and mod+shift+\ by default,
+ *  rebindable in Settings. They act exactly where the fixed chords did,
+ *  on the home page outside Settings and the palette, and a bare
+ *  hand-edited chord does not steal typing. The press is consumed on
+ *  that surface even at the split limit, as the fixed chords were. */
+function splitShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const right = commandChord('split-right')
+  const down = commandChord('split-down')
+  const direction = right && chordMatches(right, event) ? 'horizontal' : down && chordMatches(down, event) ? 'vertical' : null
+  if (!direction) return false
+  const chord = direction === 'horizontal' ? right! : down!
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  splitActive(direction)
   return true
 }
 
@@ -430,7 +451,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -439,7 +460,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
@@ -448,7 +469,7 @@ const isShortcut = (event: EventPayload) => {
   if (isBackKey(event) || isForwardKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
+  return isPrimaryChord(m, { shift: 'any' }) && !m?.shift
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */
