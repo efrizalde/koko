@@ -132,7 +132,10 @@ async function run(variant: 'dark' | 'light') {
       await Bun.sleep(800)
     }
     if (mode === 'after') {
-      await f.app.getByTestId('thread-damaged-problem').waitFor({ timeoutMs: 15_000 })
+      await f.app.getByTestId('thread-damaged-problem').waitFor({ timeoutMs: 15_000 }).catch(async (error) => {
+        await capture(f, path.join(out, `damaged-debug-${variant}.png`))
+        throw error
+      })
       const text = (await painted(f)).replace(/\s+/g, ' ')
       assert.ok(text.includes('Damaged'), 'the row names the damage')
       assert.ok(text.includes('This thread cannot be read'), 'the page names why it cannot be read')
