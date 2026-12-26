@@ -37,7 +37,12 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
   const [commits, setCommits] = useState<GitLogEntry[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [paging, setPaging] = useState(false)
+  // Which walk the loaded commits belong to, as a thread, root, scope,
+  // and query key. The spoken count waits until it matches the walk on
+  // screen, so the debounce handoff render, where the new query has
+  // landed but the fresh walk has not started, cannot speak the
+  // previous count under the new query.
+  const [settledWalk, setSettledWalk] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
   const listRef = useRef<PublicInstance | null>(null)
   const request = useRef(0)
@@ -57,8 +62,8 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
     const client = threadClientOrNull(threadId)
     if (!client) return
     const mine = ++request.current
+    const walk = JSON.stringify([threadId, rootId ?? '', state.current.scope, state.current.debounced])
     setLoading(true)
-    setPaging(append)
     try {
       const result = await client.call('git.log', {
         thread_id: threadId,
@@ -76,6 +81,7 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
         const seen = new Set(previous.map((commit) => commit.hash))
         return [...previous, ...result.commits.filter((commit) => !seen.has(commit.hash))]
       })
+      setSettledWalk(walk)
       if (!append && offset === 0) {
         if (!state.current.debounced && result.commits[0]) {
           const first = result.commits[0]
@@ -93,7 +99,7 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
     } catch (e) {
       if (request.current === mine) setError(e ?? new Error('Unknown failure'))
     } finally {
-      if (request.current === mine) { setLoading(false); setPaging(false) }
+      if (request.current === mine) setLoading(false)
     }
   }, [threadId, rootId, onSelect])
 
@@ -171,9 +177,10 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
 
   // One shared empty line, so the spoken form cannot drift from the visible one.
   const emptyText = debounced ? `No commits match “${debounced}”.` : 'No commits yet.'
-  const spoken = historySpoken({ query, debounced, allBranches: scope === 'all', count: commits.length, hasMore, loading, paging, failed: error != null, emptyText })
+  const walk = JSON.stringify([threadId, rootId ?? '', scope, debounced])
+  const spoken = historySpoken({ query, debounced, allBranches: scope === 'all', count: commits.length, hasMore, pending: settledWalk !== walk, failed: error != null, emptyText })
 
-  return <div testId="commit-history" style={{ display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+  return <div testId="commit-history" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
     <div testId="history-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
       <div style={{ flexGrow: 1, minWidth: 0 }}>

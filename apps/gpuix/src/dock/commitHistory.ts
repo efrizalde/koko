@@ -88,13 +88,17 @@ export function commitBody(commit: GitLogEntry): string {
  * What a screen reader hears from the history search and scope
  * (`CommitHistory.tsx`). Browsing the current branch stays silent: the
  * rows themselves are the announcement. A query, or the All scope, speaks
- * its count and whether more pages remain; no matches speaks the visible
- * empty line word for word. Searching is marked at the keystroke, before
- * the debounce lands, and while a fresh walk loads, so a stale count is
- * never spoken for the new query. Paging older commits keeps the count:
- * the footer Working row already announces that wait, and the grown count
- * speaks when the page lands. A failed load stays silent here because
- * the error line carries an alert role.
+ * how many loaded commits match and whether more pages remain; no
+ * matches speaks the visible empty line word for word. Searching is
+ * marked at the keystroke, before the debounce lands, and while the walk
+ * for the current query and scope is still pending, so the previous
+ * walk's count is never spoken under the new one. That pending flag
+ * matters at the debounce handoff: the debounced query renders one beat
+ * before the effect starts loading, with the old commits still in place.
+ * Paging older commits keeps the count: the footer Working row already
+ * announces that wait, and the grown count speaks when the page lands.
+ * A failed load stays silent here because the error line carries an
+ * alert role.
  */
 export function historySpoken(state: {
   query: string
@@ -102,16 +106,21 @@ export function historySpoken(state: {
   allBranches: boolean
   count: number
   hasMore: boolean
-  loading: boolean
-  paging: boolean
+  /** The loaded commits belong to an older query, scope, or thread. */
+  pending: boolean
   failed: boolean
   emptyText: string
 }): string {
   if (state.failed) return ''
-  if (state.query.trim() !== state.debounced) return 'Searching history.'
-  if (!state.debounced && !state.allBranches) return ''
-  if (state.loading && !state.paging) return 'Searching history.'
+  const query = state.query.trim()
+  if (!query && !state.allBranches) return ''
+  if (query !== state.debounced || state.pending) return 'Searching history.'
   if (!state.count) return state.emptyText
-  const count = `${state.count} ${state.count === 1 ? 'commit' : 'commits'}.`
-  return state.hasMore ? `${count} More available.` : count
+  const noun = state.count === 1 ? 'commit' : 'commits'
+  if (state.hasMore) {
+    return query
+      ? `Showing ${state.count} ${noun} matching “${query}”. More available.`
+      : `Showing ${state.count} ${noun}. More available.`
+  }
+  return query ? `${state.count} ${noun} ${state.count === 1 ? 'matches' : 'match'} “${query}”.` : `${state.count} ${noun}.`
 }
