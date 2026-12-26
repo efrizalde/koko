@@ -42,7 +42,10 @@ const HOST_SLEEP_TOLERANCE: Duration = Duration::from_secs(10);
 /// turn in the driver; watching them again here would double-guard them.
 /// Both guards honor the same saved idle-limit setting and pin.
 pub(super) fn needs_watch(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp)
+    matches!(
+        kind,
+        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Muse
+    )
 }
 
 /// The budget for one turn of `kind`: a readable environment pin wins,
@@ -265,6 +268,7 @@ impl super::Orchestrator {
         );
         // Unwind the provider first, bounded: a wedged agent may never
         // answer the interrupt, and the turn must still fail.
+        *live.steers.interrupted.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(response_id);
         let _ = tokio::time::timeout(Duration::from_secs(5), live.session.interrupt()).await;
         // The interrupt may have settled the turn itself; the notice
         // above already names why. Fail it only while it is still the
@@ -304,7 +308,9 @@ mod tests {
 
     #[test]
     fn only_harnesses_without_a_driver_guard_are_watched() {
-        for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp] {
+        for kind in
+            [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp, ProviderKind::Muse]
+        {
             assert_eq!(limit_for(kind, None, AcpIdleLimit::ProviderDefault), Some(DEFAULT_LIMIT), "{kind:?} gets the default budget");
         }
         for kind in [ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild, ProviderKind::Acp] {
