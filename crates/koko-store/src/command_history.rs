@@ -259,7 +259,9 @@ mod tests {
     #[test]
     fn the_scrub_migration_masks_rows_recorded_with_raw_secret_text() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::schema::migrate_to(&conn, crate::schema::migration_count() - 1).unwrap();
+        // The scrub is the second-newest migration; the thread problem
+        // column landed after it.
+        crate::schema::migrate_to(&conn, crate::schema::migration_count() - 2).unwrap();
         conn.execute(
             "INSERT INTO terminal_command_history(terminal_id, cwd, command, display_command, secret_like, started_at)
              VALUES (?1, '/work', 'API_TOKEN=sample-value make', 'API_TOKEN=•••• make', 1, '2026-12-25T00:00:00Z')",

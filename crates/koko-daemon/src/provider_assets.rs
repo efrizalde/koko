@@ -141,10 +141,6 @@ fn layout(kind: ProviderKind, env: &BTreeMap<String, String>, home: &Path) -> (P
         ),
         // ACP agents keep their own folders; accounts share nothing through Koko.
         ProviderKind::Acp => (home.join(".koko-acp"), vec![]),
-        // Skills only: the settings file can hold keys, and the login is the account's own.
-        ProviderKind::Muse => {
-            (configured("XDG_CONFIG_HOME", home.join(".config")).join("muse"), vec![("config/muse/skills", "skills", Dir)])
-        }
         ProviderKind::GrokBuild => {
             let configured = env.get("GROK_HOME").cloned().or_else(|| std::env::var("GROK_HOME").ok());
             (koko_drivers::binary::grok_home(Some(home), configured.as_deref()).unwrap_or_else(|| home.join(".grok")), skills)
@@ -563,28 +559,9 @@ mod tests {
     }
 
     #[test]
-    fn a_named_muse_account_shares_skills_and_never_the_settings_or_login() {
-        let scratch = Scratch::new();
-        let mut provider = scratch.provider();
-        provider.env.insert("XDG_CONFIG_HOME".into(), scratch.0.join("config").to_string_lossy().into_owned());
-        let shared = scratch.0.join("config/muse");
-        std::fs::create_dir_all(shared.join("skills/review")).unwrap();
-        std::fs::write(shared.join("auth.json"), "{}").unwrap();
-        std::fs::write(shared.join("settings.json"), "{}").unwrap();
-        prepare(&provider, ProviderKind::Muse).unwrap();
-        let own = scratch.0.join("one/config/muse");
-        assert!(own.join("skills/review").is_dir());
-        assert!(!own.join("auth.json").exists() && !own.join("settings.json").exists());
-    }
-
-    #[test]
     fn every_provider_links_assets_for_existing_and_new_accounts() {
         // Antigravity and Grok Build have one account per machine, and Koko links nothing into their storage.
-        // Muse Code's skills are nested in its config folder and have a test of their own.
-        for kind in ProviderKind::ALL
-            .into_iter()
-            .filter(|kind| !matches!(kind, ProviderKind::Antigravity | ProviderKind::GrokBuild | ProviderKind::Muse))
-        {
+        for kind in ProviderKind::ALL.into_iter().filter(|kind| !matches!(kind, ProviderKind::Antigravity | ProviderKind::GrokBuild)) {
             let scratch = Scratch::new();
             let provider = scratch.provider();
             prepare(&provider, kind).unwrap();
