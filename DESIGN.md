@@ -663,6 +663,12 @@ Edit and remove stay. Stop is still the only interrupt. Do not promise
 threads keep Queue and Steer, and so does a Pal chat on a daemon without
 `pals.queue.join.v1`.
 
+A Pal composer is a chat box: attach, text, send. It shows no model,
+effort, permission, context, project, branch or delivery control, on
+desktop or phone; the Pal's settings hold its model. While a Pal works and
+text is typed, Stop sits beside Send. The phone's Pal chat also drops the
+thread menu, the inspector and the workspace entries of the add menu.
+
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
 clamps inside its bubble under a fade into the bubble fill, with a quiet

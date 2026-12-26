@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -187,4 +187,25 @@ test("a settled turn with memory calls gets a receipts row under its reply", () 
   assert.ok(at < kinds.indexOf("turn_end"), kinds.join());
   const row = rows(blocks, new Set()).find((r) => r.kind === "memory");
   assert.deepEqual(row.receipts.remembered, [{ scope: "user", name: "user_tea", title: "Likes tea" }]);
+});
+
+test("a Pal chat composer speaks to the Pal", () => {
+  assert.equal(model.palPlaceholder("Vega", false), "Message Vega…");
+  assert.equal(model.palPlaceholder("  ", false), "Message your Pal…");
+  assert.equal(model.palPlaceholder("Vega", true), "Ask for follow-up changes…");
+});
+
+test("a Pal chat hides the coding controls and keeps Stop", () => {
+  const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const screen = source("app/thread/[id].tsx");
+  assert.match(screen, /chatOnly=\{!!pal\}/);
+  assert.match(screen, /onSteer=\{thread && !subagent && !pal &&/);
+  assert.match(screen, /!pal && thread && threadRunning && \(\s*<ProjectContextRow/);
+  assert.match(screen, /\{!pal && <InspectorColumn/);
+  assert.match(source("src/features/ThreadHeader.tsx"), /\{!pal && <WorkspaceMenu/);
+  assert.match(source("src/features/ComposerControls.tsx"), /if \(chatOnly\)/);
+  const composer = source("src/features/Composer.tsx");
+  assert.match(composer, /chatOnly \? \[\] : \[\{\s*title: "Workspace"/);
+  assert.match(composer, /running && !chatOnly && \(/);
+  assert.match(composer, /chatOnly && running && onStop && !empty/);
 });

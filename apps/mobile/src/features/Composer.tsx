@@ -644,7 +644,7 @@ export const Composer = memo(function Composer({
   thread,
   onSend,
   onSteer,
-  sendsAnyTime = false,
+  chatOnly = false,
   onStop,
   stopping,
   disabled,
@@ -664,8 +664,8 @@ export const Composer = memo(function Composer({
   thread?: Thread | null;
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
   onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
-  /** A Pal chat: what is sent while busy joins the turn, so there is no send mode to pick. */
-  sendsAnyTime?: boolean;
+  /** A Pal chat: a chat with a person, so no model, permission, send mode or workspace controls. */
+  chatOnly?: boolean;
   onStop?: () => void;
   /** A stop is already pending: the stop control reads disabled "Stopping…". */
   stopping?: boolean;
@@ -2107,7 +2107,7 @@ export const Composer = memo(function Composer({
         { title: "Files", icon: "paperclip", onPress: () => void attach() },
       ],
     },
-    {
+    ...(chatOnly ? [] : [{
       title: "Workspace",
       inline: true,
       children: [
@@ -2122,7 +2122,7 @@ export const Composer = memo(function Composer({
             ]
           : []),
       ],
-    },
+    }] satisfies MenuItem[]),
     {
       title: "Reference",
       inline: true,
@@ -3055,6 +3055,7 @@ export const Composer = memo(function Composer({
         </View>
         <ComposerControls
           thread={thread}
+          chatOnly={chatOnly}
           disabled={disabled}
           leading={
             <Animated.View ref={addButton} collapsable={false}>
@@ -3077,7 +3078,7 @@ export const Composer = memo(function Composer({
           }
           trailing={
             <View style={[styles.line, { gap: 0 }]}>
-              {running && !sendsAnyTime && (
+              {running && !chatOnly && (
                 <View ref={modeButton} collapsable={false}>
                   <Tap
                     label={`${steering ? "Steer now" : "Queue follow-up"}. Change send mode`}
@@ -3100,9 +3101,18 @@ export const Composer = memo(function Composer({
                   </Tap>
                 </View>
               )}
+              {chatOnly && running && onStop && !empty && (
+                <SendButton
+                  state={stopping ? "stopping" : "stop"}
+                  icon="stop.fill"
+                  label={stopping ? "Stopping…" : "Stop agent"}
+                  onPress={onStop}
+                  disabled={stopping}
+                />
+              )}
               <SendButton
                 state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
-                icon={running && !steering && !sendsAnyTime ? "arrow.turn.down.right" : "arrow.up"}
+                icon={running && !steering && !chatOnly ? "arrow.turn.down.right" : "arrow.up"}
                 label={
                   stopping && empty
                     ? "Stopping…"
@@ -3110,7 +3120,7 @@ export const Composer = memo(function Composer({
                     ? "Stop agent"
                     : steering
                       ? "Steer now"
-                      : running && !sendsAnyTime
+                      : running && !chatOnly
                         ? "Queue follow-up"
                         : "Send message"
                 }
@@ -3131,7 +3141,7 @@ export const Composer = memo(function Composer({
       )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
-          {busy && running && !sendsAnyTime
+          {busy && running && !chatOnly
             ? steering
               ? "Steering…"
               : "Queueing follow-up…"

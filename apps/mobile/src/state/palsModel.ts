@@ -67,6 +67,11 @@ export function palForThread(pals: readonly Pal[], threadId: string | null | und
   return pals.find((pal) => pal.canonical_thread_id === threadId || (pal.thread_ids ?? []).includes(threadId));
 }
 
+/** The composer of a Pal chat speaks to the Pal; `queues` is a busy Pal on a computer that cannot join the turn. */
+export function palPlaceholder(name: string, queues: boolean): string {
+  return queues ? "Ask for follow-up changes…" : `Message ${name.trim() || "your Pal"}…`;
+}
+
 /** One mark per row: waiting for you beats an error, which beats an unread reply, which beats paused. */
 export type PalMark = "waiting" | "error" | "unread" | "paused" | null;
 
