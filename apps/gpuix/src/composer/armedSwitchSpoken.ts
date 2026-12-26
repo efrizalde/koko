@@ -7,6 +7,7 @@
 import type { SessionTarget, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 
 export const ARMED_SWITCH_CANCELING_LINE = 'Canceling the next-message pick.'
+export const ARMED_SWITCH_PREVIOUS_CANCELING_LINE = 'Canceling the previous pick.'
 export const ARMED_SWITCH_CANCEL_ERROR = 'Could not cancel that pick. Try again.'
 
 export function armedSwitchScope(machineId: string | undefined, threadId: ThreadId): string {
@@ -34,13 +35,19 @@ export function armedSwitchIdentity(
 // state therefore lives here, keyed by machine and thread, so a
 // remount stays busy and cannot cancel twice, only the pane that
 // pressed speaks the busy line, and a failure that settles while
-// away is still there on return. The executing send is claimed the
-// same way, so two panes never speak the switching line twice.
+// away is still there on return. Picking a different pick while a
+// cancel runs supersedes that attempt: the new pick's row says the
+// previous pick is canceling, and the old failure is dropped when
+// it settles instead of reviving on a later identical pick, which
+// carries the same identity string when there is no arm id. The
+// executing send is claimed the same way, so two panes never speak
+// the switching line twice.
 export type ArmedSwitchState = {
   phase: 'idle' | 'canceling' | 'failed'
   identity: string | null
   attempt: number
   speaker: string | null
+  superseded: boolean
   mounted: ReadonlyMap<string, string>
   executingSend: string | null
   executingSpeaker: string | null
@@ -51,6 +58,7 @@ const idle: ArmedSwitchState = {
   identity: null,
   attempt: 0,
   speaker: null,
+  superseded: false,
   mounted: new Map(),
   executingSend: null,
   executingSpeaker: null,
@@ -78,12 +86,23 @@ export function mountArmedSwitch(scope: string, instance: string, identity: stri
   if (state.mounted.get(instance) === identity) return
   const mounted = new Map(state.mounted)
   mounted.set(instance, identity)
-  // A different pick supersedes a retained failure. The same pick
-  // returning claims the failure, so its announcer transitions to
-  // the line instead of mounting with it.
-  if (state.phase === 'failed' && state.identity !== identity) {
-    put(scope, { ...state, phase: 'idle', identity: null, speaker: null, mounted })
-  } else if (state.phase === 'failed' && !state.speaker) {
+  if (state.phase === 'canceling') {
+    // A different pick supersedes the in-flight attempt and claims
+    // the busy reason for its disabled Cancel, unless a mounted
+    // pane already speaks it. The same pick again after a
+    // superseding pick claims the busy line the same way. A plain
+    // return to the same pick claims nothing, so the failure still
+    // transfers to a remaining or returning pane when it settles.
+    const superseded = state.superseded || identity !== state.identity
+    const claimable = !state.speaker || !mounted.has(state.speaker)
+    const speaker = claimable && (identity !== state.identity || superseded) ? instance : state.speaker
+    put(scope, { ...state, superseded, speaker, mounted })
+  } else if (state.phase === 'failed' && state.identity !== identity) {
+    // A different pick supersedes a retained failure. The same pick
+    // returning claims the failure, so its announcer transitions to
+    // the line instead of mounting with it.
+    put(scope, { ...state, phase: 'idle', identity: null, speaker: null, superseded: false, mounted })
+  } else if (state.phase === 'failed' && !state.speaker && !state.superseded) {
     put(scope, { ...state, speaker: instance, mounted })
   } else {
     put(scope, { ...state, mounted })
@@ -95,12 +114,19 @@ export function unmountArmedSwitch(scope: string, instance: string) {
   if (!state || !state.mounted.has(instance)) return
   const mounted = new Map(state.mounted)
   mounted.delete(instance)
+  // The busy line belongs to the pane that pressed. A failure
+  // already spoken is not handed to another pane to repeat. When
+  // the pressing pane leaves beside a different pick, that pick's
+  // pane takes the busy reason, which it has not spoken yet.
+  const speaker = state.phase === 'canceling' && state.speaker === instance
+    ? state.mounted.get(instance) === state.identity
+      ? [...mounted].find(([, identity]) => identity !== state.identity)?.[0] ?? null
+      : null
+    : state.speaker
   put(scope, {
     ...state,
     mounted,
-    // The busy line belongs to the pane that pressed. A failure
-    // already spoken is not handed to another pane to repeat.
-    speaker: state.phase === 'canceling' && state.speaker === instance ? null : state.speaker,
+    speaker,
     executingSpeaker: state.executingSpeaker === instance ? null : state.executingSpeaker,
   })
 }
@@ -109,13 +135,19 @@ export function beginArmedSwitchCancel(scope: string, instance: string, identity
   const state = getArmedSwitchState(scope)
   if (state.phase === 'canceling') return null
   const attempt = state.attempt + 1
-  put(scope, { ...state, phase: 'canceling', identity, attempt, speaker: instance })
+  put(scope, { ...state, phase: 'canceling', identity, attempt, speaker: instance, superseded: false })
   return attempt
 }
 
 export function failArmedSwitchCancel(scope: string, attempt: number) {
   const state = actions.get(scope)
   if (!state || state.phase !== 'canceling' || state.attempt !== attempt) return
+  // A superseded attempt's failure belongs to a pick that is no
+  // longer shown. Drop it, so a later identical pick starts idle.
+  if (state.superseded) {
+    put(scope, { ...state, phase: 'idle', identity: null, speaker: null, superseded: false })
+    return
+  }
   const speaker = state.speaker && state.mounted.get(state.speaker) === state.identity
     ? state.speaker
     : [...state.mounted].find(([, identity]) => identity === state.identity)?.[0] ?? null
@@ -125,7 +157,7 @@ export function failArmedSwitchCancel(scope: string, attempt: number) {
 export function succeedArmedSwitchCancel(scope: string, attempt: number) {
   const state = actions.get(scope)
   if (!state || state.phase !== 'canceling' || state.attempt !== attempt) return
-  put(scope, { ...state, phase: 'idle', identity: null, speaker: null })
+  put(scope, { ...state, phase: 'idle', identity: null, speaker: null, superseded: false })
 }
 
 // The first pane to see an executing send speaks it. The send id is
@@ -148,8 +180,10 @@ export function armedSwitchSpoken(
   identity: string,
   executing: boolean,
 ): string {
-  if (executing || state.speaker !== instance || state.identity !== identity) return ''
-  if (state.phase === 'canceling') return ARMED_SWITCH_CANCELING_LINE
-  if (state.phase === 'failed') return ARMED_SWITCH_CANCEL_ERROR
+  if (executing || state.speaker !== instance) return ''
+  if (state.phase === 'canceling') {
+    return identity === state.identity ? ARMED_SWITCH_CANCELING_LINE : ARMED_SWITCH_PREVIOUS_CANCELING_LINE
+  }
+  if (state.phase === 'failed' && identity === state.identity && !state.superseded) return ARMED_SWITCH_CANCEL_ERROR
   return ''
 }

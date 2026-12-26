@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   ARMED_SWITCH_CANCEL_ERROR,
   ARMED_SWITCH_CANCELING_LINE,
+  ARMED_SWITCH_PREVIOUS_CANCELING_LINE,
   armedSwitchIdentity,
   armedSwitchScope,
   armedSwitchSpoken,
@@ -109,6 +110,53 @@ describe('armedSwitchSpoken', () => {
     expect(spoken(scope, 'pane-a')).toBe(ARMED_SWITCH_CANCELING_LINE)
     failArmedSwitchCancel(scope, second)
     expect(spoken(scope, 'pane-a')).toBe(ARMED_SWITCH_CANCEL_ERROR)
+  })
+
+  test('pick change during cancel supersedes the failure, so a later identical pick starts idle and silent', () => {
+    const scope = armedSwitchScope('machine-a', 'thread-pick-change')
+    // No arm id, so the later identical pick carries the same identity.
+    const pickA = armedSwitchIdentity(thread, target, null)
+    const pickB = armedSwitchIdentity(thread, { ...target, model: 'sonnet' }, null)
+    mountArmedSwitch(scope, 'pane-a', pickA)
+    const attempt = beginArmedSwitchCancel(scope, 'pane-a', pickA)!
+    // Pick B while the cancel runs. The row remounts under B, its
+    // Cancel stays disabled, and one pane speaks why.
+    unmountArmedSwitch(scope, 'pane-a')
+    mountArmedSwitch(scope, 'pane-a', pickB)
+    mountArmedSwitch(scope, 'pane-b', pickB)
+    expect(getArmedSwitchState(scope).phase).toBe('canceling')
+    expect(spoken(scope, 'pane-a', pickB)).toBe(ARMED_SWITCH_PREVIOUS_CANCELING_LINE)
+    expect(spoken(scope, 'pane-b', pickB)).toBe('')
+    expect(beginArmedSwitchCancel(scope, 'pane-a', pickB)).toBeNull()
+    failArmedSwitchCancel(scope, attempt)
+    expect(getArmedSwitchState(scope).phase).toBe('idle')
+    expect(spoken(scope, 'pane-a', pickB)).toBe('')
+    // Pick A again. The new row is idle and silent, and its Cancel works.
+    unmountArmedSwitch(scope, 'pane-a')
+    unmountArmedSwitch(scope, 'pane-b')
+    mountArmedSwitch(scope, 'pane-a', pickA)
+    expect(getArmedSwitchState(scope).phase).toBe('idle')
+    expect(spoken(scope, 'pane-a', pickA)).toBe('')
+    expect(beginArmedSwitchCancel(scope, 'pane-a', pickA)).not.toBeNull()
+    expect(spoken(scope, 'pane-a', pickA)).toBe(ARMED_SWITCH_CANCELING_LINE)
+  })
+
+  test('pick back to the same pick before the superseded failure settles stays busy, then idle and silent', () => {
+    const scope = armedSwitchScope('machine-a', 'thread-pick-back')
+    const pickA = armedSwitchIdentity(thread, target, null)
+    const pickB = armedSwitchIdentity(thread, { ...target, model: 'sonnet' }, null)
+    mountArmedSwitch(scope, 'pane-a', pickA)
+    const attempt = beginArmedSwitchCancel(scope, 'pane-a', pickA)!
+    unmountArmedSwitch(scope, 'pane-a')
+    mountArmedSwitch(scope, 'pane-a', pickB)
+    expect(spoken(scope, 'pane-a', pickB)).toBe(ARMED_SWITCH_PREVIOUS_CANCELING_LINE)
+    unmountArmedSwitch(scope, 'pane-a')
+    mountArmedSwitch(scope, 'pane-a', pickA)
+    expect(getArmedSwitchState(scope).phase).toBe('canceling')
+    expect(spoken(scope, 'pane-a', pickA)).toBe(ARMED_SWITCH_CANCELING_LINE)
+    failArmedSwitchCancel(scope, attempt)
+    expect(getArmedSwitchState(scope).phase).toBe('idle')
+    expect(spoken(scope, 'pane-a', pickA)).toBe('')
   })
 
   test('executing clears the cancel announcer and one pane claims the switching line per send', () => {

@@ -49,7 +49,11 @@ export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target
   const executingSend = executing ? pending.find((send) => send.state === 'sending')?.id ?? null : null
   const [executingSpeaker, setExecutingSpeaker] = useState(false)
   const busy = state.phase === 'canceling'
-  const error = state.phase === 'failed' && state.identity === identity ? ARMED_SWITCH_CANCEL_ERROR : ''
+  // A different pick shown while the previous cancel settles keeps
+  // Cancel disabled, with the reason in its accessible name and in
+  // the spoken line, instead of a silent disabled control.
+  const busyOtherPick = busy && state.identity !== identity
+  const error = state.phase === 'failed' && state.identity === identity && !state.superseded ? ARMED_SWITCH_CANCEL_ERROR : ''
   const spoken = armedSwitchSpoken(state, instance, identity, executing)
 
   useEffect(() => {
@@ -78,6 +82,7 @@ export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target
             variant="ghost"
             size="sm"
             testId="armed-harness-switch-cancel"
+            label={busyOtherPick ? 'Cancel unavailable while the previous pick is canceling' : undefined}
             disabled={busy}
             onClick={() => {
               const attempt = beginArmedSwitchCancel(scope, instance, identity)
