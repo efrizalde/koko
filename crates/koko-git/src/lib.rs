@@ -214,6 +214,15 @@ fn is_executable(path: &Path) -> bool {
 
 pub const AUTHOR_NAME: &str = "Koko";
 pub const AUTHOR_EMAIL: &str = "checkpoint@koko.local";
+/// One-command config (`git -c` value) that points git at a hooks folder
+/// holding no hooks, so the command runs none of the repository's hooks.
+/// Internal ref writes use it: checkpoint, transfer, recovery and safety
+/// refs are Koko's own bookkeeping, and writing them must not execute
+/// repository code the user never asked to run, nor fail or stall on a
+/// slow or failing `reference-transaction` hook. Git actions the user asks
+/// for (commit, push, fetch, checkout, stash, deleting a landed branch)
+/// do not pass it and keep running hooks exactly as before.
+pub const NO_HOOKS_CONFIG: &str = "core.hooksPath=/dev/null";
 /// Keep a single diff response bounded so JSON parsing and rendering cannot
 /// monopolize a desktop client's main thread. Metadata is never truncated.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
@@ -1611,12 +1620,18 @@ impl Repo {
             .collect())
     }
 
+    /// Point `name` at `commit`. Callers write Koko's own refs here
+    /// (checkpoint, transfer, recovery, safety, and branches Koko creates
+    /// for a thread), so repository hooks do not run: see
+    /// [`NO_HOOKS_CONFIG`].
     pub async fn update_ref(&self, name: &str, commit: &str) -> Result<()> {
-        self.git(&["update-ref", name, commit]).await.map(|_| ())
+        self.git(&["-c", NO_HOOKS_CONFIG, "update-ref", name, commit]).await.map(|_| ())
     }
 
+    /// Delete one of Koko's own refs, without running repository hooks
+    /// (see [`Repo::update_ref`]). A ref that is already gone is fine.
     pub async fn delete_ref(&self, name: &str) -> Result<()> {
-        let _ = self.git(&["update-ref", "-d", name]).await;
+        let _ = self.git(&["-c", NO_HOOKS_CONFIG, "update-ref", "-d", name]).await;
         Ok(())
     }
 
@@ -2178,7 +2193,9 @@ impl Repo {
         if worktrees.stdout.lines().any(|line| line == format!("branch {reference}")) {
             return false;
         }
-        self.git_checked(&["update-ref", "-d", &reference, expected], PLUMBING_TIMEOUT).await.is_ok()
+        // Koko created this branch and is undoing its own work, so the
+        // delete runs no repository hooks (see `NO_HOOKS_CONFIG`).
+        self.git_checked(&["-c", NO_HOOKS_CONFIG, "update-ref", "-d", &reference, expected], PLUMBING_TIMEOUT).await.is_ok()
     }
 
     /// Files and lines changed from `base` to `head` (binary files count as a file).
@@ -4576,6 +4593,49 @@ mod group_tests {
         repo.git(&["remote", "set-url", "origin", dir.path().join("gone.git").to_str().unwrap()]).await.unwrap();
         let error = repo.fetch_all().await.unwrap_err();
         assert!(error.to_string().contains("gone.git"), "{error}");
+    }
+
+    /// A failing `reference-transaction` hook that records every run:
+    /// checkpoint ref writes ignore it, a commit the user asks for still
+    /// runs it (and is stopped by it).
+    #[tokio::test]
+    async fn checkpoint_ref_writes_skip_hooks_but_user_commit_runs_them() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let head = repo.head().await.unwrap();
+
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let log = dir.path().join("hook.log");
+        let hook = hooks.join("reference-transaction");
+        std::fs::write(&hook, "#!/bin/sh\necho \"$1\" >> \"$HOOK_LOG\"\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        repo.git(&["config", "core.hooksPath", &hooks.to_string_lossy()]).await.unwrap();
+        let repo = repo.with_env([("HOOK_LOG".to_string(), log.to_string_lossy().into_owned())]);
+
+        // Create, update, and delete a checkpoint ref: all succeed with
+        // the failing hook installed, and the hook never runs.
+        let checkpoint = checkpoint_ref("thread", "turn", "before");
+        repo.update_ref(&checkpoint, &head).await.unwrap();
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let snapshot = repo.snapshot("checkpoint").await.unwrap();
+        repo.update_ref(&checkpoint, &snapshot).await.unwrap();
+        assert_eq!(repo.rev_parse(&checkpoint).await.unwrap(), snapshot);
+        repo.delete_ref(&checkpoint).await.unwrap();
+        assert!(repo.rev_parse(&checkpoint).await.is_err(), "checkpoint ref deleted");
+        assert!(!log.exists(), "checkpoint ref writes ran the hook: {:?}", std::fs::read_to_string(&log));
+
+        // A commit the user asks for still runs the hook, which stops it.
+        std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+        assert!(repo.commit("user change", None).await.is_err(), "failing hook stops the user commit");
+        let runs = std::fs::read_to_string(&log).unwrap();
+        assert!(runs.contains("preparing"), "user commit ran the hook: {runs:?}");
     }
 
     /// The low-speed config is appended after config already in effect,
