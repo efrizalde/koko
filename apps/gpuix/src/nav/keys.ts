@@ -4,9 +4,9 @@ import { paneRects } from '../split/Workspace.tsx'
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
 // ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent (rebindable in Settings), ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
-// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane (rebindable in Settings), ⌘⇧T reopens the last closed one (rebindable in Settings),
@@ -305,6 +305,7 @@ function dockShortcut(event: EventPayload): boolean {
 
 /** Split right and down (#35): mod+\ and mod+shift+\ by default,
  *  rebindable in Settings. They act exactly where the fixed chords did,
+ *  on the home page outside Settings and the palette, and a bare
  *  hand-edited chord does not steal typing. The press is consumed on
  *  that surface even at the split limit, as the fixed chords were. */
 function splitShortcut(event: EventPayload): boolean {
@@ -313,14 +314,25 @@ function splitShortcut(event: EventPayload): boolean {
   const right = commandChord('split-right')
   const down = commandChord('split-down')
   const direction = right && chordMatches(right, event) ? 'horizontal' : down && chordMatches(down, event) ? 'vertical' : null
+  if (!direction) return false
   const chord = direction === 'horizontal' ? right! : down!
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   splitActive(direction)
+  return true
+}
+
 /** Snooze (#35): mod+shift+z by default, rebindable in Settings. It acts
  *  exactly where the fixed chord did (the home page outside Settings and
  *  the palette, on the open thread), and a bare hand-edited chord does not
+ *  steal typing. */
 function snoozeShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
   const chord = commandChord('snooze-thread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const id = getState().selectedId
+  if (!id) return false
   showDialog({ kind: 'snooze', threadId: id })
   return true
 }
@@ -457,7 +469,7 @@ const isShortcut = (event: EventPayload) => {
   if (isBackKey(event) || isForwardKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
+  return isPrimaryChord(m, { shift: 'any' }) && !m?.shift
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */
