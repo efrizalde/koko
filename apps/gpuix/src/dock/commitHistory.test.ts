@@ -1,7 +1,7 @@
 // History graph drawing: lane geometry, the flat fallback past the
 // drawable width, and labels that never repeat the subject row.
 import { expect, test } from 'bun:test'
-import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, MAX_GRAPH_LANES } from './commitHistory.ts'
+import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, historySearchSpoken, MAX_GRAPH_LANES } from './commitHistory.ts'
 import type { GitLogEntry } from '../../../../packages/koko-client/src/types.ts'
 
 const commit = (over: Partial<GitLogEntry>): GitLogEntry => ({
@@ -47,4 +47,17 @@ test('the body never repeats the subject', () => {
   expect(commitBody(commit({ message: 'work' }))).toBe('')
   expect(commitBody(commit({ message: 'work\n\nwhy it matters' }))).toBe('why it matters')
   expect(commitBody(commit({}))).toBe('')
+})
+
+test('history search speech stays silent while browsing and names loaded matches', () => {
+  const base = { query: '', debounced: '', searching: false, failed: false, count: 100, hasMore: true, emptyText: 'No commits yet.' }
+  expect(historySearchSpoken(base)).toBe('')
+  expect(historySearchSpoken({ ...base, query: '   ' })).toBe('')
+  expect(historySearchSpoken({ ...base, query: 'fix', debounced: '' })).toBe('Searching commits.')
+  expect(historySearchSpoken({ ...base, query: 'fix', debounced: 'fix', searching: true })).toBe('Searching commits.')
+  expect(historySearchSpoken({ ...base, query: ' fix ', debounced: 'fix' })).toBe('Showing 100 commits matching “fix”. More available.')
+  expect(historySearchSpoken({ ...base, query: 'fix', debounced: 'fix', count: 1, hasMore: false })).toBe('1 commit matches “fix”.')
+  expect(historySearchSpoken({ ...base, query: 'fix', debounced: 'fix', count: 3, hasMore: false })).toBe('3 commits match “fix”.')
+  expect(historySearchSpoken({ ...base, query: 'fix', debounced: 'fix', count: 0, hasMore: false, emptyText: 'No commits match “fix”.' })).toBe('No commits match “fix”.')
+  expect(historySearchSpoken({ ...base, query: 'fix', debounced: 'fix', failed: true, count: 0 })).toBe('')
 })

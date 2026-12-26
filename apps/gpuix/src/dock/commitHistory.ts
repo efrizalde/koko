@@ -77,6 +77,30 @@ export function commitDetail(commit: GitLogEntry): string {
   return parts.join(' · ')
 }
 
+/**
+ * What a screen reader hears as history search narrows the graph (#37).
+ * Browsing stays silent. A pending or loading query says it is searching
+ * instead of leaving the previous count in the live region, and a settled
+ * query names only the commits loaded so far when more pages remain.
+ * Failures stay silent here because the visible problem announces itself.
+ */
+export function historySearchSpoken(input: {
+  query: string
+  debounced: string
+  searching: boolean
+  failed: boolean
+  count: number
+  hasMore: boolean
+  emptyText: string
+}): string {
+  const query = input.query.trim()
+  if (!query || input.failed) return ''
+  if (query !== input.debounced || input.searching) return 'Searching commits.'
+  if (input.count === 0) return input.emptyText
+  if (input.hasMore) return `Showing ${input.count} ${input.count === 1 ? 'commit' : 'commits'} matching “${query}”. More available.`
+  return `${input.count} ${input.count === 1 ? 'commit matches' : 'commits match'} “${query}”.`
+}
+
 /** Body lines of the full message, without repeating the subject row. */
 export function commitBody(commit: GitLogEntry): string {
   const message = (commit.message ?? '').trim()
