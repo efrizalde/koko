@@ -2,6 +2,7 @@
 // PNGs (zlib from Node), keep the centred square, and write it back as an RGBA PNG. Other images (JPEG, WebP, 16-bit or
 // interlaced PNG) are sent as they are and drawn cropped to a circle with `objectFit="cover"`.
 import { deflateSync, inflateSync } from 'node:zlib'
+import { unfilterRgba } from './pngRows.ts'
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10]
 
@@ -65,6 +66,9 @@ export function decodePng(bytes: Uint8Array): { width: number; height: number; r
   const stride = width * channels
   if (raw.length < (stride + 1) * height) return null
   const pixels = new Uint8Array(stride * height)
+  if (color === 6 && pixels.length >= 256 * 1024 && unfilterRgba(raw, stride, pixels)) {
+    return { width, height, rgba: pixels }
+  }
   for (let y = 0; y < height; y++) {
     const filter = raw[y * (stride + 1)]!
     const src = y * (stride + 1) + 1
@@ -79,13 +83,13 @@ export function decodePng(bytes: Uint8Array): { width: number; height: number; r
       pixels[row + x] = (value + predicted) & 0xff
     }
   }
+  if (color === 6) return { width, height, rgba: pixels }
   const rgba = new Uint8Array(width * height * 4)
   for (let i = 0, j = 0; i < width * height; i++, j += 4) {
     const p = i * channels
     if (color === 0) { rgba[j] = rgba[j + 1] = rgba[j + 2] = pixels[p]!; rgba[j + 3] = 255 }
     else if (color === 4) { rgba[j] = rgba[j + 1] = rgba[j + 2] = pixels[p]!; rgba[j + 3] = pixels[p + 1]! }
     else if (color === 2) { rgba[j] = pixels[p]!; rgba[j + 1] = pixels[p + 1]!; rgba[j + 2] = pixels[p + 2]!; rgba[j + 3] = 255 }
-    else if (color === 6) { rgba[j] = pixels[p]!; rgba[j + 1] = pixels[p + 1]!; rgba[j + 2] = pixels[p + 2]!; rgba[j + 3] = pixels[p + 3]! }
     else {
       const index = pixels[p]!
       rgba[j] = palette![index * 3] ?? 0; rgba[j + 1] = palette![index * 3 + 1] ?? 0; rgba[j + 2] = palette![index * 3 + 2] ?? 0

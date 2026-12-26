@@ -1,4 +1,6 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
+import { crc32, deflateSync } from 'node:zlib'
+import * as pngRows from './pngRows.ts'
 import { decodePng, encodePng, squarePng } from './squarePng.ts'
 
 /** A `width` × `height` RGBA image whose pixel (x, y) is (x, y, 7, 255). */
@@ -16,6 +18,47 @@ test('an encoded PNG decodes back to its pixels', () => {
   expect(decoded.width).toBe(5)
   expect(decoded.height).toBe(3)
   expect([...decoded.rgba]).toEqual([...rgba])
+})
+
+// Replace the encoder's single unfiltered IDAT with mixed PNG scanlines.
+function filteredPng(width: number, height: number, raw: Uint8Array) {
+  const png = Buffer.from(encodePng(width, height, new Uint8Array(width * height * 4)))
+  const data = deflateSync(raw)
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length)
+  const checksum = Buffer.alloc(4)
+  checksum.writeUInt32BE(crc32(data, crc32('IDAT')))
+  return Buffer.concat([png.subarray(0, 33), length, Buffer.from('IDAT'), data, checksum, png.subarray(-12)])
+}
+
+test('Blood reconstructs all five filters across batches with the same pixels as the TS fallback', () => {
+  const width = 509, height = 395, stride = width * 4
+  const raw = Uint8Array.from({ length: (stride + 1) * height }, (_, i) => (i * 17 + (i >> 11)) & 255)
+  for (let y = 0; y < height; y++) raw[y * (stride + 1)] = y % 5
+  const png = filteredPng(width, height, raw)
+  const rows = spyOn(pngRows, 'unfilterRgba')
+  try {
+    const decoded = decodePng(png)
+    expect(rows).toHaveReturnedWith(true)
+    expect(decoded?.rgba.length).toBe(stride * height)
+    rows.mockImplementation((_raw, _stride, out) => {
+      out.fill(255) // Simulate a failure after writing part of the image.
+      return false
+    })
+    expect(decodePng(png)?.rgba).toEqual(decoded!.rgba)
+  } finally {
+    rows.mockRestore()
+  }
+})
+
+test('bad filters and truncated scanlines never yield a partial image', () => {
+  const stride = 256 * 4
+  const raw = new Uint8Array((stride + 1) * 256)
+  const out = new Uint8Array(stride * 256)
+  expect(pngRows.unfilterRgba(raw.subarray(1), stride, out)).toBe(false)
+  raw[255 * (stride + 1)] = 5
+  expect(pngRows.unfilterRgba(raw, stride, out)).toBe(false)
+  expect(decodePng(filteredPng(256, 256, raw))).toBeNull()
 })
 
 test('a wide PNG keeps its centred square', () => {

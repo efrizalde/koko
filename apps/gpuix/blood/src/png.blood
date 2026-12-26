@@ -1,0 +1,45 @@
+namespace png;
+
+// PNG Paeth predictor. Break ties left, above, then upper left.
+fn distance(a: u32, b: u32) -> u32 {
+    if a >= b { a - b } else { b - a }
+}
+
+fn paeth(a: u32, b: u32, c: u32) -> u32 {
+    let da = distance(b, c)
+    let db = distance(a, c)
+    let dc = distance(a + b, c + c)
+    if da <= db && da <= dc { a } else if db <= dc { b } else { c }
+}
+
+// One decoded row (zeros at the top), followed by filtered RGBA scanlines.
+// Compact in place, dropping each filter byte. The caller carries the last
+// decoded row into the next batch for Up, Average and Paeth.
+@export("koko_png_rows")
+pub fn rows(mut data: [u8], width_bytes: u32) -> u32 {
+    let stride = width_bytes.to_u64()
+    if stride == 0 || stride % 4 != 0 || data.len() < stride { return 0 }
+    let src = stride
+    let dst = stride
+    while src < data.len() {
+        let filter = data[src]
+        src += 1
+        if filter > 4 || data.len() - src < stride { return 0 }
+        for x in 0..stride {
+            let left = if x >= 4 { data[dst+x-4].to_u32() } else { 0u32 }
+            let up = data[dst+x-stride].to_u32()
+            let predicted = if filter == 0 { 0u32 }
+                else if filter == 1 { left }
+                else if filter == 2 { up }
+                else if filter == 3 { (left + up) / 2 }
+                else {
+                    let corner = if x >= 4 { data[dst+x-stride-4].to_u32() } else { 0u32 }
+                    paeth(left, up, corner)
+                }
+            data[dst+x] = ((data[src+x].to_u32() + predicted) & 255).to_u8()
+        }
+        dst += stride
+        src += stride
+    }
+    1
+}
