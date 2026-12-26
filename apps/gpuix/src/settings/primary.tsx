@@ -8,6 +8,7 @@ import { HelperHealthNotice } from './HelperHealth.tsx'
 import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
 import { InstalledAgents } from './InstalledAgents.tsx'
 import { DiagnosticsSection } from './Diagnostics.tsx'
+import { daemonUpdateSpoken } from './daemonUpdateSpoken.ts'
 import { AudioSupportSection, ImageSupportSection } from './ImageSupport.tsx'
 import { AcpAgents } from './AcpAgents.tsx'
 import { load, save } from '../shell/persist.ts'
@@ -235,7 +236,7 @@ function DaemonUpdateRow() {
  const [error, setError] = useState('')
  const status = update.data
  const act = async () => {setBusy(true);setError('');try {await getClient()!.call(status?.status === 'available' ? 'daemon_update.run' : 'daemon_update.check', {});update.refresh()} catch(e) {setError(problemSentence(e, { action: 'update the daemon' }))} finally {setBusy(false)}}
- return <Row title="kokod" description={activeEnvironment().local ? 'Bundled with the app and updated with it.' : info.data ? `${info.data.hostname} · ${info.data.os} ${info.data.arch}` : '…'}><div style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:8}}><div style={{display:'flex',alignItems:'center',gap:12}}><Label color={t.textSecondary} size={14}>{info.data?.version??'…'}</Label>{!activeEnvironment().local && <Button testId="settings-daemon-check" disabled={busy} onClick={()=>void act()}>{busy?'Checking…':status?.status==='available'&&status.latest_version?`Update to ${status.latest_version}`:'Check for updates'}</Button>}</div>{error&&<Label color={t.red} size={12}>{error}</Label>}</div></Row>
+ return <><div testId="daemon-update-announcer" role="status" aria-live="polite" aria-label={daemonUpdateSpoken({ local: activeEnvironment().local, busy, error, loading: update.loading, status: status ?? null })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} /><Row title="kokod" description={activeEnvironment().local ? 'Bundled with the app and updated with it.' : info.data ? `${info.data.hostname} · ${info.data.os} ${info.data.arch}` : '…'}><div style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:8}}><div style={{display:'flex',alignItems:'center',gap:12}}><Label color={t.textSecondary} size={14}>{info.data?.version??'…'}</Label>{!activeEnvironment().local && <Button testId="settings-daemon-check" disabled={busy} onClick={()=>void act()}>{busy?'Checking…':status?.status==='available'&&status.latest_version?`Update to ${status.latest_version}`:'Check for updates'}</Button>}</div>{error&&<Label color={t.red} size={12}>{error}</Label>}</div></Row></>
 }
 
 function RoleRow({ label, value, onChange }: { label: string; value?: RoleDefault; onChange: (value: RoleDefault | null) => void }) {
