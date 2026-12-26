@@ -3,17 +3,17 @@ import { archivedBarRestoreKey, archivedBarRestoring, archivedBarSpoken, beginAr
 
 test('archived bar speaks restoring by pinned title and stays quiet idle', () => {
   const key = archivedBarRestoreKey('thread-a')
-  expect(archivedBarSpoken(new Map(), key)).toBe('')
-  expect(archivedBarSpoken(new Map([[key, 'Fix the login redirect']]), key)).toBe('Bringing Fix the login redirect back.')
-  expect(archivedBarSpoken(new Map([[key, 'this thread']]), key)).toBe('Bringing this thread back.')
+  expect(archivedBarSpoken(new Map(), key, 'pane-1')).toBe('')
+  expect(archivedBarSpoken(new Map([[key, { title: 'Fix the login redirect', originId: 'pane-1' }]]), key, 'pane-1')).toBe('Bringing Fix the login redirect back.')
+  expect(archivedBarSpoken(new Map([[key, { title: 'this thread', originId: 'pane-1' }]]), key, 'pane-1')).toBe('Bringing this thread back.')
 })
 
 test('switching threads or machines does not carry the restore line', () => {
-  const restoring = new Map([[archivedBarRestoreKey('thread-a', 'machine-1'), 'Fix the login redirect']])
-  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-b', 'machine-1'))).toBe('')
-  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-a', 'machine-2'))).toBe('')
-  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-a'))).toBe('')
-  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-a', 'machine-1'))).toBe('Bringing Fix the login redirect back.')
+  const restoring = new Map([[archivedBarRestoreKey('thread-a', 'machine-1'), { title: 'Fix the login redirect', originId: 'pane-1' }]])
+  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-b', 'machine-1'), 'pane-1')).toBe('')
+  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-a', 'machine-2'), 'pane-1')).toBe('')
+  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-a'), 'pane-1')).toBe('')
+  expect(archivedBarSpoken(restoring, archivedBarRestoreKey('thread-a', 'machine-1'), 'pane-1')).toBe('Bringing Fix the login redirect back.')
 })
 
 test('pending restore survives unmount and blocks duplicates across panes', () => {
@@ -22,17 +22,20 @@ test('pending restore survives unmount and blocks duplicates across panes', () =
   let notices = 0
   const unsubscribe = subscribeArchivedBarRestoring(() => { notices++ })
   try {
-    expect(beginArchivedBarRestore(key, 'Fix the login redirect')).toBe(true)
+    expect(beginArchivedBarRestore(key, 'Fix the login redirect', 'pane-1')).toBe(true)
     // The bar unmounts on a normal thread and remounts on return, and a
-    // second pane reads the same store: both see the pending restore.
-    expect(archivedBarSpoken(archivedBarRestoring(), key)).toBe('Bringing Fix the login redirect back.')
-    expect(beginArchivedBarRestore(key, 'Fix the login redirect')).toBe(false)
-    expect(archivedBarSpoken(archivedBarRestoring(), other)).toBe('')
-    expect(beginArchivedBarRestore(other, 'Other thread')).toBe(true)
+    // second pane reads the same store: both stay busy. Only the pane
+    // that pressed speaks, so the line is delivered once at press.
+    expect(archivedBarRestoring().has(key)).toBe(true)
+    expect(archivedBarSpoken(archivedBarRestoring(), key, 'pane-1')).toBe('Bringing Fix the login redirect back.')
+    expect(archivedBarSpoken(archivedBarRestoring(), key, 'pane-2')).toBe('')
+    expect(beginArchivedBarRestore(key, 'Fix the login redirect', 'pane-2')).toBe(false)
+    expect(archivedBarSpoken(archivedBarRestoring(), other, 'pane-2')).toBe('')
+    expect(beginArchivedBarRestore(other, 'Other thread', 'pane-2')).toBe(true)
     endArchivedBarRestore(key)
-    expect(archivedBarSpoken(archivedBarRestoring(), key)).toBe('')
-    expect(archivedBarSpoken(archivedBarRestoring(), other)).toBe('Bringing Other thread back.')
-    expect(beginArchivedBarRestore(key, 'Fix the login redirect')).toBe(true)
+    expect(archivedBarSpoken(archivedBarRestoring(), key, 'pane-1')).toBe('')
+    expect(archivedBarSpoken(archivedBarRestoring(), other, 'pane-2')).toBe('Bringing Other thread back.')
+    expect(beginArchivedBarRestore(key, 'Fix the login redirect', 'pane-2')).toBe(true)
     expect(notices).toBe(4)
   } finally {
     endArchivedBarRestore(key)
