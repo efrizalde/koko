@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { MachineUsageStatus, ModelMapping, ModelPrice, ProviderKind, ProviderLimits, QuotaSourceInput, QuotaSourceView, Settings } from '../../../../packages/koko-client/src/types.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { PROVIDER_NAMES, limitLabel, updatedAgo } from '@/lib/providerUsage'
@@ -15,6 +16,22 @@ import { pricingSpoken, quotaSpoken, redeemSpoken } from './usageDialogsSpoken.t
 
 function Announcer({ testId, label, attempt = 0 }: { testId: string; label: string; attempt?: number }) {
   return <div key={attempt} testId={testId} role="status" aria-live="polite" aria-label={label} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+}
+
+/** Retry disables itself while loading, so its focus would drop. Hand it to the
+ * replacement primary on success, or back to Retry on failure, once loading settles. */
+function useRetryFocus(ready: boolean) {
+  const { renderer } = useGpuix()
+  const retryRef = useRef<PublicInstance | null>(null)
+  const primaryRef = useRef<PublicInstance | null>(null)
+  const [target, setTarget] = useState<'retry' | 'primary' | null>(null)
+  useEffect(() => {
+    if (!target || !ready) return
+    const element = target === 'retry' ? retryRef.current : primaryRef.current
+    if (element) renderer?.focusElement?.(element.id)
+    setTarget(null)
+  }, [ready, renderer, target])
+  return { retryRef, primaryRef, focusAfterRetry: (ok: boolean) => setTarget(ok ? 'primary' : 'retry') }
 }
 
 function Footer({ children }: { children: ReactNode }) {
@@ -83,16 +100,16 @@ export function RedeemDialog({ entry, accountName, onDone, onClose }: { entry: P
       setBusy(false)
     }
   }
-  return <Dialog testId="usage-redeem" onClose={() => { if (!busy) onClose() }}>
+  return <Dialog testId="usage-redeem" onClose={() => { if (!busyRef.current) onClose() }}>
     <Announcer testId="usage-redeem-announcer" label={redeemSpoken({ accountName, using, answer })} />
-    <DialogHeader title="Use a reset credit?" description={`This spends one banked reset credit for ${accountName} on the ${chosen?.label ?? ''} window. It cannot be undone.`} onClose={() => { if (!busy) onClose() }} />
+    <DialogHeader title="Use a reset credit?" description={`This spends one banked reset credit for ${accountName} on the ${chosen?.label ?? ''} window. It cannot be undone.`} onClose={() => { if (!busyRef.current) onClose() }} />
     <Body>
-      {windows.length > 1 && <Segmented aria-label="Window" value={windowName} options={windows.map((window) => ({ value: window.name, label: window.label }))} onChange={setWindowName} busy={busy} testId="usage-redeem-window" />}
+      {windows.length > 1 && <Segmented aria-label="Window" value={windowName} options={windows.map((window) => ({ value: window.name, label: window.label }))} onChange={(value) => { if (!busyRef.current) setWindowName(value) }} busy={busy} testId="usage-redeem-window" />}
       {answer && <Label color={failed ? t.red : t.text} size={13} lineHeight={19}>{answer}</Label>}
     </Body>
     <Footer>
-      <Button testId="usage-redeem-cancel" size="lg" disabled={busy} onClick={onClose}>{answer && !failed ? 'Done' : 'Cancel'}</Button>
-      {(!answer || failed) && <Button testId="usage-redeem-confirm" size="lg" variant="primary" busy={busy} disabled={busy || !chosen} onClick={() => void run()}>Use reset</Button>}
+      <Button testId="usage-redeem-cancel" size="lg" disabled={busy} onClick={() => { if (!busyRef.current) onClose() }}>{answer && !failed ? 'Done' : 'Cancel'}</Button>
+      {(!answer || failed) && <Button testId="usage-redeem-confirm" size="lg" variant="primary" busy={busy} busyLabel={null} disabled={busy || !chosen} onClick={() => void run()}>Use reset</Button>}
     </Footer>
   </Dialog>
 }
@@ -119,14 +136,17 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
   const [attempt, setAttempt] = useState(0)
   const busyRef = useRef(false)
   const loadingRef = useRef(false)
+  const retryingRef = useRef(false)
+  const { retryRef, primaryRef, focusAfterRetry } = useRetryFocus(!loading)
   const announce = () => setAttempt((current) => current + 1)
   const fail = (message: string) => { setError(message); setResult(null); announce() }
   const succeed = (message: string) => { setError(null); setResult(message); announce() }
   const clearEdit = () => { setError(null); setResult(null) }
-  const load = async () => {
+  const load = async (fromRetry = false) => {
     const client = getClient()
     if (!client || loadingRef.current || busyRef.current) return
     loadingRef.current = true
+    if (fromRetry) retryingRef.current = true
     setLoading(true)
     setError(null)
     setResult(null)
@@ -136,11 +156,14 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
       setDoc(settings)
       setPrices(settings.usage?.model_prices ?? [])
       setMappings(settings.usage?.model_mappings ?? [])
+      if (fromRetry) focusAfterRetry(true)
     } catch (e) {
       setLoadFailed(true)
       fail(asError(e).message)
+      if (fromRetry) focusAfterRetry(false)
     } finally {
       loadingRef.current = false
+      retryingRef.current = false
       setLoading(false)
     }
   }
@@ -189,9 +212,9 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
   }
   const locked = busy || loading || !doc
   const unpriced = models.filter((candidate) => !prices.some((price) => price.model === candidate))
-  return <Dialog testId="usage-pricing" width={560} onClose={() => { if (!busy) onClose() }}>
+  return <Dialog testId="usage-pricing" width={560} onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>
     <Announcer testId="usage-pricing-announcer" attempt={attempt} label={pricingSpoken({ loading, busy, error, result })} />
-    <DialogHeader title="Model prices" description="Prices are USD per million tokens. Totals priced this way are API-equivalent estimates. A mapping counts one model's usage toward another's totals." onClose={() => { if (!busy) onClose() }} />
+    <DialogHeader title="Model prices" description="Prices are USD per million tokens. Totals priced this way are API-equivalent estimates. A mapping counts one model's usage toward another's totals." onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }} />
     <Body>
       {error && <Label color={t.red} size={12} lineHeight={18}>{error}</Label>}
       {prices.length > 0 && <div style={{ ...column, gap: 8 }}>
@@ -234,10 +257,10 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
       </div>
     </Body>
     <Footer>
-      <Button testId="usage-pricing-cancel" size="lg" disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button testId="usage-pricing-cancel" size="lg" disabled={busy || (loading && loadFailed)} onClick={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>Cancel</Button>
       {!doc && loadFailed
-        ? <Button testId="usage-pricing-retry" size="lg" variant="primary" busy={loading} disabled={loading || busy} onClick={() => void load()}>Retry</Button>
-        : <Button testId="usage-pricing-save" size="lg" variant="primary" busy={busy} disabled={locked} onClick={() => void save()}>Save prices</Button>}
+        ? <Button ref={retryRef} testId="usage-pricing-retry" size="lg" variant="primary" busy={loading} busyLabel={null} disabled={loading || busy} onClick={() => void load(true)}>Retry</Button>
+        : <Button ref={primaryRef} testId="usage-pricing-save" size="lg" variant="primary" busy={busy} busyLabel={null} disabled={locked} onClick={() => void save()}>Save prices</Button>}
     </Footer>
   </Dialog>
 }
@@ -260,13 +283,16 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
   const [attempt, setAttempt] = useState(0)
   const busyRef = useRef(false)
   const loadingRef = useRef(false)
+  const retryingRef = useRef(false)
+  const { retryRef, primaryRef, focusAfterRetry } = useRetryFocus(!loading)
   const announce = () => setAttempt((current) => current + 1)
   const fail = (message: string) => { setError(message); setResult(null); announce() }
   const clearEdit = () => { setError(null); setResult(null) }
-  const load = async (): Promise<boolean> => {
+  const load = async (fromRetry = false): Promise<boolean> => {
     const client = getClient()
     if (!client || loadingRef.current) return false
     loadingRef.current = true
+    if (fromRetry) retryingRef.current = true
     setLoading(true)
     setError(null)
     setResult(null)
@@ -277,14 +303,17 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
       setLoaded(true)
       setLoadFailed(false)
       setError(null)
+      if (fromRetry) focusAfterRetry(true)
       return true
     } catch (e) {
       setLoaded(false)
       setLoadFailed(true)
       fail(asError(e).message)
+      if (fromRetry) focusAfterRetry(false)
       return false
     } finally {
       loadingRef.current = false
+      retryingRef.current = false
       setLoading(false)
     }
   }
@@ -322,9 +351,9 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
   const failing = sources.find((source) => status[source.id] && !status[source.id].ok)
   const health = failing ? `${failing.name}: ${status[failing.id].error ?? 'Could not read this source.'}` : null
   const locked = busy || loading || !loaded
-  return <Dialog testId="usage-quota-sources" width={560} onClose={() => { if (!busy) onClose() }}>
+  return <Dialog testId="usage-quota-sources" width={560} onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>
     <Announcer testId="usage-quota-announcer" attempt={attempt} label={quotaSpoken({ loading, action, error, result, health: result ? health : null })} />
-    <DialogHeader title="Quota sources" description="An HTTPS or HTTP endpoint returning versioned account windows. Its windows join the bound account's card." onClose={() => { if (!busy) onClose() }} />
+    <DialogHeader title="Quota sources" description="An HTTPS or HTTP endpoint returning versioned account windows. Its windows join the bound account's card." onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }} />
     <Body>
       {error && <Label color={t.red} size={12} lineHeight={18}>{error}</Label>}
       {loaded && sources.length === 0 && !editing && <Label color={t.textSecondary} size={13} lineHeight={19}>No quota sources yet. Add one to fold another service's limits into an account card.</Label>}
@@ -353,16 +382,16 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
         </div>
         <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Bearer token (optional)</Label><TextField label="Bearer token (optional)" testId="usage-quota-bearer" disabled={locked} value={editing.bearer ?? ''} onChange={(bearer) => { clearEdit(); setEditing({ ...editing, bearer }) }} placeholder={sources.find((source) => source.id === editing.id)?.has_bearer ? 'Stored, type to replace' : 'None'} /></div>
         <div style={row}>
-          <Button testId="usage-quota-save" variant="primary" busy={busy} disabled={locked} onClick={saveEditing}>Save source</Button>
-          <Button testId="usage-quota-cancel-edit" variant="ghost" disabled={busy} onClick={() => { clearEdit(); setEditing(null) }}>Cancel</Button>
+          <Button testId="usage-quota-save" variant="primary" busy={busy} busyLabel={null} disabled={locked} onClick={saveEditing}>Save source</Button>
+          <Button testId="usage-quota-cancel-edit" variant="ghost" disabled={busy} onClick={() => { if (!busyRef.current) { clearEdit(); setEditing(null) } }}>Cancel</Button>
         </div>
       </div>}
     </Body>
     <Footer>
       {!editing && !loaded && loadFailed
-        ? <Button testId="usage-quota-retry" size="lg" variant="primary" busy={loading} disabled={loading || busy} onClick={() => void load()}>Retry</Button>
-        : !editing && <Button testId="usage-quota-add" size="lg" disabled={locked} onClick={() => { clearEdit(); setEditing({ name: '', url: '', provider: 'codex' }) }}>Add source</Button>}
-      <Button testId="usage-quota-close" size="lg" disabled={busy} onClick={onClose}>Done</Button>
+        ? <Button ref={retryRef} testId="usage-quota-retry" size="lg" variant="primary" busy={loading} busyLabel={null} disabled={loading || busy} onClick={() => void load(true)}>Retry</Button>
+        : !editing && <Button ref={primaryRef} testId="usage-quota-add" size="lg" disabled={locked} onClick={() => { clearEdit(); setEditing({ name: '', url: '', provider: 'codex' }) }}>Add source</Button>}
+      <Button testId="usage-quota-close" size="lg" disabled={busy || (loading && loadFailed)} onClick={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>Done</Button>
     </Footer>
   </Dialog>
 }
