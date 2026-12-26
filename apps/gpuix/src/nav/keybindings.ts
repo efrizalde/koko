@@ -67,6 +67,12 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // Find in thread (#35): mod+f ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. A focused
+  // terminal keeps the shipped chord for its own find; an explicit binding
+  // is the override that reaches the app (`find/keys.ts`). A file editor,
+  // a document tab, and other pages keep their own find either way.
+  { id: 'find-in-thread', label: 'Find in thread', defaultChord: 'mod+f', context: 'Thread' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -226,7 +232,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
   { chord: 'mod+shift+s', label: 'Stash draft' },
   { chord: 'mod+shift+e', label: 'Edit newest queued follow-up' },
-  { chord: 'mod+f', label: 'Find in thread' },
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
   { chord: 'mod+0', label: 'Actual size' },
