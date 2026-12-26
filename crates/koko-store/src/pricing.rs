@@ -494,7 +494,6 @@ mod summary_tests {
             ProviderKind::Pi,
             ProviderKind::Omp,
             ProviderKind::Antigravity,
-            ProviderKind::Muse,
             ProviderKind::Acp,
         ] {
             turn(&store, provider, "gpt-6.2-sol", fresh.clone(), None);

@@ -74,7 +74,6 @@ export const isSpaceModifier = (m: KeyMods) => isMacKeys() ? !!m?.ctrl && !m.cmd
 
 /** Shortcuts that differ by platform, in macOS glyphs (labels convert them). */
 export const SHORTCUT = {
-  get snooze() { return '⌘⇧Z' },
   /** Focus the group toward an arrow; the arrow follows. */
   get focusGroup() { return isMacKeys() ? '⌘⌥' : '⌥⇧' },
   /** The space modifier glyph; the digit follows. */

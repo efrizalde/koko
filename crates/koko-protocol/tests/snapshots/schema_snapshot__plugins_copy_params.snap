@@ -49,7 +49,6 @@ expression: schema_for!(PluginsCopyParams)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

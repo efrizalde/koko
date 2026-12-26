@@ -120,7 +120,6 @@ expression: schema_for!(PluginInstallRequest)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

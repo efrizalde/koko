@@ -30,7 +30,6 @@ pub fn tool_name(kind: ProviderKind) -> &'static str {
         ProviderKind::Cursor => "cursor",
         ProviderKind::Antigravity => "antigravity",
         ProviderKind::GrokBuild => "grok",
-        ProviderKind::Muse => "muse",
         ProviderKind::Acp => "acp",
     }
 }
@@ -46,7 +45,6 @@ pub fn label(kind: ProviderKind) -> &'static str {
         ProviderKind::Cursor => "Cursor",
         ProviderKind::Antigravity => "Antigravity",
         ProviderKind::GrokBuild => "Grok Build",
-        ProviderKind::Muse => "Muse Code",
         ProviderKind::Acp => "ACP agent",
     }
 }
@@ -520,7 +518,6 @@ fn signed_out(kind: ProviderKind, text: &str, lower: &str) -> bool {
             &["authentication required", "not authenticated", "unauthenticated", "auth_required", "agent login", "please log in"]
         }
         ProviderKind::GrokBuild => &["authentication required", "grok login", "login required", "unauthenticated", "not authenticated"],
-        ProviderKind::Muse => &["muse login", "authrequired", "authentication required", "unauthenticated", "not authenticated"],
         ProviderKind::Acp => {
             &["authentication required", "auth_required", "login required", "unauthenticated", "not authenticated", "api key"]
         }
@@ -666,7 +663,7 @@ pub fn model_catalog_problem(kind: ProviderKind, detail: &str) -> Problem {
         .with_action(ProblemAction::new("choose_model", "Choose another model").with_params(json!({ "provider": tool_name(kind) })))
 }
 
-pub(crate) fn signed_out_problem(kind: ProviderKind, detail: &str) -> Problem {
+fn signed_out_problem(kind: ProviderKind, detail: &str) -> Problem {
     let (tool, label) = (tool_name(kind), label(kind));
     let params = json!({ "provider": tool });
     Problem::new(ProblemKind::SignedOut, detail)
