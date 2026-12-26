@@ -412,6 +412,7 @@ expression: schema_for!(NetworkStatus)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

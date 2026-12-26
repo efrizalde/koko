@@ -58,7 +58,9 @@ import { problemLine } from '../problems/describe.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { machineOfProjectId, projectClient, useApp } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
+import { FOLDERS_BROWSER_EMPTY, FOLDERS_BROWSER_TRUNCATED, foldersBrowserSpoken } from './foldersBrowserSpoken.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { foldersSpoken } from './foldersSpoken.ts'
 import { tildify } from '../groups/model.ts'
 
 const ACCESS_OPTIONS = [
@@ -97,6 +99,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const [mode, setMode] = useState<'list' | 'browse' | 'projects'>('list')
   const [locateKey, setLocateKey] = useState<string | null>(null)
   const [busy, setBusy] = useState<'adding' | 'saving' | null>(null)
+  const [action, setAction] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   // A preview that returns after the dialog moved on (closed, reloaded) must not write into the newer draft.
@@ -111,7 +114,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const preview = async (paths: string[]) => {
     if (!client || !paths.length) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction(`Checking the picked folder${paths.length === 1 ? '' : 's'}.`); setError('')
     try {
       const result = await client.call('projects.roots.preview', { project_id: project.id, paths, draft: draftPaths(draft) })
       if (ticket !== generation.current) return
@@ -119,14 +122,14 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check those folders' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
   const previewProjects = async (picks: Project[]) => {
     if (!client || !picks.length) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction(`Checking the picked project${picks.length === 1 ? '' : 's'}.`); setError('')
     try {
       const result = await client.call('projects.roots.preview', { project_id: project.id, paths: picks.map((pick) => pick.path), draft: draftPaths(draft) })
       if (ticket !== generation.current) return
@@ -135,14 +138,14 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check those projects' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
   const previewLocate = async (key: string, path: string) => {
     if (!client) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction(`Checking the new home for ${draft.rows.find((row) => row.key === key)?.alias ?? 'the folder'}.`); setError('')
     try {
       const others = draft.rows.filter((row) => row.key !== key && !row.problem).map((row) => row.path)
       const result = await client.call('projects.roots.preview', { project_id: project.id, paths: [path], draft: others })
@@ -152,7 +155,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check that folder' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
@@ -182,14 +185,14 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const locateMainPath = async (path: string) => {
     if (!client) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction('Locating the main folder.'); setError('')
     try {
       await client.call('projects.locate_main', { project_id: project.id, path, draft: draftPaths(draft) })
       if (ticket === generation.current) setMainMissing(false)
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'locate the main folder' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
@@ -222,7 +225,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const save = async () => {
     if (!client || busy || blocker || !changed) return
     const ticket = ++generation.current
-    setBusy('saving'); setError(''); setStale(false)
+    setBusy('saving'); setAction('Saving the folders.'); setError(''); setStale(false)
     try {
       await client.call('projects.roots.apply', applyParams(draft))
       if (ticket === generation.current) close()
@@ -236,45 +239,57 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
         setError(problemLine(e, { action: 'save the folders' }))
       }
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
   useEffect(() => () => { generation.current++ }, [])
 
+  const announcer = (
+    <div role="status" aria-live="polite" aria-label={foldersSpoken({ action, blocker: changed ? blocker : null })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  )
+
   if (mode === 'projects') {
     const sameMachine = allProjects.filter((choice) => (machineOfProjectId(choice.id) ?? 'local') === hostId)
     return (
-      <ProjectPicker
-        project={project}
-        choices={existingProjectChoices(sameMachine, project, draft, FOLD_CASE)}
-        local={local}
-        onCancel={() => setMode('list')}
-        onAdd={(picks) => { setMode('list'); void previewProjects(picks) }}
-      />
+      <>
+        {announcer}
+        <ProjectPicker
+          project={project}
+          choices={existingProjectChoices(sameMachine, project, draft, FOLD_CASE)}
+          local={local}
+          onCancel={() => setMode('list')}
+          onAdd={(picks) => { setMode('list'); void previewProjects(picks) }}
+        />
+      </>
     )
   }
 
   if (mode === 'browse' && client) {
     return (
-      <FolderBrowser
-        project={project}
-        already={draft.rows.map((row) => row.path)}
-        client={client}
-        locateAlias={locateKey === 'main' ? project.name : locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
-        onCancel={() => { setLocateKey(null); setMode('list') }}
-        onAdd={(paths) => {
-          setMode('list')
-          if (locateKey === 'main' && paths[0]) { setLocateKey(null); void locateMainPath(paths[0]) }
-          else if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
-          else void preview(paths)
-        }}
-      />
+      <>
+        {announcer}
+        <FolderBrowser
+          project={project}
+          already={draft.rows.map((row) => row.path)}
+          client={client}
+          locateAlias={locateKey === 'main' ? project.name : locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
+          onCancel={() => { setLocateKey(null); setMode('list') }}
+          onAdd={(paths) => {
+            setMode('list')
+            if (locateKey === 'main' && paths[0]) { setLocateKey(null); void locateMainPath(paths[0]) }
+            else if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
+            else void preview(paths)
+          }}
+        />
+      </>
     )
   }
 
   return (
-    <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void save() }}>
+    <>
+      {announcer}
+      <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void save() }}>
       <DialogHeader title="Folders" description={`${project.name} · ${folders} ${folders === 1 ? 'folder' : 'folders'} · ${writable} writable`} onClose={close} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: 4 }}>
         {!supported && (
@@ -343,7 +358,8 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
           </Button>
         </div>
       </div>
-    </div>
+      </div>
+    </>
   )
 }
 
@@ -474,18 +490,26 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
   const [listing, setListing] = useState<ProjectsBrowseResult | null>(null)
   const [selected, setSelected] = useState<string[]>([])
   const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
   const [typed, setTyped] = useState('')
   const known = useMemo(() => new Set([...already, project.path]), [already, project.path])
 
   useEffect(() => {
     let live = true
     setError('')
+    setLoading(true)
     client.call('projects.browse', at ? { path: at } : {}).then(
-      (result) => { if (live) { setListing(result); setTyped(result.path) } },
-      (e) => { if (live) setError(problemLine(e, { action: 'open that folder' })) },
+      (result) => { if (live) { setListing(result); setTyped(result.path); setLoading(false) } },
+      (e) => { if (live) { setError(problemLine(e, { action: 'open that folder' })); setLoading(false) } },
     )
     return () => { live = false }
   }, [client, at])
+
+  const spoken = foldersBrowserSpoken({
+    loading,
+    failed: !!error,
+    listing: listing ? { path: listing.path, count: listing.directories.length, hasMore: !!listing.has_more } : null,
+  })
 
   const toggle = (path: string) => setSelected((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]))
   const count = selected.length
@@ -501,9 +525,10 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
         <TextField label="Folder path" value={typed} onChange={setTyped} size="sm" mono onSubmit={() => setAt(typed.trim() || null)} testId="folders-browse-path" style={{ flexGrow: 1 }} />
         <IconButton size="sm" icon={A.homeFolder} motion="homeFolder" label="Home folder" onClick={() => setAt(null)} />
       </div>
+      <div testId="folders-browse-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div testId="folders-browse-list" role="list" aria-label={listing ? `Folders in ${listing.path}` : 'Loading folders'} style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 4, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, backgroundColor: c.ink(0.015), overflowY: 'scroll', height: Math.max(180, Math.min(380, window.height - 340)) }}>
         {!listing && !error && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24 }}><Spinner size={14} /></div>}
-        {listing?.directories.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>No folders here.</Label>}
+        {listing?.directories.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>{FOLDERS_BROWSER_EMPTY}</Label>}
         {listing?.directories.map((dir) => {
           const taken = known.has(dir.path)
           const checked = selected.includes(dir.path)
@@ -519,7 +544,7 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
             </div>
           )
         })}
-        {listing?.has_more && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 8 }}>Showing the first 1,000 folders. Type a path to go further.</Label>}
+        {listing?.has_more && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 8 }}>{FOLDERS_BROWSER_TRUNCATED}</Label>}
       </div>
       {count > 0 && (
         <div testId="folders-browse-selected" aria-live="polite">
@@ -528,7 +553,7 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
           </Label>
         </div>
       )}
-      {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
+      {error && <div testId="folders-browse-error" role="alert"><Label color={t.red} size={12} lineHeight={17}>{error}</Label></div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
         <Button testId="folders-browse-cancel" variant="secondary" onClick={onCancel}>Back</Button>
         <Button testId="folders-browse-add" variant="primary" kbd="⌘↵" disabled={locateAlias ? count !== 1 : !count} onClick={() => onAdd(selected)}>

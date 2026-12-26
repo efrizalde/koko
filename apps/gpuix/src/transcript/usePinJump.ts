@@ -58,7 +58,9 @@ export function usePinJumpLanding({ jump, pane, threadId, rows, lead, list, rend
         offset += measured
         item--
       }
-      renderer.scrollToItem?.(list.current.id, item + lead, Math.max(0, offset))
+      // Rows above not measured yet: keep the rest of the gap as a negative offset, so the pin never lands flush
+      // with the top (under a Pal's floating header). The first row has nothing above it to show.
+      renderer.scrollToItem?.(list.current.id, item + lead, item > 0 ? offset : Math.max(0, offset))
       finishPinJump(pane.id, jump)
     })
     return () => { cancelled = true }

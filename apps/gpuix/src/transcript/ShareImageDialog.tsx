@@ -3,7 +3,7 @@
 // message itself, diagrams included — with one primary action (Copy image) and Save
 // beside it. A long message shares as several pages; the dialog says so and lets the
 // reader page through them before anything is copied or saved.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -17,6 +17,7 @@ import { T } from './glyphs.ts'
 import { muted } from './kit.tsx'
 import { storeImageBytes } from './imageFiles.ts'
 import { renderShareImage, sharePalette, type ShareImageResult } from './shareImage.ts'
+import { shareImageSpoken } from './shareImageSpoken.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 
 const PREVIEW_WIDTH = 552
@@ -42,7 +43,8 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
   const [error, setError] = useState<string | null>(null)
   const [page, setPage] = useState(0)
   const [busy, setBusy] = useState<'copy' | 'save' | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<number | null>(null)
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
@@ -69,19 +71,27 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
   const current = pages[page]
   const previewWidth = PREVIEW_WIDTH - 24
   const previewHeight = current ? Math.min(PREVIEW_MAX_HEIGHT, (previewWidth * current.height) / current.width) : PREVIEW_MAX_HEIGHT
+  const clearCopied = () => {
+    if (copiedTimer.current) clearTimeout(copiedTimer.current)
+    copiedTimer.current = null
+    setCopied(null)
+  }
   const copy = () => {
     if (!current || busy) return
+    clearCopied()
     setBusy('copy')
     try {
       copyImage(renderer, current.png)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
+      const copiedPage = page + 1
+      setCopied(copiedPage)
+      copiedTimer.current = setTimeout(() => setCopied((standing) => standing === copiedPage ? null : standing), 1400)
     } catch {
       toast.error('Unable to copy image', { description: 'Use Save image instead, or check clipboard permissions.' })
     } finally { setBusy(null) }
   }
   const save = async () => {
     if (!pages.length || busy) return
+    clearCopied()
     setBusy('save')
     try {
       if (await saveImagePages(renderer, pages.map((p) => p.png))) onClose()
@@ -90,8 +100,10 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
     } finally { setBusy(null) }
   }
 
+  const spoken = shareImageSpoken(error ? { state: 'failed', error } : !result ? { state: 'preparing' } : busy === 'save' ? { state: 'saving', pages: pages.length } : copied !== null ? { state: 'copied', pages: pages.length, page: copied } : { state: 'ready', pages: pages.length, page: page + 1 })
   return (
     <AlertDialog open onOpenChange={(open) => { if (!open && !busy) onClose() }} testId="share-image-dialog" width={600}>
+      <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <AlertDialogHeader>
         <AlertDialogTitle>Share as image</AlertDialogTitle>
         <AlertDialogDescription>
@@ -133,7 +145,7 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
       <AlertDialogFooter>
         <Button variant="ghost" testId="share-image-close" disabled={busy !== null} onClick={onClose}>Close</Button>
         <Button variant="secondary" testId="share-image-save" busy={busy === 'save'} disabled={!result || busy !== null} onClick={() => void save()}>Save image</Button>
-        <Button variant="primary" testId="share-image-copy" busy={busy === 'copy'} disabled={!result || busy !== null} onClick={copy}>{copied ? 'Copied' : 'Copy image'}</Button>
+        <Button variant="primary" testId="share-image-copy" busy={busy === 'copy'} disabled={!result || busy !== null} onClick={copy}>{copied !== null ? 'Copied' : 'Copy image'}</Button>
       </AlertDialogFooter>
     </AlertDialog>
   )

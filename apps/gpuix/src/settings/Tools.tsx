@@ -22,8 +22,10 @@ import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { PageBlock, Row, Section } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useResource } from './resource.ts'
+import { toolsSpoken } from './toolsSpoken.ts'
 import { S } from './glyphs.ts'
 import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
+import { toolsServerSheetSpoken, type ServerSheetAction } from './toolsServerSheetSpoken.ts'
 
 export function Tools() {
   const t = useTheme()
@@ -57,14 +59,17 @@ export function Tools() {
   const searching = query.trim() !== ''
   const filtered = filterTools(servers, newlyFound, query)
   const nothingMatches = searching && !!view && !!found.data && !filtered.servers.length && !filtered.found.length
+  const emptyText = `No servers match “${query.trim()}”.`
+  const spoken = toolsSpoken({ query, servers: filtered.servers.length, found: filtered.found.length, hiddenAttention: filtered.hiddenAttention, loading: (!view && !gateway.error) || (!found.data && !found.error), failed: !view || !found.data, emptyText })
   const saved = (next: McpGatewayView) => { setLatest(next); gateway.refresh(); found.refresh() }
   return <>
+    <div testId="tools-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 24 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><SearchField testId="tools-search" label="Search servers" placeholder="Search servers" value={query} onChange={setQuery} width="100%" interceptKeys={query ? ['escape'] : undefined} onKeyDown={(event) => { if (event.key === 'escape' && query) { event.preventDefault(); setQuery('') } }} /></div>
         <Button testId="tools-add-server" size="sm" variant="secondary" disabled={!view || full} onClick={() => setEditing('new')}>Add server</Button>
       </div>
-      {searching && filtered.hiddenAttention > 0 && <div testId="tools-hidden-attention" role="status"><Label color={t.warning} size={13} lineHeight={19.5}>{`${filtered.hiddenAttention} hidden ${filtered.hiddenAttention === 1 ? 'server needs' : 'servers need'} attention.`}</Label></div>}
+      {searching && filtered.hiddenAttention > 0 && <div testId="tools-hidden-attention"><Label color={t.warning} size={13} lineHeight={19.5}>{`${filtered.hiddenAttention} hidden ${filtered.hiddenAttention === 1 ? 'server needs' : 'servers need'} attention.`}</Label></div>}
     </div></PageBlock>
     <Section id="tools-gateway" title="MCP gateway">
       <Row title="Offer these servers to agents" description="Set up an MCP server once and Koko gives its tools to the threads you choose, through Koko’s own connection. Agents never see its sign-ins or secret values. Changes apply from each thread’s next turn.">
@@ -94,7 +99,7 @@ export function Tools() {
       {filtered.found.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
     </Section>}
     {nothingMatches && <PageBlock><div testId="tools-no-matches" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 10, paddingBottom: 30 }}>
-      <Label color={t.textSecondary} size={14} lineHeight={21.7}>{`No servers match “${query.trim()}”.`}</Label>
+      <Label color={t.textSecondary} size={14} lineHeight={21.7}>{emptyText}</Label>
     </div></PageBlock>}
     {editing && <ServerSheet key={editing === 'new' ? 'new' : editing.server.name} entry={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
     {adding && <ServerSheet key={`found:${adding.harness}:${adding.name}`} entry={null} found={adding} onClose={() => setAdding(null)} onSaved={saved} />}
@@ -121,31 +126,35 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
   const [problem, setProblem] = useState('')
   const [error, setError] = useState<Failure | null>(null)
   const [saving, setSaving] = useState(false)
+  const [action, setAction] = useState<ServerSheetAction | null>(null)
   const [confirming, setConfirming] = useState(false)
   const operations = useResource('mcp_gateway.operations', { server: entry?.server.name ?? '', limit: 5 }, !!entry)
   const patch = (next: Partial<ServerForm>) => { setForm((current) => ({ ...current, ...next })); setProblem('') }
   const setValue = (index: number, next: Partial<ServerForm['values'][number]>) => patch({ values: form.values.map((row, i) => i === index ? { ...row, ...next } : row) })
   const save = async () => {
     const built = serverFromForm(form)
-    if ('problem' in built) { setProblem(built.problem); return }
-    setSaving(true); setError(null)
+    if ('problem' in built) { setAction(null); setProblem(built.problem); return }
+    setSaving(true); setAction({ kind: entry ? 'save' : 'add', name: built.server.name }); setError(null)
     try {
       const server = found ? { ...built.server, enabled: false } : built.server
       const foundRef = found ? { harness: found.harness, name: found.name } : null
       onSaved(await requireClient().call('mcp_gateway.save_server', { server, previous_name: entry?.server.name ?? null, found: foundRef }))
       onClose()
-    } catch (e) { setError(failure(`save ${built.server.name}`, e)) } finally { setSaving(false) }
+    } catch (e) { setAction(null); setError(failure(`save ${built.server.name}`, e)) } finally { setSaving(false) }
   }
   const remove = async () => {
     if (!entry) return
-    setSaving(true); setError(null)
+    setSaving(true); setAction({ kind: 'remove', name: entry.server.name }); setError(null)
     try { onSaved(await requireClient().call('mcp_gateway.remove_server', { name: entry.server.name })); onClose() }
-    catch (e) { setError(failure(`remove ${entry.server.name}`, e)) } finally { setSaving(false) }
+    catch (e) { setAction(null); setError(failure(`remove ${entry.server.name}`, e)) } finally { setSaving(false) }
   }
   const toggleProject = (id: ProjectId, on: boolean) => { const current = form.projects ?? []; patch({ projects: on ? [...current, id] : current.filter((value) => value !== id) }) }
   const toggleHarness = (kind: ProviderKind, on: boolean) => { const current = form.harnesses ?? []; patch({ harnesses: on ? [...current, kind] : current.filter((value) => value !== kind) }) }
   const valueNoun = form.kind === 'stdio' ? 'Environment' : 'Headers'
+  const recent = !entry || !operations.data || operations.loading && !operations.data.operations.length ? null
+    : operations.data.operations.length ? { state: 'shown' as const, count: operations.data.operations.length } : { state: 'empty' as const }
   return <Sheet open onOpenChange={(open) => { if (!open) onClose() }} width={520} testId="tools-server-sheet">
+    <div testId="tools-server-sheet-announcer" role="status" aria-live="polite" aria-label={toolsServerSheetSpoken({ problem, action, recent })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <SheetHeader>
       <SheetTitle>{entry ? `Edit ${entry.server.name}` : found ? `Add ${found.name} from ${agent}` : 'Add server'}</SheetTitle>
       <SheetDescription>{entry ? 'Saving restarts the server. Threads pick up the change on their next turn.' : found ? `Check what ${agent}’s settings say, then add it. It stays off until you switch it on, and ${agent}’s settings stay as they are.` : 'Koko starts the server and lists its tools for the threads you choose.'}</SheetDescription>

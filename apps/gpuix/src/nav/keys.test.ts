@@ -182,6 +182,148 @@ describe('recent-thread switcher keys', () => {
   })
 })
 
+describe('bindable mark thread unread', () => {
+  // The mark itself is the daemon's; lifting a dismissal is the local signal
+  // that the action ran, so each press starts from a dismissed thread.
+  const dismissed = (id: string) => setNav({ automaticUnread: {}, manualUnread: [], attentionDismissals: { [id]: 1 }, unread: {} })
+  test('the shipped chord marks, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    set({ threads: [{ id: 'mark-a', title: 'A', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-a' })
+    dismissed('mark-a')
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+    expect(getNav().keyboardNav).toBe(true)
+    dismissed('mark-a')
+    setCommandBinding('mark-thread-unread', 'mod+shift+y')
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    // The palette and Settings keep their keys: the chord does not act under either.
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+    dismissed('mark-a')
+    setCommandBinding('mark-thread-unread', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    resetAllBindings()
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('mark-thread-unread', 'u')
+    set({ threads: [{ id: 'mark-b', title: 'B', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-b' })
+    dismissed('mark-b')
+    noteEditableFocus(true)
+    try {
+      press('u', {})
+      expect(getNav().attentionDismissals['mark-b']).toBe(1)
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('u', {})
+    expect(getNav().attentionDismissals['mark-b']).toBeUndefined()
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    set({ threads: [{ id: 'mark-c', title: 'C', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-c' })
+    dismissed('mark-c')
+    noteTerminalFocus(true)
+    try {
+      press('u', { ctrl: true, shift: true })
+      expect(getNav().attentionDismissals['mark-c']).toBeUndefined()
+      dismissed('mark-c')
+      setCommandBinding('mark-thread-unread', 'ctrl+u')
+      press('u', { ctrl: true })
+      expect(getNav().attentionDismissals['mark-c']).toBeUndefined()
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable next thread needing attention', () => {
+  const setup = () => set({
+    threads: [
+      { id: 'attn-here', title: 'Here', status: 'idle', last_seq: 1, updated_at: '2026-12-26T00:00:00Z' },
+      { id: 'attn-waiting', title: 'Waiting', status: 'awaiting-approval', last_seq: 1, updated_at: '2026-12-26T00:00:00Z' },
+    ] as never,
+    selectedId: 'attn-here',
+  })
+  test('the shipped chord jumps, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setup()
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+    expect(getNav().keyboardNav).toBe(true)
+    setup()
+    setCommandBinding('next-attention', 'mod+shift+y')
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+    setup()
+    setCommandBinding('next-attention', null)
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    resetAllBindings()
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('next-attention', 'a')
+    setup()
+    noteEditableFocus(true)
+    try {
+      press('a', {})
+      expect(getState().selectedId).toBe('attn-here')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('a', {})
+    expect(getState().selectedId).toBe('attn-waiting')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setup()
+    noteTerminalFocus(true)
+    try {
+      press('a', { ctrl: true, shift: true })
+      expect(getState().selectedId).toBe('attn-waiting')
+      setup()
+      setCommandBinding('next-attention', 'ctrl+a')
+      press('a', { ctrl: true })
+      expect(getState().selectedId).toBe('attn-waiting')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable reopen tab', () => {
   const setup = () => {
     startSplitView()
@@ -305,6 +447,46 @@ describe('assignable settle or reopen thread', () => {
   })
 })
 
+describe('bindable Search shortcut', () => {
+  test('the shipped chord toggles the palette, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(true)
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    setCommandBinding('open-search', 'alt+k')
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('open-search', null)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    setNav({ paletteOpen: false })
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    noteTerminalFocus(true)
+    try {
+      press('k', { ctrl: true })
+      expect(getNav().paletteOpen).toBe(false)
+      setCommandBinding('open-search', 'alt+k')
+      press('k', { alt: true })
+      expect(getNav().paletteOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      setNav({ paletteOpen: false })
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable Settings shortcut', () => {
   test('the shipped chord opens, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
@@ -337,6 +519,46 @@ describe('bindable Settings shortcut', () => {
       setCommandBinding('open-settings', 'ctrl+shift+,')
       press(',', { ctrl: true, shift: true })
       expect(getNav().settingsOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable New chat shortcut', () => {
+  test('the shipped chord opens a chat, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ page: 'notes', settingsOpen: true, paletteOpen: true })
+    press('n', { cmd: true })
+    expect(getNav().page).toBe('home')
+    expect(getNav().settingsOpen).toBe(false)
+    expect(getNav().paletteOpen).toBe(false)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('new-chat', 'alt+n')
+    setNav({ page: 'notes' })
+    press('n', { cmd: true })
+    expect(getNav().page).toBe('notes')
+    press('n', { alt: true })
+    expect(getNav().page).toBe('home')
+    setCommandBinding('new-chat', null)
+    setNav({ page: 'notes' })
+    press('n', { alt: true })
+    expect(getNav().page).toBe('notes')
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ page: 'notes' })
+    noteTerminalFocus(true)
+    try {
+      press('n', { ctrl: true })
+      expect(getNav().page).toBe('notes')
+      setCommandBinding('new-chat', 'ctrl+shift+n')
+      press('n', { ctrl: true, shift: true })
+      expect(getNav().page).toBe('home')
     } finally {
       noteTerminalFocus(false)
       resetAllBindings()
