@@ -63,13 +63,6 @@ fn zero_silent_escalation_and_fail_closed_capability_matrix() {
                 }
                 assert!(driver.accepts_permission_mode(PermissionMode::Auto));
             }
-            // No Muse profile asks before an edit, so Ask for approval is refused rather than quietly loosened.
-            ProviderKind::Muse => {
-                assert!(driver.permission_mode_refusal(PermissionMode::Supervised).is_some());
-                for mode in [PermissionMode::AcceptEdits, PermissionMode::Auto] {
-                    assert!(driver.accepts_permission_mode(mode), "Muse should accept {mode:?}");
-                }
-            }
             ProviderKind::Pi | ProviderKind::Omp => {
                 for mode in [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::FullAccess] {
                     assert!(driver.accepts_permission_mode(mode), "{kind:?} should accept {mode:?}");
@@ -161,7 +154,6 @@ async fn uniform_driver_denial_and_cancellation_matrix() {
     crate::opencode::v2::tests::verify_deny_and_cancel().await;
     crate::pi::tests::verify_deny_and_cancel(crate::pi::Flavor::Pi).await;
     crate::pi::tests::verify_deny_and_cancel(crate::pi::Flavor::Omp).await;
-    crate::muse::tests::verify_deny_and_cancel().await;
     crate::acp::Handle::verify_deny_and_cancel_detached(crate::cursor::acp::Cursor).await;
     // Live legacy Cursor ACP session must also fail closed when switched to unsupported AcceptEdits.
     {

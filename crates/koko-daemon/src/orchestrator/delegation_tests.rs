@@ -368,7 +368,6 @@ fn uniform_cross_driver_delegation_and_forwarding_matrix() {
                 let validated = validate_driver_permission(&drivers, child_kind, None, default_resolved);
                 if (child_kind == ProviderKind::Cursor && !matches!(default_resolved, PermissionMode::Auto | PermissionMode::FullAccess))
                     || (matches!(child_kind, ProviderKind::Pi | ProviderKind::Omp) && default_resolved == PermissionMode::Auto)
-                    || (child_kind == ProviderKind::Muse && default_resolved == PermissionMode::Supervised)
                 {
                     assert!(validated.is_err(), "{child_kind:?} should refuse {default_resolved:?}");
                 } else {

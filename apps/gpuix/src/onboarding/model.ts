@@ -47,8 +47,8 @@ export const list = (items: string[]) => new Intl.ListFormat('en-US', { style: '
 // ─── Agents ───────────────────────────────────────────────────────────────
 
 /** Provider order: it ranks the default agent and lays the tiles out clockwise from the top left. */
-export const AGENT_ORDER: readonly ProviderKind[] = ['claude-code', 'codex', 'opencode', 'grok-build', 'muse', 'omp', 'pi', 'antigravity']
-export const AGENT_NAMES: Record<ProviderKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', pi: 'pi', omp: 'Oh My Pi', cursor: 'Cursor', antigravity: 'Antigravity', 'grok-build': 'Grok Build', muse: 'Muse Code', acp: 'ACP agent' }
+export const AGENT_ORDER: readonly ProviderKind[] = ['claude-code', 'codex', 'opencode', 'grok-build', 'omp', 'pi', 'antigravity']
+export const AGENT_NAMES: Record<ProviderKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', pi: 'pi', omp: 'Oh My Pi', cursor: 'Cursor', antigravity: 'Antigravity', 'grok-build': 'Grok Build', acp: 'ACP agent' }
 
 export type AgentState = 'checking' | 'ready' | 'signin' | 'unknown' | 'models' | 'missing' | 'waiting' | 'installing' | 'update' | 'disabled'
 
@@ -127,15 +127,11 @@ export const POPOVER_DEFAULT = 'New chats start with this agent. Switch agents i
 export function agentCommand(kind: ProviderKind, mode: 'install' | 'login' | 'update', platform: string = process.platform): string | null {
   // Antigravity sign-in uses its own CLI.
   if (kind === 'antigravity') return mode === 'login' ? ANTIGRAVITY_LOGIN_COMMAND : antigravityInstallCommand(platform)
-  // Meta's own installer; Muse checks for a newer version whenever it starts.
-  if (kind === 'muse' && mode === 'install') {
-    return platform === 'win32' ? 'irm https://dev.meta.ai/install.ps1 | iex' : 'curl -fsSL https://dev.meta.ai/install.sh | bash'
-  }
   const packages: Partial<Record<ProviderKind, string>> = {
     'claude-code': '@anthropic-ai/claude-code', codex: '@openai/codex', opencode: 'opencode-ai', pi: '@earendil-works/pi-coding-agent', omp: '@oh-my-pi/pi-coding-agent',
   }
   // omp, OpenCode and pi have no sign-in of their own: the user sets their providers up inside them.
-  if (mode === 'login') return ({ 'claude-code': 'claude auth login', codex: 'codex login', 'grok-build': 'grok login', muse: 'muse login' } as Partial<Record<ProviderKind, string>>)[kind] ?? null
+  if (mode === 'login') return ({ 'claude-code': 'claude auth login', codex: 'codex login', 'grok-build': 'grok login' } as Partial<Record<ProviderKind, string>>)[kind] ?? null
   const pkg = packages[kind]
   return pkg ? `npm install -g ${pkg}${mode === 'update' ? '@latest' : ''}` : null
 }

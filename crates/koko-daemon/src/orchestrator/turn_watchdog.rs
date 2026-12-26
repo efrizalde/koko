@@ -42,10 +42,7 @@ const HOST_SLEEP_TOLERANCE: Duration = Duration::from_secs(10);
 /// turn in the driver; watching them again here would double-guard them.
 /// Both guards honor the same saved idle-limit setting and pin.
 pub(super) fn needs_watch(kind: ProviderKind) -> bool {
-    matches!(
-        kind,
-        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Muse
-    )
+    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp)
 }
 
 /// The budget for one turn of `kind`: a readable environment pin wins,
@@ -347,9 +344,7 @@ mod tests {
 
     #[test]
     fn only_harnesses_without_a_driver_guard_are_watched() {
-        for kind in
-            [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp, ProviderKind::Muse]
-        {
+        for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp] {
             assert_eq!(limit_for(kind, None, AcpIdleLimit::ProviderDefault), Some(DEFAULT_LIMIT), "{kind:?} gets the default budget");
         }
         for kind in [ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild, ProviderKind::Acp] {
