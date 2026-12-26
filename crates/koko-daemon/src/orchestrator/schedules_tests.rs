@@ -2183,7 +2183,8 @@ mod schedule_tests {
                 name: format!("Box {}", id.to_uppercase()),
                 online: id == "b",
                 paused: false,
-                features: Some(vec![features::SCHEDULES_LIST_V1.to_string()]),
+                // `c` runs a newer Koko than `b`.
+                features: Some([features::SCHEDULES_LIST_V1, features::MUSE_V1][..if id == "c" { 2 } else { 1 }].iter().map(|f| f.to_string()).collect()),
                 time_zone: Some("Europe/Berlin".into()),
             })
         }
@@ -2203,6 +2204,21 @@ mod schedule_tests {
         async fn kicked(&self) {}
         fn shutdown(&self) -> CancellationToken {
             CancellationToken::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_member_is_not_sent_a_schedule_of_a_kind_it_cannot_read() {
+        let t = Scheduled::with_hub(Some(Arc::new(ListMembers { row: Default::default(), asked: Default::default() })));
+        let daily = || t.draft(ScheduleTiming::Daily { time: "07:30".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        t.fixture.orchestrator.schedule_create(ScheduleDraft { name: "Codex".into(), ..daily() }).unwrap();
+        let mut muse = t.fixture.orchestrator.schedule_create(ScheduleDraft { name: "Muse".into(), ..daily() }).unwrap();
+        muse.provider = ProviderInstance::default_for(ProviderKind::Muse);
+        t.fixture.store.schedule_save(&muse).unwrap();
+        for (member, sent) in [("b", 1), ("c", 2)] {
+            let ask = json!({ "all_projects": true });
+            let answer = t.fixture.orchestrator.peer_dispatch(member, methods::PeerSchedulesList::NAME, ask).await.unwrap();
+            assert_eq!(answer["schedules"].as_array().unwrap().len(), sent, "{member}: {answer}");
         }
     }
 

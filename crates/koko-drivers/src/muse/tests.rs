@@ -430,10 +430,10 @@ fn a_windows_install_runs_the_program_beside_its_launcher() {
     assert_eq!(program(Path::new("/usr/local/bin/muse")), Path::new("/usr/local/bin/muse"));
 }
 
-/// Deny reaches Muse as the choice it offered for that, and a closed session answers nothing.
-pub(crate) async fn verify_deny_and_cancel() {
+/// A session whose process hands back each line Muse would have read.
+fn echo_session() -> (Arc<Session>, Handle, mpsc::Receiver<DriverEvent>) {
     let host = Host::new(crate::test_process::echo()).unwrap();
-    let (events, mut seen) = mpsc::channel(16);
+    let (events, seen) = mpsc::channel(16);
     let session = Arc::new(Session {
         host: host.clone(),
         events,
@@ -447,9 +447,44 @@ pub(crate) async fn verify_deny_and_cancel() {
             applied: Some(posture(PermissionMode::AcceptEdits, false)),
         }),
         skills: Mutex::default(),
+        carried: Mutex::default(),
         root: "/workspace".into(),
     });
     let handle = Handle(session.clone(), SessionLifetime::new(host.child.clone()));
+    (session, handle, seen)
+}
+
+/// What Koko adds to a `/goal pause` reaches Muse with the next message, once.
+#[tokio::test]
+async fn context_ahead_of_a_goal_command_goes_with_the_next_message() {
+    let (session, handle, _seen) = echo_session();
+    let text = |text: &str| ContentPart::Text { text: text.into() };
+    let send = async |parts: Vec<ContentPart>| {
+        let answer = async {
+            let sent = session.host.next().await.unwrap();
+            session.host.take(json!({ "jsonrpc": "2.0", "id": sent["id"], "result": {} })).await;
+            sent
+        };
+        let message = UserMessage { parts };
+        let both = async { tokio::join!(handle.send_message("m", &message), answer) };
+        let (done, sent) = tokio::time::timeout(Duration::from_secs(5), both).await.unwrap();
+        done.unwrap();
+        (sent["method"].as_str().unwrap().to_owned(), sent["params"]["input"].clone())
+    };
+    assert_eq!(send(vec![text("PR 7 is checked out."), text("/goal pause")]).await.0, "goal/pause");
+    let (method, input) = send(vec![text("Go on.")]).await;
+    assert_eq!((method.as_str(), &input[0]["text"]), ("turn/start", &json!("PR 7 is checked out.\n\nGo on.")));
+    assert_eq!(send(vec![text("And then?")]).await.1[0]["text"], "And then?");
+
+    let refused = handle.send_message("m", &UserMessage { parts: vec![text("Plan mode."), text("/goal ship it")] }).await;
+    assert!(refused.is_err(), "a goal starts work at once, without what was ahead of it");
+    handle.close().await.unwrap();
+}
+
+/// Deny reaches Muse as the choice it offered for that, and a closed session answers nothing.
+pub(crate) async fn verify_deny_and_cancel() {
+    let (session, handle, mut seen) = echo_session();
+    let host = session.host.clone();
     let asked =
         frames(include_str!("../../tests/fixtures/muse/shell.ndjson")).into_iter().find(|(m, _)| m == "approval/requested").unwrap();
     let actions = session.state.lock().await.on(&asked.0, &asked.1);

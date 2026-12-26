@@ -186,6 +186,14 @@ async fn muse_starts_fresh_when_the_kept_turn_has_no_native_name() {
 }
 
 #[tokio::test]
+async fn an_older_member_is_never_sent_an_account_of_a_kind_it_cannot_read() {
+    let (fixture, _launches) = scripted_claude_with(ScriptedClaude { kind: Some(ProviderKind::Muse), ..Default::default() });
+    assert!(fixture.orchestrator.delegation_accounts().await.iter().any(|account| account.provider == ProviderKind::Muse));
+    let answer = fixture.orchestrator.peer_dispatch("older", methods::PeerAccountsList::NAME, json!({})).await.unwrap();
+    assert_eq!(answer, json!({ "accounts": [] }));
+}
+
+#[tokio::test]
 async fn a_rewind_muse_refuses_goes_on_from_the_kept_messages_and_says_so() {
     let script = ScriptedClaude { kind: Some(ProviderKind::Muse), refuse_rewind: true, ..Default::default() };
     let (fixture, launches) = scripted_claude_with(script);
@@ -210,7 +218,7 @@ async fn a_rewind_muse_refuses_goes_on_from_the_kept_messages_and_says_so() {
     assert!(sent.contains("first prompt") && sent.contains("another way") && !sent.contains("second prompt"), "{sent}");
     let events = fixture.store.events_for_thread(thread.id).unwrap();
     let told = events.iter().filter(
-        |event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.starts_with("Muse Code can't go back")),
+        |event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.starts_with("Muse Code couldn't go back")),
     );
     assert_eq!(told.count(), 1);
 }

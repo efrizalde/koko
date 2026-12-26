@@ -1411,20 +1411,39 @@ impl Orchestrator {
             methods::PeerSchedulesReport::NAME => to_value(self.peer_schedules_report(from, from_value(params)?)),
             methods::PeerSchedulesAdopt::NAME => to_value(Box::pin(self.peer_schedules_adopt(from, from_value(params)?)).await),
             methods::PeerSchedulesSessions::NAME => to_value(Box::pin(self.peer_schedules_sessions(from_value(params)?)).await),
-            methods::PeerSchedulesList::NAME => to_value(Box::pin(self.peer_schedules_list(from_value(params)?)).await),
+            methods::PeerSchedulesList::NAME => {
+                let mut listed = Box::pin(self.peer_schedules_list(from_value(params)?)).await;
+                if let Ok(listed) = &mut listed
+                    && !self.reads_newer_kinds(from)
+                {
+                    listed.schedules.retain(|row| row.schedule.provider.kind.older_peers_read());
+                }
+                to_value(listed)
+            }
             PeerFork::NAME => to_value(Box::pin(self.accept_fork(from, from_value(params)?)).await),
             PeerMovePrepare::NAME => to_value(Box::pin(self.accept_move_prepare(from, from_value(params)?)).await),
             PeerMoveCommit::NAME => to_value(Box::pin(self.accept_move_commit(from, from_value(params)?)).await),
             PeerMoveGet::NAME => to_value(Box::pin(self.accept_move_status(from, from_value(params)?, false)).await),
             PeerMoveAbort::NAME => to_value(Box::pin(self.accept_move_status(from, from_value(params)?, true)).await),
             methods::PeerAccountsList::NAME => {
-                to_value(Ok::<_, RpcError>(methods::PeerAccountsListResult { accounts: self.delegation_accounts().await }))
+                let mut accounts = self.delegation_accounts().await;
+                if !self.reads_newer_kinds(from) {
+                    accounts.retain(|account| account.provider.older_peers_read());
+                }
+                to_value(Ok::<_, RpcError>(methods::PeerAccountsListResult { accounts }))
             }
             methods::PeerUsageSnapshotMethod::NAME => {
                 to_value(self.peer_usage_snapshot(from_value(params)?).await.map_err(|error| internal(error.to_string())))
             }
             _ => Err(RpcError::method_not_found(method)),
         }
+    }
+
+    /// Whether a member has said it reads the kinds older machines can't: one row of such a kind costs those the whole
+    /// answer.
+    fn reads_newer_kinds(&self, member: &str) -> bool {
+        let features = self.remote_hub().and_then(|hub| hub.target(member)).and_then(|target| target.features);
+        features.is_some_and(|list| list.iter().any(|feature| feature == features::MUSE_V1))
     }
 
     /// `peer.delegate`. Concurrent deliveries of one operation coalesce on

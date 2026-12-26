@@ -8144,7 +8144,8 @@ impl Orchestrator {
                     thread.id,
                     None,
                     EventPayload::ProviderNotice {
-                        text: "Muse Code can't go back to this point itself, so it continues from a copy of the messages before it.".into(),
+                        text: "Muse Code couldn't go back in its own conversation, so it continues from a copy of the messages before this point."
+                            .into(),
                         level: NoticeLevel::Info,
                         data: None,
                         problem: None,
@@ -9960,11 +9961,14 @@ impl Orchestrator {
                     Some(target) => koko_drivers::catastrophic::confirmation_reason(target),
                     None => summary,
                 };
-                let in_plan =
-                    !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation());
-                let plan_read = in_plan && plan_read_only(thread.provider.kind, &tool_name, &input);
-                if in_plan && !plan_read {
-                    let turn_id = turn_id.expect("checked above");
+                // Work a Plan turn left behind is still that turn's.
+                let plan_turn = turn_id
+                    .or(last_turn_id)
+                    .filter(|turn| !asks_user(&tool_name) && !self.turn_interaction_mode(*turn, &thread).allows_mutation());
+                let plan_read = plan_turn.is_some() && plan_read_only(thread.provider.kind, &tool_name, &input);
+                if let Some(turn_id) = plan_turn
+                    && !plan_read
+                {
                     let approval = ApprovalRequest {
                         id: Uuid::now_v7(),
                         thread_id,

@@ -555,6 +555,7 @@ impl AgentDriver for MuseDriver {
                 applied: Some(posture(config.permission_mode, false)),
             }),
             skills: Mutex::default(),
+            carried: Mutex::default(),
             root: canonical_root(&config.cwd),
         });
         let reader = session.clone();
@@ -611,6 +612,8 @@ struct Session {
     wanted: Mutex<Wanted>,
     /// The skills Muse lists, each a `/name` it can run.
     skills: Mutex<Vec<String>>,
+    /// What Koko put ahead of a `/goal`, which has no place for it. The next message takes it along.
+    carried: Mutex<Vec<ContentPart>>,
     root: String,
 }
 
@@ -856,7 +859,7 @@ impl Session {
         if !alone && matches!(method, "goal/set" | "goal/edit") {
             return Err(goal_problem(
                 "Muse Code can't set a goal with this message",
-                "Koko sends context along with it, which a goal can't carry. Leave Plan or Debug mode, or send another message first.",
+                "Other text goes ahead of it, which a goal can't carry. Leave Plan or Debug mode, pause this chat's Koko goal, or send another message first.",
             ));
         }
         let accepted = self.command(method, params).await?;
@@ -932,10 +935,17 @@ impl AgentSession for Handle {
                 _ => None,
             });
             if let Some(("goal", arguments)) = items::split_command(&prose.collect::<String>()) {
-                return session.goal(message_id, arguments, at == 0).await;
+                session.goal(message_id, arguments, at == 0).await?;
+                session.carried.lock().await.extend_from_slice(&message.parts[..at]);
+                return Ok(());
             }
         }
-        let input = items::input_parts(message, &session.skills.lock().await);
+        let mut whole = UserMessage { parts: session.carried.lock().await.clone() };
+        if !whole.parts.is_empty() {
+            whole.parts.push(ContentPart::Text { text: "\n\n".into() });
+        }
+        whole.parts.extend_from_slice(&message.parts);
+        let input = items::input_parts(&whole, &session.skills.lock().await);
         if input.is_empty() {
             return Err(DriverError::Unsupported("Muse Code needs text or an image.".into()));
         }
@@ -958,6 +968,7 @@ impl AgentSession for Handle {
             session.state.lock().await.abandon(&id);
             return Err(error);
         }
+        session.carried.lock().await.clear();
         Ok(())
     }
 
