@@ -586,8 +586,9 @@ export interface Thread {
   status: ThreadStatus;
   /**
    * Set when startup recovery found this thread's stored events unreadable.
-   * Only recovery writes it; status stays `failed`, or `archived` for an
-   * archived thread. Wording lives in `threadProblem.ts`.
+   * Only recovery writes it; status is `failed`, or `archived` for an
+   * archived thread, or `idle` after unarchiving one. Wording lives in
+   * `threadProblem.ts`.
    */
   problem?: ThreadProblem | null;
   worktree?: WorktreeInfo | null;

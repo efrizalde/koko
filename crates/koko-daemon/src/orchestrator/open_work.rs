@@ -179,10 +179,12 @@ impl Orchestrator {
         // A marked thread revalidates on every start, checkpoint or not:
         // the copy tells the person to update and restart, so a build that
         // can decode the log again must clear the marker and restore the
-        // thread instead of leaving it Damaged for good. Only the states
-        // marking produces heal here; a running thread keeps its own pass.
+        // thread instead of leaving it Damaged for good. Idle heals too:
+        // unarchiving a marked thread leaves it Idle with the marker, and
+        // without this its clean log would checkpoint with the marker
+        // stuck on. A running thread keeps its own pass.
         if thread.problem == Some(ThreadProblem::StoredEventUnreadable)
-            && matches!(thread.status, ThreadStatus::Failed | ThreadStatus::Archived)
+            && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed | ThreadStatus::Archived)
         {
             self.inner.store.thread_events_readable(thread.id)?;
             self.inner.store.thread_clear_problem(thread.id)?;

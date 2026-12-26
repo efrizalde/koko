@@ -18509,10 +18509,12 @@ for line in sys.stdin:
         seed_raw_event(&fixture, idle.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
         let archived = fixture.thread(ThreadStatus::Archived);
         seed_raw_event(&fixture, archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
-        // Seal both logs the way the old build did: a v1 checkpoint whose
+        let kept_archived = fixture.thread(ThreadStatus::Archived);
+        seed_raw_event(&fixture, kept_archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        // Seal the logs the way the old build did: a v1 checkpoint whose
         // fingerprint covers shape only, not whether payloads decode. The
         // first start on this build must validate them anyway.
-        for thread in [&idle, &archived] {
+        for thread in [&idle, &archived, &kept_archived] {
             let log = fixture.store.event_log_fingerprint(thread.id).unwrap();
             let fingerprint = format!("{log}|{:?}|-|-", thread.status);
             fixture.store.meta_set(&format!("open_work_reconcile:v1:{}", thread.id), &fingerprint).unwrap();
@@ -18527,8 +18529,18 @@ for line in sys.stdin:
         assert_eq!(marked_archived.status, ThreadStatus::Archived);
         assert_eq!(marked_archived.problem, Some(ThreadProblem::StoredEventUnreadable));
 
-        // A later build that can decode the rows again heals both on the
-        // next start: marker cleared, idle restored, archived kept.
+        // Unarchiving the marked thread leaves it Idle with the marker.
+        // A later build that can decode the rows again must heal that
+        // state too, instead of checkpointing the clean log with the
+        // marker stuck on.
+        assert!(fixture.store.thread_unarchive(archived.id, Utc::now()).unwrap());
+        let unarchived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(unarchived.status, ThreadStatus::Idle);
+        assert_eq!(unarchived.problem, Some(ThreadProblem::StoredEventUnreadable));
+
+        // A later build that can decode the rows again heals all three on
+        // the next start: markers cleared, idle and unarchived back to
+        // Idle, the one left archived stays archived.
         let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
         conn.execute(
             "UPDATE events SET payload = ?1 WHERE kind = 'provider_notice'",
@@ -18541,7 +18553,10 @@ for line in sys.stdin:
         let healed_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
         assert_eq!(healed_idle.status, ThreadStatus::Idle);
         assert_eq!(healed_idle.problem, None);
-        let healed_archived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        let healed_unarchived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(healed_unarchived.status, ThreadStatus::Idle);
+        assert_eq!(healed_unarchived.problem, None);
+        let healed_archived = fixture.store.thread_get(kept_archived.id).unwrap().unwrap();
         assert_eq!(healed_archived.status, ThreadStatus::Archived);
         assert_eq!(healed_archived.problem, None);
     }

@@ -4,7 +4,7 @@ import { ArchivedBar } from './archive/ArchivedBar.tsx'
 import { SettledWork } from './archive/SettledWork.tsx'
 import { Composer } from './Composer.tsx'
 import { ReadOnlyBar } from './composer/ReadOnlyBar.tsx'
-import { THREAD_PROBLEM_BODY, THREAD_PROBLEM_TITLE, threadHasProblem } from '../../../packages/koko-client/src/threadProblem.ts'
+import { THREAD_PROBLEM_TITLE, threadHasProblem, threadProblemBody } from '../../../packages/koko-client/src/threadProblem.ts'
 import { ProblemRow } from './kit/Problem.tsx'
 import { useMeasureComposerOverlay } from './composer/height.ts'
 import { useLaunch, useLaunchMotion } from './draft/Morph.tsx'
@@ -49,6 +49,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
   // The open copy can come from a cached snapshot taken before recovery
   // marked the damage; the listed row is the daemon's current word.
   const damaged = threadHasProblem(shown) || threadHasProblem(listedRow)
+  const damagedBody = threadProblemBody(threadHasProblem(listedRow) ? listedRow : shown)
   const hasComposer = !!shown && !blocking && !damaged && !shown.subagent && !shown.inbound && !shown.read_only && !shown.moved && shown.status !== 'archived'
   const launch = useLaunch(pane.id, selectedId)
   const motion = useLaunchMotion(launch)
@@ -78,7 +79,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
           {pal && !blocking && <PalDeskStrip pal={pal} />}
           {damaged && !blocking && (
             <div style={{ width: '100%', marginBottom: 8 }}>
-              <ProblemRow testId="thread-damaged-problem" title={THREAD_PROBLEM_TITLE} body={THREAD_PROBLEM_BODY} />
+              <ProblemRow testId="thread-damaged-problem" title={THREAD_PROBLEM_TITLE} body={damagedBody} />
             </div>
           )}
           {!blocking && (

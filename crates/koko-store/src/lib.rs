@@ -1042,8 +1042,9 @@ impl Store {
 
     /// Clear a thread's problem marker after its log decoded cleanly again,
     /// as a later build that can read the row would find it. An archived
-    /// thread stays archived; any other marked thread returns to Idle, the
-    /// state marking took it from. No event is appended.
+    /// thread stays archived; any other marked thread returns to Idle. The
+    /// status it held before marking is not recorded, so a thread that was
+    /// Failed for another reason also returns to Idle. No event is appended.
     pub fn thread_clear_problem(&self, id: ThreadId) -> Result<()> {
         self.with(|c| {
             c.execute(
