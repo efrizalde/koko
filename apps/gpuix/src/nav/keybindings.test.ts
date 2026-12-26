@@ -251,7 +251,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(30)
+  expect(searchCommands('')).toHaveLength(31)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -574,7 +574,8 @@ test('open parent thread ships per platform and rebinds like the rest', () => {
     expect(builtinCollision(parseChord('mod+up')!)).toBeNull()
     expect(chordOwners(parseChord('mod+up')!).commands.map((owner) => owner.command.id)).toEqual(['open-parent-thread'])
     expect(searchCommands('open parent').map(command => command.id)).toEqual(['open-parent-thread'])
-    expect(searchCommands('mod+up').map(command => command.id)).toEqual(['open-parent-thread'])
+    // Edit newest queued follow-up matches the same tokens through its label.
+    expect(searchCommands('mod+up').map(command => command.id)).toEqual(['open-parent-thread', 'edit-newest-queued'])
   } finally { restore() }
   restore = setKeyPlatform('linux')
   try {
@@ -588,4 +589,19 @@ test('open parent thread ships per platform and rebinds like the rest', () => {
     resetAllBindings()
     expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
   } finally { restore(); resetAllBindings() }
+})
+
+test('edit newest queued ships on mod+shift+e, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'edit-newest-queued')?.defaultChord)!
+  expect(chord).toEqual({ key: 'e', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('edit-newest-queued')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['edit-newest-queued'])
+  expect(searchCommands('edit newest').map((command) => command.id)).toEqual(['edit-newest-queued'])
+  setCommandBinding('edit-newest-queued', 'mod+shift+d')
+  expect(commandChord('edit-newest-queued')?.key).toBe('d')
+  setCommandBinding('edit-newest-queued', null)
+  expect(commandChord('edit-newest-queued')).toBeNull()
+  resetCommandBinding('edit-newest-queued')
+  expect(commandChord('edit-newest-queued')).toEqual(chord)
 })

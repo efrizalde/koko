@@ -163,13 +163,15 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /**
- * Stashing the draft (#35): mod+shift+s ships as the default, so a person
- * whose editor or window manager owns it can move or unassign it. The
+ * Composer commands (#35): stashing the draft ships on mod+shift+s and
+ * editing the newest queued follow-up on mod+shift+e, so a person whose
+ * editor or window manager owns either can move or unassign it. The
  * composer handler (`Composer.tsx`) owns the surface guards; a shipped
  * default yields to an explicit binding on the same chord.
  */
 export const COMPOSER_COMMANDS: readonly BindableCommand[] = [
   { id: 'stash-draft', label: 'Stash draft', defaultChord: 'mod+shift+s', context: 'Composer' },
+  { id: 'edit-newest-queued', label: 'Edit newest queued follow-up', defaultChord: 'mod+shift+e', context: 'Composer' },
 ]
 
 /** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period
@@ -279,7 +281,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
   { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
-  { chord: 'mod+shift+e', label: 'Edit newest queued follow-up' },
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
   { chord: 'mod+0', label: 'Actual size' },

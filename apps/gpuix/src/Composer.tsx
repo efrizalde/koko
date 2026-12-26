@@ -2972,15 +2972,22 @@ export function ComposerView(input: ComposerViewProps) {
                     }
                     // Queued editing and send-now: ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never during IME
                     // composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
+                    // Queued editing: ⌘⇧E by default, rebindable in Settings › Keyboard (#35). Never during
+                    // IME composition; a bare hand-edited chord does not steal typing, and the shipped
+                    // default yields to an explicit binding on the same chord.
+                    const editQueued = commandChord('edit-newest-queued')
+                    if (editQueued && chordMatches(editQueued, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (editQueued.mod || editQueued.ctrl || editQueued.alt || editQueued.key.length > 1)
+                      && (isCustomized('edit-newest-queued') || !customChordClaim(e, ['edit-newest-queued']))) {
+                      e.preventDefault()
+                      const last = currentQueue()?.at(-1)
+                      if (last) editQueuedItem(last)
+                      else setFeedback('No queued follow-up to edit')
+                      return
+                    }
+                    // Send-now (`composer/stash.ts`): ⌘⇧↵ (Ctrl off macOS). Never
                     if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
                       const key = (e.key ?? '').toLowerCase()
-                      if (key === 'e') {
-                        e.preventDefault()
-                        const last = currentQueue()?.at(-1)
-                        if (last) editQueuedItem(last)
-                        else setFeedback('No queued follow-up to edit')
-                        return
-                      }
                       if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
                     }
                     // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
