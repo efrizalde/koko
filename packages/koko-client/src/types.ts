@@ -562,6 +562,12 @@ export interface Space {
 export type ThreadStatus =
   "idle" | "running" | "awaiting-approval" | "failed" | "archived";
 
+/**
+ * A durable problem that keeps a thread from being read normally. Names
+ * the failure class only, never stored content.
+ */
+export type ThreadProblem = "stored_event_unreadable";
+
 export interface WorktreeInfo {
   path: string;
   branch: string;
@@ -579,6 +585,13 @@ export interface Thread {
   effort?: string | null;
   permission_mode: PermissionMode;
   status: ThreadStatus;
+  /**
+   * Set when startup recovery found this thread's stored events unreadable.
+   * Only recovery writes it; status is `failed`, or `archived` for an
+   * archived thread, or `idle` after unarchiving one. Wording lives in
+   * `threadProblem.ts`.
+   */
+  problem?: ThreadProblem | null;
   worktree?: WorktreeInfo | null;
   cwd: string;
   provider_session_id?: string | null;
@@ -7534,7 +7547,26 @@ export interface PalProfile {
 }
 export type PalAttentionReason = "blocked" | "missing_config" | "auth" | "quota";
 export interface PalAttention { reason: PalAttentionReason; message: string; at: string }
+export interface PalHeartbeat {
+  revision: number
+  enabled: boolean
+  interval_minutes: number
+  quiet_start: number
+  quiet_end: number
+  next_at: string | null
+  intentions: { id: string; text: string; due: string; expires: string }[]
+  history: { at: string; outcome: string; tokens: number }[]
+  message: { id: string; thread_id: string; at: string; text: string; reason: string } | null
+  month_tokens: number
+  preview: string
+}
+export type HeartbeatAction =
+  | { action: "configure"; enabled: boolean; interval_minutes: number; quiet_start: number; quiet_end: number }
+  | { action: "remember"; text: string }
+  | { action: "forget" | "dismiss" | "later"; id: string }
+  | { action: "run" }
 export interface Pal {
+  heartbeat?: PalHeartbeat
   id: PalId;
   profile: PalProfile;
   version: number;
@@ -8431,6 +8463,7 @@ export interface Methods {
   "pals.groups.continue": [PalGroupIdParams, PalGroup];
   "pals.groups.stop": [PalGroupIdParams, PalGroup];
   "pals.drafts.create": [PalsDraftsCreateParams, PalDraft];
+  "pals.heartbeat": [HeartbeatAction & { pal_id: PalId; revision: number }, Pal];
   "pals.learning.get": [PalIdParams, PalLearningState];
   "pals.learning.set": [PalsLearningSetParams, PalLearningState];
   "pals.learning.run": [PalIdParams, PalLearningState];

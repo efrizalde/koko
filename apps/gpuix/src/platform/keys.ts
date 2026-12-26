@@ -4,7 +4,7 @@
 //
 // Callers keep writing labels in macOS glyphs (`⌘⇧S`, `['⌘', 'N']`); `Kbd`, `Tip`, `MenuItem` and the kit `Button`
 // convert them, so off macOS they read `Ctrl+Shift+S` and `Ctrl` `N`. Where the shortcut itself differs off macOS
-// (back and forward, open parent, spaces, the terminal's copy and paste), `SHORTCUT` holds the right one per platform.
+// (spaces, the terminal's copy and paste), `SHORTCUT` holds the right one per platform.
 
 export type KeyMods = { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } | null | undefined
 
@@ -63,12 +63,6 @@ export const isAltOnly = (m: KeyMods) => !!m?.alt && !m.ctrl && !m.cmd && !m.shi
 
 type KeyEvent = { key?: string; modifiers?: KeyMods }
 
-/** Back: ⌘[ on macOS; Alt+← elsewhere (the browser's; Ctrl+[ is Escape in a terminal). */
-export const isBackKey = (e: KeyEvent) => isMacKeys() ? isPrimaryChord(e.modifiers) && e.key === '[' : isAltOnly(e.modifiers) && e.key === 'left'
-/** Forward: ⌘] on macOS; Alt+→ elsewhere. */
-export const isForwardKey = (e: KeyEvent) => isMacKeys() ? isPrimaryChord(e.modifiers) && e.key === ']' : isAltOnly(e.modifiers) && e.key === 'right'
-/** A subagent's parent: ⌘↑ on macOS; Alt+↑ elsewhere (Explorer's "up one level"; Ctrl+↑ moves the caret or scrolls). */
-export const isOpenParentKey = (e: KeyEvent) => isMacKeys() ? isPrimaryChord(e.modifiers) && e.key === 'up' : isAltOnly(e.modifiers) && e.key === 'up'
 /**
  * The focus-group modifiers, before an arrow: ⌘⌥ on macOS; Alt+Shift elsewhere. Ctrl+Alt+arrows switch workspaces on
  * GNOME and rotate the screen with Intel's graphics hotkeys on Windows, and Windows sends AltGr as Ctrl+Alt; Alt+Shift
@@ -80,14 +74,6 @@ export const isSpaceModifier = (m: KeyMods) => isMacKeys() ? !!m?.ctrl && !m.cmd
 
 /** Shortcuts that differ by platform, in macOS glyphs (labels convert them). */
 export const SHORTCUT = {
-  get back() { return isMacKeys() ? '⌘[' : '⌥←' },
-  get forward() { return isMacKeys() ? '⌘]' : '⌥→' },
-  get openParent() { return isMacKeys() ? '⌘↑' : '⌥↑' },
-  get markUnread() { return '⌘⇧U' },
-  get snooze() { return '⌘⇧Z' },
-  get nextAttention() { return '⌘⇧A' },
-  /** Copy the active surface's link or path (#332); off macOS this is also the terminal's copy chord, and a terminal selection wins there. */
-  get copySurface() { return '⌘⇧C' },
   /** Focus the group toward an arrow; the arrow follows. */
   get focusGroup() { return isMacKeys() ? '⌘⌥' : '⌥⇧' },
   /** The space modifier glyph; the digit follows. */

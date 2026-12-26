@@ -860,6 +860,35 @@ impl TurnAttentionPolicy {
     }
 }
 
+/// A durable problem that keeps a thread from being read normally. The
+/// value names the failure class only, never stored content, so clients
+/// can say why the thread cannot be read without quoting its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadProblem {
+    /// A stored event this build cannot decode. The rows stay untouched;
+    /// the thread can be archived or deleted, and a later build may read
+    /// it again.
+    StoredEventUnreadable,
+}
+
+impl ThreadProblem {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThreadProblem::StoredEventUnreadable => "stored_event_unreadable",
+        }
+    }
+
+    /// A stored value this build does not know reads as no problem, never
+    /// an error that hides the thread.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("stored_event_unreadable") => Some(ThreadProblem::StoredEventUnreadable),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -872,6 +901,12 @@ pub struct Thread {
     pub effort: Option<String>,
     pub permission_mode: PermissionMode,
     pub status: ThreadStatus,
+    /// Set when startup recovery found this thread's stored events
+    /// unreadable. Only recovery writes it and a thread upsert never
+    /// touches it, so a stale copy cannot clear the problem state.
+    /// Status stays Failed, or Archived for an archived thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<ThreadProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeInfo>,
     /// Working directory the agent runs in: the worktree path or the project path.

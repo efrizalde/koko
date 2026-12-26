@@ -169,7 +169,9 @@ const RunMember = memo(function RunMember({ block, ctx, index, count, live }: { 
     </TreeItem>
   )
 }, (a, b) => {
-  if (a.block !== b.block || a.index !== b.index || a.count !== b.count || a.live !== b.live) return false
+  // `count` only moves the elbow off the old last row (`TreeItem` also reads it on leave, which this group never does:
+  // it unmounts instead), so a call arriving in the run leaves the earlier rows alone.
+  if (a.block !== b.block || a.index !== b.index || (a.index === a.count - 1) !== (b.index === b.count - 1) || a.live !== b.live) return false
   if (a.ctx === b.ctx) return true
   if (a.block.kind !== 'tool' || a.ctx.threadId !== b.ctx.threadId) return false
   // Nested calls consume the full context. A leaf chip only reads its task.

@@ -9,9 +9,10 @@
 //! conversation, deleting threads, pausing a turn) lives in `orchestrator/pals.rs`.
 
 pub(crate) mod channels;
-mod folder;
+pub(crate) mod folder;
 mod groups;
 mod groups_store;
+pub(crate) mod heartbeat;
 pub(crate) mod learning;
 pub(crate) mod package;
 pub(crate) mod plans;
@@ -152,7 +153,7 @@ pub(crate) fn attention_reason(message: &str) -> Option<koko_protocol::PalAttent
     }
 }
 
-fn hash(text: &str) -> String {
+pub(crate) fn hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -219,6 +220,10 @@ impl PalService {
             }
         }
         Pal {
+            heartbeat: self.heartbeat_view(row.id).unwrap_or_else(|error| {
+                tracing::warn!(%error,"heartbeat unavailable");
+                None
+            }),
             id: row.id,
             home_dir: self.home(row.id).to_string_lossy().into_owned(),
             profile: row.profile,

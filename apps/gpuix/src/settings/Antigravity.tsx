@@ -3,6 +3,7 @@
 // `agy` in a terminal, behind the one-time notice, asked for by name. More Google accounts are added in Settings › Accounts,
 // each with a profile of its own.
 import { toastProblem } from '../problems/toast.ts'
+import { useState } from 'react'
 import { GEMINI_API_KEY_ENV } from '../../../../packages/koko-client/src/antigravity.ts'
 import { signInTerminals } from '../accounts/actions.ts'
 import { primaryId } from '../accounts/store.ts'
@@ -11,6 +12,7 @@ import { Switch } from '../kit/Switch.tsx'
 import { useNav } from '../nav/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { useAccounts } from '../usage/accounts.ts'
+import { antigravitySpoken } from './antigravitySpoken.ts'
 import { ApiKeyRow } from './ApiKeyRow.tsx'
 import { Row, Section } from './controls.tsx'
 import { latestError, latestSettings, updateSettings, useSettings } from './store.ts'
@@ -19,10 +21,12 @@ export function AntigravitySetup() {
   const available = useNav((s) => s.providers.some((p) => p.kind === 'antigravity'))
   const { settings } = useSettings()
   const accounts = useAccounts('antigravity')
+  const [busy, setBusy] = useState<'save' | 'remove' | null>(null)
   if (!available) return null
   const own = accounts.find((a) => a.provider.instance === 'default' && a.status === 'signed_in')
   const email = own?.identity?.email
   const signedIn = !!own
+  const announcer = <div testId="antigravity-announcer" role="status" aria-live="polite" aria-label={antigravitySpoken({ available, busy, signedIn, email })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
 
   const toolsOn = settings?.antigravity?.koko_tools ?? true
   const setTools = async (koko_tools: boolean) => {
@@ -32,7 +36,8 @@ export function AntigravitySetup() {
     if (failed) toastProblem(failed.error, { action: 'change Koko tools', id: 'settings-save' })
   }
 
-  return (
+  return (<>
+    {announcer}
     <Section id="antigravity" title="Antigravity">
       <ApiKeyRow
         kind="antigravity"
@@ -41,6 +46,7 @@ export function AntigravitySetup() {
         saved="A key is saved on this machine. Antigravity uses it for every chat."
         empty="Paste a key from Google AI Studio. It stays on this machine."
         placeholder="AIza…"
+        onBusyChange={setBusy}
       />
       <Row title="Terminal login" description={signedIn ? (email ? `Signed in as ${email}` : 'Signed in') : 'Opens Antigravity in a terminal so you can finish in your browser.'}>
         <Button testId="antigravity-signin" variant={signedIn ? 'secondary' : 'primary'} onClick={() => signInTerminals('antigravity', [{ machineId: primaryId(), machine: activeEnvironment().name }])}>
@@ -51,5 +57,5 @@ export function AntigravitySetup() {
         <Switch aria-label="Koko tools" testId="antigravity-koko-tools" checked={toolsOn} onCheckedChange={(on) => void setTools(on)} />
       </Row>
     </Section>
-  )
+  </>)
 }

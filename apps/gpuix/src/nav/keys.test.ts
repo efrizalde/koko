@@ -2,15 +2,17 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { EventPayload } from '@gpuix/react'
 import { setKeyPlatform } from '../platform/keys.ts'
 import { getFocusedPaneId, getState, set, setPane } from '../state.ts'
-import { getGroup, startSplitView } from '../split/store.ts'
+import { closeTab, getGroup, startSplitView, getSplitRoot, maximizePane } from '../split/store.ts'
 import { openTab } from '../tabs/open.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
 import { getNav, setNav } from './store.ts'
 import { resetAllBindings, setCommandBinding } from './keybindings.ts'
+import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
+import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -181,6 +183,221 @@ describe('recent-thread switcher keys', () => {
   })
 })
 
+describe('bindable mark thread unread', () => {
+  // The mark itself is the daemon's; lifting a dismissal is the local signal
+  // that the action ran, so each press starts from a dismissed thread.
+  const dismissed = (id: string) => setNav({ automaticUnread: {}, manualUnread: [], attentionDismissals: { [id]: 1 }, unread: {} })
+  test('the shipped chord marks, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    set({ threads: [{ id: 'mark-a', title: 'A', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-a' })
+    dismissed('mark-a')
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+    expect(getNav().keyboardNav).toBe(true)
+    dismissed('mark-a')
+    setCommandBinding('mark-thread-unread', 'mod+shift+y')
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    // The palette and Settings keep their keys: the chord does not act under either.
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+    dismissed('mark-a')
+    setCommandBinding('mark-thread-unread', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    resetAllBindings()
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('mark-thread-unread', 'u')
+    set({ threads: [{ id: 'mark-b', title: 'B', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-b' })
+    dismissed('mark-b')
+    noteEditableFocus(true)
+    try {
+      press('u', {})
+      expect(getNav().attentionDismissals['mark-b']).toBe(1)
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('u', {})
+    expect(getNav().attentionDismissals['mark-b']).toBeUndefined()
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    set({ threads: [{ id: 'mark-c', title: 'C', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-c' })
+    dismissed('mark-c')
+    noteTerminalFocus(true)
+    try {
+      press('u', { ctrl: true, shift: true })
+      expect(getNav().attentionDismissals['mark-c']).toBeUndefined()
+      dismissed('mark-c')
+      setCommandBinding('mark-thread-unread', 'ctrl+u')
+      press('u', { ctrl: true })
+      expect(getNav().attentionDismissals['mark-c']).toBeUndefined()
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable next thread needing attention', () => {
+  const setup = () => set({
+    threads: [
+      { id: 'attn-here', title: 'Here', status: 'idle', last_seq: 1, updated_at: '2026-12-26T00:00:00Z' },
+      { id: 'attn-waiting', title: 'Waiting', status: 'awaiting-approval', last_seq: 1, updated_at: '2026-12-26T00:00:00Z' },
+    ] as never,
+    selectedId: 'attn-here',
+  })
+  test('the shipped chord jumps, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setup()
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+    expect(getNav().keyboardNav).toBe(true)
+    setup()
+    setCommandBinding('next-attention', 'mod+shift+y')
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+    setup()
+    setCommandBinding('next-attention', null)
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    resetAllBindings()
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('next-attention', 'a')
+    setup()
+    noteEditableFocus(true)
+    try {
+      press('a', {})
+      expect(getState().selectedId).toBe('attn-here')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('a', {})
+    expect(getState().selectedId).toBe('attn-waiting')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setup()
+    noteTerminalFocus(true)
+    try {
+      press('a', { ctrl: true, shift: true })
+      expect(getState().selectedId).toBe('attn-waiting')
+      setup()
+      setCommandBinding('next-attention', 'ctrl+a')
+      press('a', { ctrl: true })
+      expect(getState().selectedId).toBe('attn-waiting')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable reopen tab', () => {
+  const setup = () => {
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'reopen-tab-a' })
+    openTab('reopen-tab-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    closeTab(leaf, 'preview')
+    expect(getGroup(leaf).active).toBe('chat')
+    return leaf
+  }
+  test('the shipped chord reopens, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    let leaf = setup()
+    press('t', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    expect(getNav().keyboardNav).toBe(true)
+    leaf = setup()
+    setCommandBinding('reopen-tab', 'mod+shift+y')
+    press('t', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    leaf = setup()
+    setCommandBinding('reopen-tab', null)
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    resetAllBindings()
+    press('t', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('reopen-tab', 't')
+    const leaf = setup()
+    noteEditableFocus(true)
+    try {
+      press('t', {})
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('t', {})
+    expect(getGroup(leaf).active).toBe('preview')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    let leaf = setup()
+    noteTerminalFocus(true)
+    try {
+      press('t', { ctrl: true, shift: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      leaf = setup()
+      setCommandBinding('reopen-tab', 'ctrl+t')
+      press('t', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('assignable toggle thread read/unread', () => {
   beforeEach(() => { restore = setKeyPlatform('darwin') })
   test('unbound by default; a bound chord flips the open thread marker', () => {
@@ -228,6 +445,94 @@ describe('assignable settle or reopen thread', () => {
     expect(getNav().settled['settle-b']).toBeUndefined()
     expect(getNav().keyboardNav).toBe(false)
     resetAllBindings()
+  })
+})
+
+describe('bindable Search shortcut', () => {
+  test('the shipped chord toggles the palette, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(true)
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    setCommandBinding('open-search', 'alt+k')
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('open-search', null)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    setNav({ paletteOpen: false })
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    noteTerminalFocus(true)
+    try {
+      press('k', { ctrl: true })
+      expect(getNav().paletteOpen).toBe(false)
+      setCommandBinding('open-search', 'alt+k')
+      press('k', { alt: true })
+      expect(getNav().paletteOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      setNav({ paletteOpen: false })
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable Snooze shortcut', () => {
+  test('the shipped chord opens snooze for the open thread, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    set({ selectedId: 'snooze-a' })
+    press('z', { cmd: true, shift: true })
+    expect(dialogOpen()).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    showDialog(null)
+    // The palette keeps its keys: the chord does not act under it.
+    setNav({ paletteOpen: true })
+    press('z', { cmd: true, shift: true })
+    expect(dialogOpen()).toBe(false)
+    setNav({ paletteOpen: false })
+    setCommandBinding('snooze-thread', 'alt+z')
+    press('z', { cmd: true, shift: true })
+    expect(dialogOpen()).toBe(false)
+    press('z', { alt: true })
+    expect(dialogOpen()).toBe(true)
+    showDialog(null)
+    setCommandBinding('snooze-thread', null)
+    press('z', { alt: true })
+    expect(dialogOpen()).toBe(false)
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded Alt chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    set({ selectedId: 'snooze-a' })
+    noteTerminalFocus(true)
+    try {
+      // Ctrl+Shift is the window's in a terminal there, as before.
+      press('z', { ctrl: true, shift: true })
+      expect(dialogOpen()).toBe(true)
+      showDialog(null)
+      const before = currentDialogInstance()
+      setCommandBinding('snooze-thread', 'alt+z')
+      press('z', { alt: true })
+      expect(dialogOpen()).toBe(true)
+      expect(currentDialogInstance()).toBeGreaterThan(before)
+      showDialog(null)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
   })
 })
 
@@ -340,6 +645,155 @@ describe('rebindable tab cycling', () => {
     } finally {
       resetAllBindings()
       setNav({ paletteOpen: false })
+    }
+  })
+})
+
+describe('bindable close pane', () => {
+  const split = () => {
+    startSplitView()
+    if (getSplitRoot().kind === 'leaf') press('\\', { cmd: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+  }
+  test('the shipped chord closes, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    split()
+    press('w', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).toBe('leaf')
+    expect(getNav().keyboardNav).toBe(true)
+    split()
+    setCommandBinding('close-pane', 'mod+shift+y')
+    press('w', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).toBe('leaf')
+    split()
+    setCommandBinding('close-pane', null)
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    resetAllBindings()
+    press('w', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).toBe('leaf')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('close-pane', 'w')
+    split()
+    noteEditableFocus(true)
+    try {
+      press('w', {})
+      expect(getSplitRoot().kind).not.toBe('leaf')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('w', {})
+    expect(getSplitRoot().kind).toBe('leaf')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    startSplitView()
+    if (getSplitRoot().kind === 'leaf') press('\\', { ctrl: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    noteTerminalFocus(true)
+    try {
+      press('w', { ctrl: true, shift: true })
+      expect(getSplitRoot().kind).toBe('leaf')
+      noteTerminalFocus(false)
+      press('\\', { ctrl: true })
+      expect(getSplitRoot().kind).not.toBe('leaf')
+      setCommandBinding('close-pane', 'ctrl+w')
+      noteTerminalFocus(true)
+      press('w', { ctrl: true })
+      expect(getSplitRoot().kind).toBe('leaf')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable split right and down', () => {
+  const resetSplit = () => {
+    startSplitView()
+    maximizePane(getFocusedPaneId())
+    expect(getSplitRoot().kind).toBe('leaf')
+  }
+  const direction = () => { const root = getSplitRoot(); return root.kind === 'split' ? root.direction : null }
+  test('the shipped pair splits, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    resetSplit()
+    press('\\', { cmd: true })
+    expect(direction()).toBe('horizontal')
+    expect(getNav().keyboardNav).toBe(true)
+    resetSplit()
+    press('\\', { cmd: true, shift: true })
+    expect(direction()).toBe('vertical')
+    resetSplit()
+    setCommandBinding('split-right', 'mod+shift+y')
+    press('\\', { cmd: true })
+    expect(direction()).toBeNull()
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(direction()).toBeNull()
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(direction()).toBeNull()
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(direction()).toBe('horizontal')
+    resetSplit()
+    setCommandBinding('split-down', null)
+    press('\\', { cmd: true, shift: true })
+    expect(direction()).toBeNull()
+    resetAllBindings()
+    press('\\', { cmd: true, shift: true })
+    expect(direction()).toBe('vertical')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('split-right', 'y')
+    resetSplit()
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(direction()).toBeNull()
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('y', {})
+    expect(direction()).toBe('horizontal')
+    resetAllBindings()
+  })
+  test('off macOS a terminal keeps shipped Ctrl+\\, shipped Ctrl+Shift+\\ reaches the app, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    resetSplit()
+    noteTerminalFocus(true)
+    try {
+      press('\\', { ctrl: true })
+      expect(direction()).toBeNull()
+      press('\\', { ctrl: true, shift: true })
+      expect(direction()).toBe('vertical')
+      resetSplit()
+      setCommandBinding('split-right', 'ctrl+\\')
+      press('\\', { ctrl: true })
+      expect(direction()).toBe('horizontal')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
     }
   })
 })
@@ -477,5 +931,179 @@ describe('bindable sidebar undo', () => {
       noteTerminalFocus(false)
       resetAllBindings()
     }
+  })
+})
+
+describe('bindable copy link or path', () => {
+  test('the shipped chord is consumed, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ keyboardNav: false })
+    press('c', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('copy-surface', 'mod+shift+y')
+    setNav({ keyboardNav: false })
+    press('c', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(false)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(true)
+    // The palette keeps its keys: the recorded chord does not act under it.
+    setNav({ paletteOpen: true, keyboardNav: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(false)
+    setNav({ paletteOpen: false })
+    setCommandBinding('copy-surface', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(false)
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal; a recorded chord is the override', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    noteTerminalFocus(true)
+    try {
+      setNav({ keyboardNav: false })
+      press('c', { ctrl: true, shift: true })
+      expect(getNav().keyboardNav).toBe(true)
+      setCommandBinding('copy-surface', 'ctrl+y')
+      setNav({ keyboardNav: false })
+      press('c', { ctrl: true, shift: true })
+      expect(getNav().keyboardNav).toBe(false)
+      press('y', { ctrl: true })
+      expect(getNav().keyboardNav).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable open parent thread', () => {
+  const child = (id: string) => ({ id, title: id, status: 'idle', last_seq: 1, parent_thread_id: 'parent-a', subagent: { status: 'completed' } }) as never
+  const parent = { id: 'parent-a', title: 'Parent', status: 'idle', last_seq: 1 } as never
+  const openChild = () => set({ threads: [parent, child('child-a')], selectedId: 'child-a' })
+  test('the shipped chord opens, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    openChild()
+    press('up', { cmd: true })
+    expect(getState().selectedId).toBe('parent-a')
+    expect(getNav().keyboardNav).toBe(true)
+    openChild()
+    setCommandBinding('open-parent-thread', 'mod+shift+y')
+    press('up', { cmd: true })
+    expect(getState().selectedId).toBe('child-a')
+    setNav({ settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('child-a')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('parent-a')
+    openChild()
+    setCommandBinding('open-parent-thread', null)
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('child-a')
+    resetAllBindings()
+    press('up', { cmd: true })
+    expect(getState().selectedId).toBe('parent-a')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('open-parent-thread', 'y')
+    openChild()
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(getState().selectedId).toBe('child-a')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('y', {})
+    expect(getState().selectedId).toBe('parent-a')
+    resetAllBindings()
+  })
+  test('off macOS Alt+Up ships, a terminal keeps it, and a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    openChild()
+    press('up', { alt: true })
+    expect(getState().selectedId).toBe('parent-a')
+    openChild()
+    noteTerminalFocus(true)
+    try {
+      press('up', { alt: true })
+      expect(getState().selectedId).toBe('child-a')
+      setCommandBinding('open-parent-thread', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getState().selectedId).toBe('parent-a')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable back and forward', () => {
+  test('the shipped pair acts, recorded chords move it, unassign stops it, reset restores it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ settingsOpen: true, paletteOpen: false, keyboardNav: false })
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
+    expect(getNav().keyboardNav).toBe(true)
+    // Forward stands down in Settings, exactly where the fixed chord did.
+    setNav({ settingsOpen: true, keyboardNav: false })
+    press(']', { cmd: true })
+    expect(getNav().settingsOpen).toBe(true)
+    setCommandBinding('go-back', 'mod+shift+y')
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(true)
+    // The palette keeps its keys.
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().settingsOpen).toBe(true)
+    setNav({ paletteOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().settingsOpen).toBe(false)
+    setNav({ settingsOpen: true })
+    setCommandBinding('go-back', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().settingsOpen).toBe(true)
+    resetAllBindings()
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
+  })
+  test('off macOS a focused terminal keeps the shipped Alt arrows; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ settingsOpen: true, paletteOpen: false })
+    noteTerminalFocus(true)
+    try {
+      press('left', { alt: true })
+      expect(getNav().settingsOpen).toBe(true)
+      setCommandBinding('go-back', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getNav().settingsOpen).toBe(false)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('go-back', 'y')
+    setNav({ settingsOpen: true, paletteOpen: false })
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(getNav().settingsOpen).toBe(true)
+    } finally {
+      noteEditableFocus(false)
+      resetAllBindings()
+    }
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
   })
 })

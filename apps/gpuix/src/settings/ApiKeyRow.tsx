@@ -10,7 +10,7 @@ import { updateProviderSettings } from '../usage/accounts.ts'
 import { Row } from './controls.tsx'
 import { useSettings } from './store.ts'
 
-export function ApiKeyRow({ kind, variable, name, saved, empty, placeholder }: {
+export function ApiKeyRow({ kind, variable, name, saved, empty, placeholder, onBusyChange }: {
   kind: ProviderKind
   /** The environment variable the agent reads. */
   variable: string
@@ -20,6 +20,8 @@ export function ApiKeyRow({ kind, variable, name, saved, empty, placeholder }: {
   saved: string
   empty: string
   placeholder?: string
+  /** Lets a section speak the save or remove while it runs. */
+  onBusyChange?: (busy: 'save' | 'remove' | null) => void
 }) {
   const { settings } = useSettings()
   const [key, setKey] = useState('')
@@ -28,6 +30,7 @@ export function ApiKeyRow({ kind, variable, name, saved, empty, placeholder }: {
 
   const write = async (value: string | null) => {
     setBusy(true)
+    onBusyChange?.(value ? 'save' : 'remove')
     try {
       await updateProviderSettings(kind, (current) => {
         const env = { ...current.env }
@@ -41,6 +44,7 @@ export function ApiKeyRow({ kind, variable, name, saved, empty, placeholder }: {
       toastProblem(error, { action: `update the ${name}` })
     } finally {
       setBusy(false)
+      onBusyChange?.(null)
     }
   }
 

@@ -60,6 +60,7 @@ import { machineOfProjectId, projectClient, useApp } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
 import { FOLDERS_BROWSER_EMPTY, FOLDERS_BROWSER_TRUNCATED, foldersBrowserSpoken } from './foldersBrowserSpoken.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { foldersSpoken } from './foldersSpoken.ts'
 import { tildify } from '../groups/model.ts'
 
 const ACCESS_OPTIONS = [
@@ -98,6 +99,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const [mode, setMode] = useState<'list' | 'browse' | 'projects'>('list')
   const [locateKey, setLocateKey] = useState<string | null>(null)
   const [busy, setBusy] = useState<'adding' | 'saving' | null>(null)
+  const [action, setAction] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   // A preview that returns after the dialog moved on (closed, reloaded) must not write into the newer draft.
@@ -112,7 +114,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const preview = async (paths: string[]) => {
     if (!client || !paths.length) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction(`Checking the picked folder${paths.length === 1 ? '' : 's'}.`); setError('')
     try {
       const result = await client.call('projects.roots.preview', { project_id: project.id, paths, draft: draftPaths(draft) })
       if (ticket !== generation.current) return
@@ -120,14 +122,14 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check those folders' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
   const previewProjects = async (picks: Project[]) => {
     if (!client || !picks.length) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction(`Checking the picked project${picks.length === 1 ? '' : 's'}.`); setError('')
     try {
       const result = await client.call('projects.roots.preview', { project_id: project.id, paths: picks.map((pick) => pick.path), draft: draftPaths(draft) })
       if (ticket !== generation.current) return
@@ -136,14 +138,14 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check those projects' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
   const previewLocate = async (key: string, path: string) => {
     if (!client) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction(`Checking the new home for ${draft.rows.find((row) => row.key === key)?.alias ?? 'the folder'}.`); setError('')
     try {
       const others = draft.rows.filter((row) => row.key !== key && !row.problem).map((row) => row.path)
       const result = await client.call('projects.roots.preview', { project_id: project.id, paths: [path], draft: others })
@@ -153,7 +155,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'check that folder' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
@@ -183,14 +185,14 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const locateMainPath = async (path: string) => {
     if (!client) return
     const ticket = ++generation.current
-    setBusy('adding'); setError('')
+    setBusy('adding'); setAction('Locating the main folder.'); setError('')
     try {
       await client.call('projects.locate_main', { project_id: project.id, path, draft: draftPaths(draft) })
       if (ticket === generation.current) setMainMissing(false)
     } catch (e) {
       if (ticket === generation.current) setError(problemLine(e, { action: 'locate the main folder' }))
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
@@ -223,7 +225,7 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
   const save = async () => {
     if (!client || busy || blocker || !changed) return
     const ticket = ++generation.current
-    setBusy('saving'); setError(''); setStale(false)
+    setBusy('saving'); setAction('Saving the folders.'); setError(''); setStale(false)
     try {
       await client.call('projects.roots.apply', applyParams(draft))
       if (ticket === generation.current) close()
@@ -237,45 +239,57 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
         setError(problemLine(e, { action: 'save the folders' }))
       }
     } finally {
-      if (ticket === generation.current) setBusy(null)
+      if (ticket === generation.current) { setBusy(null); setAction(null) }
     }
   }
 
   useEffect(() => () => { generation.current++ }, [])
 
+  const announcer = (
+    <div role="status" aria-live="polite" aria-label={foldersSpoken({ action, blocker: changed ? blocker : null })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  )
+
   if (mode === 'projects') {
     const sameMachine = allProjects.filter((choice) => (machineOfProjectId(choice.id) ?? 'local') === hostId)
     return (
-      <ProjectPicker
-        project={project}
-        choices={existingProjectChoices(sameMachine, project, draft, FOLD_CASE)}
-        local={local}
-        onCancel={() => setMode('list')}
-        onAdd={(picks) => { setMode('list'); void previewProjects(picks) }}
-      />
+      <>
+        {announcer}
+        <ProjectPicker
+          project={project}
+          choices={existingProjectChoices(sameMachine, project, draft, FOLD_CASE)}
+          local={local}
+          onCancel={() => setMode('list')}
+          onAdd={(picks) => { setMode('list'); void previewProjects(picks) }}
+        />
+      </>
     )
   }
 
   if (mode === 'browse' && client) {
     return (
-      <FolderBrowser
-        project={project}
-        already={draft.rows.map((row) => row.path)}
-        client={client}
-        locateAlias={locateKey === 'main' ? project.name : locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
-        onCancel={() => { setLocateKey(null); setMode('list') }}
-        onAdd={(paths) => {
-          setMode('list')
-          if (locateKey === 'main' && paths[0]) { setLocateKey(null); void locateMainPath(paths[0]) }
-          else if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
-          else void preview(paths)
-        }}
-      />
+      <>
+        {announcer}
+        <FolderBrowser
+          project={project}
+          already={draft.rows.map((row) => row.path)}
+          client={client}
+          locateAlias={locateKey === 'main' ? project.name : locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
+          onCancel={() => { setLocateKey(null); setMode('list') }}
+          onAdd={(paths) => {
+            setMode('list')
+            if (locateKey === 'main' && paths[0]) { setLocateKey(null); void locateMainPath(paths[0]) }
+            else if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
+            else void preview(paths)
+          }}
+        />
+      </>
     )
   }
 
   return (
-    <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void save() }}>
+    <>
+      {announcer}
+      <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void save() }}>
       <DialogHeader title="Folders" description={`${project.name} · ${folders} ${folders === 1 ? 'folder' : 'folders'} · ${writable} writable`} onClose={close} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: 4 }}>
         {!supported && (
@@ -344,7 +358,8 @@ function FoldersBody({ project, initialPaths, close }: { project: Project; initi
           </Button>
         </div>
       </div>
-    </div>
+      </div>
+    </>
   )
 }
 
