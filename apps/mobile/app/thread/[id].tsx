@@ -35,6 +35,7 @@ import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { SideChatBar } from "../../src/features/SideChatBar";
 import { CompareBar } from "../../src/features/CompareBar";
 import { InboundBanner } from "../../src/features/InboundBanner";
+import { SnoozeBanner } from "../../src/features/SnoozeBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
 import { clearQuestionRestore, usePendingQuestionRestore } from "../../src/state/questionDrafts";
@@ -1444,6 +1445,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
+              <SnoozeBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {capsule && (
