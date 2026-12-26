@@ -405,6 +405,7 @@ interface Prefs {
   hideEmptyProjects?: boolean
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
+  palSectionsCollapsed?: NavState['palSectionsCollapsed']
   spaceId?: string
   spaceViews?: NavState['spaceViews']
 }
@@ -439,6 +440,7 @@ function persistPrefs() {
     hideEmptyProjects: getNav().hideEmptyProjects,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
+    palSectionsCollapsed: getNav().palSectionsCollapsed,
     spaceId: getNav().spaceId ?? undefined,
     spaceViews: getNav().spaceViews,
   }
@@ -492,6 +494,7 @@ export function startLive() {
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
     hideEmptyProjects: prefs.hideEmptyProjects === true,
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
+    palSectionsCollapsed: prefs.palSectionsCollapsed ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
   // State publications stream through the open transcript without changing these; only write prefs when they do.
