@@ -2791,6 +2791,8 @@ export interface ThreadsListResult {
   omitted?: ProjectThreadCount[];
   /** Archived top-level threads per project, on reads that leave archived threads out. Absent from daemons that cannot unarchive. */
   archived?: ProjectThreadCount[];
+  /** True only when `threads` holds every thread on the machine, unrestricted and unbounded. Absent means absence proves nothing. */
+  complete?: boolean;
 }
 
 export interface ProjectThreadCount {
@@ -4978,6 +4980,8 @@ export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 /** The daemon pauses one queued follow-up on its own (`queue.set_paused`, `QueuedMessage.paused`). */
 export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
+/** The daemon hands a Pal chat's queued message into the running turn itself. */
+export const PAL_QUEUE_JOIN_FEATURE = "pals.queue.join.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -5383,6 +5387,8 @@ export interface GitStashListParams {
 /** One stash entry, newest first in the list. */
 export interface GitStash {
   index: number;
+  /** Stash commit id, stable while the entry exists. Absent from older daemons. */
+  id?: string;
   message: string;
   /** Unix seconds. */
   created_at: number;
@@ -5397,6 +5403,8 @@ export interface GitStashActionParams {
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
   root_id?: ProjectRootId;
   index: number;
+  /** Picked stash commit id. The daemon refuses if the list shifted. */
+  expected_id?: string;
 }
 
 export interface GitPushResult {
@@ -5847,6 +5855,14 @@ export type GithubStarParams = Record<string, never>
 export interface WorktreeInspectParams { thread_id: ThreadId }
 export interface WorktreeInspectResult { path: string; branch: string; exists: boolean; clean: boolean; merged: boolean; merged_explanation?: string; ignored_files: number; blockers: string[]; eligible: boolean }
 export interface WorktreeRemoveParams { thread_id: ThreadId; force?: boolean; delete_branch?: boolean }
+/** Preview a worktree branch merge. Needs `WORKTREE_MERGE_FEATURE`. */
+export interface WorktreeMergePreviewParams { thread_id: ThreadId; target_branch?: string }
+export type WorktreeMergeVerdict = "fast_forward" | "already_merged" | "diverged" | "dirty_worktree" | "dirty_target" | "target_checked_out" | "same_branch" | "no_target";
+export interface WorktreeMergeCommit { id: string; subject: string }
+export interface WorktreeMergePreviewResult { source_branch: string; targets: string[]; target_branch: string | null; commits: WorktreeMergeCommit[]; commit_count: number; verdict: WorktreeMergeVerdict; message: string; source_head: string; target_head: string | null }
+export interface WorktreeMergeParams { thread_id: ThreadId; target_branch: string; expected_source_head: string; expected_target_head: string }
+export interface WorktreeMergeResult { target_branch: string; head: string; already_merged: boolean; inspect: WorktreeInspectResult }
+export const WORKTREE_MERGE_FEATURE = "threads.worktree.merge.v1";
 
 export interface ProvidersListParams {
   project_id?: ProjectId;
@@ -8291,6 +8307,8 @@ export interface Methods {
   "github.star": [GithubStarParams, Empty];
   "threads.worktree.inspect": [WorktreeInspectParams, WorktreeInspectResult];
   "threads.worktree.remove": [WorktreeRemoveParams, WorktreeInspectResult];
+  "threads.worktree.merge_preview": [WorktreeMergePreviewParams, WorktreeMergePreviewResult];
+  "threads.worktree.merge": [WorktreeMergeParams, WorktreeMergeResult];
   "network.cached_lists": [{ machine_id: string }, { snapshot: NetworkListSnapshot | null }];
   "network.status": [Empty, NetworkStatus];
   "network.set_enabled": [{ enabled: boolean; only_if_unconfigured?: boolean }, NetworkStatus];

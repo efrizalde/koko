@@ -275,8 +275,9 @@ const decide = (id: RowSpec['id'], label: Part[], decision: ApprovalDecision, de
 const sessionNote = (provider: string | undefined): string | undefined => (provider === 'codex' ? 'Until the permission mode changes' : undefined)
 
 /** The card for a tool approval or a consent request; null for forms and questions, which lay themselves out. */
-export function approvalCard(approval: ApprovalRequest, provider: string | undefined, cwd?: string): CardModel | null {
-  const agent = agentName(provider)
+export function approvalCard(approval: ApprovalRequest, provider: string | undefined, cwd?: string, displayName?: string): CardModel | null {
+  // In a Pal chat the reader talks to the Pal, so card copy names the Pal, not the harness under it.
+  const agent = displayName?.trim() || agentName(provider)
   const chip = cwd ? { label: cwd } : undefined
   const session = (noun: Noun, subject?: string) => sessionLabel(approval, provider, noun, subject)
   const withSession = (once: RowSpec, label: Part[] | null, ...rest: RowSpec[]): RowSpec[] => [once, ...(label ? [decide('session', label, { decision: 'allow_always' }, sessionNote(provider))] : []), ...rest]

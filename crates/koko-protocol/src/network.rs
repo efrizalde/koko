@@ -121,6 +121,10 @@ pub mod features {
     /// follow-up pauses on its own while later ones still send.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const QUEUE_PAUSE_V1: &str = "queue.pause.v1";
+    /// The daemon hands a Pal chat's queued message into the running turn
+    /// itself, so clients offer no Steer for it.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const PAL_QUEUE_JOIN_V1: &str = "pals.queue.join.v1";
     /// `terminals.visibility`: per-connection visibility votes; the daemon
     /// pauses terminal polling only while every open connection is hidden.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
@@ -191,6 +195,10 @@ pub mod features {
     /// switching to daemons listing it, so an older daemon never gets an
     /// unguarded switch.
     pub const GIT_SWITCH_BRANCH_V1: &str = "git.switch_branch.v1";
+    /// `threads.worktree.merge_preview` and `threads.worktree.merge`:
+    /// preview a worktree branch and fast-forward it into a local branch.
+    /// Clients only offer the action to daemons listing it.
+    pub const WORKTREE_MERGE_V1: &str = "threads.worktree.merge.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.
