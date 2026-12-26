@@ -2267,6 +2267,7 @@ expression: schema_for!(ThreadEvent)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

@@ -2192,6 +2192,12 @@ pub struct ThreadsListResult {
     /// one parent's children and leaves archived threads out. Projects with none are left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived: Vec<ProjectThreadCount>,
+    /// True only when `threads` holds every thread on this machine: all projects, archived, subagent, and
+    /// inbound rows included, no cursor or settled limit, and the caller is not restricted to some projects.
+    /// Absent means absence from `threads` proves nothing, so a client must not drop saved state for a
+    /// thread this result does not name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub complete: bool,
 }
 
 /// How many threads of one project a `threads.list` result left out.
@@ -5812,6 +5818,10 @@ pub struct GitStashListParams {
 pub struct GitStash {
     /// The `stash@{index}` position; shifts as entries are created or dropped.
     pub index: u32,
+    /// The stash commit id. Stable while the entry exists, unlike `index`.
+    /// Absent from daemons that predate the identity guard.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub message: String,
     /// When the stash was created, unix seconds.
     pub created_at: i64,
@@ -5830,6 +5840,11 @@ pub struct GitStashActionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<ProjectRootId>,
     pub index: u32,
+    /// The picked stash commit id from `git.stash_list`. The daemon refuses
+    /// when the entry at `index` is no longer this stash. Absent from older
+    /// clients, which are refused rather than acting on a shifted number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_id: Option<String>,
 }
 // Apply keeps the stash entry; pop applies and drops it (only when it
 // applies cleanly); drop deletes it without applying.
@@ -6944,6 +6959,74 @@ pub struct WorktreeRemoveParams {
     pub delete_branch: bool,
 }
 method!(WorktreeRemove, "threads.worktree.remove", Some(Scope::OrchestrationOperate), WorktreeRemoveParams, WorktreeInspectResult);
+
+/// `threads.worktree.merge_preview`: can this thread's worktree branch
+/// fast-forward into a local branch? Daemons listing
+/// [`crate::network::features::WORKTREE_MERGE_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergePreviewParams {
+    pub thread_id: ThreadId,
+    /// Local branch to preview against. Absent: the project checkout's
+    /// branch first, then the newest other local branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeMergeVerdict {
+    FastForward,
+    AlreadyMerged,
+    Diverged,
+    DirtyWorktree,
+    DirtyTarget,
+    TargetCheckedOut,
+    SameBranch,
+    NoTarget,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeCommit {
+    pub id: String,
+    pub subject: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergePreviewResult {
+    pub source_branch: String,
+    /// Local branch choices, project checkout branch first, source excluded.
+    pub targets: Vec<String>,
+    pub target_branch: Option<String>,
+    /// Commits in `target..source`, newest first, capped.
+    pub commits: Vec<WorktreeMergeCommit>,
+    pub commit_count: u32,
+    pub verdict: WorktreeMergeVerdict,
+    /// Plain-words verdict for the dialog status line.
+    pub message: String,
+    pub source_head: String,
+    pub target_head: Option<String>,
+}
+method!(
+    WorktreeMergePreview,
+    "threads.worktree.merge_preview",
+    Some(Scope::OrchestrationRead),
+    WorktreeMergePreviewParams,
+    WorktreeMergePreviewResult
+);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeParams {
+    pub thread_id: ThreadId,
+    pub target_branch: String,
+    /// Heads from the preview. Confirm refuses when either moved.
+    pub expected_source_head: String,
+    pub expected_target_head: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeResult {
+    pub target_branch: String,
+    /// The target branch head after the merge.
+    pub head: String,
+    pub already_merged: bool,
+    pub inspect: WorktreeInspectResult,
+}
+method!(WorktreeMerge, "threads.worktree.merge", Some(Scope::OrchestrationOperate), WorktreeMergeParams, WorktreeMergeResult);
 
 // ---- files ----
 
@@ -9454,6 +9537,8 @@ registry!(
     GithubStar,
     WorktreeInspect,
     WorktreeRemove,
+    WorktreeMergePreview,
+    WorktreeMerge,
     FilesSearch,
     FilesSearchContent,
     FilesList,
