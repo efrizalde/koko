@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(24)
+  expect(searchCommands('')).toHaveLength(25)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -337,6 +337,25 @@ test('mark thread unread ships on mod+shift+u, listed and rebindable', () => {
   expect(commandChord('mark-thread-unread')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('mark-thread-unread')!)).toBe('mod+shift+u')
+})
+
+test('next thread needing attention ships on mod+shift+a, listed and rebindable', () => {
+  resetAllBindings()
+  const next = NAV_COMMANDS.find(command => command.id === 'next-attention')!
+  expect(next.label).toBe('Next thread needing attention')
+  expect(next.defaultChord).toBe('mod+shift+a')
+  expect(next.context).toBe('Everywhere')
+  expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
+  expect(builtinCollision(parseChord('mod+shift+a')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+a')!).commands.map((owner) => owner.command.id)).toEqual(['next-attention'])
+  expect(searchCommands('attention').map(command => command.id)).toContain('next-attention')
+  expect(searchCommands('mod+shift+a').map(command => command.id)).toEqual(['next-attention'])
+  setCommandBinding('next-attention', 'alt+a')
+  expect(formatChord(commandChord('next-attention')!)).toBe('alt+a')
+  setCommandBinding('next-attention', null)
+  expect(commandChord('next-attention')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
 })
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {

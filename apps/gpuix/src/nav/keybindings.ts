@@ -83,6 +83,11 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // is the override that reaches the app (`find/keys.ts`). A file editor,
   // a document tab, and other pages keep their own find either way.
   { id: 'find-in-thread', label: 'Find in thread', defaultChord: 'mod+f', context: 'Thread' },
+  // Attention triage (#35): mod+shift+a ships as the default, so a person
+  // whose terminal or window manager owns it can move or unassign it. A
+  // focused terminal off macOS keeps the shipped chord for its shell; an
+  // explicit binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'next-attention', label: 'Next thread needing attention', defaultChord: 'mod+shift+a', context: 'Everywhere' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -235,7 +240,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+t', label: 'Reopen tab' },
-  { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
   { chord: 'mod+\\', label: 'Split' },
   { chord: 'mod+shift+\\', label: 'Split vertically' },

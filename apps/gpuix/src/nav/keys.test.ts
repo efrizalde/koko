@@ -254,6 +254,77 @@ describe('bindable mark thread unread', () => {
   })
 })
 
+describe('bindable next thread needing attention', () => {
+  const setup = () => set({
+    threads: [
+      { id: 'attn-here', title: 'Here', status: 'idle', last_seq: 1, updated_at: '2026-12-26T00:00:00Z' },
+      { id: 'attn-waiting', title: 'Waiting', status: 'awaiting-approval', last_seq: 1, updated_at: '2026-12-26T00:00:00Z' },
+    ] as never,
+    selectedId: 'attn-here',
+  })
+  test('the shipped chord jumps, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setup()
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+    expect(getNav().keyboardNav).toBe(true)
+    setup()
+    setCommandBinding('next-attention', 'mod+shift+y')
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+    setup()
+    setCommandBinding('next-attention', null)
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-here')
+    resetAllBindings()
+    press('a', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('attn-waiting')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('next-attention', 'a')
+    setup()
+    noteEditableFocus(true)
+    try {
+      press('a', {})
+      expect(getState().selectedId).toBe('attn-here')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('a', {})
+    expect(getState().selectedId).toBe('attn-waiting')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setup()
+    noteTerminalFocus(true)
+    try {
+      press('a', { ctrl: true, shift: true })
+      expect(getState().selectedId).toBe('attn-waiting')
+      setup()
+      setCommandBinding('next-attention', 'ctrl+a')
+      press('a', { ctrl: true })
+      expect(getState().selectedId).toBe('attn-waiting')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('assignable toggle thread read/unread', () => {
   beforeEach(() => { restore = setKeyPlatform('darwin') })
   test('unbound by default; a bound chord flips the open thread marker', () => {
