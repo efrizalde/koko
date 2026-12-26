@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { claimRecordSpoken, recordSpoken } from './recordSpoken.ts'
+import { claimRecordSpoken, nextSavedCopyAttempt, recordSpoken, runSavedCopy, savedCopySignature } from './recordSpoken.ts'
 
 describe('recordSpoken', () => {
   test('speaks each strip phase without elapsed time', () => {
@@ -19,5 +19,28 @@ describe('recordSpoken', () => {
     expect(claimRecordSpoken('thread-b', '1:')).toBe(true)
     expect(claimRecordSpoken('thread-a', '2:')).toBe(true)
     expect(claimRecordSpoken('thread-a', '2:/tmp/copy.mp4')).toBe(true)
+  })
+
+  test('repeat saved copy to the same target claims again, including from a second pane', () => {
+    const thread = 'thread-saved-copy-repeat'
+    const firstPane = savedCopySignature(7, '/tmp/copy.mp4', nextSavedCopyAttempt())
+    const secondPane = savedCopySignature(7, '/tmp/copy.mp4', nextSavedCopyAttempt())
+    const repeat = savedCopySignature(7, '/tmp/copy.mp4', nextSavedCopyAttempt())
+    expect(claimRecordSpoken(thread, firstPane)).toBe(true)
+    expect(claimRecordSpoken(thread, firstPane)).toBe(false)
+    expect(claimRecordSpoken(thread, secondPane)).toBe(true)
+    expect(claimRecordSpoken(thread, repeat)).toBe(true)
+  })
+
+  test('saved-copy failure routes once per attempt and repeats', async () => {
+    const failures: unknown[] = []
+    const pickerFailure = new Error('Folder picker failed')
+    const copyFailure = new Error('Copy failed')
+    expect(await runSavedCopy(async () => { throw pickerFailure }, error => failures.push(error))).toBeNull()
+    expect(await runSavedCopy(async () => { throw copyFailure }, error => failures.push(error))).toBeNull()
+    expect(await runSavedCopy(async () => { throw copyFailure }, error => failures.push(error))).toBeNull()
+    expect(failures).toEqual([pickerFailure, copyFailure, copyFailure])
+    expect(await runSavedCopy(async () => '/tmp/copy.mp4', error => failures.push(error))).toBe('/tmp/copy.mp4')
+    expect(failures).toHaveLength(3)
   })
 })

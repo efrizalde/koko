@@ -16,6 +16,25 @@ export function recordSpoken(state: Pick<RecordState, 'phase' | 'result' | 'erro
   return ''
 }
 
+let savedCopyAttempts = 0
+
+/** Each explicit save gets a fresh epoch, so saving the same recording to
+ * the same folder again speaks again, including from a second pane. */
+export const nextSavedCopyAttempt = () => ++savedCopyAttempts
+
+export const savedCopySignature = (revision: number, target: string, attempt: number) => `${revision}:${target}:${attempt}`
+
+/** Run one saved-copy attempt and route its failure to the one surface that
+ * speaks it. A repeat failure is a new attempt, so it routes again. */
+export async function runSavedCopy<T>(copy: () => Promise<T>, onFailure: (error: unknown) => void): Promise<T | null> {
+  try {
+    return await copy()
+  } catch (error) {
+    onFailure(error)
+    return null
+  }
+}
+
 const claimed = new Map<string, string>()
 
 /** One pane speaks each recording transition. The claim lives outside the
