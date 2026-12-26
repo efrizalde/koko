@@ -128,7 +128,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
     return () => { live = false }
   }, [])
   const addPrice = () => {
-    if (busyRef.current) return
+    if (busyRef.current || !doc) return
     const inputPrice = parsePrice(input)
     const outputPrice = parsePrice(output)
     if (!model.trim() || inputPrice === null || outputPrice === null) { setError('A price needs a model, an input price, and an output price.'); return }
@@ -144,7 +144,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
     setResult(`Price for ${price.model} added.`)
   }
   const addMapping = () => {
-    if (busyRef.current) return
+    if (busyRef.current || !doc) return
     if (!from.trim() || !to.trim()) { setError('A mapping needs both model ids.'); return }
     setMappings((current) => [...current.filter((entry) => entry.from !== from.trim()), { from: from.trim(), to: to.trim() }])
     setResult(`Mapping ${from.trim()} to ${to.trim()} added.`)
@@ -171,6 +171,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
       setBusy(false)
     }
   }
+  const locked = busy || !doc
   const unpriced = models.filter((candidate) => !prices.some((price) => price.model === candidate))
   return <Dialog testId="usage-pricing" width={560} onClose={() => { if (!busy) onClose() }}>
     <Announcer testId="usage-pricing-announcer" label={pricingSpoken({ loading: !doc, busy, error, result })} />
@@ -181,38 +182,38 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
         {prices.map((price) => <div key={price.model} style={{ ...column, gap: 2 }}>
           <div style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
             <Label color={t.text} size={13} truncate>{price.model}</Label>
-            <Button testId={`usage-price-remove-${price.model}`} variant="ghost" disabled={busy} onClick={() => { setPrices((current) => current.filter((entry) => entry.model !== price.model)); setError(null); setResult(`Price for ${price.model} removed.`) }}>Remove</Button>
+            <Button testId={`usage-price-remove-${price.model}`} variant="ghost" disabled={locked} onClick={() => { setPrices((current) => current.filter((entry) => entry.model !== price.model)); setError(null); setResult(`Price for ${price.model} removed.`) }}>Remove</Button>
           </div>
           <Label color={t.textSecondary} size={12}>{`$${price.input_per_million} in · $${price.output_per_million} out${price.cache_read_per_million !== undefined ? ` · $${price.cache_read_per_million} cache read` : ''}${price.cache_write_per_million !== undefined ? ` · $${price.cache_write_per_million} cache write` : ''}${price.cache_write_1h_per_million !== undefined ? ` · $${price.cache_write_1h_per_million} cache write 1h` : ''}`}</Label>
         </div>)}
       </div>}
       <div style={{ ...column, gap: 8 }}>
         <Label color={t.text} size={13} weight={600}>Add a price</Label>
-        {unpriced.length > 0 && <div style={{ ...row, flexWrap: 'wrap', gap: 6 }}>{unpriced.slice(0, 6).map((candidate) => <Button key={candidate} variant={model === candidate ? 'primary' : 'secondary'} disabled={busy} onClick={() => setModel(candidate)}>{candidate}</Button>)}</div>}
-        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Model</Label><TextField label="Model" testId="usage-price-model" disabled={busy} value={model} onChange={setModel} placeholder="model-id" /></div>
+        {unpriced.length > 0 && <div style={{ ...row, flexWrap: 'wrap', gap: 6 }}>{unpriced.slice(0, 6).map((candidate) => <Button key={candidate} variant={model === candidate ? 'primary' : 'secondary'} disabled={locked} onClick={() => setModel(candidate)}>{candidate}</Button>)}</div>}
+        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Model</Label><TextField label="Model" testId="usage-price-model" disabled={locked} value={model} onChange={setModel} placeholder="model-id" /></div>
         <div style={{ ...row, gap: 8 }}>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Input / 1M</Label><TextField label="Input / 1M" testId="usage-price-input" disabled={busy} value={input} onChange={(value) => setInput(numeric(value))} placeholder="0.00" width={140} /></div>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Output / 1M</Label><TextField label="Output / 1M" testId="usage-price-output" disabled={busy} value={output} onChange={(value) => setOutput(numeric(value))} placeholder="0.00" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Input / 1M</Label><TextField label="Input / 1M" testId="usage-price-input" disabled={locked} value={input} onChange={(value) => setInput(numeric(value))} placeholder="0.00" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Output / 1M</Label><TextField label="Output / 1M" testId="usage-price-output" disabled={locked} value={output} onChange={(value) => setOutput(numeric(value))} placeholder="0.00" width={140} /></div>
         </div>
         <div style={{ ...row, gap: 8 }}>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache read / 1M</Label><TextField label="Cache read / 1M" testId="usage-price-cache-read" disabled={busy} value={cacheRead} onChange={(value) => setCacheRead(numeric(value))} placeholder="Input price" width={140} /></div>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache write / 1M</Label><TextField label="Cache write / 1M" testId="usage-price-cache-write" disabled={busy} value={cacheWrite} onChange={(value) => setCacheWrite(numeric(value))} placeholder="Input price" width={140} /></div>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache write 1h / 1M</Label><TextField label="Cache write 1h / 1M" testId="usage-price-cache-write-1h" disabled={busy} value={cacheWrite1h} onChange={(value) => setCacheWrite1h(numeric(value))} placeholder="Cache write" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache read / 1M</Label><TextField label="Cache read / 1M" testId="usage-price-cache-read" disabled={locked} value={cacheRead} onChange={(value) => setCacheRead(numeric(value))} placeholder="Input price" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache write / 1M</Label><TextField label="Cache write / 1M" testId="usage-price-cache-write" disabled={locked} value={cacheWrite} onChange={(value) => setCacheWrite(numeric(value))} placeholder="Input price" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache write 1h / 1M</Label><TextField label="Cache write 1h / 1M" testId="usage-price-cache-write-1h" disabled={locked} value={cacheWrite1h} onChange={(value) => setCacheWrite1h(numeric(value))} placeholder="Cache write" width={140} /></div>
         </div>
-        <div style={row}><Button testId="usage-price-add" disabled={busy} onClick={addPrice}>Add price</Button></div>
+        <div style={row}><Button testId="usage-price-add" disabled={locked} onClick={addPrice}>Add price</Button></div>
       </div>
       {mappings.length > 0 && <div style={{ ...column, gap: 8 }}>
         {mappings.map((mapping) => <div key={mapping.from} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
           <Label color={t.text} size={13}>{`${mapping.from} → ${mapping.to}`}</Label>
-          <Button testId={`usage-mapping-remove-${mapping.from}`} variant="ghost" disabled={busy} onClick={() => { setMappings((current) => current.filter((entry) => entry.from !== mapping.from)); setError(null); setResult(`Mapping ${mapping.from} to ${mapping.to} removed.`) }}>Remove</Button>
+          <Button testId={`usage-mapping-remove-${mapping.from}`} variant="ghost" disabled={locked} onClick={() => { setMappings((current) => current.filter((entry) => entry.from !== mapping.from)); setError(null); setResult(`Mapping ${mapping.from} to ${mapping.to} removed.`) }}>Remove</Button>
         </div>)}
       </div>}
       <div style={{ ...column, gap: 8 }}>
         <Label color={t.text} size={13} weight={600}>Map a model</Label>
         <div style={{ ...row, gap: 8, alignItems: 'flex-end' }}>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>From model</Label><TextField label="From model" testId="usage-mapping-from" disabled={busy} value={from} onChange={setFrom} placeholder="preview-model" width={200} /></div>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Count as</Label><TextField label="Count as" testId="usage-mapping-to" disabled={busy} value={to} onChange={setTo} placeholder="release-model" width={200} /></div>
-          <Button testId="usage-mapping-add" disabled={busy} onClick={addMapping}>Add mapping</Button>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>From model</Label><TextField label="From model" testId="usage-mapping-from" disabled={locked} value={from} onChange={setFrom} placeholder="preview-model" width={200} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Count as</Label><TextField label="Count as" testId="usage-mapping-to" disabled={locked} value={to} onChange={setTo} placeholder="release-model" width={200} /></div>
+          <Button testId="usage-mapping-add" disabled={locked} onClick={addMapping}>Add mapping</Button>
         </div>
       </div>
     </Body>
@@ -244,16 +245,17 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
       const result = await client.call('usage.quota_sources.get', {})
       setSources(result.sources)
       setStatus(Object.fromEntries((result.status ?? []).map((entry) => [entry.id, entry])))
-    } catch (e) {
-      setError(asError(e).message)
-    } finally {
       setLoaded(true)
+      setError(null)
+    } catch (e) {
+      setLoaded(false)
+      setError(asError(e).message)
     }
   }
   useEffect(() => { void load() }, [])
   const saveAll = async (next: QuotaSourceInput[], nextAction: { kind: 'saving' | 'removing'; name: string }, resultLine: string) => {
     const client = getClient()
-    if (!client || busyRef.current) return
+    if (!client || busyRef.current || !loaded) return
     busyRef.current = true
     setAction(nextAction)
     setError(null)
@@ -284,20 +286,21 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
   const now = Date.now()
   const failing = sources.find((source) => status[source.id] && !status[source.id].ok)
   const health = failing ? `${failing.name}: ${status[failing.id].error ?? 'Could not read this source.'}` : null
+  const locked = busy || !loaded
   return <Dialog testId="usage-quota-sources" width={560} onClose={() => { if (!busy) onClose() }}>
     <Announcer testId="usage-quota-announcer" label={quotaSpoken({ loading: !loaded, action, error, result, health: result ? health : null })} />
     <DialogHeader title="Quota sources" description="An HTTPS or HTTP endpoint returning versioned account windows. Its windows join the bound account's card." onClose={() => { if (!busy) onClose() }} />
     <Body>
       {error && <Label color={t.red} size={12} lineHeight={18}>{error}</Label>}
-      {sources.length === 0 && !editing && <Label color={t.textSecondary} size={13} lineHeight={19}>No quota sources yet. Add one to fold another service's limits into an account card.</Label>}
+      {loaded && sources.length === 0 && !editing && <Label color={t.textSecondary} size={13} lineHeight={19}>No quota sources yet. Add one to fold another service's limits into an account card.</Label>}
       {sources.map((source) => {
         const health = status[source.id]
         return <div key={source.id} style={{ ...column, gap: 4, paddingTop: 8, paddingBottom: 8, borderTopWidth: 1, borderColor: t.border }}>
           <div style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
             <Label color={t.text} size={13} weight={500}>{source.name}</Label>
             <div style={row}>
-              <Button testId={`usage-quota-edit-${source.id}`} variant="ghost" disabled={busy} onClick={() => setEditing(asInput(source))}>Edit</Button>
-              <Button testId={`usage-quota-remove-${source.id}`} variant="ghost" disabled={busy} onClick={() => remove(source)}>Remove</Button>
+              <Button testId={`usage-quota-edit-${source.id}`} variant="ghost" disabled={locked} onClick={() => setEditing(asInput(source))}>Edit</Button>
+              <Button testId={`usage-quota-remove-${source.id}`} variant="ghost" disabled={locked} onClick={() => remove(source)}>Remove</Button>
             </div>
           </div>
           <Label color={t.textSecondary} size={12}>{`${PROVIDER_NAMES[source.provider] ?? source.provider}${source.instance ? ` · ${source.instance}` : ''} · ${source.url}`}</Label>
@@ -307,21 +310,22 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
         </div>
       })}
       {editing && <div style={{ ...column, gap: 8, paddingTop: 8, borderTopWidth: 1, borderColor: t.border }}>
-        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Name</Label><TextField label="Name" testId="usage-quota-name" disabled={busy} value={editing.name} onChange={(name) => setEditing({ ...editing, name })} placeholder="Team quota" /></div>
-        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>URL</Label><TextField label="URL" testId="usage-quota-url" disabled={busy} value={editing.url} onChange={(url) => setEditing({ ...editing, url })} placeholder="https://example.com/quota" /></div>
+        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Name</Label><TextField label="Name" testId="usage-quota-name" disabled={locked} value={editing.name} onChange={(name) => setEditing({ ...editing, name })} placeholder="Team quota" /></div>
+        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>URL</Label><TextField label="URL" testId="usage-quota-url" disabled={locked} value={editing.url} onChange={(url) => setEditing({ ...editing, url })} placeholder="https://example.com/quota" /></div>
         <div style={{ ...row, gap: 8, alignItems: 'flex-end' }}>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Provider</Label><Select label="Provider" testId="usage-quota-provider" disabled={busy} options={PROVIDER_OPTIONS} value={editing.provider} onValueChange={(provider) => setEditing({ ...editing, provider: provider as ProviderKind })} width={180} /></div>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Account instance (optional)</Label><TextField label="Account instance (optional)" testId="usage-quota-instance" disabled={busy} value={editing.instance ?? ''} onChange={(instance) => setEditing({ ...editing, instance: instance || undefined })} placeholder="Default account" width={200} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Provider</Label><Select label="Provider" testId="usage-quota-provider" disabled={locked} options={PROVIDER_OPTIONS} value={editing.provider} onValueChange={(provider) => setEditing({ ...editing, provider: provider as ProviderKind })} width={180} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Account instance (optional)</Label><TextField label="Account instance (optional)" testId="usage-quota-instance" disabled={locked} value={editing.instance ?? ''} onChange={(instance) => setEditing({ ...editing, instance: instance || undefined })} placeholder="Default account" width={200} /></div>
         </div>
-        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Bearer token (optional)</Label><TextField label="Bearer token (optional)" testId="usage-quota-bearer" disabled={busy} value={editing.bearer ?? ''} onChange={(bearer) => setEditing({ ...editing, bearer })} placeholder={sources.find((source) => source.id === editing.id)?.has_bearer ? 'Stored, type to replace' : 'None'} /></div>
+        <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Bearer token (optional)</Label><TextField label="Bearer token (optional)" testId="usage-quota-bearer" disabled={locked} value={editing.bearer ?? ''} onChange={(bearer) => setEditing({ ...editing, bearer })} placeholder={sources.find((source) => source.id === editing.id)?.has_bearer ? 'Stored, type to replace' : 'None'} /></div>
         <div style={row}>
-          <Button testId="usage-quota-save" variant="primary" busy={busy} disabled={busy} onClick={saveEditing}>Save source</Button>
+          <Button testId="usage-quota-save" variant="primary" busy={busy} disabled={locked} onClick={saveEditing}>Save source</Button>
           <Button testId="usage-quota-cancel-edit" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
         </div>
       </div>}
     </Body>
     <Footer>
-      {!editing && <Button testId="usage-quota-add" size="lg" disabled={busy} onClick={() => setEditing({ name: '', url: '', provider: 'codex' })}>Add source</Button>}
+      {!editing && !loaded && error && <Button testId="usage-quota-retry" size="lg" disabled={busy} onClick={() => void load()}>Retry</Button>}
+      {!editing && <Button testId="usage-quota-add" size="lg" disabled={locked} onClick={() => setEditing({ name: '', url: '', provider: 'codex' })}>Add source</Button>}
       <Button testId="usage-quota-close" size="lg" disabled={busy} onClick={onClose}>Done</Button>
     </Footer>
   </Dialog>
