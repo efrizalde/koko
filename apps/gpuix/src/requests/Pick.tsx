@@ -39,6 +39,7 @@ import { paneGlyph } from './glyphs.ts'
 import { AppWell, usePermissionStale } from './Permission.tsx'
 import { PhaseIn } from './summoned.tsx'
 import { isPrimary } from '../platform/keys.ts'
+import { PICK_FILE_LIMIT, pickSpoken } from './pickSpoken.ts'
 
 const quote = (text: string) => `“${text}”`
 const DECLINE = 'Decline'
@@ -180,6 +181,7 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
   const [selected, setSelected] = useState<string | null>(folder ? '' : null)
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<string[] | null>(null)
+  const [hitsQuery, setHitsQuery] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const asked = useRef(new Set<string>())
@@ -196,9 +198,9 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
   useEffect(() => { load('') }, [projectId])
   useEffect(() => {
     const term = query.trim()
-    if (!term || !projectId || folder) { setHits(null); return }
+    if (!term || !projectId || folder) { setHits(null); setHitsQuery(null); return }
     let current = true
-    const timer = setTimeout(() => { callThread(approval.thread_id, 'files.search', { project_id: projectId, query: term, limit: 60 }, thread?.machineId).then(result => { if (current) setHits(result.files) }, () => { if (current) setHits([]) }) }, 150)
+    const timer = setTimeout(() => { callThread(approval.thread_id, 'files.search', { project_id: projectId, query: term, limit: PICK_FILE_LIMIT }, thread?.machineId).then(result => { if (current) { setHits(result.files); setHitsQuery(term) } }, () => { if (current) { setHits([]); setHitsQuery(term) } }) }, 150)
     return () => { current = false; clearTimeout(timer) }
   }, [query, projectId, folder])
 
@@ -246,12 +248,17 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
     if (inside !== null && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) { void send(inside === '' ? '.' : inside.split(sep).join('/')); return }
     setError(`Choose something inside ${root ? basename(root) : 'this workspace'}, or decline and say where it is.`)
   }
+  const emptyText = !projectId ? 'This chat has no project folder.' : query.trim() ? 'No match' : 'Nothing here'
+  const loading = !rows.length && !!projectId && (listings[''] === 'loading' || listings[''] === undefined)
+  const pending = !!query.trim() && !!projectId && (folder ? Object.values(listings).some(list => list === 'loading') : hitsQuery !== query.trim())
+  const spoken = pickSpoken({ folder, query, pending, loading, matches: rows.length, emptyText })
   const label = selected === null ? null : selected === '' ? 'the workspace' : basename(selected)
   const header = pickTitle(input.kind, agentFor(approval))
   return (
     <CardShell testId="pick-panel" stealFocus={false}>
       <RequestHeader glyph={folder ? ICONS.folder : G.file} title={header} chip={thread?.cwd ? { label: thread.cwd.split('/').slice(-2).join('/'), mono: true } : undefined} badge={badge} meta={input.prompt ? quote(input.prompt) : undefined} />
-      <Well style={{ gap: 6, paddingLeft: 6, paddingRight: 6 }}>
+      <Well style={{ gap: 6, paddingLeft: 6, paddingRight: 6, position: 'relative' }}>
+        <div testId="pick-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SearchField label={folder ? 'Filter folders' : 'Filter files'} testId="pick-filter" value={query} onChange={setQuery} placeholder={folder ? 'Filter folders' : 'Find a file'} autoFocus size="md" shell={{ height: 28 }}
           interceptKeys={['enter', 'escape']} onKeyDown={e => { if (e.key === 'enter') { e.preventDefault(); void send(selected) } }} />
         <div testId="pick-tree" role="tree" style={{ display: 'flex', flexDirection: 'column', maxHeight: 176, overflowY: 'scroll', minHeight: 0 }}>
@@ -261,7 +268,7 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
           {rows.map(({ entry, depth }) => (
             <TreeRow key={entry.path} depth={depth + (folder && !query.trim() ? 1 : 0)} name={entry.name} glyph={entry.kind === 'directory' ? ICONS.folder : G.file} open={entry.kind === 'directory' ? expanded.has(entry.path) : undefined} selected={selected === entry.path} size={entry.kind === 'directory' ? undefined : entry.size ?? undefined} sub={query.trim() && !folder ? entry.path.slice(0, entry.path.length - entry.name.length).replace(/\/$/, '') : undefined} onClick={() => click(entry)} />
           ))}
-          {!rows.length && (projectId && (listings[''] === 'loading' || listings[''] === undefined) ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : query.trim() ? 'No match' : 'Nothing here'}</Label>)}
+          {!rows.length && (loading ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{emptyText}</Label>)}
         </div>
       </Well>
       <Hints
