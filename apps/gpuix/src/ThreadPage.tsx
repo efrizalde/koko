@@ -40,12 +40,15 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
   // frame, then let large or still-loading chats crossfade from placeholders.
   const [enter] = useState(() => returning)
   // Until the transcript loads, the listed thread already gives the composer its thread (no draft composer flashes in).
-  const listed = useApp((s) => (s.open.thread ? null : s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null))
+  const listedRow = useApp((s) => s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null)
+  const listed = thread ? null : listedRow
   // Read-only is a durable property of the thread (archived, moved, inbound, `read_only`), so the
   // listed copy already decides it before the transcript loads: an older chat never opens with a
   // composer that accepts a send only to fail, and a transient load failure changes nothing here.
   const shown = thread ?? listed
-  const damaged = threadHasProblem(shown)
+  // The open copy can come from a cached snapshot taken before recovery
+  // marked the damage; the listed row is the daemon's current word.
+  const damaged = threadHasProblem(shown) || threadHasProblem(listedRow)
   const hasComposer = !!shown && !blocking && !damaged && !shown.subagent && !shown.inbound && !shown.read_only && !shown.moved && shown.status !== 'archived'
   const launch = useLaunch(pane.id, selectedId)
   const motion = useLaunchMotion(launch)
