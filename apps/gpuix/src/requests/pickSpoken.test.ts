@@ -14,6 +14,7 @@ describe('pickSpoken', () => {
   test('searching stands in for the previous count', () => {
     expect(pickSpoken({ ...base, searching: true })).toBe('Searching files.')
     expect(pickSpoken({ ...base, searching: true, count: 0 })).toBe('Searching files.')
+    expect(pickSpoken({ ...base, folder: true, searching: true })).toBe('Searching folders.')
   })
 
   test('file counts name the trimmed query, cap named honestly', () => {
@@ -27,5 +28,6 @@ describe('pickSpoken', () => {
     expect(pickSpoken({ ...base, folder: true, count: 1 })).toBe('1 folder showing.')
     expect(pickSpoken({ ...base, folder: true, count: 4 })).toBe('4 folders showing.')
     expect(pickSpoken({ ...base, folder: true, count: 0 })).toBe('No match')
+    expect(pickSpoken({ ...base, count: 0, emptyText: 'This chat has no project folder.' })).toBe('This chat has no project folder.')
   })
 })

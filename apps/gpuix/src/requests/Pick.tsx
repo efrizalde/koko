@@ -251,10 +251,11 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
   }
   const label = selected === null ? null : selected === '' ? 'the workspace' : basename(selected)
   const header = pickTitle(input.kind, agentFor(approval))
-  const emptyText = 'No match'
+  const emptyText = !projectId ? 'This chat has no project folder.' : 'No match'
   const settled = !folder && !!query.trim() && hits?.key === `${projectId}\n${query.trim()}`
   const failed = settled && hits?.files === null
-  const spoken = pickSpoken({ folder, query, count: rows.length, searching: !folder && !!query.trim() && !settled, failed, ready: folder ? Array.isArray(listings['']) : !!projectId, emptyText })
+  const searching = !!query.trim() && !!projectId && (folder ? Object.values(listings).some(list => list === 'loading') : !settled)
+  const spoken = pickSpoken({ folder, query, count: rows.length, searching, failed, ready: !projectId || !folder || Array.isArray(listings['']), emptyText })
   return (
     <CardShell testId="pick-panel" stealFocus={false}>
       <RequestHeader glyph={folder ? ICONS.folder : G.file} title={header} chip={thread?.cwd ? { label: thread.cwd.split('/').slice(-2).join('/'), mono: true } : undefined} badge={badge} meta={input.prompt ? quote(input.prompt) : undefined} />
@@ -269,7 +270,7 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
           {rows.map(({ entry, depth }) => (
             <TreeRow key={entry.path} depth={depth + (folder && !query.trim() ? 1 : 0)} name={entry.name} glyph={entry.kind === 'directory' ? ICONS.folder : G.file} open={entry.kind === 'directory' ? expanded.has(entry.path) : undefined} selected={selected === entry.path} size={entry.kind === 'directory' ? undefined : entry.size ?? undefined} sub={query.trim() && !folder ? entry.path.slice(0, entry.path.length - entry.name.length).replace(/\/$/, '') : undefined} onClick={() => click(entry)} />
           ))}
-          {!rows.length && (projectId && (listings[''] === 'loading' || listings[''] === undefined) ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : failed ? <div role="alert"><Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>Search failed</Label></div> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : query.trim() ? emptyText : 'Nothing here'}</Label>)}
+          {!rows.length && (projectId && (listings[''] === 'loading' || listings[''] === undefined) ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : failed ? <div role="alert"><Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>Search failed</Label></div> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId || query.trim() ? emptyText : 'Nothing here'}</Label>)}
         </div>
       </Well>
       <Hints
