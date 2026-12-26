@@ -138,15 +138,47 @@ test("a turn comment goes stale when a later turn changed its added lines", () =
   assert.equal(changed.stale, true);
   assert.equal(changed.startLine, 11);
   assert.equal(staleAgainstThreadPatch(turn, "").stale, true);
-  // A quote with context lines, or on removed lines, can be absent from the
-  // cumulative patch without having changed, so it is left as it is.
+  // A mixed quote rechecks its added lines: context lines prove nothing
+  // (the cumulative patch trims them), so a changed added line goes stale
+  // while a trimmed or changed context line alone does not stale it.
   const withContext = comment(PATCH, {
     source: "turn:9",
     endLine: 12,
     quoted: quoteRange(parsePatchLines(PATCH), "new", 11, 12),
   });
   const changedPatch = PATCH.replace("+const x = 2", "+const x = 3");
-  assert.equal(staleAgainstThreadPatch(withContext, changedPatch), withContext);
+  assert.equal(staleAgainstThreadPatch(withContext, PATCH), withContext);
+  assert.equal(staleAgainstThreadPatch(withContext, PATCH.replace(" tail\n", "")), withContext);
+  assert.equal(
+    staleAgainstThreadPatch(withContext, PATCH.replace(" tail", " tail changed")),
+    withContext,
+  );
+  assert.equal(staleAgainstThreadPatch(withContext, changedPatch).stale, true);
+  // Added runs split by a context line each have to survive on their own.
+  const twoRuns = comment(PATCH, {
+    source: "turn:9",
+    endLine: 13,
+    quoted: [
+      { kind: "add", text: "const x = 2" },
+      { kind: "ctx", text: "tail" },
+      { kind: "add", text: "const y = 3" },
+    ],
+  });
+  const bothRuns = PATCH.replace(" tail\n", " tail\n+const y = 3\n");
+  assert.equal(staleAgainstThreadPatch(twoRuns, bothRuns), twoRuns);
+  assert.equal(
+    staleAgainstThreadPatch(twoRuns, bothRuns.replace("const y = 3", "const y = 4")).stale,
+    true,
+  );
+  // A quote with no added lines can be absent from the cumulative patch
+  // without having changed, so it is left as it is.
+  const contextOnly = comment(PATCH, {
+    source: "turn:9",
+    startLine: 12,
+    endLine: 12,
+    quoted: quoteRange(parsePatchLines(PATCH), "new", 12, 12),
+  });
+  assert.equal(staleAgainstThreadPatch(contextOnly, ""), contextOnly);
   const removed = comment(PATCH, {
     source: "turn:9",
     side: "old",
@@ -180,11 +212,24 @@ test("the queue rechecks turn comments against the thread patch only", () => {
       quoted: quoteRange(parsePatchLines(PATCH), "new", 11, 12),
     }),
   );
+  queueDiffComment(
+    "t2",
+    comment(PATCH, {
+      id: "c5",
+      source: "turn:9",
+      startLine: 12,
+      endLine: 12,
+      quoted: quoteRange(parsePatchLines(PATCH), "new", 12, 12),
+    }),
+  );
   recheckDiffCommentsAgainstThread(
     "t2",
     "src/a.ts",
     PATCH.replace("+const x = 2", "+const x = 3"),
   );
-  assert.deepEqual(diffCommentsFor("t2").map((entry) => entry.stale), [true, false, false, false]);
+  assert.deepEqual(
+    diffCommentsFor("t2").map((entry) => entry.stale),
+    [true, false, false, true, false],
+  );
   clearDiffComments("t2");
 });

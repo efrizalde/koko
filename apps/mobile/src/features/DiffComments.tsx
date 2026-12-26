@@ -502,8 +502,7 @@ export function DiffCommentBar({ threadId, spaced = false }: { threadId: string;
             !comment.stale &&
             comment.side === "new" &&
             comment.source.startsWith("turn:") &&
-            comment.quoted.length > 0 &&
-            comment.quoted.every((line) => line.kind === "add"),
+            comment.quoted.some((line) => line.kind === "add"),
         )
         .map((comment) => comment.path),
     ),
