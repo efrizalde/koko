@@ -2952,18 +2952,24 @@ export function ComposerView(input: ComposerViewProps) {
                     if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
                     // Esc leaves a queued edit: the text stays as a normal draft.
                     if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
-                    // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
+                    // Queued editing: ⌘⇧E by default, rebindable in Settings › Keyboard (#35). Never during
+                    // IME composition; a bare hand-edited chord does not steal typing, and the shipped
+                    // default yields to an explicit binding on the same chord.
+                    const editQueued = commandChord('edit-newest-queued')
+                    if (editQueued && chordMatches(editQueued, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (editQueued.mod || editQueued.ctrl || editQueued.alt || editQueued.key.length > 1)
+                      && (isCustomized('edit-newest-queued') || !customChordClaim(e, ['edit-newest-queued']))) {
+                      e.preventDefault()
+                      const last = currentQueue()?.at(-1)
+                      if (last) editQueuedItem(last)
+                      else setFeedback('No queued follow-up to edit')
+                      return
+                    }
+                    // Stash and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧↵ (Ctrl off macOS). Never
                     // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
                     if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
                       const key = (e.key ?? '').toLowerCase()
                       if (key === 's') { e.preventDefault(); stashCurrent(); return }
-                      if (key === 'e') {
-                        e.preventDefault()
-                        const last = currentQueue()?.at(-1)
-                        if (last) editQueuedItem(last)
-                        else setFeedback('No queued follow-up to edit')
-                        return
-                      }
                       if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
                     }
                     // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing

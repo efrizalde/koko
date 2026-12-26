@@ -27,7 +27,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // Composer chords (`Composer.tsx`, `composer/sendAdvance.ts`): ↵ sends (queues behind a running turn), ⌘↵ steers a
 // running turn and, with nothing running, sends and advances (#256: a new chat starts in the background and leaves
 // a fresh draft; an idle thread opens the next thread in sidebar order), ⌘⇧↵ sends the oldest queued follow-up
-// now, ⌘⇧S stashes the draft, ⌘⇧E edits the newest queued follow-up. The advance chord composes with the send
+// now, ⌘⇧S stashes the draft, ⌘⇧E edits the newest queued follow-up (rebindable in Settings). The advance chord composes with the send
 // chord and is remappable with the keybindings work (#35). Reasoning effort steps with ⌃⇧, / ⌃⇧. on every
 // platform (#494, `Composer.tsx`): a window handler there, so it stands down for terminals, previews, and
 // other text fields, and the shipped pair yields to an explicit binding on the same chord.

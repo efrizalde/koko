@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, COMPOSER_COMMANDS, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -239,7 +239,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('')).toHaveLength(20)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -435,4 +435,19 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('edit newest queued ships on mod+shift+e, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'edit-newest-queued')?.defaultChord)!
+  expect(chord).toEqual({ key: 'e', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('edit-newest-queued')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['edit-newest-queued'])
+  expect(searchCommands('edit newest').map((command) => command.id)).toEqual(['edit-newest-queued'])
+  setCommandBinding('edit-newest-queued', 'mod+shift+d')
+  expect(commandChord('edit-newest-queued')?.key).toBe('d')
+  setCommandBinding('edit-newest-queued', null)
+  expect(commandChord('edit-newest-queued')).toBeNull()
+  resetCommandBinding('edit-newest-queued')
+  expect(commandChord('edit-newest-queued')).toEqual(chord)
 })

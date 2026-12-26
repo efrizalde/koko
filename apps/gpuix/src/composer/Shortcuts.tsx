@@ -3,11 +3,13 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { PickerMenu, PickerLabel } from './Menu.tsx'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 
 const keyboard = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="1" y="4" width="20" height="14" rx="2"/><path d="M5 8h.3m3.7 0h.3m3.7 0h.3m3.7 0h.3M5 11h.3m3.7 0h.3m3.7 0h.3m3.7 0h.3M7 14h8"/></svg>'
 
 export function ComposerShortcuts({ running, steer, canSteer, launch }: { running: boolean; steer: boolean; canSteer: boolean; launch: boolean }) {
   const t = useTheme()
+  const editQueuedChord = useCommandChord('edit-newest-queued')
   const rows: [string, string[]][] = [
     [running ? steer ? 'Steer now' : 'Queue follow-up' : 'Send', ['↵']],
   ]
@@ -17,7 +19,7 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   rows.push(['Paste inline', ['⌘', '⇧', 'V']])
   rows.push(['Stash prompt', ['⌘', '⇧', 'S']])
   if (!launch) {
-    rows.push(['Edit last queued message', ['⌘', '⇧', 'E']])
+    if (editQueuedChord) rows.push(['Edit last queued message', chordCaps(editQueuedChord)])
     if (canSteer) rows.push(['Send oldest queued now', ['⌘', '⇧', '↵']])
     rows.push(['Move focused queued message', ['⌥', '↑', '↓']], ['Recall prompt', ['↑', '↓']])
   }
