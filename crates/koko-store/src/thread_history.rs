@@ -255,7 +255,7 @@ impl Store {
             let mut found = Vec::with_capacity(limit as usize + 1);
             while let Some(row) = rows.next()? {
                 // The thread columns end at roots (38); the search rank and snapshot second follow it.
-                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(40)?, created_second: row.get(41)? });
+                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(41)?, created_second: row.get(42)? });
             }
             let has_more = found.len() > limit as usize;
             found.truncate(limit as usize);
