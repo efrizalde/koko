@@ -39,6 +39,7 @@ import { PageBlock, Row, Section, SectionHeading } from './controls.tsx'
 import { useAcpIcons } from './acpIcons.ts'
 import { useResource } from './resource.ts'
 import { agentFacts, agentStatus, installFacts, installSteps, publisherName, registryOrder, shortDescription, splitArguments } from './acpAgentsModel.ts'
+import { addedAgentSpoken, type AddedAgentAction } from './addedAgentSpoken.ts'
 import { agentsSpoken } from './agentsSpoken.ts'
 import { registryInstallSpoken } from './registryInstallSpoken.ts'
 import { setProviderEnabled, useSettings } from './store.ts'
@@ -79,14 +80,16 @@ type Panel = 'key' | 'keys' | 'command' | 'terminal' | 'details' | null
 /** An added agent: name, status, one fix, and the ··· menu. A panel (a key, the keys, the command, a terminal) opens under it. */
 function AgentRow({ agent, icon, changed }: { agent: AcpAgentSummary; icon?: string; changed: () => void }) {
   const t = useTheme()
-  const [busy, setBusy] = useState<'update' | 'remove' | null>(null)
+  const [busy, setBusy] = useState<AddedAgentAction | null>(null)
   const [panel, setPanel] = useState<Panel>(null)
   const [confirming, setConfirming] = useState(false)
   const status = agentStatus(agent)
   const terminal = agent.capabilities?.auth_methods?.some((method) => method.kind === 'terminal')
   const ownCommand = agent.agent.source !== 'registry'
   const upgrade = async () => {
-    setBusy('update')
+    // The spoken verb is pinned at press, so a status refresh landing
+    // mid-flight cannot flip Updating to Installing again.
+    setBusy(status.fix === 'reinstall' ? 'reinstall' : 'update')
     try {
       const updated = await requireClient().call('acp.agents.update', { instance: agent.instance, upgrade: true })
       toast.success(`${agent.name} ${status.fix === 'reinstall' ? 'installed again' : `updated to ${updated.agent.version ?? agent.latest_version}`}`)
@@ -101,8 +104,8 @@ function AgentRow({ agent, icon, changed }: { agent: AcpAgentSummary; icon?: str
   const toggle = (next: Panel) => setPanel((open) => (open === next ? null : next))
   const fix = (() => {
     switch (status.fix) {
-      case 'update': return <Button testId={`acp-agent-update-${agent.instance}`} size="sm" busy={busy === 'update'} disabled={!!busy} onClick={() => void upgrade()}>Update</Button>
-      case 'reinstall': return <Button testId={`acp-agent-reinstall-${agent.instance}`} size="sm" busy={busy === 'update'} disabled={!!busy} onClick={() => void upgrade()}>Install again</Button>
+      case 'update': return <Button testId={`acp-agent-update-${agent.instance}`} size="sm" busy={busy === 'update' || busy === 'reinstall'} disabled={!!busy} onClick={() => void upgrade()}>Update</Button>
+      case 'reinstall': return <Button testId={`acp-agent-reinstall-${agent.instance}`} size="sm" busy={busy === 'update' || busy === 'reinstall'} disabled={!!busy} onClick={() => void upgrade()}>Install again</Button>
       case 'add_key': return <Button testId={`acp-agent-add-key-${agent.instance}`} size="sm" onClick={() => toggle(status.key ? 'key' : 'keys')}>Add key</Button>
       case 'sign_in': return <Button testId={`acp-agent-sign-in-${agent.instance}`} size="sm" onClick={() => toggle('terminal')}>Sign in</Button>
       case 'edit_command': return <Button testId={`acp-agent-fix-${agent.instance}`} size="sm" onClick={() => toggle('command')}>Fix command</Button>
@@ -111,6 +114,7 @@ function AgentRow({ agent, icon, changed }: { agent: AcpAgentSummary; icon?: str
     }
   })()
   return <div testId={`acp-agent-${agent.instance}`} style={{ display: 'flex', flexDirection: 'column' }}>
+    <div testId={`acp-agent-announcer-${agent.instance}`} role="status" aria-live="polite" aria-label={addedAgentSpoken({ name: agent.name, action: busy })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Row
       title={agent.name}
       lead={<div style={{ display: 'flex', paddingRight: 4 }}><AgentTile name={agent.name} svg={icon} size={40} testId={`acp-agent-logo-${agent.instance}`} /></div>}
