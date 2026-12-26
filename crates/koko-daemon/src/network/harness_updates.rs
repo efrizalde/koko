@@ -76,7 +76,7 @@ fn kinds_for(kinds: &[ProviderKind], features: Option<&[String]>) -> Option<Vec<
     (kinds.is_empty() || !named.is_empty()).then_some(named)
 }
 
-/// Whether a member has said it can read the kinds older machines can't.
+/// Whether a member has said it can read the `muse` kind.
 pub(super) fn reads_muse(state: &AppState, member: &str) -> bool {
     let presence = state.network.peers.status(member).presence;
     presence.is_some_and(|presence| presence.features.iter().any(|feature| feature == features::MUSE_V1))

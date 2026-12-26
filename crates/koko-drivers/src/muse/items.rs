@@ -302,6 +302,12 @@ pub(super) fn command_part(message: &UserMessage) -> Option<usize> {
     texts.enumerate().find(|(_, text)| text.trim_start().starts_with('/')).map(|(at, _)| at)
 }
 
+/// Whether a part Koko put ahead of a message holds for that turn only. Koko sends these again with every turn they
+/// hold for.
+pub(super) fn of_one_turn(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Text { text } if ["[Koko interaction mode:", "[Koko thread goal]"].iter().any(|start| text.starts_with(start)))
+}
+
 /// The name and the rest of a message that starts with a slash command.
 pub(super) fn split_command(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim().strip_prefix('/')?;

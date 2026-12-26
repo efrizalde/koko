@@ -471,7 +471,14 @@ async fn context_ahead_of_a_goal_command_goes_with_the_next_message() {
         done.unwrap();
         (sent["method"].as_str().unwrap().to_owned(), sent["params"]["input"].clone())
     };
-    assert_eq!(send(vec![text("PR 7 is checked out."), text("/goal pause")]).await.0, "goal/pause");
+    // The mode and the chat's goal may have changed by then, and Koko sends them again while they hold.
+    let plan = text(&format!("{}\n\n", InteractionMode::Plan.instruction().unwrap()));
+    let goal: koko_protocol::methods::ThreadGoal =
+        serde_json::from_value(json!({ "text": "Ship it", "revision": 1, "updated_at": "2026-12-27T00:00:00Z" })).unwrap();
+    let goal = text(&format!("{}\n\n", goal.instruction().unwrap()));
+    assert_eq!(send(vec![text("PR 7 is checked out."), goal, plan, text("/goal pause")]).await.0, "goal/pause");
+    let refused = handle.send_message("m", &UserMessage { parts: vec![text("/goal ship it")] }).await;
+    assert!(refused.is_err(), "a goal would start without what still waits");
     let (method, input) = send(vec![text("Go on.")]).await;
     assert_eq!((method.as_str(), &input[0]["text"]), ("turn/start", &json!("PR 7 is checked out.\n\nGo on.")));
     assert_eq!(send(vec![text("And then?")]).await.1[0]["text"], "And then?");

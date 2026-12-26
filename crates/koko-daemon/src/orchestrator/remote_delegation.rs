@@ -1414,9 +1414,9 @@ impl Orchestrator {
             methods::PeerSchedulesList::NAME => {
                 let mut listed = Box::pin(self.peer_schedules_list(from_value(params)?)).await;
                 if let Ok(listed) = &mut listed
-                    && !self.reads_newer_kinds(from)
+                    && !self.reads_muse(from)
                 {
-                    listed.schedules.retain(|row| row.schedule.provider.kind.older_peers_read());
+                    listed.schedules.retain(|row| row.schedule.provider.kind != ProviderKind::Muse);
                 }
                 to_value(listed)
             }
@@ -1427,8 +1427,8 @@ impl Orchestrator {
             PeerMoveAbort::NAME => to_value(Box::pin(self.accept_move_status(from, from_value(params)?, true)).await),
             methods::PeerAccountsList::NAME => {
                 let mut accounts = self.delegation_accounts().await;
-                if !self.reads_newer_kinds(from) {
-                    accounts.retain(|account| account.provider.older_peers_read());
+                if !self.reads_muse(from) {
+                    accounts.retain(|account| account.provider != ProviderKind::Muse);
                 }
                 to_value(Ok::<_, RpcError>(methods::PeerAccountsListResult { accounts }))
             }
@@ -1439,9 +1439,8 @@ impl Orchestrator {
         }
     }
 
-    /// Whether a member has said it reads the kinds older machines can't: one row of such a kind costs those the whole
-    /// answer.
-    fn reads_newer_kinds(&self, member: &str) -> bool {
+    /// Whether a member has said it reads the `muse` kind: one such row costs a machine that can't the whole answer.
+    fn reads_muse(&self, member: &str) -> bool {
         let features = self.remote_hub().and_then(|hub| hub.target(member)).and_then(|target| target.features);
         features.is_some_and(|list| list.iter().any(|feature| feature == features::MUSE_V1))
     }

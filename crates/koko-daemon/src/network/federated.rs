@@ -55,7 +55,7 @@ pub fn refuse_all(tool: &str) -> String {
 /// `peer.federated.read`: this machine's notes or tasks, for another member.
 pub async fn serve_read(state: &AppState, asker: &str, read: PeerFederatedReadParams) -> Result<PeerFederatedReadResult, RpcError> {
     let orchestrator = state.orchestrator.clone();
-    let reads_all = super::harness_updates::reads_muse(state, asker);
+    let reads_muse = super::harness_updates::reads_muse(state, asker);
     tokio::task::spawn_blocking(move || -> anyhow::Result<PeerFederatedReadResult> {
         let mut result = PeerFederatedReadResult::default();
         match read {
@@ -71,10 +71,10 @@ pub async fn serve_read(state: &AppState, asker: &str, read: PeerFederatedReadPa
             }
             PeerFederatedReadParams::TaskItemsList => {
                 let mut tasks = orchestrator.task_items_list()?;
-                if !reads_all {
+                if !reads_muse {
                     // One run of a kind the asker can't read would cost it this machine's whole list.
                     for task in &mut tasks {
-                        task.runs.retain(|run| run.provider.kind.older_peers_read());
+                        task.runs.retain(|run| run.provider.kind != ProviderKind::Muse);
                     }
                 }
                 result.task_items = Some(TaskItemsListResult { tasks, federation: None });

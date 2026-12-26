@@ -612,7 +612,8 @@ struct Session {
     wanted: Mutex<Wanted>,
     /// The skills Muse lists, each a `/name` it can run.
     skills: Mutex<Vec<String>>,
-    /// What Koko put ahead of a `/goal`, which has no place for it. The next message takes it along.
+    /// What Koko tells a session once and put ahead of a `/goal`, which has no place for it. The next message takes it
+    /// along.
     carried: Mutex<Vec<ContentPart>>,
     root: String,
 }
@@ -935,8 +936,9 @@ impl AgentSession for Handle {
                 _ => None,
             });
             if let Some(("goal", arguments)) = items::split_command(&prose.collect::<String>()) {
-                session.goal(message_id, arguments, at == 0).await?;
-                session.carried.lock().await.extend_from_slice(&message.parts[..at]);
+                let alone = at == 0 && session.carried.lock().await.is_empty();
+                session.goal(message_id, arguments, alone).await?;
+                session.carried.lock().await.extend(message.parts[..at].iter().filter(|part| !items::of_one_turn(part)).cloned());
                 return Ok(());
             }
         }

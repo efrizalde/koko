@@ -1074,7 +1074,13 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         PeerGroupsSync::NAME => ok(super::group_sync::serve(state, parse(params)?).await?),
         PeerGroupBundle::NAME => ok(super::group_sync::serve_bundle(state, &link.machine_id, parse(params)?).await?),
         PeerItemEdit::NAME => super::item_edits::serve(state, &link.machine_id, parse(params)?),
-        PeerListSnapshot::NAME => ok(super::list_cache::local(state)?),
+        PeerListSnapshot::NAME => {
+            let mut lists = super::list_cache::local(state)?;
+            if !super::harness_updates::reads_muse(state, &link.machine_id) {
+                lists.threads.retain(|thread| thread.provider.kind != ProviderKind::Muse);
+            }
+            ok(lists)
+        }
         PeerSpacesSync::NAME => ok(super::spaces::serve(state, link, parse(params)?).await?),
         PeerSpaceLogo::NAME => ok(super::spaces::serve_logo(state, parse(params)?)?),
         PeerOpsSync::NAME => {
