@@ -2139,7 +2139,7 @@ export const Composer = memo(function Composer({
         { title: "Skills and plugins", icon: "sparkles", onPress: () => openCapabilities("Skills") },
       ],
     },
-    {
+    ...(chatOnly ? [] : [{
       title: "Prompt",
       inline: true,
       children: [
@@ -2162,7 +2162,7 @@ export const Composer = memo(function Composer({
           onPress: () => setStashOpen(true),
         },
       ],
-    },
+    }] satisfies MenuItem[]),
   ];
   const modeItems: MenuItem[] = [
     ...(onSteer

@@ -452,7 +452,7 @@ const SubagentRow = memo(function SubagentRow({ thread }: { thread: Thread }) {
   const canStop = phase === 'working' && info.capabilities?.stop !== false
   const actions = canBackground || canStop ? <>
     {canBackground && <IconAction testId={`subagent-background-${thread.id}`} label={`Run ${thread.title || 'subagent'} in background`} glyph={G.background} size={13} onClick={() => void controlSubagent(thread, 'background')} />}
-    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stopOutline} color={t.red} size={14} onClick={() => void controlSubagent(thread, 'stop')} />}
+    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stopOutline} color={t.textSecondary} size={14} onClick={() => void controlSubagent(thread, 'stop')} />}
   </> : undefined
   const tree = useTreeSlot()
   return (
@@ -485,7 +485,7 @@ const TaskRow = memo(function TaskRow({ task, threadId }: { task: RuntimeTask; t
   const name = summary.text || 'background task'
   const stop = () => { setAsked(true); void stopRuntimeTask(task).then(ok => { if (!ok) setAsked(false) }) }
   const actions = stopping || (task.capabilities.stop && isActiveTask(task))
-    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stopOutline} color={t.red} size={14} busy={stopping} onClick={stop} />
+    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stopOutline} color={t.textSecondary} size={14} busy={stopping} onClick={stop} />
     : undefined
   return (
     <Row testId={`runtime-task-${task.id}`} onOpen={() => showDock(threadId, 'activity')} glyph={<Icon source={process ? G.terminal : task.kind === 'agent' ? T.robot : G.workflow} size={14} color={ink(t, 0.5)} />}

@@ -360,7 +360,9 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         approval
             ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
             : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
-            : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
+            : isSummonedCard(approval) ? 'Choose above to continue'
+            : pal && supportsPalJoin(threadId) ? `Message ${pal.profile.name || 'your Pal'}…`
+            : 'Resolve this approval request to continue'
             : running && !(pal && supportsPalJoin(threadId))
               ? 'Ask for follow-up changes'
               : pal

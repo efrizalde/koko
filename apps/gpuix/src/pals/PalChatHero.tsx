@@ -2,14 +2,17 @@
 // - Active chat: a bigger floating circular avatar centered at the top, with a frosted pill chip directly underneath
 //   holding the Pal's name and (only when something active/meaningful is happening) a quiet status line. Chat scrolls
 //   cleanly underneath with zero cropping while keeping the name and status 100% readable.
-// - Empty chat / first open: big floating avatar + name + intro. No model pick is asked for.
+// - Empty chat / first open: big floating avatar + name + intro + starter prompts. No model pick is asked for.
 import { useEffect, useState } from 'react'
 import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { toggleDock } from '../dock/store.ts'
+import { Icon } from '../icons.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { useWebOcclusionRef } from '../native/web-occlusion.ts'
-import { frostBackdrop, frostFill, frostHoverFill, useGlass } from '../platform/glass.ts'
-import { focusPane, useApp, usePaneAccess } from '../state.ts'
+import { N } from '../nav/glyphs.ts'
+import { frostBackdrop, frostFill, frostHoverFill, raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
+import { toastProblem } from '../problems/toast.ts'
+import { focusPane, requireThreadClient, useApp, usePaneAccess } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { pickPalActivityPhrase, resolvePalActivityCategory } from './activityPhrases.ts'
 import { usePalMark } from './marks.tsx'
@@ -190,13 +193,47 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
   )
 }
 
-/** Centered empty-chat hero: the Pal, its status and its introduction. */
+function starterPrompts(pal: Pal): readonly string[] {
+  if (pal.built_in) {
+    return [
+      'What can we tackle today?',
+      'Remember how I like to work',
+      'Help me plan my next task',
+    ]
+  }
+  return [
+    `Introduce yourself, ${pal.profile.name || 'Pal'}`,
+    'Help me plan what comes next',
+    'Remember my preferences',
+  ]
+}
+
+/** Centered empty-chat hero: the Pal, its status, its introduction and starter prompts. */
 export function PalEmptyHero({ pal }: { pal: Pal }) {
   const t = useTheme()
+  const g = useGlass()
   const pane = usePaneAccess()
+  const dark = t.variant === 'dark'
+  const threadId = useApp((s) => s.selectedId)
+  const machineId = useApp((s) => s.selectedMachineId)
+  const [sendingStarter, setSendingStarter] = useState<string | null>(null)
   const { ring, status } = useSmartStatus(pal)
   const name = pal.profile.name || 'Untitled Pal'
   const intro = pal.profile.description.trim()
+  const sendStarter = async (prompt: string) => {
+    if (!threadId || sendingStarter) return
+    setSendingStarter(prompt)
+    try {
+      await requireThreadClient(threadId, machineId).call('threads.send', {
+        thread_id: threadId,
+        message: { parts: [{ type: 'text', text: prompt }] },
+      })
+    } catch (err) {
+      toastProblem(err, { action: `message ${name}` })
+    } finally {
+      setSendingStarter(null)
+    }
+  }
   return (
     <div
       testId="pal-empty-hero"
@@ -244,6 +281,41 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
         {intro && (
           <Label color={t.textSecondary} size={13.5} lineHeight={20} style={{ textAlign: 'center', maxWidth: 420 }}>{intro}</Label>
         )}
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, maxWidth: 480 }}>
+        {starterPrompts(pal).map((prompt) => {
+          const busy = sendingStarter === prompt
+          return (
+            <div
+              key={prompt}
+              role="button"
+              tabIndex={0}
+              aria-label={prompt}
+              testId="pal-starter-prompt"
+              onClick={() => void sendStarter(prompt)}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void sendStarter(prompt) }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                height: 30,
+                paddingLeft: 12,
+                paddingRight: 12,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: raisedRim(g, ink(t, dark ? 0.11 : 0.1)),
+                backgroundColor: raisedFill(g, ink(t, dark ? 0.04 : 0.03)),
+                cursor: sendingStarter ? 'default' : 'pointer',
+                opacity: sendingStarter && !busy ? 0.5 : 1,
+                hover: { backgroundColor: raisedFill(g, ink(t, dark ? 0.08 : 0.06), true) },
+              }}
+            >
+              <Label color={t.text} size={12} lineHeight={16} weight={500}>{busy ? 'Sending…' : prompt}</Label>
+              <Icon source={N.arrowRight} size={11} color={t.textTertiary} style={{ pointerEvents: 'none' }} />
+            </div>
+          )
+        })}
       </div>
     </div>
   )
