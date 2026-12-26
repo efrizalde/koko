@@ -2864,7 +2864,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 GitStashPop::NAME => "pop",
                 _ => "drop",
             };
-            ok(crate::github::stash_action(&cwd, action, p.index).await.map_err(bad)?)
+            ok(crate::github::stash_action(&cwd, action, p.index, p.expected_id.as_deref()).await.map_err(bad)?)
         }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
