@@ -23,9 +23,9 @@ export interface ForkSheetSpokenState {
 export function forkSheetSpoken(state: ForkSheetSpokenState): string {
   if (state.action) return state.action
   const waits = [
-    state.writing ? 'Writing the hand-off note.' : null,
-    state.checkingAgents ? `Checking which agents ${state.checkingAgents} has.` : null,
     state.asking ? `Asking ${state.asking} where it keeps projects.` : null,
+    state.checkingAgents ? `Checking which agents ${state.checkingAgents} has.` : null,
+    state.writing ? 'Writing the hand-off note.' : null,
   ].filter(Boolean)
   if (waits.length) return waits.join(' ')
   return state.noteReady ? 'Hand-off note ready.' : ''
