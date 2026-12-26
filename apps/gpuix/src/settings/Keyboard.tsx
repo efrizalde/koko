@@ -26,6 +26,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { stateFilePath } from '../shell/persist.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
+import { keyboardSpoken } from './keyboardSpoken.ts'
 
 const chordLabel = (chord: Chord) => shortcutLabel(chordCaps(chord).join(''))
 
@@ -115,8 +116,16 @@ export function Keyboard() {
     : BUILTIN_CHORDS.filter((builtin) => matchesShortcutSearch(builtin.label, 'Everywhere', parseChord(builtin.chord), query))
   const dropped = droppedBindings()
   const anyCustom = dropped.length > 0 || BINDABLE_COMMANDS.some((command) => isCustomized(command.id))
+  const spoken = keyboardSpoken({
+    query, commands: commands.length, builtins: builtins.length, finding,
+    foundChord: found ? chordLabel(found) : null,
+    ownerLabels: owners?.commands.map((owner) => owner.command.label) ?? [],
+    builtinLabels: owners ? builtins.map((builtin) => builtin.label) : [],
+    findNote,
+  })
 
   return <>
+    <div testId="keyboard-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section
       id="keyboard-shortcuts"
       title="Shortcuts"
