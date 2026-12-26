@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { formatBytes, reclaimView } from './Storage.tsx'
+import { formatBytes, reclaimView, storageSpoken, STORAGE_FAILED } from './Storage.tsx'
 import type { StorageStats } from '../../../../packages/koko-client/src/types.ts'
 
 const GB = 1_000_000_000
@@ -30,4 +30,22 @@ test('the reclaim row offers only an action that can run', () => {
   expect(reclaimView(stats({ reclaim: { state: 'failed', message: 'x' } })).kind).toBe('failed')
   // Running wins over everything that would keep a new run from starting.
   expect(reclaimView(stats({ free_disk_bytes: 0, reclaim: { state: 'running', written_bytes: 0, total_bytes: 1 } })).kind).toBe('reclaiming')
+})
+
+test('the storage section speaks its sizes and reclaim state', () => {
+  const here = 'this computer'
+  const ready = 'Storage ready. Database 7.5 GB, images and files 4.1 GB.'
+  expect(storageSpoken(null, false, here)).toBe('Reading storage sizes.')
+  expect(storageSpoken(null, true, here)).toBe(STORAGE_FAILED)
+  expect(storageSpoken(stats(), false, here)).toBe(`${ready} About 4.9 GB can be reclaimed.`)
+  expect(storageSpoken(stats({ terminal_scrollback_bytes: 512 }), false, here)).toContain('terminal history 512 bytes.')
+  expect(storageSpoken(stats({ reclaimable_bytes: 1024 }), false, here)).toBe(`${ready} Nothing to reclaim.`)
+  expect(storageSpoken(stats({ media_rewrite: { processed: 8_400, total: 13_100, done: false } }), false, here)).toBe(`${ready} Images are still moving out of the database.`)
+  expect(storageSpoken(stats({ free_disk_bytes: 1.8 * GB }), false, here)).toBe(`${ready} Reclaiming needs about 5.2 GB free, and this computer has 1.8 GB.`)
+  // Progress numbers stay out, so notifications cannot re-announce them.
+  const running = storageSpoken(stats({ reclaim: { state: 'running', written_bytes: 1.1 * GB, total_bytes: 2.6 * GB } }), false, here)
+  expect(running).toBe(`${ready} Reclaiming space.`)
+  expect(storageSpoken(stats({ reclaim: { state: 'running', written_bytes: 2 * GB, total_bytes: 2.6 * GB } }), false, here)).toBe(running)
+  expect(storageSpoken(stats({ reclaim: { state: 'done', freed_bytes: 4.9 * GB } }), false, here)).toBe(`${ready} Freed 4.9 GB.`)
+  expect(storageSpoken(stats({ reclaim: { state: 'failed', message: 'x' } }), false, here)).toContain('Reclaiming stopped before it finished. Your data is unchanged.')
 })

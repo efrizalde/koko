@@ -57,6 +57,33 @@ export function reclaimView(stats: StorageStats | null): ReclaimView {
   return { kind: 'idle', free: stats.reclaimable_bytes + files }
 }
 
+export const STORAGE_FAILED = 'Koko could not read the sizes. Reopen this page to try again.'
+export const STORAGE_RECLAIM_FAILED = 'Reclaiming stopped before it finished.'
+export const STORAGE_RECLAIM_FAILED_BODY = 'Your data is unchanged. Try again, and keep Koko open until it’s done.'
+
+/**
+ * Spoken summary for the Storage section. The loading, failed, and
+ * reclaim lines are plain text with no live role, so the announcer is
+ * their single spoken source. Progress numbers stay out: reclaim
+ * notifications and the image move poll would re-announce them every
+ * few seconds, so those states speak once by name.
+ */
+export function storageSpoken(stats: StorageStats | null, error: boolean, here: string): string {
+  if (!stats) return error ? STORAGE_FAILED : 'Reading storage sizes.'
+  const view = reclaimView(stats)
+  const sizes = `Storage ready. Database ${formatBytes(stats.database_bytes)}, images and files ${formatBytes(stats.files_bytes)}${(stats.terminal_scrollback_bytes ?? 0) > 0 ? `, terminal history ${formatBytes(stats.terminal_scrollback_bytes!)}` : ''}.`
+  switch (view.kind) {
+    case 'idle': return `${sizes} About ${formatBytes(view.free)} can be reclaimed.`
+    case 'moving': return `${sizes} Images are still moving out of the database.`
+    case 'reclaiming': return `${sizes} Reclaiming space.`
+    case 'done': return `${sizes} Freed ${formatBytes(view.freed)}.`
+    case 'low-disk': return `${sizes} Reclaiming needs about ${formatBytes(view.need)} free, and ${here} has ${formatBytes(view.free)}.`
+    case 'nothing': return `${sizes} Nothing to reclaim.`
+    case 'failed': return `${sizes} ${STORAGE_RECLAIM_FAILED} ${STORAGE_RECLAIM_FAILED_BODY}`
+    case 'loading': return sizes
+  }
+}
+
 /** The daemon's numbers, kept current while the page is open: progress arrives as notifications, the rewrite is read every few seconds. */
 function useStorageStats() {
   const resource = useResource('storage.stats', {})
@@ -172,7 +199,7 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
   let action: React.ReactNode = null
   switch (view.kind) {
     case 'loading':
-      description = secondary(error ? 'Koko could not read the sizes. Reopen this page to try again.' : 'Reading sizes…')
+      description = secondary(error ? STORAGE_FAILED : 'Reading sizes…')
       break
     case 'idle':
       description = secondary(`Compacts the database to free about ${formatBytes(view.free)}. It takes a few minutes, and you can keep working.`)
@@ -201,8 +228,8 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
     case 'failed':
       // GPUIX text has one colour per label: the red first sentence sits on its own line.
       description = <div style={{ display: 'flex', flexDirection: 'column', maxWidth: METER, width: '100%' }}>
-        <Label color={t.red} size={14} lineHeight={21.7}>Reclaiming stopped before it finished.</Label>
-        {secondary('Your data is unchanged. Try again, and keep Koko open until it’s done.')}
+        <Label color={t.red} size={14} lineHeight={21.7}>{STORAGE_RECLAIM_FAILED}</Label>
+        {secondary(STORAGE_RECLAIM_FAILED_BODY)}
       </div>
       action = <Button testId="storage-reclaim" busy={starting} onClick={start}>Try again</Button>
       break
@@ -211,7 +238,9 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
   const movingLine = rewrite && !rewrite.done
     ? rewrite.total > 0 ? `Moving images out of the database · ${counts.format(Math.min(rewrite.processed, rewrite.total))} of ${counts.format(rewrite.total)}` : 'Moving images out of the database'
     : null
-  return <Section id="storage" title="Storage">
+  return <>
+    <div testId="storage-announcer" role="status" aria-live="polite" aria-label={storageSpoken(stats, error, here)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="storage" title="Storage">
     <Row title="Database" description="Threads, their history and settings."><Value bytes={database} /></Row>
     <Row title="Images and files" description={movingLine
       ? <Described extra={<Progress testId="storage-move-meter" value={rewrite!.total ? rewrite!.processed / rewrite!.total : 0} line={movingLine} />}>{secondary('Screenshots, pasted images and documents agents read.')}</Described>
@@ -220,5 +249,6 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
     <div testId={`storage-reclaim-${view.kind}`} style={{ display: 'flex', flexDirection: 'column' }}>
       <Row title="Reclaim space" description={description}>{action}</Row>
     </div>
-  </Section>
+    </Section>
+  </>
 }
