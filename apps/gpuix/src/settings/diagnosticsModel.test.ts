@@ -3,7 +3,7 @@
 // updates that could not be queued.
 import { describe, expect, test } from 'bun:test'
 import type { ProviderPumpHealth } from '../../../../packages/koko-client/src/types.ts'
-import { ingressLost, pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
+import { diagnosticsSpoken, ingressLost, pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
 
 const pump = (patch: Partial<ProviderPumpHealth> = {}): ProviderPumpHealth => ({
   thread_id: 'thread-1' as ProviderPumpHealth['thread_id'],
@@ -53,5 +53,26 @@ describe('diagnostics pump rows', () => {
     expect(pumpDescription(pump({ state: 'degraded' }))).toBe('Output saving is having trouble')
     expect(pumpStateLabel(pump({ state: 'recovering' }))).toBe('Recovering')
     expect(pumpStateLabel(pump({ state: 'starting', ingress_dropped: 1 }))).toBe('Starting')
+  })
+})
+
+describe('diagnostics spoken results', () => {
+  const base = { entries: null, pumps: 0, loading: false, clearing: false }
+
+  test('loading, empty, settled, and clearing each speak once', () => {
+    expect(diagnosticsSpoken({ ...base, loading: true })).toBe('Reading diagnostics.')
+    expect(diagnosticsSpoken({ ...base, entries: 0 })).toBe('Diagnostics ready. Nothing has been captured.')
+    expect(diagnosticsSpoken({ ...base, entries: 1 })).toBe('Diagnostics ready. 1 unrecognized provider event type.')
+    expect(diagnosticsSpoken({ ...base, entries: 3, pumps: 1 })).toBe(
+      'Diagnostics ready. 3 unrecognized provider event types. 1 session with lost agent output.',
+    )
+    expect(diagnosticsSpoken({ ...base, entries: 0, pumps: 2 })).toBe(
+      'Diagnostics ready. Nothing has been captured. 2 sessions with lost agent output.',
+    )
+    expect(diagnosticsSpoken({ ...base, entries: 3, clearing: true })).toBe('Clearing diagnostics.')
+  })
+
+  test('a re-read replaces the standing count instead of leaving it current', () => {
+    expect(diagnosticsSpoken({ ...base, entries: 3, loading: true })).toBe('Reading diagnostics.')
   })
 })

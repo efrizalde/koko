@@ -498,6 +498,7 @@ const UNICODE_COMMANDS: Record<string, string> = {
   // Logic & sets
   forall: '∀', exists: '∃', nexists: '∄', in: '∈', notin: '∉', ni: '∋',
   subset: '⊂', subseteq: '⊆', supset: '⊃', supseteq: '⊇', nsubset: '⊄',
+  subsetneq: '⊊', supsetneq: '⊋', nsubseteq: '⊈', nsupseteq: '⊉',
   cup: '∪', cap: '∩', setminus: '∖', emptyset: '∅', varnothing: '∅',
   land: '∧', wedge: '∧', lor: '∨', vee: '∨', lnot: '¬', neg: '¬', top: '⊤', bot: '⊥',
   vdash: '⊢', vDash: '⊨',
@@ -514,7 +515,7 @@ const UNICODE_COMMANDS: Record<string, string> = {
   cdots: '⋯', ldots: '…', dots: '…', vdots: '⋮', ddots: '⋱',
   quad: ' ', qquad: '  ', ',': ' ', ';': ' ', ':': ' ', '!': '',
   langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
-  Vert: '‖', bmod: 'mod', mod: 'mod',
+  Vert: '‖', '|': '‖', bmod: 'mod', mod: 'mod',
 }
 
 /** Combining marks for TeX accents, applied to the accented character. */
@@ -584,6 +585,24 @@ function readBalancedArg(input: string, from: number): { value: string; next: nu
   return { value: input[i]!, next: i + 1 }
 }
 
+/** Fences an inline environment keeps, by name: a matrix keeps its brackets, cases keep their brace. */
+const ENV_FENCES: Record<string, readonly [string, string]> = {
+  pmatrix: ['(', ')'], bmatrix: ['[', ']'], Bmatrix: ['{', '}'],
+  vmatrix: ['|', '|'], Vmatrix: ['‖', '‖'], cases: ['{', ''], dcases: ['{', ''], rcases: ['', '}'],
+}
+
+/** One environment body as inline rows: `\\` ends a row, `&` ends a cell, alignment cells join plainly. */
+function envToUnicode(env: string, body: string, depth: number): string {
+  const rows = body
+    .split(/\\\\(?:\[[^\]]*\])?/)
+    .map(row => row.split(/(?<!\\)&/).map(cell => texToUnicode(cell, depth + 1)).filter(Boolean))
+    .filter(cells => cells.length)
+  const matrix = /matrix$/.test(env) || env === 'array' || env === 'subarray' || env.endsWith('cases')
+  const text = rows.map(cells => cells.join(matrix ? ', ' : ' ')).join('; ')
+  const fence = ENV_FENCES[env]
+  return fence ? `${fence[0]}${text}${fence[1]}` : text
+}
+
 /** Convert inline TeX/LaTeX markup into crisp Unicode typography via a single linear pass. */
 export function texToUnicode(tex: string, depth = 0): string {
   const input = tex.trim()
@@ -605,6 +624,49 @@ export function texToUnicode(tex: string, depth = 0): string {
       const cmd = input.slice(i + 1, end)
       i = end
       if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
+      // An environment inside an inline formula (`$\begin{pmatrix}…$`) reads as its rows;
+      // without this the name glues to the body (`beginpmatrix a & b`). Unknown names stay
+      // literal, and an unclosed environment keeps the plain reading while it streams.
+      if (cmd === 'begin') {
+        const name = readBalancedArg(input, i)
+        const env = name.value.trim()
+        if (MATH_ENVS.has(env)) {
+          let bodyStart = name.next
+          // Column specs and placement hints are layout, not content: `\begin{array}{cc}`, `\begin{aligned}[t]`.
+          if ((env === 'array' || env === 'subarray') && input[bodyStart] === '{') bodyStart = readBalancedArg(input, bodyStart).next
+          else if (input[bodyStart] === '[') {
+            const close = input.indexOf(']', bodyStart + 1)
+            if (close > bodyStart) bodyStart = close + 1
+          }
+          const endMark = `\\end{${env}}`
+          let scan = bodyStart
+          let nested = 1
+          let bodyEnd = -1
+          while (scan < input.length) {
+            const openAt = input.indexOf(`\\begin{${env}}`, scan)
+            const closeAt = input.indexOf(endMark, scan)
+            if (closeAt < 0) break
+            if (openAt >= 0 && openAt < closeAt) { nested++; scan = openAt + env.length + 8; continue }
+            nested--
+            if (!nested) { bodyEnd = closeAt; break }
+            scan = closeAt + endMark.length
+          }
+          if (bodyEnd >= 0) {
+            out += envToUnicode(env, input.slice(bodyStart, bodyEnd), depth)
+            i = bodyEnd + endMark.length
+            continue
+          }
+        }
+        out += cmd
+        continue
+      }
+      if (cmd === 'underbrace' || cmd === 'overbrace') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        out += /[+\-\s/]/.test(inner) ? `(${inner})` : inner
+        continue
+      }
       if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigl' || cmd === 'bigr') {
         while (i < input.length && input[i] === ' ') i++
         if (input[i] === '.') i++

@@ -223,10 +223,31 @@ test('a turn comment goes stale when a later turn changed its added lines', () =
   expect(changed.stale).toBe(true)
   expect(changed.startLine).toBe(2)
   expect(staleAgainstThreadPatch(turn, '').stale).toBe(true)
-  // A quote with context lines, or on removed lines, can be absent from the
-  // cumulative patch without having changed, so it is left as it is.
+  // A mixed quote rechecks its added lines: context lines prove nothing
+  // (the cumulative patch trims them), so a changed added line goes stale
+  // while a trimmed or changed context line alone does not stale it.
   const withContext = comment({ source: 'turn:t1' })
-  expect(staleAgainstThreadPatch(withContext, PATCH.replace('const b = 3', 'const b = 30'))).toBe(withContext)
+  expect(staleAgainstThreadPatch(withContext, PATCH)).toBe(withContext)
+  expect(staleAgainstThreadPatch(withContext, PATCH.replace(' const c = 4\n', ''))).toBe(withContext)
+  expect(staleAgainstThreadPatch(withContext, PATCH.replace('const c = 4', 'const c = 40'))).toBe(withContext)
+  expect(staleAgainstThreadPatch(withContext, PATCH.replace('const b = 3', 'const b = 30')).stale).toBe(true)
+  // Added runs split by a context line each have to survive on their own.
+  const twoRuns = comment({
+    source: 'turn:t1',
+    endLine: 5,
+    quoted: [
+      { kind: 'add', text: 'const b = 3' },
+      { kind: 'ctx', text: 'const c = 4' },
+      { kind: 'add', text: 'const e = 6' },
+    ],
+  })
+  const bothRuns = PATCH.replace(' const d = 5\n', ' const d = 5\n+const e = 6\n')
+  expect(staleAgainstThreadPatch(twoRuns, bothRuns)).toBe(twoRuns)
+  expect(staleAgainstThreadPatch(twoRuns, bothRuns.replace('const e = 6', 'const e = 60')).stale).toBe(true)
+  // A quote with no added lines, or on removed lines, can be absent from
+  // the cumulative patch without having changed, so it is left as it is.
+  const contextOnly = comment({ source: 'turn:t1', startLine: 3, endLine: 3, quoted: quoteRange(PATCH, 'src/a.ts', 'new', 3, 3) })
+  expect(staleAgainstThreadPatch(contextOnly, '')).toBe(contextOnly)
   const removed = comment({ source: 'turn:t1', side: 'old', endLine: 2, quoted: quoteRange(PATCH, 'src/a.ts', 'old', 2, 2) })
   expect(staleAgainstThreadPatch(removed, '')).toBe(removed)
   // Already stale stays stale, and a multi-file patch for other files proves nothing.
@@ -244,8 +265,9 @@ test('the queue rechecks turn and commit comments against the thread patch only'
   store.queue('t1', comment({ id: 'c2', source: 'commit:abc', endLine: 2, quoted: added }))
   store.queue('t1', comment({ id: 'c3', source: 'thread', endLine: 2, quoted: added }))
   store.queue('t1', comment({ id: 'c4', source: 'turn:old', path: 'src/other.ts', endLine: 2, quoted: added }))
+  store.queue('t1', comment({ id: 'c5', source: 'turn:old' }))
   store.recheckAgainstThread('t1', 'src/a.ts', PATCH.replace('const b = 3', 'const b = 30'))
-  expect(store.commentsFor('t1').map((entry) => entry.stale)).toEqual([true, true, false, false])
+  expect(store.commentsFor('t1').map((entry) => entry.stale)).toEqual([true, true, false, false, true])
 })
 
 test('queued comments survive a restart through the saved state', () => {
