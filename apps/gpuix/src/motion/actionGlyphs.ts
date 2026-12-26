@@ -46,6 +46,7 @@ export const A = {
   lineage: glyph('hierarchy'),
   panelLineage: glyph('flowchart-01'),
   removeWorktree: glyph('trash'),
+  mergeBranch: glyph('git-compare-arrows'),
   sideChat: glyph('bubble-chat-add'),
   newChatSelection: glyph('chat-add-01'),
   openDownstream: glyph('arrow-up-right-01'),

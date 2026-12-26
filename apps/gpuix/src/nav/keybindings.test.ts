@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, COMPOSER_COMMANDS, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -42,11 +42,13 @@ test('caps read as macOS glyphs for Kbd to convert', () => {
   expect(chordCaps(parseChord('mod+shift+q')!)).toEqual(['⌘', '⇧', 'Q'])
   expect(chordCaps(parseChord('q')!)).toEqual(['Q'])
   expect(chordCaps(parseChord('shift+f6')!)).toEqual(['⇧', 'F6'])
+  expect(chordCaps(parseChord('mod+shift+enter')!)).toEqual(['⌘', '⇧', '↵'])
 })
 
 test('built-in collisions are named, free chords are not', () => {
-  expect(builtinCollision(parseChord('mod+k')!)).toBe('Search')
-  expect(builtinCollision(parseChord('mod+shift+s')!)).toBe('Stash draft')
+  // Search is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+k')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+k')!).commands.map((owner) => owner.command.id)).toEqual(['open-search'])
   expect(builtinCollision(parseChord('mod+shift+q')!)).toBeNull()
   expect(builtinCollision(parseChord('q')!)).toBeNull()
 })
@@ -67,8 +69,13 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(chordOwners(parseChord('shift+f6')!).commands.map((owner) => owner.command.id)).toEqual(['previous-area'])
   expect(chordOwners(parseChord('f2')!).commands.map((owner) => owner.command.id)).toEqual(['rename-thread'])
   // The dock toggle is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+n')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+n')!).commands.map((owner) => owner.command.id)).toEqual(['new-chat'])
   expect(builtinCollision(parseChord('mod+j')!)).toBeNull()
   expect(chordOwners(parseChord('mod+j')!).commands.map((owner) => owner.command.id)).toEqual(['toggle-dock'])
+  // Find in thread is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+f')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+f')!).commands.map((owner) => owner.command.id)).toEqual(['find-in-thread'])
   expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
   expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
   expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
@@ -239,7 +246,22 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(21)
+  expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
+  expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
+  expect(searchCommands('')).toHaveLength(35)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -293,18 +315,80 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
     commands: [{ command: expect.objectContaining({ id: 'recent-thread-switcher' }), custom: false }],
     builtins: [],
   })
-  expect(chordOwners(parseChord('mod+k')!)).toEqual({ commands: [], builtins: ['Search'] })
+  expect(chordOwners(parseChord('mod+k')!).commands).toEqual([{ command: expect.objectContaining({ id: 'open-search' }), custom: false }])
+  expect(chordOwners(parseChord('mod+k')!).builtins).toEqual([])
   expect(chordOwners(parseChord('mod+shift+q')!)).toEqual({ commands: [], builtins: [] })
   setCommandBinding('cite-selection', 'mod+k')
   const shadow = chordOwners(parseChord('mod+k')!)
-  expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
-  expect(shadow.builtins).toEqual(['Search'])
+  // The custom binding shadows the shipped Search default on the same chord.
+  expect(shadow.commands).toEqual([
+    { command: expect.objectContaining({ id: 'cite-selection' }), custom: true },
+    { command: expect.objectContaining({ id: 'open-search' }), custom: false },
+  ])
+  expect(shadow.builtins).toEqual([])
   resetAllBindings()
+})
+
+test('mark thread unread ships on mod+shift+u, listed and rebindable', () => {
+  resetAllBindings()
+  const mark = THREAD_COMMANDS.find(command => command.id === 'mark-thread-unread')!
+  expect(mark.label).toBe('Mark thread unread')
+  expect(mark.defaultChord).toBe('mod+shift+u')
+  expect(mark.context).toBe('Thread')
+  expect(formatChord(commandChord('mark-thread-unread')!)).toBe('mod+shift+u')
+  expect(builtinCollision(parseChord('mod+shift+u')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+u')!).commands.map((owner) => owner.command.id)).toEqual(['mark-thread-unread'])
+  expect(searchCommands('mark unread').map(command => command.id)).toContain('mark-thread-unread')
+  expect(searchCommands('mod+shift+u').map(command => command.id)).toEqual(['mark-thread-unread'])
+  setCommandBinding('mark-thread-unread', 'alt+u')
+  expect(formatChord(commandChord('mark-thread-unread')!)).toBe('alt+u')
+  setCommandBinding('mark-thread-unread', null)
+  expect(commandChord('mark-thread-unread')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('mark-thread-unread')!)).toBe('mod+shift+u')
+})
+
+test('next thread needing attention ships on mod+shift+a, listed and rebindable', () => {
+  resetAllBindings()
+  const next = NAV_COMMANDS.find(command => command.id === 'next-attention')!
+  expect(next.label).toBe('Next thread needing attention')
+  expect(next.defaultChord).toBe('mod+shift+a')
+  expect(next.context).toBe('Everywhere')
+  expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
+  expect(builtinCollision(parseChord('mod+shift+a')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+a')!).commands.map((owner) => owner.command.id)).toEqual(['next-attention'])
+  expect(searchCommands('attention').map(command => command.id)).toContain('next-attention')
+  expect(searchCommands('mod+shift+a').map(command => command.id)).toEqual(['next-attention'])
+  setCommandBinding('next-attention', 'alt+a')
+  expect(formatChord(commandChord('next-attention')!)).toBe('alt+a')
+  setCommandBinding('next-attention', null)
+  expect(commandChord('next-attention')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
+})
+
+test('reopen tab ships on mod+shift+t, listed and rebindable', () => {
+  resetAllBindings()
+  const reopen = TAB_COMMANDS.find(command => command.id === 'reopen-tab')!
+  expect(reopen.label).toBe('Reopen tab')
+  expect(reopen.defaultChord).toBe('mod+shift+t')
+  expect(reopen.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('mod+shift+t')
+  expect(builtinCollision(parseChord('mod+shift+t')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+t')!).commands.map((owner) => owner.command.id)).toEqual(['reopen-tab'])
+  expect(searchCommands('reopen').map(command => command.id)).toContain('reopen-tab')
+  expect(searchCommands('mod+shift+t').map(command => command.id)).toEqual(['reopen-tab'])
+  setCommandBinding('reopen-tab', 'alt+t')
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('alt+t')
+  setCommandBinding('reopen-tab', null)
+  expect(commandChord('reopen-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('mod+shift+t')
 })
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'mark-thread-unread', 'toggle-thread-read', 'settle-thread'])
   const toggle = THREAD_COMMANDS.find(command => command.id === 'toggle-thread-read')!
   expect(toggle.defaultChord).toBeNull()
   expect(toggle.context).toBe('Thread')
@@ -387,7 +471,7 @@ test('recording the effort pair round-trips, and press-to-find names it', () => 
     const recorded = chordFromEvent({ key: '<', modifiers: { ctrl: true, shift: true } })!
     expect(formatChord(recorded)).toBe('ctrl+shift+,')
     expect(chordOwners(recorded).commands.map(owner => owner.command.id)).toEqual(['lower-reasoning-effort'])
-    // On macOS ⌃K is no built-in; ⌘K is Search.
+    // On macOS ⌃K is nobody's; ⌘K is the bindable Search command.
     expect(builtinCollision(parseChord('ctrl+k')!)).toBeNull()
     expect(sameChord(parseChord('ctrl+shift+,')!, parseChord('mod+shift+,')!)).toBe(false)
   } finally { restoreMac() }
@@ -398,7 +482,8 @@ test('recording the effort pair round-trips, and press-to-find names it', () => 
     expect(formatChord(recorded)).toBe('mod+shift+.')
     expect(chordOwners(recorded).commands.map(owner => owner.command.id)).toEqual(['raise-reasoning-effort'])
     expect(conflictingCommand('cite-selection', recorded)?.id).toBe('raise-reasoning-effort')
-    expect(builtinCollision(parseChord('ctrl+k')!)).toBe('Search')
+    expect(builtinCollision(parseChord('ctrl+k')!)).toBeNull()
+    expect(chordOwners(parseChord('ctrl+k')!).commands.map(owner => owner.command.id)).toEqual(['open-search'])
     expect(sameChord(parseChord('ctrl+shift+,')!, parseChord('mod+shift+,')!)).toBe(true)
   } finally { restoreWin() }
 })
@@ -424,7 +509,7 @@ test('a shipped effort default yields to an explicit binding on the same chord',
 
 test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   resetAllBindings()
-  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab'])
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab', 'close-pane', 'split-right', 'split-down'])
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
   expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
   expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
@@ -437,6 +522,138 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
 })
 
+test('close pane ships on mod+shift+w, listed and rebindable', () => {
+  resetAllBindings()
+  const close = TAB_COMMANDS.find(command => command.id === 'close-pane')!
+  expect(close.label).toBe('Close pane')
+  expect(close.defaultChord).toBe('mod+shift+w')
+  expect(close.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('close-pane')!)).toBe('mod+shift+w')
+  expect(builtinCollision(parseChord('mod+shift+w')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+w')!).commands.map((owner) => owner.command.id)).toEqual(['close-pane'])
+  expect(searchCommands('close pane').map(command => command.id)).toContain('close-pane')
+  expect(searchCommands('mod+shift+w').map(command => command.id)).toEqual(['close-pane'])
+  setCommandBinding('close-pane', 'alt+w')
+  expect(formatChord(commandChord('close-pane')!)).toBe('alt+w')
+  setCommandBinding('close-pane', null)
+  expect(commandChord('close-pane')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('close-pane')!)).toBe('mod+shift+w')
+})
+
+test('copy link or path ships on mod+shift+c, listed and rebindable', () => {
+  resetAllBindings()
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
+  expect(searchCommands('copy link').map(command => command.id)).toEqual(['copy-surface'])
+  expect(chordOwners(parseChord('mod+shift+c')!)).toEqual({
+    commands: [{ command: expect.objectContaining({ id: 'copy-surface' }), custom: false }],
+    builtins: [],
+  })
+  setCommandBinding('copy-surface', 'mod+shift+y')
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+y')
+  setCommandBinding('copy-surface', null)
+  expect(commandChord('copy-surface')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
+})
+
+test('stash draft ships on mod+shift+s, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'stash-draft')?.defaultChord)!
+  expect(chord).toEqual({ key: 's', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('stash-draft')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['stash-draft'])
+  expect(searchCommands('stash').map((command) => command.id)).toEqual(['stash-draft'])
+  setCommandBinding('stash-draft', 'mod+shift+d')
+  expect(commandChord('stash-draft')?.key).toBe('d')
+  setCommandBinding('stash-draft', null)
+  expect(commandChord('stash-draft')).toBeNull()
+  resetCommandBinding('stash-draft')
+  expect(commandChord('stash-draft')).toEqual(chord)
+})
+
+test('open parent thread ships per platform and rebinds like the rest', () => {
+  resetAllBindings()
+  const parent = NAV_COMMANDS.find(command => command.id === 'open-parent-thread')!
+  expect(parent.label).toBe('Open parent thread')
+  expect(parent.context).toBe('Thread')
+  let restore = setKeyPlatform('darwin')
+  try {
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('mod+up')
+    expect(chordCaps(commandChord('open-parent-thread')!)).toEqual(['⌘', '↑'])
+    expect(builtinCollision(parseChord('mod+up')!)).toBeNull()
+    expect(chordOwners(parseChord('mod+up')!).commands.map((owner) => owner.command.id)).toEqual(['open-parent-thread'])
+    expect(searchCommands('open parent').map(command => command.id)).toEqual(['open-parent-thread'])
+    // The queued follow-up commands match the same tokens through their labels.
+    expect(searchCommands('mod+up').map(command => command.id)).toEqual(['open-parent-thread', 'edit-newest-queued', 'send-oldest-queued'])
+  } finally { restore() }
+  restore = setKeyPlatform('linux')
+  try {
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
+    expect(chordCaps(commandChord('open-parent-thread')!)).toEqual(['⌥', '↑'])
+    expect(searchCommands('alt+up').map(command => command.id)).toEqual(['open-parent-thread'])
+    setCommandBinding('open-parent-thread', 'mod+shift+y')
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('mod+shift+y')
+    setCommandBinding('open-parent-thread', null)
+    expect(commandChord('open-parent-thread')).toBeNull()
+    resetAllBindings()
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
+  } finally { restore(); resetAllBindings() }
+})
+
+test('edit newest queued ships on mod+shift+e, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'edit-newest-queued')?.defaultChord)!
+  expect(chord).toEqual({ key: 'e', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('edit-newest-queued')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['edit-newest-queued'])
+  expect(searchCommands('edit newest').map((command) => command.id)).toEqual(['edit-newest-queued'])
+  setCommandBinding('edit-newest-queued', 'mod+shift+d')
+  expect(commandChord('edit-newest-queued')?.key).toBe('d')
+  setCommandBinding('edit-newest-queued', null)
+  expect(commandChord('edit-newest-queued')).toBeNull()
+  resetCommandBinding('edit-newest-queued')
+  expect(commandChord('edit-newest-queued')).toEqual(chord)
+})
+
+test('split right and down ship on mod+\\ and mod+shift+\\, listed and rebindable', () => {
+  resetAllBindings()
+  const right = TAB_COMMANDS.find(command => command.id === 'split-right')!
+  const down = TAB_COMMANDS.find(command => command.id === 'split-down')!
+  expect([right.label, right.defaultChord, right.context]).toEqual(['Split right', 'mod+\\', 'Thread tabs'])
+  expect([down.label, down.defaultChord, down.context]).toEqual(['Split down', 'mod+shift+\\', 'Thread tabs'])
+  expect(formatChord(commandChord('split-right')!)).toBe('mod+\\')
+  expect(formatChord(commandChord('split-down')!)).toBe('mod+shift+\\')
+  expect(builtinCollision(parseChord('mod+\\')!)).toBeNull()
+  expect(builtinCollision(parseChord('mod+shift+\\')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+\\')!).commands.map((owner) => owner.command.id)).toEqual(['split-right'])
+  expect(chordOwners(parseChord('mod+shift+\\')!).commands.map((owner) => owner.command.id)).toEqual(['split-down'])
+  expect(searchCommands('split').map(command => command.id)).toEqual(['split-right', 'split-down'])
+  expect(searchCommands('mod+\\').map(command => command.id)).toEqual(['split-right', 'split-down'])
+  expect(searchCommands('mod+shift+\\').map(command => command.id)).toEqual(['split-down'])
+  setCommandBinding('split-right', 'alt+\\')
+  expect(formatChord(commandChord('split-right')!)).toBe('alt+\\')
+  setCommandBinding('split-down', null)
+  expect(commandChord('split-down')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('split-right')!)).toBe('mod+\\')
+  expect(formatChord(commandChord('split-down')!)).toBe('mod+shift+\\')
+})
+
+test('send oldest queued ships on mod+shift+enter, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'send-oldest-queued')?.defaultChord)!
+  expect(chord).toEqual({ key: 'enter', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('send-oldest-queued')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['send-oldest-queued'])
+  expect(searchCommands('send oldest').map((command) => command.id)).toEqual(['send-oldest-queued'])
+  setCommandBinding('send-oldest-queued', 'mod+shift+d')
+  expect(commandChord('send-oldest-queued')?.key).toBe('d')
+  setCommandBinding('send-oldest-queued', null)
+  expect(commandChord('send-oldest-queued')).toBeNull()
+  resetCommandBinding('send-oldest-queued')
+  expect(commandChord('send-oldest-queued')).toEqual(chord)
+})
 
 test('back and forward ship per platform, listed and rebindable', () => {
   resetAllBindings()

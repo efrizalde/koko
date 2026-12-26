@@ -1406,7 +1406,7 @@ impl Orchestrator {
             PeerGitBundle::NAME => to_value(self.accept_bundle_chunk(from_value(params)?)),
             PeerGitImport::NAME => to_value(Box::pin(self.accept_bundle_import(from_value(params)?)).await),
             PeerThreadCreate::NAME => to_value(Box::pin(self.create_thread(from_value(params)?)).await.map_err(thread_error)),
-            PeerThreadSend::NAME => to_value(Box::pin(self.send_client_message(from_value(params)?)).await.map_err(thread_error)),
+            PeerThreadSend::NAME => to_value(Box::pin(self.send_or_queue_for_pal(from_value(params)?)).await.map_err(thread_error)),
             methods::PeerSchedulesStart::NAME => to_value(Box::pin(self.peer_schedules_start(from, from_value(params)?)).await),
             methods::PeerSchedulesReport::NAME => to_value(self.peer_schedules_report(from, from_value(params)?)),
             methods::PeerSchedulesAdopt::NAME => to_value(Box::pin(self.peer_schedules_adopt(from, from_value(params)?)).await),

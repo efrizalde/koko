@@ -115,6 +115,7 @@ pub(crate) fn harness_supports_steer(kind: ProviderKind) -> bool {
             | ProviderKind::Omp
             | ProviderKind::Antigravity
             | ProviderKind::GrokBuild
+            | ProviderKind::Muse
     )
 }
 
@@ -937,6 +938,9 @@ impl Orchestrator {
             .or_else(|| default_model.clone())
             .or_else(|| same_kind.then(|| parent.model.clone()).flatten())
             .or(configured_model);
+        if model.is_none() && self.pal_target(parent.id).is_some() {
+            return Err(anyhow!("A Pal does not start work on a default model. Name a model, or omit provider to use your own."));
+        }
         // A default effort goes with its model; the parent's goes with the parent's.
         let default_effort =
             default_here.and_then(|default| default.effort.clone()).filter(|_| asked_model.is_none() || asked_model == default_model);
@@ -2099,7 +2103,11 @@ impl Orchestrator {
     fn queue_agent_results(&self, parent_id: ThreadId, mut items: Vec<AgentResultItem>) -> Result<()> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         let queued = self.inner.store.queue_list(Some(parent_id))?;
-        let existing = queued.into_iter().find(|queued| matches!(queued.message.parts.as_slice(), [ContentPart::AgentResults { .. }]));
+        // A batch already joining a Pal's turn is left alone; folding into it would deliver its results twice.
+        let joining = self.queue_joining(parent_id);
+        let existing = queued
+            .into_iter()
+            .find(|queued| Some(queued.id) != joining && matches!(queued.message.parts.as_slice(), [ContentPart::AgentResults { .. }]));
         if let Some(existing) = existing {
             if let [ContentPart::AgentResults { items: earlier }] = existing.message.parts.as_slice() {
                 let mut merged: Vec<AgentResultItem> =

@@ -34,7 +34,7 @@ import { HEADER_COMPACT_ISSUES, PULLS_LIST_MIN, PullsHeader } from '../PullsTabs
 import { PR_SCROLL_LAYOUT } from '../scroll-layout.ts'
 import { IssueDetail } from './IssueDetail.tsx'
 import { IssueRow } from './IssueRow.tsx'
-import { appendIssues, assigneeChoices, PAGE, STATES, toggleLabel, type IssueFilterState } from './model.ts'
+import { appendIssues, assigneeChoices, issuesSpoken, PAGE, STATES, toggleLabel, type IssueFilterState } from './model.ts'
 import { publishSurfaceReference, stripUrlCredentials } from '../../nav/copySurface.ts'
 import { A } from '../../motion/actionGlyphs.ts'
 
@@ -161,6 +161,19 @@ export function IssuesPage() {
     </div>
   </div>
 
+  const emptyTitle = search ? `No results for “${search}”` : filtered ? 'No matching issues' : `No ${state} issues`
+  // Spoken results (#37): searching covers typing before the debounce lands
+  // and the fresh load after it, since `shown` is null until the result for
+  // the current filter arrives, so no previous count speaks for it.
+  const spoken = issuesSpoken({
+    narrowed: filtered || query.trim() !== '',
+    searching: query.trim() !== search || !shown,
+    failed: !!failure,
+    count: issues.length,
+    hasMore: !!shown?.hasMore,
+    capped: !!shown?.hasMore && issues.length >= MAX_ISSUES,
+    emptyTitle,
+  })
   const labelWord = labels.length === 0 ? 'Labels' : labels.length === 1 ? labels[0]! : `${labels.length} labels`
   const assigneeWord = !assignee ? 'Assignee' : assignee === '@me' ? 'Assigned to me' : assignee
   const showList = wide || selected === null
@@ -190,12 +203,13 @@ export function IssuesPage() {
           </Menu>
         </div>
       </div>
+      <div testId="issues-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <virtual-list {...PR_SCROLL_LAYOUT} testId="issues-list" estimatedItemHeight={72} style={{ flexGrow: 1, minHeight: 0 }}>
         {failure ? <div key="error" style={{ padding: 20 }}><Problem error={failure} projectId={choice.projectId} noun="issues" refresh={() => refresh(n => n + 1)} /></div>
           : !shown ? <div key="loading" style={{ padding: 24 }}><PrLoading label="Loading issues…" kind="list" rows={5} /></div>
           : <>
             {issues.length === 0 && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}>
-              <Label color={t.text} size={16} weight={500}>{search ? `No results for “${search}”` : filtered ? 'No matching issues' : `No ${state} issues`}</Label>
+              <Label color={t.text} size={16} weight={500}>{emptyTitle}</Label>
               <Label color={t.textSecondary} size={13} lineHeight={20}>{filtered ? 'Change or clear the filters to see more issues.' : `Issues of ${choice.name} appear here.`}</Label>
               {filtered && <Button size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => { setQuery(''); setLabels([]); setAssignee('') }}>Clear filters</Button>}
             </div>}

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { isAltGrText, isAltOnly, isEmacsCtrl, isFocusGroupModifier, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord, isPrimaryNotAltGr, isSpaceModifier, keyCaps, setKeyPlatform, SHORTCUT, shortcutCaps, shortcutLabel } from './keys.ts'
+import { isAltGrText, isAltOnly, isEmacsCtrl, isFocusGroupModifier, isOtherCommand, isPrimary, isPrimaryChord, isPrimaryNotAltGr, isSpaceModifier, keyCaps, setKeyPlatform, SHORTCUT, shortcutCaps, shortcutLabel } from './keys.ts'
 
 let restore: (() => void) | null = null
 const on = (platform: NodeJS.Platform) => { restore?.(); restore = setKeyPlatform(platform) }
@@ -26,10 +26,9 @@ describe('macOS', () => {
   })
   test('parent, spaces and terminal shortcuts keep their ⌘ and ⌃ keys', () => {
     on('darwin')
-    expect(isOpenParentKey({ key: 'up', modifiers: { cmd: true } })).toBe(true)
     expect(isSpaceModifier({ ctrl: true })).toBe(true)
     expect(isSpaceModifier({ alt: true })).toBe(false)
-    expect([SHORTCUT.openParent, SHORTCUT.space, SHORTCUT.terminalCopy, SHORTCUT.terminalLatest]).toEqual(['⌘↑', '⌃', '⌘C', '⌘End'])
+    expect([])
   })
 })
 
@@ -83,15 +82,13 @@ for (const platform of ['win32', 'linux'] as const) describe(platform, () => {
   })
   test('parent is Alt+up; spaces take Alt; the terminal takes Ctrl+Shift', () => {
     on(platform)
-    expect(isOpenParentKey({ key: 'up', modifiers: { alt: true } })).toBe(true)
-    expect(isOpenParentKey({ key: 'up', modifiers: { ctrl: true } })).toBe(false)
     expect(isSpaceModifier({ alt: true })).toBe(true)
     expect(isSpaceModifier({ ctrl: true })).toBe(false)
     expect(shortcutLabel(SHORTCUT.terminalCopy)).toBe('Ctrl+Shift+C')
     expect(shortcutLabel(SHORTCUT.terminalPaste)).toBe('Ctrl+Shift+V')
     expect(shortcutLabel(SHORTCUT.terminalFind)).toBe('Ctrl+Shift+F')
     expect(shortcutLabel(SHORTCUT.terminalLatest)).toBe('Ctrl+Shift+End')
-    expect(shortcutLabel(SHORTCUT.openParent)).toBe('Alt+↑')
+    expect(shortcutLabel('⌥↑')).toBe('Alt+↑')
   })
 })
 

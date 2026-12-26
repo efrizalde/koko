@@ -80,6 +80,14 @@ test("a same-line nested formula leaves no empty quote or bullet row", () => {
   );
 });
 
+test("an environment inside an inline formula reads as its rows", () => {
+  assert.equal(
+    rewriteInlineMath("so $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ holds"),
+    "so `(a, b; c, d)` holds",
+  );
+  assert.equal(texToUnicode("\\underbrace{a+b}_{s}"), "(a+b)ₛ");
+});
+
 test("accent and argument commands keep their argument in inline math", () => {
   assert.equal(rewriteInlineMath("so $\\hat{x} + \\binom{n}{k}$ holds"), "so `x̂ + (n choose k)` holds");
 });
