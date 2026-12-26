@@ -140,6 +140,8 @@ async function run(variant: 'dark' | 'light') {
       assert.ok(text.includes('This thread cannot be read'), 'the page names why it cannot be read')
       assert.ok(text.includes('Its data is untouched'), 'the page says the data is untouched')
     }
+    // The generic open-failure toast dismisses itself; capture after it.
+    await Bun.sleep(7000)
     await capture(f, path.join(out, `damaged-${mode}-${variant}.png`))
     console.log(`shot damaged-${mode}-${variant}`)
   } catch (error) {
