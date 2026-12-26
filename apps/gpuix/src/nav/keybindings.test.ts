@@ -75,6 +75,9 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(chordOwners(parseChord('mod+n')!).commands.map((owner) => owner.command.id)).toEqual(['new-chat'])
   expect(builtinCollision(parseChord('mod+j')!)).toBeNull()
   expect(chordOwners(parseChord('mod+j')!).commands.map((owner) => owner.command.id)).toEqual(['toggle-dock'])
+  // Find in thread is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+f')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+f')!).commands.map((owner) => owner.command.id)).toEqual(['find-in-thread'])
   expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
   expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
   expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
@@ -248,7 +251,8 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('snooze').map((command) => command.id)).toEqual(['snooze-thread'])
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
-  expect(searchCommands('')).toHaveLength(22)
+  expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
+  expect(searchCommands('')).toHaveLength(23)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {

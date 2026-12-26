@@ -190,6 +190,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (snooze && isCustomized('snooze-thread') && chordMatches(snooze, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
+  const find = commandChord('find-in-thread')
+  if (find && isCustomized('find-in-thread') && chordMatches(find, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)

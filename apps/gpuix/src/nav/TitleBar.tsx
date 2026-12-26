@@ -446,6 +446,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const groupThread = useThreadRecord(group.threadId)
   const thread = inSplit ? groupThread : selected
   const narrow = usePaneNarrower(leafId, HANDOFF_COMPACT)
+  const findChord = useCommandChord('find-in-thread')
   const providers = useNav((s) => s.providers)
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
@@ -605,7 +606,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               {paneId && <><MenuItem id="expand-pane" icon={A.openDiagram} motion="openDiagram" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={A.closePane} motion="closePane" shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
               <MenuSeparator />
               <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.recap} motion="recap" label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
-              <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.find} motion="findInThread" label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
+              <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.find} motion="findInThread" label="Find in thread" shortcut={findChord ? chordCaps(findChord).join('') : undefined} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
               <EventJumpMenu paneId={paneId ?? getFocusedPaneId() ?? 'main'} threadId={thread.id} />
               {thread.subagent && (
                 <>
