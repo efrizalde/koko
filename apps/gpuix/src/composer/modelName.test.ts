@@ -18,11 +18,6 @@ test('a Grok Build id reads as a name before its catalog loads', () => {
   expect(modelNameIn([], 'grok-4.7-high-fast')).toBe('grok-4.7-high-fast')
 })
 
-test('a Muse Code id reads as a name before its catalog loads', () => {
-  expect(modelNameIn([], 'muse-spark-1.3')).toBe('Muse Spark 1.3')
-  expect(modelNameIn([], 'muse-spark-1.3[x=1]')).toBe('muse-spark-1.3[x=1]')
-})
-
 describe('threadModels', () => {
   const data = { providers: [before], remote: {}, catalog: { key: threadCatalogKey('t1', claude), status: after } }
 

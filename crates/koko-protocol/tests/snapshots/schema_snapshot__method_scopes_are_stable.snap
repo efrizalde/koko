@@ -968,6 +968,8 @@ expression: scopes
   - "orchestration:operate"
 - - pals.drafts.create
   - "orchestration:operate"
+- - pals.heartbeat
+  - "orchestration:operate"
 - - pals.learning.get
   - "orchestration:read"
 - - pals.learning.set

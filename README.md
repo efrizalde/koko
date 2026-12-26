@@ -34,7 +34,6 @@ Koko talks to each harness through its own interface. Authentication, models, an
 | Pi and Oh My Pi | RPC over standard I/O | [CLI and profile setup](GUIDE.md#pi-and-oh-my-pi) |
 | Antigravity | The `agy` CLI, with ACP on compatible versions | [Transport and approval behavior](GUIDE.md#antigravity) |
 | Grok Build (formerly Cursor) | ACP over standard I/O | [Install, sign in and move from Cursor](GUIDE.md#grok-build) |
-| Muse Code | Muse Session Protocol over standard I/O | [Install, sign in and choose permissions](GUIDE.md#muse-code) |
 | Other ACP agents | Agent Client Protocol | Add one under **More agents** in Settings |
 
 ## Answer from your phone

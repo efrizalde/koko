@@ -8,11 +8,11 @@ import { isOutdatedMachine, isUsable, standings, type HarnessGroup, type Machine
 export type Offer = AccountOffer
 
 /** Agents with an identity a new machine can be set up with. */
-export const OFFER_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok-build', 'muse']
+export const OFFER_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok-build']
 /** Agents whose sign-in another machine can lend. Never Claude Code: each machine signs in to it itself. */
 export const LENDABLE_KINDS: readonly ProviderKind[] = ['codex', 'omp']
 /** Agents whose signed-out terminal login Koko may sign in (Antigravity already could). */
-export const TERMINAL_SIGN_IN_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok-build', 'muse']
+export const TERMINAL_SIGN_IN_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok-build']
 /** Reachable at least this share of the last week counts as always on. */
 export const ALWAYS_ON_RATIO = 0.9
 export const LOGIN_SHARING_FEATURE = 'login.broker.v1'
