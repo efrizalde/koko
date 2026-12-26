@@ -20,6 +20,7 @@ import { toast } from '../shell/toasts.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { createNote, currentNoteHome, getNotes, newNote, openNote, openQuickNote, recordNote, rpc, setNotes, useNotes, useNotesFeed, type Capture } from './store.ts'
 import { isOtherCommand, isPrimary } from '../platform/keys.ts'
+import { saveNoteSpoken } from './saveNoteSpoken.ts'
 
 /** Mounted with the palette; the editor and picker themselves unmount when closed. */
 export function NotesOverlays() {
@@ -100,7 +101,8 @@ function SaveToNote({ capture }: { capture: Capture }) {
   const [busy, setBusy] = useState(false)
   const [active, setActive] = useState(0)
   const guard = useRef(false)
-  const notes = all.filter((n) => !n.deleted_at && noteMatchesQuery(n, query)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50)
+  const matching = all.filter((n) => !n.deleted_at && noteMatchesQuery(n, query)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  const notes = matching.slice(0, 50)
   const choices = query && notes.length ? [...notes, null] : [null, ...notes]
   const choose = async (id: string | null) => {
     if (guard.current) return
@@ -123,7 +125,8 @@ function SaveToNote({ capture }: { capture: Capture }) {
     finally { guard.current = false; setBusy(false) }
   }
   return <Dialog testId="save-to-note" width={400} onClose={() => { if (!busy) setNotes({ capture: null }) }}>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}><Label color={t.text} weight={500}>Save to note</Label>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16, position: 'relative' }}><Label color={t.text} weight={500}>Save to note</Label>
+      <div testId="save-note-announcer" role="status" aria-live="polite" aria-label={saveNoteSpoken({ query, matches: matching.length, showing: notes.length })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <TextField testId="save-note-search" autoFocus label="Search notes" placeholder="Search notes" value={query} onChange={(value) => { setQuery(value); setActive(0) }} width="100%" onSubmit={() => void choose(choices[active]?.id ?? null)} onKeyDown={(e) => { if (e.key === 'down') setActive((at) => (at + 1) % choices.length); if (e.key === 'up') setActive((at) => (at - 1 + choices.length) % choices.length) }} />
       <virtual-list style={{ height: Math.min(320, choices.length * 36) }}>{choices.map((note, i) => <div key={note?.id ?? 'new'} testId={`save-note-${note?.id ?? 'new'}`} onClick={() => void choose(note?.id ?? null)} style={{ display: 'flex', alignItems: 'center', padding: 8, borderRadius: 6, backgroundColor: active === i ? t.hover : undefined, cursor: 'pointer', opacity: busy ? 0.5 : 1 }}><Label color={t.text} size={13} truncate>{note ? noteTitle(note) : '+ New note'}</Label></div>)}</virtual-list>
     </div>
