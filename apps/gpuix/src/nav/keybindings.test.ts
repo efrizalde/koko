@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(25)
+  expect(searchCommands('')).toHaveLength(26)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -356,6 +356,25 @@ test('next thread needing attention ships on mod+shift+a, listed and rebindable'
   expect(commandChord('next-attention')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
+})
+
+test('reopen tab ships on mod+shift+t, listed and rebindable', () => {
+  resetAllBindings()
+  const reopen = TAB_COMMANDS.find(command => command.id === 'reopen-tab')!
+  expect(reopen.label).toBe('Reopen tab')
+  expect(reopen.defaultChord).toBe('mod+shift+t')
+  expect(reopen.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('mod+shift+t')
+  expect(builtinCollision(parseChord('mod+shift+t')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+t')!).commands.map((owner) => owner.command.id)).toEqual(['reopen-tab'])
+  expect(searchCommands('reopen').map(command => command.id)).toContain('reopen-tab')
+  expect(searchCommands('mod+shift+t').map(command => command.id)).toEqual(['reopen-tab'])
+  setCommandBinding('reopen-tab', 'alt+t')
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('alt+t')
+  setCommandBinding('reopen-tab', null)
+  expect(commandChord('reopen-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('mod+shift+t')
 })
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
@@ -481,7 +500,7 @@ test('a shipped effort default yields to an explicit binding on the same chord',
 
 test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   resetAllBindings()
-  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab'])
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab'])
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
   expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
   expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { EventPayload } from '@gpuix/react'
 import { setKeyPlatform } from '../platform/keys.ts'
 import { getFocusedPaneId, getState, set, setPane } from '../state.ts'
-import { getGroup, startSplitView } from '../split/store.ts'
+import { closeTab, getGroup, startSplitView } from '../split/store.ts'
 import { openTab } from '../tabs/open.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
@@ -318,6 +318,79 @@ describe('bindable next thread needing attention', () => {
       setCommandBinding('next-attention', 'ctrl+a')
       press('a', { ctrl: true })
       expect(getState().selectedId).toBe('attn-waiting')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable reopen tab', () => {
+  const setup = () => {
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'reopen-tab-a' })
+    openTab('reopen-tab-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    closeTab(leaf, 'preview')
+    expect(getGroup(leaf).active).toBe('chat')
+    return leaf
+  }
+  test('the shipped chord reopens, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    let leaf = setup()
+    press('t', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    expect(getNav().keyboardNav).toBe(true)
+    leaf = setup()
+    setCommandBinding('reopen-tab', 'mod+shift+y')
+    press('t', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    leaf = setup()
+    setCommandBinding('reopen-tab', null)
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    resetAllBindings()
+    press('t', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('reopen-tab', 't')
+    const leaf = setup()
+    noteEditableFocus(true)
+    try {
+      press('t', {})
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('t', {})
+    expect(getGroup(leaf).active).toBe('preview')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    let leaf = setup()
+    noteTerminalFocus(true)
+    try {
+      press('t', { ctrl: true, shift: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      leaf = setup()
+      setCommandBinding('reopen-tab', 'ctrl+t')
+      press('t', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
     } finally {
       noteTerminalFocus(false)
       resetAllBindings()
