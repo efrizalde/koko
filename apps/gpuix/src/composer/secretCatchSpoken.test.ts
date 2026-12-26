@@ -1,0 +1,13 @@
+import { expect, test } from 'bun:test'
+import { secretCatchSpoken } from './secretCatchSpoken.ts'
+
+const idle = { error: '', busy: false, storingName: '', storingFile: '', invalidName: false, message: null }
+
+test('secret catch speaks the target check, storing, and failures, and stays quiet idle', () => {
+  expect(secretCatchSpoken(idle)).toBe('')
+  expect(secretCatchSpoken({ ...idle, message: 'Saved to .env.local, which Git ignores.' })).toBe('Saved to .env.local, which Git ignores.')
+  expect(secretCatchSpoken({ ...idle, message: "Git tracks .env, so it can't hold a key. Choose another file" })).toBe("Git tracks .env, so it can't hold a key. Choose another file.")
+  expect(secretCatchSpoken({ ...idle, invalidName: true, message: 'Saved to .env, which Git ignores.' })).toBe('Use letters, digits and underscores, and start with a letter.')
+  expect(secretCatchSpoken({ ...idle, busy: true, storingName: 'STRIPE_SECRET_KEY', storingFile: '.env.local', message: '.env already has OTHER. Storing replaces it.' })).toBe('Storing STRIPE_SECRET_KEY in .env.local.')
+  expect(secretCatchSpoken({ ...idle, error: 'Could not store the key', busy: true, storingName: 'STRIPE_SECRET_KEY', storingFile: '.env.local' })).toBe('Could not store the key.')
+})

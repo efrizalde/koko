@@ -12,6 +12,7 @@ import { problemLine } from '../problems/describe.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { SecretsTargetResult } from '../../../../packages/koko-client/src/types.ts'
 import { toEnvName, type SecretMatch } from './secretCatcher.ts'
+import { secretCatchSpoken } from './secretCatchSpoken.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
@@ -58,8 +59,9 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
   const t = useTheme()
   const [name, setName] = useState(match.name)
   const [file, setFile] = useState<string>(CATCH_FILES[0])
-  const [check, setCheck] = useState<SecretsTargetResult | { error: string } | null>(null)
+  const [checkState, setCheckState] = useState<{ key: string; check: SecretsTargetResult | { error: string } } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [storing, setStoring] = useState({ name: '', file: '' })
   const [error, setError] = useState('')
   const picked = useRef(false)
   const checked = useRef(false)
@@ -90,26 +92,28 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
 
   useEffect(() => {
     const client = workspaceClientOrNull(workspace)
-    if (!client || !valid) { setCheck(null); return }
+    if (!client || !valid) { setCheckState(null); return }
+    const key = `${name}\n${file}`
     let alive = true
     // The first look is at once (the form opens already knowing what it will do); edits of the name wait for a pause.
     const delay = checked.current ? 200 : 0
     checked.current = true
     const timer = setTimeout(() => {
       client.call('secrets.target', { ...workspace, env_key: name, file })
-        .then(result => { if (alive) setCheck(result) })
-        .catch(e => { if (alive) setCheck({ error: problemLine(e, { action: 'check that file' }) }) })
+        .then(result => { if (alive) setCheckState({ key, check: result }) })
+        .catch(e => { if (alive) setCheckState({ key, check: { error: problemLine(e, { action: 'check that file' }) } }) })
     }, delay)
     return () => { alive = false; clearTimeout(timer) }
   }, [name, file, valid, workspace.thread_id, workspace.project_id, live])
 
+  const check = checkState?.key === `${name}\n${file}` ? checkState.check : null
   const result = check && !('error' in check) ? check : null
   const blocked = !!(check && 'error' in check) || !!result?.tracked
   const replaces = !!result?.replaces
   const addIgnore = !!result && !result.ignored && !result.tracked
   const store = async () => {
     if (busy || !valid || blocked) return
-    setBusy(true); setError('')
+    setBusy(true); setStoring({ name, file }); setError('')
     try {
       // The person asked: a machine that is away says so ("SatyaMas is offline") instead of doing nothing.
       const client = workspaceClient(workspace)
@@ -129,8 +133,11 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
     : addIgnore ? `Git doesn't ignore \`${file}\` yet; Koko adds it to \`.gitignore\`.`
     : `Saved to \`${file}\`, which Git ignores.`
   const failing = (check && 'error' in check) || result?.tracked
+  const messageLine = message?.replaceAll('`', '') ?? null
+  const spoken = secretCatchSpoken({ error, busy, storingName: storing.name, storingFile: storing.file, invalidName: !valid, message: messageLine })
   return (
     <TrayFrame testId="secret-name">
+      <div testId="secret-catch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingLeft: 6, paddingRight: 4, paddingTop: 6, paddingBottom: 4, gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 20 }}>
           <Icon source={G.key} size={14} color={t.textSecondary} />
@@ -152,7 +159,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
           />
           <PickerMenu testId="secret-file" side="top" align="end" trigger={open => <PickerChip size="sm" open={open} icon={G.file} motion="envFile" label={`Env file ${file}`}><Label color={t.text} size={12.5} lineHeight={16} weight={500} font={FONT_MONO}>{file}</Label></PickerChip>}>
             {CATCH_FILES.map(f => (
-              <PickerItem key={f} id={f} testId={`secret-file-${f}`} onSelect={() => { picked.current = true; setFile(f) }}>
+              <PickerItem key={f} id={f} testId={`secret-file-${f}`} onSelect={() => { picked.current = true; setFile(f); setError('') }}>
                 <Label color={t.text} font={FONT_MONO} size={12.5}>{f}</Label>
               </PickerItem>
             ))}
@@ -162,7 +169,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
         {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 }}>
           <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-            {message && <Label color={failing ? t.red : t.textTertiary} size={12} lineHeight={17}>{message.replaceAll('`', '')}</Label>}
+            {messageLine && <Label color={failing ? t.red : t.textTertiary} size={12} lineHeight={17}>{messageLine}</Label>}
           </div>
           <Button variant="ghost" size="sm" kbd="esc" testId="secret-cancel" disabled={busy} onClick={onCancel}>Cancel</Button>
           <Button variant="primary" size="sm" kbd="↵" testId="secret-confirm" busy={busy} disabled={!valid || blocked || !check} onClick={() => void store()}>{replaces ? 'Replace' : 'Store'}</Button>
