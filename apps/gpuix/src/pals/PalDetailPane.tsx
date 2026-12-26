@@ -40,7 +40,7 @@ import {
   type PalApprovalCategory,
   type PalApprovalItem,
 } from './palDetailHelpers.ts'
-import { hasExplicitPalModel, palModelLabel } from './PalModelControl.tsx'
+import { palModelLabel } from './PalModelControl.tsx'
 import { SavedMemories } from './SavedMemories.tsx'
 import {
   openPal,
@@ -284,8 +284,7 @@ export function PalDetailPane({
   const tagline = pal.profile.description?.trim() || 'Companion workspace'
   const paused = pal.status === 'paused'
   const model = pal.profile.capabilities.model
-  const modelChosen = hasExplicitPalModel(model)
-  const modelText = modelChosen ? palModelLabel(model) : 'Select a model'
+  const modelText = palModelLabel(model)
 
   const amber = dark ? '#DFBD7C' : '#856014'
   const positive = dark ? '#40C977' : '#008A38'
@@ -459,25 +458,21 @@ export function PalDetailPane({
             paddingRight: 8,
             borderRadius: 8,
             borderWidth: 1,
-            borderColor: modelChosen
-              ? (modelHover ? ink(t, dark ? 0.16 : 0.15) : ink(t, dark ? 0.085 : 0.08))
-              : withAlpha(amber, 0.5),
-            backgroundColor: modelChosen
-              ? (modelHover ? ink(t, dark ? 0.065 : 0.045) : ink(t, dark ? 0.035 : 0.025))
-              : withAlpha(amber, dark ? 0.12 : 0.08),
+            borderColor: modelHover ? ink(t, dark ? 0.16 : 0.15) : ink(t, dark ? 0.085 : 0.08),
+            backgroundColor: modelHover ? ink(t, dark ? 0.065 : 0.045) : ink(t, dark ? 0.035 : 0.025),
             cursor: 'pointer',
             ...(modelFocused ? { boxShadow: highlightRing(t) } : {}),
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flexGrow: 1 }}>
-            {modelChosen && model.provider && <ProviderMark kind={model.provider.kind} size={12} />}
+            {model.provider && model.model && <ProviderMark kind={model.provider.kind} size={12} />}
             <Label
-              color={modelChosen ? t.text : amber}
+              color={t.text}
               size={11.5}
               lineHeight={15}
               weight={500}
               truncate
-              style={{ fontFamily: modelChosen ? FONT_MONO : undefined }}
+              style={{ fontFamily: model.model ? FONT_MONO : undefined }}
             >
               {modelText}
             </Label>

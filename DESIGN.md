@@ -669,6 +669,10 @@ desktop or phone; the Pal's settings hold its model. While a Pal works and
 text is typed, Stop sits beside Send. The phone's Pal chat also drops the
 thread menu, the inspector and the workspace entries of the add menu.
 
+A Pal never needs a model picked. With none chosen it runs on the
+computer's default, shown as "Default model", and no screen blocks a
+message or Pal creation to ask for one.
+
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
 clamps inside its bubble under a fade into the bubble fill, with a quiet

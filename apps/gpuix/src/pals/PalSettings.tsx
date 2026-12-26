@@ -42,7 +42,7 @@ import { PalField } from './Field.tsx'
 import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
-import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
+import { PalModelControl, palModelLabel } from './PalModelControl.tsx'
 import { SaveLabel, SavedMemories } from './SavedMemories.tsx'
 import {
   askDeletePal,
@@ -299,7 +299,6 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
       ? `${palChannels[0]!.provider[0]!.toUpperCase()}${palChannels[0]!.provider.slice(1)}`
       : `${palChannels.length} chat apps`
 
-  const modelChosen = hasExplicitPalModel(form.capabilities.model)
   const modelLabel = palModelLabel(form.capabilities.model)
   const stateLabel = pal.status === 'paused' ? 'Paused' : mark === 'working' ? 'Working' : mark === 'waiting' ? 'Needs approval' : mark === 'error' ? 'Error' : 'Idle'
   const stateTone = mark === 'working' ? 'accent' : mark === 'waiting' ? 'warn' : mark === 'error' ? 'danger' : 'neutral'
@@ -371,7 +370,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
           }}
         >
           <HeaderStatusPill testId="pal-pill-state" label={stateLabel} dotColor={palStateColor(t, ring)} tone={stateTone} active={active === 'lifecycle'} onClick={() => setActive('lifecycle')} />
-          <HeaderStatusPill testId="pal-pill-model" label={modelLabel} dotColor={modelChosen ? undefined : (dark ? '#e6b86a' : '#c97b00')} tone={modelChosen ? 'neutral' : 'warn'} active={active === 'model'} onClick={() => setActive('model')} />
+          <HeaderStatusPill testId="pal-pill-model" label={modelLabel} tone="neutral" active={active === 'model'} onClick={() => setActive('model')} />
           <HeaderStatusPill testId="pal-pill-memory" label={form.capabilities.memory ? 'Memory on' : 'Memory off'} dotColor={form.capabilities.memory ? (dark ? '#40c977' : '#16a34a') : ink(t, 0.3)} tone={form.capabilities.memory ? 'positive' : 'neutral'} active={active === 'memory'} onClick={() => setActive('memory')} />
           <HeaderStatusPill testId="pal-pill-apps" label={connectedLabel} tone="neutral" active={active === 'chat-apps'} onClick={() => setActive('chat-apps')} />
         </div>
@@ -479,7 +478,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
             )}
 
             {active === 'model' && (
-              <DrawerSection id="model" title="Model" description="Every Pal runs on an explicitly chosen agent and model — never a default fallback.">
+              <DrawerSection id="model" title="Model" description="Which agent and model this Pal runs on.">
                 <ModelSection model={form.capabilities.model} onChange={(model) => edit('capabilities', { ...form.capabilities, model })} />
               </DrawerSection>
             )}
@@ -594,7 +593,7 @@ function CapabilityRows({ capabilities, onChange }: { capabilities: PalCapabilit
   )
 }
 
-/** Every Pal uses an explicitly chosen agent and model — never the app's default agent. */
+/** The Pal's agent and model. Left alone, it runs on the computer's default. */
 function ModelSection({ model, onChange }: { model: PalModel; onChange: (next: PalModel) => void }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -602,8 +601,6 @@ function ModelSection({ model, onChange }: { model: PalModel; onChange: (next: P
         model={model}
         onChange={onChange}
         priority={IN_SHEET}
-        label="Choose a model"
-        hint="Pick an agent & model"
         testId="pal-settings-model-picker"
       />
     </div>

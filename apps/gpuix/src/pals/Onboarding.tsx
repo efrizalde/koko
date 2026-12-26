@@ -16,7 +16,7 @@ import { raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/
 import { problemSentence } from '../problems/sentence.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { PalAvatar, PalAvatarView, readPresetPortrait } from './PalAvatar.tsx'
-import { hasExplicitPalModel, PalModelControl } from './PalModelControl.tsx'
+import { PalModelControl } from './PalModelControl.tsx'
 import { closePalOnboarding, createPal, openCreatePal, openPal, openPalSettings, updatePal, usePals, usePalsUi } from './store.ts'
 
 const ONBOARDING_KEY = 'koko.pals.onboarding.done'
@@ -142,10 +142,6 @@ function PalOnboardingView({ pals, presets, onClose }: { pals: Pal[]; presets: P
 
   const finish = async (openAppsAfter = false) => {
     if (!selected || busy) { onClose(); return }
-    if (!hasExplicitPalModel(model)) {
-      setError(`Choose a model for ${displayName} before finishing.`)
-      return
-    }
     setBusy(true); setError('')
     try {
       const capabilities = { memory, tasks, automations, own_skills: ownSkills, model }
@@ -155,7 +151,8 @@ function PalOnboardingView({ pals, presets, onClose }: { pals: Pal[]; presets: P
             expected_version: selected.pal.version,
             name: displayName,
             user_context: aboutYou,
-            capabilities: { ...selected.pal.profile.capabilities, ...capabilities },
+            // Untouched here means untouched on the Pal: never clear a model someone already chose.
+            capabilities: { ...selected.pal.profile.capabilities, ...capabilities, model: model.provider ? model : selected.pal.profile.capabilities.model },
           })
         : await createPal(
             {
@@ -267,16 +264,16 @@ function PalOnboardingView({ pals, presets, onClose }: { pals: Pal[]; presets: P
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
             <Label color={t.text} size={21} lineHeight={27} weight={600}>{`Set up how ${displayName} works with you`}</Label>
-            <Label color={t.textSecondary} size={12.5} lineHeight={18}>Pick a model, share a little about yourself, and tune capabilities in one calm pass.</Label>
+            <Label color={t.textSecondary} size={12.5} lineHeight={18}>Share a little about yourself and tune capabilities in one calm pass.</Label>
           </div>
           <div style={{ display: 'flex', gap: 16 }}>
             <div style={{ ...cardStyle, display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, gap: 12, padding: 18, borderRadius: 14, overflow: 'hidden' }}>
               {g.on && <GlassEdge radius={14} color={g.highlight} />}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <Label color={t.text} size={14} lineHeight={19} weight={600}>Model</Label>
-                <Label color={t.textSecondary} size={12} lineHeight={17}>Choose the exact agent and model this Pal runs on.</Label>
+                <Label color={t.textSecondary} size={12} lineHeight={17}>Optional. Change it any time in settings.</Label>
               </div>
-              <PalModelControl model={model} onChange={(next) => { setModel(next); setError('') }} priority={7} label="Choose a model" testId="onboarding-model-picker" />
+              <PalModelControl model={model} onChange={(next) => { setModel(next); setError('') }} priority={7} testId="onboarding-model-picker" />
               <div style={{ height: 1, backgroundColor: ink(t, 0.07) }} />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <Label color={t.text} size={14} lineHeight={19} weight={600}>About you</Label>

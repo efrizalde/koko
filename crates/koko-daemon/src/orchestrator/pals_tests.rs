@@ -11,6 +11,20 @@ fn codex_pal(fixture: &Fixture, name: &str) -> koko_protocol::Pal {
 }
 
 #[tokio::test]
+async fn a_pal_with_no_chosen_model_opens_on_the_computers_default() {
+    let fixture = Fixture::new();
+    // What a phone's New Pal sends: a name and nothing about the model.
+    let pal = fixture.orchestrator.pals().create(koko_protocol::PalsCreateParams { name: "Mira".into(), ..Default::default() }).unwrap();
+    let opened = fixture.orchestrator.pal_open(pal.id).await.unwrap();
+    let thread = fixture.store.thread_get(opened.thread_id).unwrap().unwrap();
+    let default_provider = fixture.orchestrator.inner.settings.get().default_provider;
+    assert_eq!(thread.provider, ProviderInstance::default_for(default_provider));
+    assert_eq!(opened.pal.attention, None);
+    assert_eq!(opened.pal.profile.capabilities.model, koko_protocol::PalModel::default(), "no model is written for the user");
+    fixture.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
 async fn opening_a_pal_creates_one_canonical_free_chat_and_reuses_it() {
     let fixture = Fixture::new();
     let pal = codex_pal(&fixture, "Mira");

@@ -2,29 +2,19 @@
 // - Active chat: a bigger floating circular avatar centered at the top, with a frosted pill chip directly underneath
 //   holding the Pal's name and (only when something active/meaningful is happening) a quiet status line. Chat scrolls
 //   cleanly underneath with zero cropping while keeping the name and status 100% readable.
-// - Empty chat / first open: big floating avatar + name + intro. If the Pal has no explicit model yet, greets the user
-//   and guides them to select a model first (never falls back to default agent); right after picking a model, shows a
-//   warm proactive welcome with clickable starter prompts and unlocks the chat-only composer.
+// - Empty chat / first open: big floating avatar + name + intro. No model pick is asked for.
 import { useEffect, useState } from 'react'
-import type { Pal, PalModel } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { toggleDock } from '../dock/store.ts'
-import { Icon } from '../icons.tsx'
-import { Button } from '../kit/Button.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
-import { withAlpha } from '../kit/Switch.tsx'
-import { N } from '../nav/glyphs.ts'
 import { useWebOcclusionRef } from '../native/web-occlusion.ts'
-import { frostBackdrop, frostFill, frostHoverFill, raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { problemSentence } from '../problems/sentence.ts'
-import { toastProblem } from '../problems/toast.ts'
-import { focusPane, requireThreadClient, useApp, usePaneAccess } from '../state.ts'
-import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
+import { frostBackdrop, frostFill, frostHoverFill, useGlass } from '../platform/glass.ts'
+import { focusPane, useApp, usePaneAccess } from '../state.ts'
+import { ink, Label, useTheme } from '../ui.tsx'
 import { pickPalActivityPhrase, resolvePalActivityCategory } from './activityPhrases.ts'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
-import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
 import { PalMenu } from './PalsSection.tsx'
-import { openPalSettings, updatePal } from './store.ts'
 
 /** Cycles every few seconds while the Pal is actively working so the quiet status stays alive. */
 function useActivityTick(active: boolean): number {
@@ -200,84 +190,13 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
   )
 }
 
-function starterPrompts(pal: Pal): readonly string[] {
-  if (pal.built_in) {
-    return [
-      'What can we tackle today?',
-      'Remember how I like to work',
-      'Help me plan my next task',
-    ]
-  }
-  return [
-    `Introduce yourself, ${pal.profile.name || 'Pal'}`,
-    'Help me plan what comes next',
-    'Remember my preferences',
-  ]
-}
-
-function proactiveWelcomeCopy(pal: Pal, modelLabel: string): string {
-  const name = pal.profile.name || 'your Pal'
-  if (pal.built_in) {
-    return `Hey! I'm ${name} — all set on ${modelLabel}. Toss me whatever is on your plate: a bug, a quick question, or something you want me to remember.`
-  }
-  const intro = pal.profile.description.trim()
-  return intro
-    ? `Hi, I'm ${name} — ready on ${modelLabel}. ${intro} What should we start with?`
-    : `Hi, I'm ${name} — ready to go on ${modelLabel}. What's on your mind today?`
-}
-
-/** Centered empty-chat hero: guides first-open model selection, then proactively welcomes the user once a model is picked. */
+/** Centered empty-chat hero: the Pal, its status and its introduction. */
 export function PalEmptyHero({ pal }: { pal: Pal }) {
   const t = useTheme()
-  const g = useGlass()
   const pane = usePaneAccess()
-  const dark = t.variant === 'dark'
-  const threadId = useApp((s) => s.selectedId)
-  const machineId = useApp((s) => s.selectedMachineId)
   const { ring, status } = useSmartStatus(pal)
   const name = pal.profile.name || 'Untitled Pal'
   const intro = pal.profile.description.trim()
-  const modelReady = hasExplicitPalModel(pal.profile.capabilities.model)
-  const [justConfiguredModel, setJustConfiguredModel] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [sendingStarter, setSendingStarter] = useState<string | null>(null)
-  const [error, setError] = useState('')
-
-  const saveModel = async (next: PalModel) => {
-    if (saving || !hasExplicitPalModel(next)) return
-    setSaving(true); setError('')
-    try {
-      await updatePal({
-        pal_id: pal.id,
-        expected_version: pal.version,
-        capabilities: { ...pal.profile.capabilities, model: next },
-      })
-      setJustConfiguredModel(palModelLabel(next))
-    } catch (err) {
-      setError(problemSentence(err, { action: `set ${name}'s model` }))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const sendStarter = async (prompt: string) => {
-    if (!threadId || sendingStarter) return
-    setSendingStarter(prompt)
-    try {
-      await requireThreadClient(threadId, machineId).call('threads.send', {
-        thread_id: threadId,
-        message: { parts: [{ type: 'text', text: prompt }] },
-      })
-    } catch (err) {
-      toastProblem(err, { action: `message ${name}` })
-    } finally {
-      setSendingStarter(null)
-    }
-  }
-
-  const cardStyle = settingsCardStyle(t, g)
-  const providerKind = pal.profile.capabilities.model.provider?.kind
-
   return (
     <div
       testId="pal-empty-hero"
@@ -310,14 +229,14 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
         }}
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
       >
-        <PalAvatar pal={pal} size={76} ring={!modelReady ? 'waiting' : justConfiguredModel ? 'working' : ring} />
+        <PalAvatar pal={pal} size={76} ring={ring} />
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, maxWidth: 440 }}>
         <Label color={t.text} size={22} lineHeight={28} weight={600}>
-          {modelReady ? name : `Meet ${name}`}
+          {name}
         </Label>
-        {status && modelReady && (
+        {status && (
           <div testId="pal-activity-status" style={{ display: 'flex' }}>
             <Label color={t.textSecondary} size={12} lineHeight={16}>{status}</Label>
           </div>
@@ -326,138 +245,6 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
           <Label color={t.textSecondary} size={13.5} lineHeight={20} style={{ textAlign: 'center', maxWidth: 420 }}>{intro}</Label>
         )}
       </div>
-
-      {!modelReady ? (
-        <div
-          testId="pal-first-model-guide"
-          style={{
-            ...cardStyle,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-            width: '100%',
-            maxWidth: 456,
-            marginTop: 4,
-            padding: 18,
-            borderRadius: 16,
-            overflow: 'hidden',
-          }}
-        >
-          {g.on && <GlassEdge radius={16} color={g.highlight} />}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            <Label color={t.text} size={14} lineHeight={19} weight={600}>{`Choose a model to wake ${name} up`}</Label>
-            <Label color={t.textSecondary} size={12.5} lineHeight={18}>
-              {`Pick which agent and model ${name} should run on. You can switch anytime in Settings.`}
-            </Label>
-          </div>
-          <PalModelControl
-            model={pal.profile.capabilities.model}
-            onChange={(next) => void saveModel(next)}
-            label={saving ? 'Saving model…' : `Choose ${name}'s model`}
-            hint="Select an agent and model to start chatting"
-            testId="pal-welcome-model-picker"
-          />
-          {error && <Label color={t.red} size={12} lineHeight={16}>{error}</Label>}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
-            <Label color={t.textTertiary} size={11.5} lineHeight={15}>Pals always run on a model you choose.</Label>
-            <Button variant="ghost" size="sm" icon={N.settings} testId="pal-welcome-settings" onClick={() => openPalSettings(pal.id)}>
-              Settings
-            </Button>
-          </div>
-        </div>
-      ) : justConfiguredModel ? (
-        <div
-          testId="pal-proactive-welcome"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: 12,
-            width: '100%',
-            maxWidth: 480,
-            marginTop: 4,
-          }}
-        >
-          <div
-            role="button"
-            tabIndex={0}
-            aria-label={`Running on ${justConfiguredModel} — change model`}
-            onClick={() => openPalSettings(pal.id, 'model')}
-            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'model') }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              height: 26,
-              paddingLeft: 10,
-              paddingRight: 11,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: withAlpha(t.link, dark ? 0.3 : 0.25),
-              backgroundColor: withAlpha(t.link, dark ? 0.12 : 0.08),
-              cursor: 'pointer',
-            }}
-          >
-            {providerKind && <ProviderMark kind={providerKind} size={13} />}
-            <Label color={t.text} size={11.5} lineHeight={15} weight={500}>{justConfiguredModel}</Label>
-          </div>
-
-          <div
-            style={{
-              ...cardStyle,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              width: '100%',
-              paddingLeft: 18,
-              paddingRight: 18,
-              paddingTop: 14,
-              paddingBottom: 14,
-              borderRadius: 16,
-              overflow: 'hidden',
-            }}
-          >
-            {g.on && <GlassEdge radius={16} color={g.highlight} />}
-            <Label color={t.text} size={13.5} lineHeight={20}>
-              {proactiveWelcomeCopy(pal, justConfiguredModel)}
-            </Label>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
-            {starterPrompts(pal).map((prompt) => {
-              const busy = sendingStarter === prompt
-              return (
-                <div
-                  key={prompt}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={prompt}
-                  onClick={() => void sendStarter(prompt)}
-                  onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void sendStarter(prompt) }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    height: 30,
-                    paddingLeft: 12,
-                    paddingRight: 12,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: raisedRim(g, ink(t, dark ? 0.11 : 0.1)),
-                    backgroundColor: raisedFill(g, ink(t, dark ? 0.04 : 0.03)),
-                    cursor: sendingStarter ? 'default' : 'pointer',
-                    opacity: sendingStarter && !busy ? 0.5 : 1,
-                    hover: { backgroundColor: raisedFill(g, ink(t, dark ? 0.08 : 0.06), true) },
-                  }}
-                >
-                  <Label color={t.text} size={12} lineHeight={16} weight={500}>{busy ? 'Sending…' : prompt}</Label>
-                  <Icon source={N.arrowRight} size={11} color={t.textTertiary} style={{ pointerEvents: 'none' }} />
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }
