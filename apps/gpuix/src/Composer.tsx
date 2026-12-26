@@ -964,6 +964,8 @@ interface Attachment {
   asset?: string
   /** Its upload is gone and its bytes could not be read again: re-attach or remove it before sending (`composer/promptDraft.ts`). */
   stale?: boolean
+  /** Restored from a sent prompt: the upload is the original thread's, so draft cleanup never deletes it (`composer/promptDraft.ts`). */
+  borrowed?: boolean
 }
 
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
@@ -1474,7 +1476,7 @@ export function ComposerView(input: ComposerViewProps) {
   const currentPrompt = (): PromptDraft => ({
     text,
     references: storeReferences(completion.snapshot()),
-    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label })),
+    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, ...(a.borrowed ? { borrowed: true } : {}) })),
     images: [],
   })
 
@@ -1531,7 +1533,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
-    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
+    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo, ...(s.borrowed ? { borrowed: true } : {}) }))
 
   /** Copies a shareable prompt link for the draft text (#45). The link only prefills a draft; it never sends. Attachments and quotes stay out of the link, and the feedback says so. */
   const copyPromptLink = () => {
@@ -1557,7 +1559,7 @@ export function ComposerView(input: ComposerViewProps) {
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
       text,
-      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset })),
+      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset, ...(a.borrowed ? { borrowed: true } : {}) })),
       references: storeReferences(completion.snapshot()),
       ...(quotes.length ? { quotes } : {}),
       ...(props.currentThreadId ? { threadId: props.currentThreadId } : {}),
@@ -2678,6 +2680,9 @@ export function ComposerView(input: ComposerViewProps) {
     <Label size={12} weight={500} color={t.text}>{String(attachmentCount)}</Label>
   </Button>, [compactAttachments, details, attachmentCount, t])
   const noticeIds = useMemo(() => new Set(notices.flatMap(n => n.file ? [n.file.id] : [])), [notices])
+  // Reference only, borrowed or fresh: no upload is deleted here. A fresh
+  // upload nobody references is reclaimed by the daemon sweep after its
+  // grace, and a borrowed one stays the original thread's file.
   const removeAttachment = useCallback((a: Attachment) => {
     setAttachments(list => list.filter(item => item.id !== a.id))
     setText(current => withoutAttachment(current, a.label))
