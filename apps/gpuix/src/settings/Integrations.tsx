@@ -22,6 +22,7 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { openExternal } from './external.ts'
 import { S } from './glyphs.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { integrationsActionSpoken, integrationsBusyLabel } from './integrationsActionSpoken.ts'
 
 const LABELS: Record<IntegrationAction, string> = { install: 'Install', uninstall: 'Uninstall', enable: 'Enable', disable: 'Disable', update: 'Update' }
 const CONNECTORS_URL = 'https://claude.ai/settings/connectors'
@@ -39,7 +40,7 @@ export function Integrations() {
   const [query, setQuery] = useState('')
   const [catalog, setCatalog] = useState<IntegrationsCatalog>({ items: [], warnings: [] })
   const [loadedKey, setLoadedKey] = useState('')
-  const [busy, setBusy] = useState('')
+  const [busy, setBusy] = useState<{ id: string; label: string } | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [notice, setNotice] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -60,7 +61,7 @@ export function Integrations() {
   }, [projectId, provider, refresh, connected, requestKey])
   const matches = (loading ? [] : catalog.items).filter((item) => item.kind === category && `${item.name} ${item.id} ${item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))
   const change = async (item: Integration, action: IntegrationAction) => {
-    setBusy(item.id); setError(null); setNotice('')
+    setBusy({ id: item.id, label: integrationsBusyLabel(action, item.name) }); setError(null); setNotice('')
     try {
       const result = await requireProjectClient(projectId).call('integrations.change', { project_id: projectId, provider, id: item.id, kind: item.kind, scope: item.scope, action })
       setNotice(result.message)
@@ -72,13 +73,13 @@ export function Integrations() {
     } catch (e) {
       setError(failure(`${action} ${item.name}`, e))
     } finally {
-      setBusy('')
+      setBusy(null)
     }
   }
   const onThisProject = !!thread && thread.provider.kind === provider && thread.project_id === projectId
   const login = async (item: Integration) => {
     if (!thread || !onThisProject) return
-    setBusy(item.id); setError(null)
+    setBusy({ id: item.id, label: `Starting sign-in for ${item.name}.` }); setError(null)
     try {
       const client = requireThreadClient(thread.id, thread.machineId)
       await client.call('integrations.login', { thread_id: thread.id, name: item.id })
@@ -90,7 +91,7 @@ export function Integrations() {
     } catch (e) {
       setError(failure(`start sign-in for ${item.name}`, e))
     } finally {
-      setBusy('')
+      setBusy(null)
     }
   }
   const openConnectors = () => void openExternal(CONNECTORS_URL).catch((e) => setError(failure('open the connector page', e)))
@@ -98,7 +99,9 @@ export function Integrations() {
   const canSignIn = provider === 'claude-code' && category === 'connector'
   const emptyTitle = !projectId ? 'Select a project' : !connected ? 'Not connected' : query ? 'No matches' : `No ${noun}s yet`
   const emptyBody = !projectId ? 'Choose a project to manage its plugins and connectors.' : !connected ? 'Connect your computer to load integrations.' : query ? `Nothing matches “${query}”. Try a different search.` : category === 'plugin' ? 'Install a plugin skill in your agent, then refresh to see it here.' : 'Connect an app in your agent, then refresh to see it here.'
+  const spoken = integrationsActionSpoken({ busyLabel: busy?.label ?? '', notice })
   return <PageBlock><div testId="integrations" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div testId="integrations-action-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <Select compact testId="integrations-agent" label="Agent" value={provider} disabled={!!busy} onChange={(value) => { setProvider(value as ProviderKind); setNotice('') }} options={[{ value: 'claude-code', label: 'Claude Code', mark: 'claude-code' }, { value: 'codex', label: 'Codex', mark: 'codex' }]} />
       <Select compact testId="integrations-project" label="Project" value={projectId} disabled={!!busy} onChange={setProjectId} options={projects.length ? projects.map((p) => ({ value: p.id, label: p.name })) : [{ value: '', label: 'Select project' }]} />
@@ -134,7 +137,7 @@ export function Integrations() {
               {item.description && <Label color={t.textSecondary} size={12} lineHeight={19.5} style={{ marginTop: 4 }}>{item.description}</Label>}
               <Label color={t.textSecondary} size={11} lineHeight={16.5} style={{ marginTop: 6 }}>{`${item.status}${item.scope ? ` · ${item.scope}` : ''}`}</Label>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-                {item.actions.map((action) => <Button key={action} testId={`integration-${item.id}-${action}`} size="sm" variant="secondary" disabled={!connected || !!busy} onClick={() => void change(item, action)}>{busy === item.id ? 'Working…' : LABELS[action]}</Button>)}
+                {item.actions.map((action) => <Button key={action} testId={`integration-${item.id}-${action}`} size="sm" variant="secondary" disabled={!connected || !!busy} onClick={() => void change(item, action)}>{busy?.id === item.id ? 'Working…' : LABELS[action]}</Button>)}
                 {item.connect_url && <Button size="sm" variant="secondary" onClick={() => void openExternal(item.connect_url!).catch((e) => setError(failure(`open ${item.name}`, e)))}>{item.installed ? 'Manage connection' : 'Connect'}</Button>}
                 {item.can_login && <Button testId={`integration-login-${item.id}`} size="sm" variant="secondary" disabled={!connected || !!busy || !onThisProject} onClick={() => void login(item)}>Sign in</Button>}
               </div>
