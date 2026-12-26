@@ -809,13 +809,13 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
           <DiffCommentCards threadId={threadId} path={file.path} palette={settings.palette} />
           {draft
             ? <>
-              <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
-              {lineKind && lineVerdict && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>{lineVerdict.ok ? `${lineVerdict.changed} changed ${lineVerdict.changed === 1 ? 'line' : 'lines'} in the pick.` : lineVerdict.reason}</Label>
-                <Button size="sm" variant="ghost" disabled={actions!.busy || !lineVerdict.ok} testId={`${lineKind}-lines-${file.path}`}
+              {lineKind && lineVerdict && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                {!lineVerdict.ok && <Label color={t.textSecondary} size={11} style={{ flexGrow: 1 }}>{lineVerdict.reason}</Label>}
+                <Button size="sm" variant="secondary" disabled={actions!.busy || !lineVerdict.ok} testId={`${lineKind}-lines-${file.path}`}
                   label={`${lineKind === 'stage' ? 'Stage' : 'Unstage'} the picked lines in ${file.path}`}
-                  onClick={() => { if (lineVerdict.ok) void actions!.onActLines!(lineKind, file.path, lineVerdict.patch, lineVerdict.changed).then((done) => { if (done) setDraft(null) }) }}>{lineKind === 'stage' ? 'Stage lines' : 'Unstage lines'}</Button>
+                  onClick={() => { if (lineVerdict.ok) void actions!.onActLines!(lineKind, file.path, lineVerdict.patch, lineVerdict.changed).then((done) => { if (done) setDraft(null) }) }}>{lineVerdict.ok ? `${lineKind === 'stage' ? 'Stage' : 'Unstage'} ${lineVerdict.changed} ${lineVerdict.changed === 1 ? 'line' : 'lines'}` : lineKind === 'stage' ? 'Stage lines' : 'Unstage lines'}</Button>
               </div>}
+              <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
             </>
             : showRichMarkdown ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>{lineKind ? `Click lines to comment, or to ${lineKind} part of a hunk.` : 'Click a line to comment on it.'}</Label>

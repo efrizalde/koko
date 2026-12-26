@@ -145,7 +145,7 @@ export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'd
   return (
     <div testId="diff-comment-editor" style={cardStyle(t)}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{`Comment on ${label}`}</Label>
+        <Label color={t.text} size={12} style={{ flexGrow: 1 }}>Comment</Label>
         {bothSides && <Segmented testId="diff-comment-side" aria-label="Comment side" size="sm" value={draft.side} onChange={pickSide} options={[{ value: 'new', label: 'New' }, { value: 'old', label: 'Removed' }]} />}
         <Label color={t.textTertiary} size={11}>Lines</Label>
         {lineField('startLine', 'Start line')}
