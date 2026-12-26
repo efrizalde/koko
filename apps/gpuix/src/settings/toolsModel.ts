@@ -4,7 +4,7 @@ import type { McpGatewayFoundServer, McpGatewayOperation, McpGatewayProcess, Mcp
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
 
 /** The harnesses that receive gateway tools. Pi lists only Koko's own tools and Antigravity uses one global entry. */
-export const GATEWAY_HARNESSES: ProviderKind[] = ['claude-code', 'codex', 'opencode', 'cursor', 'grok-build', 'muse', 'omp', 'acp']
+export const GATEWAY_HARNESSES: ProviderKind[] = ['claude-code', 'codex', 'opencode', 'cursor', 'grok-build', 'omp', 'acp']
 
 export type Tone = 'normal' | 'warning' | 'danger'
 

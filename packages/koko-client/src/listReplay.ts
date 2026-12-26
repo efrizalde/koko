@@ -21,7 +21,7 @@ const THREAD_POSITION = [
 ] as const;
 
 /** What a list row shows; a change to any of these during a read needs the follow-up read. */
-const THREAD_VISIBLE = ["title", "status", "tags", ...THREAD_POSITION] as const;
+const THREAD_VISIBLE = ["title", "status", "problem", "tags", ...THREAD_POSITION] as const;
 
 const same = (a: unknown, b: unknown) =>
   a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, at) => value === b[at]));

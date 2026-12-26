@@ -48,6 +48,8 @@ export function checklistBadge(note: Pick<NoteSummary, "checklist">) {
 export interface SavedExcerpt {
   /** Set when the selection came from a fenced code block: its language, "" when unnamed. */
   codeLanguage?: string;
+  /** The saver's own words, kept between the quote and the link. */
+  comment?: string;
 }
 
 /**
@@ -56,7 +58,8 @@ export interface SavedExcerpt {
  * jump back to that message. Same shape desktop writes. A whole message
  * saves whole. An excerpt is bounded to the quote cap and says so when
  * shortened; a code excerpt keeps its fence inside the quote so the note
- * renders it as code, language included.
+ * renders it as code, language included. An optional comment sits between
+ * the quote and the link, after any shortened line, as desktop writes it.
  */
 export function savedMessageMarkdown(
   text: string,
@@ -81,7 +84,8 @@ export function savedMessageMarkdown(
   const label = threadTitle.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&").trim() || "Untitled thread";
   const anchor = seq && Number.isSafeInteger(seq) && seq > 0 ? `?seq=${seq}` : "";
   const note = shortened ? "\n\nExcerpt shortened." : "";
-  return `${quote}${note}\n\n[From ${label}](koko://thread/${threadId}${anchor})`;
+  const said = excerpt?.comment?.trim() ? `\n\n${excerpt.comment.trim()}` : "";
+  return `${quote}${note}${said}\n\n[From ${label}](koko://thread/${threadId}${anchor})`;
 }
 
 /** Pinned first, then most recently edited. */

@@ -183,8 +183,8 @@ test("a missing agent offers the installer and an unnamed failure still reads as
 
 test("every harness has a tool name the daemon's subjects use", () => {
   assert.deepEqual(
-    ["claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build", "muse"].map(providerTool),
-    ["claude", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok", "muse"],
+    ["claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build"].map(providerTool),
+    ["claude", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok"],
   );
 });
 
