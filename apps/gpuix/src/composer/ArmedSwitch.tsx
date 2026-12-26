@@ -7,26 +7,60 @@
 // inside it, so the same row says the handoff is being written and Cancel
 // goes away until the send settles: there is nothing left to cancel, and a
 // slow previous harness reads as work, not a stuck send.
-import { useState } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { armedHarnessSwitchLabel, harnessSwitchExecuting, harnessSwitchProgressLabel, pendingNextTurnLabel } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import type { SessionTarget, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import {
+  ARMED_SWITCH_CANCEL_ERROR,
+  armedSwitchIdentity,
+  armedSwitchScope,
+  armedSwitchSpoken,
+  beginArmedSwitchCancel,
+  claimArmedSwitchExecuting,
+  failArmedSwitchCancel,
+  getArmedSwitchState,
+  mountArmedSwitch,
+  subscribeArmedSwitch,
+  succeedArmedSwitchCancel,
+  unmountArmedSwitch,
+} from './armedSwitchSpoken.ts'
 import { usePendingSends } from './pending.ts'
 import { TrayFrame } from './Tray.tsx'
 
-export function ArmedSwitch({ threadId, thread, target, onCancel }: {
+export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target, onCancel }: {
   threadId: ThreadId
+  machineId?: string
+  armedSwitchId?: string | null
   thread: Pick<Thread, 'provider' | 'model' | 'effort'>
   target: SessionTarget
   onCancel: () => Promise<void>
 }) {
   const t = useTheme()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const instance = useId()
+  const scope = armedSwitchScope(machineId, threadId)
+  const identity = armedSwitchIdentity(thread, target, armedSwitchId)
+  const state = useSyncExternalStore(subscribeArmedSwitch, () => getArmedSwitchState(scope))
   const harnessSwitch = target.provider.kind !== thread.provider.kind
-  const executing = harnessSwitch && harnessSwitchExecuting(usePendingSends(threadId))
+  const pending = usePendingSends(threadId)
+  const executing = harnessSwitch && harnessSwitchExecuting(pending)
+  const executingSend = executing ? pending.find((send) => send.state === 'sending')?.id ?? null : null
+  const [executingSpeaker, setExecutingSpeaker] = useState(false)
+  const busy = state.phase === 'canceling'
+  const error = state.phase === 'failed' && state.identity === identity ? ARMED_SWITCH_CANCEL_ERROR : ''
+  const spoken = armedSwitchSpoken(state, instance, identity, executing)
+
+  useEffect(() => {
+    mountArmedSwitch(scope, instance, identity)
+    return () => unmountArmedSwitch(scope, instance)
+  }, [scope, instance, identity])
+
+  useEffect(() => {
+    setExecutingSpeaker(claimArmedSwitchExecuting(scope, instance, executingSend))
+  }, [scope, instance, executingSend])
+
   return (
     <TrayFrame testId="armed-harness-switch">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexGrow: 1, paddingLeft: 4, paddingRight: 2, minHeight: 28 }}>
@@ -34,8 +68,11 @@ export function ArmedSwitch({ threadId, thread, target, onCancel }: {
         <Label color={!executing && error ? t.red : t.textSecondary} size={12.5} lineHeight={17} truncate style={{ flexGrow: 1, minWidth: 0 }}>
           {executing ? harnessSwitchProgressLabel(target) : error || (harnessSwitch ? armedHarnessSwitchLabel(thread, target) : pendingNextTurnLabel(thread, target))}
         </Label>
+        <div testId="armed-switch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {executing ? (
-          <Spinner size={12} label="Switching harness" testId="armed-harness-switch-progress" />
+          <span aria-hidden={!executingSpeaker || undefined} style={{ display: 'flex' }}>
+            <Spinner size={12} label={harnessSwitchProgressLabel(target)} testId="armed-harness-switch-progress" />
+          </span>
         ) : (
           <Button
             variant="ghost"
@@ -43,11 +80,12 @@ export function ArmedSwitch({ threadId, thread, target, onCancel }: {
             testId="armed-harness-switch-cancel"
             disabled={busy}
             onClick={() => {
-              setBusy(true)
-              setError('')
-              void onCancel()
-                .catch(() => setError('Could not cancel that pick. Try again.'))
-                .finally(() => setBusy(false))
+              const attempt = beginArmedSwitchCancel(scope, instance, identity)
+              if (attempt === null) return
+              void onCancel().then(
+                () => succeedArmedSwitchCancel(scope, attempt),
+                () => failArmedSwitchCancel(scope, attempt),
+              )
             }}
           >
             Cancel
