@@ -259,3 +259,7 @@ export async function deleteMemory(scope: MemoryScope, name: string, expectedUpd
 
 // A screen may import this store after the computer connected: adopt the live client then.
 attachLate(attach, () => void loadPals());
+
+export async function updateHeartbeat(pal: Pal, action: import("./protocol").HeartbeatAction) {
+  return put(await rpc("pals.heartbeat", { pal_id: pal.id, revision: pal.heartbeat?.revision ?? 0, ...action }));
+}

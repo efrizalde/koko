@@ -2539,7 +2539,7 @@ impl Store {
     }
 
     /// Latest turn a person started in `thread_id`: not a thread message,
-    /// delegation brief or batch of agent results. Thread
+    /// scheduled run, delegation brief or batch of agent results. Thread
     /// messaging resets its per-pair wake cap on it.
     pub fn thread_latest_person_turn_at(&self, thread_id: ThreadId) -> Result<Option<DateTime<Utc>>> {
         self.with(|c| {
@@ -2547,7 +2547,7 @@ impl Store {
                 "SELECT e.at FROM events e
                  LEFT JOIN thread_messages tm ON tm.id=json_extract(e.payload,'$.message_id')
                  WHERE e.thread_id=?1 AND e.kind='turn_started' AND tm.id IS NULL
-                   AND COALESCE(json_extract(e.payload,'$.message.parts[0].type'),'') NOT IN ('thread_message','agent_results')
+                   AND COALESCE(json_extract(e.payload,'$.message.parts[0].type'),'') NOT IN ('thread_message','agent_results','system_row')
                  ORDER BY e.seq DESC LIMIT 1",
                 [thread_id.to_string()],
                 |row| parse_time(row.get(0)?),
@@ -6570,6 +6570,18 @@ mod orchestration_tests {
             }],
         );
         start(Uuid::now_v7(), vec![ContentPart::AgentResults { items: Vec::new() }]);
+        start(
+            Uuid::now_v7(),
+            vec![
+                ContentPart::SystemRow {
+                    kind: koko_protocol::SystemRowKind::Schedule,
+                    text: "From schedule".into(),
+                    schedule_id: Some(Uuid::now_v7()),
+                    context: None,
+                },
+                ContentPart::Text { text: "Morning routine".into() },
+            ],
+        );
         assert_eq!(store.thread_latest_person_turn_at(thread.id).unwrap(), Some(human.at));
         std::thread::sleep(std::time::Duration::from_millis(5));
         let later = start(Uuid::now_v7(), vec![ContentPart::Text { text: "again".into() }]);

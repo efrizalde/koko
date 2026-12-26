@@ -266,6 +266,8 @@ pub mod features {
     pub const SCHEDULES_PERMISSION_BLOCK_V1: &str = "schedules.permission_block.v1";
     /// The machine takes Pals moved from another member (`peer.pals.adopt`, #248).
     pub const PALS_TRANSFER_V1: &str = "pals.transfer.v1";
+    /// The receiving machine imports heartbeat settings, ideas and HEARTBEAT.md before enabling routines.
+    pub const PALS_TRANSFER_HEARTBEAT_V1: &str = "pals.transfer.heartbeat.v1";
     /// `peer.schedules.list`: another member can read the schedules this machine keeps, for its agent's
     /// read-only list. A machine without it is named as unavailable in that list, never left out silently.
     pub const SCHEDULES_LIST_V1: &str = "schedules.list.v1";
