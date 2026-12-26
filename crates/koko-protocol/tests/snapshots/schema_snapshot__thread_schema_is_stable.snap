@@ -335,6 +335,7 @@ expression: schema_for!(Thread)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },
