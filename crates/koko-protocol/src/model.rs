@@ -42,6 +42,9 @@ pub enum ProviderKind {
     Cursor,
     Antigravity,
     GrokBuild,
+    // Meta's Muse Code. Daemons before it was added can't read the kind either, and one kind they can't
+    // read fails the whole message: see `ProviderKind::older_peers_read`.
+    Muse,
     // Any agent that speaks the Agent Client Protocol: one from the ACP registry or a local command.
     // Each account of this kind is one agent (`ProviderAccount::acp`). Not in `ProviderKind::ALL`:
     // daemons before 0.28 can't read it, so nothing that loops over the native harnesses (and much of
@@ -53,7 +56,7 @@ pub enum ProviderKind {
 impl ProviderKind {
     /// The native harnesses, each with its own driver and binary. [`ProviderKind::Acp`] is left out on
     /// purpose (see there); [`ProviderKind::EVERY`] has it too.
-    pub const ALL: [ProviderKind; 8] = [
+    pub const ALL: [ProviderKind; 9] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Opencode,
@@ -62,10 +65,17 @@ impl ProviderKind {
         ProviderKind::Cursor,
         ProviderKind::Antigravity,
         ProviderKind::GrokBuild,
+        ProviderKind::Muse,
     ];
 
+    /// Whether every daemon that can join a network reads this kind. A list broadcast to other machines
+    /// leaves the rest out, since an older daemon drops a whole message over one kind it can't read.
+    pub fn older_peers_read(self) -> bool {
+        !matches!(self, ProviderKind::Muse | ProviderKind::Acp)
+    }
+
     /// Every kind this daemon can run: the native harnesses and ACP agents.
-    pub const EVERY: [ProviderKind; 9] = [
+    pub const EVERY: [ProviderKind; 10] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Opencode,
@@ -74,6 +84,7 @@ impl ProviderKind {
         ProviderKind::Cursor,
         ProviderKind::Antigravity,
         ProviderKind::GrokBuild,
+        ProviderKind::Muse,
         ProviderKind::Acp,
     ];
 
@@ -95,6 +106,7 @@ impl ProviderKind {
             ProviderKind::Cursor => "cursor",
             ProviderKind::Antigravity => "antigravity",
             ProviderKind::GrokBuild => "grok-build",
+            ProviderKind::Muse => "muse",
             ProviderKind::Acp => "acp",
         }
     }
@@ -109,6 +121,7 @@ impl ProviderKind {
             ProviderKind::Cursor => "Cursor",
             ProviderKind::Antigravity => "Antigravity",
             ProviderKind::GrokBuild => "Grok Build",
+            ProviderKind::Muse => "Muse Code",
             ProviderKind::Acp => "ACP agents",
         }
     }
@@ -124,6 +137,7 @@ impl ProviderKind {
             ProviderKind::Cursor => "agent",
             ProviderKind::Antigravity => "agy",
             ProviderKind::GrokBuild => "grok",
+            ProviderKind::Muse => "muse",
             // Each ACP agent names its own program; there is none to look up.
             ProviderKind::Acp => "",
         }
@@ -5820,10 +5834,18 @@ mod orchestration_tests {
 
     #[test]
     fn grok_build_is_a_provider_kind_with_its_own_binary() {
-        assert_eq!(ProviderKind::ALL.last(), Some(&ProviderKind::GrokBuild));
         let kind: ProviderKind = "grok-build".parse().unwrap();
         assert_eq!((kind, kind.display_name(), kind.default_binary()), (ProviderKind::GrokBuild, "Grok Build", "grok"));
         assert_eq!(serde_json::to_value(kind).unwrap(), "grok-build");
+    }
+
+    #[test]
+    fn muse_is_native_here_and_unknown_to_older_peers() {
+        let kind: ProviderKind = "muse".parse().unwrap();
+        assert_eq!((kind, kind.display_name(), kind.default_binary()), (ProviderKind::Muse, "Muse Code", "muse"));
+        assert_eq!(serde_json::to_value(kind).unwrap(), "muse");
+        let unread: Vec<_> = ProviderKind::EVERY.into_iter().filter(|kind| !kind.older_peers_read()).collect();
+        assert_eq!(unread, [ProviderKind::Muse, ProviderKind::Acp]);
     }
 
     #[test]

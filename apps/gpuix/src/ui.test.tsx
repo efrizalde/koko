@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ReactNode } from 'react'
 import { Label } from './ui.tsx'
+import { Para } from './transcript/kit.tsx'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -71,4 +72,19 @@ test('a line-clamped right-to-left title aligns to its own start', () => {
   expect(clamped).toMatchObject({ textAlign: 'right', lineClamp: 2 })
   // A caller's alignment wins; the ellipsis still falls at the logical end.
   expect(centered).toMatchObject({ textAlign: 'center', textOverflow: 'ellipsis-start' })
+})
+
+test('unclamped prose follows most of its words, caller alignment wins', () => {
+  const [arabic, hebrew, latin, centered] = render(
+    <div>
+      <Para color="#000">React هو مكتبة لبناء واجهات المستخدم التفاعلية</Para>
+      <Para color="#000">האם כדאי להשתמש ב React כאן</Para>
+      <Para color="#000">The word مرحبا means hello in Arabic</Para>
+      <Para color="#000" style={{ textAlign: 'center' }}>مرحبا بالعالم</Para>
+    </div>,
+  )
+  expect(arabic).toMatchObject({ textAlign: 'right' })
+  expect(hebrew).toMatchObject({ textAlign: 'right' })
+  expect(latin?.textAlign).toBeUndefined()
+  expect(centered).toMatchObject({ textAlign: 'center' })
 })

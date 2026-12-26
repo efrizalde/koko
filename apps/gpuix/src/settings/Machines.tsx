@@ -47,6 +47,7 @@ import { TAILSCALE_DOWNLOAD } from '../machines/NetworkIntro.tsx'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { MachineSetupSection } from '../machines/MachineSetup.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { addMachineCodeSpoken, type AddMachineCodeAction } from './addMachineCodeSpoken.ts'
 
 /** The shape this page last loaded, per environment, within the session (#786): while the member list is on
  * its way again the gated sections reserve that space, so the controls below them stay put. A context switch
@@ -360,27 +361,33 @@ function AddByCode({ busy }: { busy: boolean }) {
   const [address, setAddress] = useState('')
   const [error, setError] = useState('')
   const [shown, setShown] = useState<{ code: string; endpoints: string[] } | null>(null)
+  const [action, setAction] = useState<AddMachineCodeAction>(null)
   const ready = /^\d{6}$/.test(code.trim()) && !!address.trim()
   const add = async () => {
-    setError('')
-    try { const card = await joinByCode(code, address); toast.success(`Added ${card.name}`); setCode(''); setAddress('') } catch (e) { setError(problemLine(e, { action: 'add that machine' })) }
+    if (action) return
+    setAction('add'); setError('')
+    try { const card = await joinByCode(code, address); toast.success(`Added ${card.name}`); setCode(''); setAddress('') } catch (e) { setError(problemLine(e, { action: 'add that machine' })) } finally { setAction(null) }
   }
   const show = async () => {
-    setError('')
-    try { const result = await showCode(); setShown({ code: result.code, endpoints: result.endpoints }) } catch (e) { setError(problemLine(e, { action: 'make a code' })) }
+    if (action) return
+    setAction('show'); setError('')
+    try { const result = await showCode(); setShown({ code: result.code, endpoints: result.endpoints }) } catch (e) { setError(problemLine(e, { action: 'make a code' })) } finally { setAction(null) }
   }
-  return <Section id="add-by-code" title="Add by code">
+  return <>
+    <div testId="add-machine-code-announcer" role="status" aria-live="polite" aria-label={addMachineCodeSpoken(action, error, shown)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="add-by-code" title="Add by code">
     <Row title="Add a machine" description="On the other machine, choose Show a code for this machine (or run koko machines code), then enter the code and its address here." />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 14 }}>
       <TextField testId="machines-code" label="Code" width={110} mono value={code} onChange={setCode} placeholder="123456" onSubmit={() => void add()} />
       <TextField testId="machines-address" label="Address" width="100%" shell={{ flexGrow: 1 }} value={address} onChange={setAddress} placeholder="https://machine.ts.net" onSubmit={() => void add()} />
-      <Button testId="machines-add" variant="primary" disabled={!ready} busy={busy} onClick={() => void add()}>Add</Button>
+      <Button testId="machines-add" variant="primary" disabled={!ready || !!action} busy={busy || action === 'add'} onClick={() => void add()}>Add</Button>
     </div>
     <Row title="Add over SSH or an address" description="For a machine that is not on your Tailscale network, or one that runs an older Koko. Koko can install and start the daemon there over SSH."><Button testId="machines-add-ssh" onClick={() => showEnvironmentDialog({ kind: 'add' })}>Add a machine</Button></Row>
-    <Row title="Show a code for this machine" description="Another machine of yours enters it to add this one."><Button testId="machines-show-code" onClick={() => void show()}>Show a code</Button></Row>
+    <Row title="Show a code for this machine" description="Another machine of yours enters it to add this one."><Button testId="machines-show-code" busy={action === 'show'} disabled={!!action} onClick={() => void show()}>Show a code</Button></Row>
     {shown && <Row title="" description={<div testId="machines-shown-code" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}><Label color={t.text} size={22} lineHeight={28} weight={600} font={FONT_MONO}>{shown.code}</Label><Hint>{shown.endpoints.length ? `Address: ${shown.endpoints.join(' · ')}` : 'No reachable address yet.'} The code works for ten minutes.</Hint></div>} />}
     {error && <Row title="" description={<ErrorText testId="machines-error">{error}</ErrorText>} />}
-  </Section>
+    </Section>
+  </>
 }
 
 function Updates({ busy, following, machines }: { busy: boolean; following: boolean | undefined; machines: MachineCardModel[] }) {

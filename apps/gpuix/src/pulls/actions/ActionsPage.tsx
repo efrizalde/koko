@@ -32,6 +32,7 @@ import { load, save } from '../persist.ts'
 import { PrLoading, Problem } from '../PrStates.tsx'
 import { FOLDER, HEADER_COMPACT_ACTIONS, PULLS_LIST_MIN, PullsHeader } from '../PullsTabs.tsx'
 import { PR_SCROLL_LAYOUT } from '../scroll-layout.ts'
+import { actionsSpoken } from './actionsSpoken.ts'
 import { Dispatch } from './Dispatch.tsx'
 import { BEAD_PITCH } from './Beads.tsx'
 import { RunDetail } from './RunDetail.tsx'
@@ -188,6 +189,8 @@ function ActionsTab() {
   const reference = selectedRun && runs.find(r => r.workflow_id === selectedRun.workflow_id && r.id !== selectedRun.id && r.status === 'completed' && r.conclusion === 'success')
   const usual = selectedRun ? usualDuration(runs, selectedRun.workflow_id, selectedRun.id) : null
   const filtered = !!(query || status || workflow)
+  const emptyText = filtered ? `No matching ${pipeline ? 'pipelines' : 'runs'}` : `No ${runsLabel} yet`
+  const spoken = actionsSpoken({ filtered, loaded: !!shown, failed: !!failure, branches: branches.length + (main ? 1 : 0), more: !!shown?.result?.has_more, emptyText })
   const [windowHeight, setWindowHeight] = useState(() => renderer?.getWindowSize?.().height ?? 800)
   const showList = wide || (selected === null && !dispatching)
 
@@ -201,6 +204,7 @@ function ActionsTab() {
 
   return <div {...PR_SCROLL_LAYOUT} testId="page-actions" onMouseMove={measure} style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     {showList && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
+      <div testId="actions-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <PullsHeader>
         <RepoPicker choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ACTIONS} />
         <IconButton testId="actions-dispatch-open" icon={PLAY} motion="runWorkflow" glyph={PLAY_SIZE} style={PLAY_NUDGE} label={pipeline ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
@@ -224,7 +228,7 @@ function ActionsTab() {
           : !shown ? <div key="loading" style={{ padding: 24 }}><PrLoading label={`Loading ${runsLabel}…`} kind="list" rows={6} /></div>
           : <>
             {!main && branches.length === 0 && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}>
-              <Label color={t.text} size={16} weight={500}>{filtered ? `No matching ${pipeline ? 'pipelines' : 'runs'}` : `No ${runsLabel} yet`}</Label>
+              <Label color={t.text} size={16} weight={500}>{emptyText}</Label>
               <Label color={t.textSecondary} size={13} lineHeight={20}>{filtered ? 'Change or clear the filters.' : pipeline ? `${pipelineProvider} pipelines for ${choice.name} appear here.` : `Runs of ${choice.name}'s GitHub Actions workflows appear here.`}</Label>
               {filtered && <Button size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => { setBranch(''); setStatus(''); setWorkflow('') }}>Clear filters</Button>}
             </div>}

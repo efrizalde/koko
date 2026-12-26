@@ -6,13 +6,16 @@ import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { Row, Section } from './controls.tsx'
+import { machineUpdatesSpoken } from './machineUpdatesModel.ts'
 export function UpdatesSection({ rows, summary, busy, following, followBusy, onUpdate, onRetry, onFollow }: {
   rows: UpdateRow[]; summary: string; busy: boolean; following?: boolean; followBusy: boolean;
   onUpdate: () => void; onRetry: (id: string) => void; onFollow: (enabled: boolean) => void
 }) {
   const t = useTheme()
   const active = rows.some(isUpdating)
-  return <Section id="machine-updates" title="Updates" accessory={<Button testId="machines-update-all" busy={busy} disabled={active} onClick={onUpdate}>Update all machines</Button>}>
+  return <>
+    <div testId="machine-updates-announcer" role="status" aria-live="polite" aria-label={machineUpdatesSpoken(rows, summary)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="machine-updates" title="Updates" accessory={<Button testId="machines-update-all" busy={busy} disabled={active} onClick={onUpdate}>Update all machines</Button>}>
     <Row title="" description={summary} />
     <div testId="machines-update-results" style={{ display: 'flex', flexDirection: 'column' }}>
       {rows.map(row => <div key={row.machineId} testId={`update-result-${row.machineId}`} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 10 }}>
@@ -27,5 +30,6 @@ export function UpdatesSection({ rows, summary, busy, following, followBusy, onU
       </div>)}
     </div>
     <Row title="Keep all machines on the same version" description="A machine updates itself, once it is idle, when another one runs a newer version. A deb or rpm install shows the command to run instead."><Switch aria-label="Keep all machines on the same version" testId="machines-follow-updates" checked={!!following} disabled={following === undefined || followBusy} onCheckedChange={onFollow} /></Row>
-  </Section>
+    </Section>
+  </>
 }

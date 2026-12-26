@@ -45,3 +45,17 @@ test('the safety note names each OS', () => {
   expect(safetyNote('windows')).toContain('Credential Manager')
   expect(safetyNote('linux')).not.toContain('Codex')
 })
+import { COMPUTER_UNSUPPORTED, COMPUTER_UNSUPPORTED_TITLE, computerSpoken } from './computerModel.ts'
+test('computer use speaks checking, busy, then the setup summary', () => {
+  const base = { failed: false, supported: true, busy: null, driverName: 'CuaDriver', update: false, enabled: true, ready: false, installed: false, needsInstall: true } as const
+  expect(computerSpoken({ ...base, supported: null })).toBe('Checking computer use.')
+  expect(computerSpoken({ ...base, supported: null, failed: true })).toBe('')
+  expect(computerSpoken({ ...base, supported: false })).toBe(`${COMPUTER_UNSUPPORTED_TITLE}. ${COMPUTER_UNSUPPORTED}`)
+  expect(computerSpoken({ ...base, busy: 'install' })).toBe('Installing CuaDriver.')
+  expect(computerSpoken({ ...base, busy: 'install', update: true, installed: true })).toBe('Updating CuaDriver.')
+  expect(computerSpoken({ ...base, busy: 'grant', installed: true, needsInstall: false })).toBe('Opening permission setup.')
+  expect(computerSpoken({ ...base, installMessage: 'CuaDriver is not installed' })).toBe('Finish setup below to start. CuaDriver is not installed.')
+  expect(computerSpoken({ ...base, ready: true, installed: true, needsInstall: false, readiness: 'Ready. Ask any agent to use an app.' })).toBe('Ready. Ask any agent to use an app.')
+  expect(computerSpoken({ ...base, enabled: false })).toBe('Computer use is off. CuaDriver is not installed.')
+  expect(computerSpoken({ ...base, enabled: false, installed: true, needsInstall: false })).toBe('Computer use is off. CuaDriver is installed.')
+})
