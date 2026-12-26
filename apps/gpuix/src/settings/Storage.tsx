@@ -66,11 +66,23 @@ export const STORAGE_RECLAIM_FAILED_BODY = 'Your data is unchanged. Try again, a
  * reclaim lines are plain text with no live role, so the announcer is
  * their single spoken source. Progress numbers stay out: reclaim
  * notifications and the image move poll would re-announce them every
- * few seconds, so those states speak once by name.
+ * few seconds, so those states speak once by name. While images are
+ * still moving, sizes stay out too, since the poll grows them as
+ * files land; settled sizes speak once the rewrite finishes.
  */
-export function storageSpoken(stats: StorageStats | null, error: boolean, here: string): string {
+export function storageSpoken(stats: StorageStats | null, error: boolean, here: string, starting = false): string {
   if (!stats) return error ? STORAGE_FAILED : 'Reading storage sizes.'
+  if (starting) return 'Starting reclaim.'
   const view = reclaimView(stats)
+  if (!stats.media_rewrite.done) {
+    const moving = 'Images are still moving out of the database.'
+    switch (view.kind) {
+      case 'reclaiming': return `Reclaiming space. ${moving}`
+      case 'done': return `Freed ${formatBytes(view.freed)}. ${moving}`
+      case 'failed': return `${STORAGE_RECLAIM_FAILED} ${STORAGE_RECLAIM_FAILED_BODY} ${moving}`
+      default: return moving
+    }
+  }
   const sizes = `Storage ready. Database ${formatBytes(stats.database_bytes)}, images and files ${formatBytes(stats.files_bytes)}${(stats.terminal_scrollback_bytes ?? 0) > 0 ? `, terminal history ${formatBytes(stats.terminal_scrollback_bytes!)}` : ''}.`
   switch (view.kind) {
     case 'idle': return `${sizes} About ${formatBytes(view.free)} can be reclaimed.`
@@ -239,7 +251,7 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
     ? rewrite.total > 0 ? `Moving images out of the database · ${counts.format(Math.min(rewrite.processed, rewrite.total))} of ${counts.format(rewrite.total)}` : 'Moving images out of the database'
     : null
   return <>
-    <div testId="storage-announcer" role="status" aria-live="polite" aria-label={storageSpoken(stats, error, here)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <div testId="storage-announcer" role="status" aria-live="polite" aria-label={storageSpoken(stats, error, here, starting)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section id="storage" title="Storage">
     <Row title="Database" description="Threads, their history and settings."><Value bytes={database} /></Row>
     <Row title="Images and files" description={movingLine
