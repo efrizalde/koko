@@ -55,7 +55,7 @@ export function SecretDetected({ match, heldCount = 1, workspace, onStore, onKee
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** The form: name the variable, pick the file, and see what storing does. */
-export function SecretNameForm({ secretId, match, workspace, onCancel, onStored, onStoringChange }: { secretId: number; match: SecretMatch; workspace: SecretWorkspace; onCancel: () => void; onStored: (secretId: number, stored: StoredSecret) => void; onStoringChange: (secretId: number, storing: boolean) => boolean }) {
+export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCancel, onStored, onStoreFailed, onStoringChange }: { secretId: number; match: SecretMatch; workspace: SecretWorkspace; storeBlocked?: string | null; onCancel: () => void; onStored: (secretId: number, stored: StoredSecret) => void; onStoreFailed: (secretId: number, error: string) => boolean; onStoringChange: (secretId: number, storing: boolean, target?: { name: string; file: string }) => boolean }) {
   const t = useTheme()
   const [name, setName] = useState(match.name)
   const [file, setFile] = useState<string>(CATCH_FILES[0])
@@ -113,10 +113,10 @@ export function SecretNameForm({ secretId, match, workspace, onCancel, onStored,
   const replaces = !!result?.replaces
   const addIgnore = !!result && !result.ignored && !result.tracked
   const store = async () => {
-    if (inFlight.current || !valid || blocked || !check) return
+    if (inFlight.current || storeBlocked || !valid || blocked || !check) return
     // The parent pins this held secret by id before the daemon call starts.
-    // If it is no longer the head, or another store owns the queue, do not call.
-    if (!onStoringChange(secretId, true)) return
+    // If it is no longer the head, or another store owns the workspace, do not call.
+    if (!onStoringChange(secretId, true, { name, file })) return
     inFlight.current = true
     picked.current = true
     setBusy(true); setStoring({ name, file }); setError('')
@@ -127,7 +127,10 @@ export function SecretNameForm({ secretId, match, workspace, onCancel, onStored,
       const stored = await client.call('secrets.store', { ...workspace, env_key: name, value: match.value, file, add_to_gitignore: addIgnore })
       onStored(secretId, { name: stored.env_key, file: stored.file, gitignoreUpdated: stored.gitignore_updated })
     } catch (e) {
-      setError(problemSentence(e, { action: 'store the key' }))
+      const line = problemSentence(e, { action: 'store the key' })
+      // The parent claims the failure only while this composer is mounted.
+      // Gone, it lands on a toast instead of this unmounted form.
+      if (onStoreFailed(secretId, line)) setError(line)
     } finally {
       inFlight.current = false
       onStoringChange(secretId, false)
@@ -142,7 +145,7 @@ export function SecretNameForm({ secretId, match, workspace, onCancel, onStored,
     : addIgnore ? `Git doesn't ignore \`${file}\` yet; Koko adds it to \`.gitignore\`.`
     : `Saved to \`${file}\`, which Git ignores.`
   const failing = (check && 'error' in check) || result?.tracked
-  const messageLine = message?.replaceAll('`', '') ?? null
+  const messageLine = storeBlocked && !busy ? storeBlocked : message?.replaceAll('`', '') ?? null
   const spoken = secretCatchSpoken({ error, busy, storingName: storing.name, storingFile: storing.file, invalidName: !valid, message: messageLine })
   return (
     <TrayFrame testId="secret-name">
@@ -181,7 +184,7 @@ export function SecretNameForm({ secretId, match, workspace, onCancel, onStored,
             {messageLine && <Label color={failing ? t.red : t.textTertiary} size={12} lineHeight={17}>{messageLine}</Label>}
           </div>
           <Button variant="ghost" size="sm" kbd="esc" testId="secret-cancel" disabled={busy} onClick={() => { if (!inFlight.current) onCancel() }}>Cancel</Button>
-          <Button variant="primary" size="sm" kbd="↵" testId="secret-confirm" busy={busy} busyLabel={null} disabled={!valid || blocked || !check} onClick={() => void store()}>{replaces ? 'Replace' : 'Store'}</Button>
+          <Button variant="primary" size="sm" kbd="↵" testId="secret-confirm" busy={busy} busyLabel={null} disabled={!!storeBlocked || !valid || blocked || !check} onClick={() => void store()}>{replaces ? 'Replace' : 'Store'}</Button>
         </div>
       </div>
     </TrayFrame>

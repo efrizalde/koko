@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import {
   beginHeldSecretStore,
+  createSecretStoreRegistry,
   relocateHeldSecretQueue,
+  secretStoreWorkspaceKey,
   settleHeldSecretStore,
   type HeldSecret,
 } from './secretQueue.ts'
@@ -52,4 +54,41 @@ test('a stored first key removed from the text still settles only its own head',
     storingId: null,
     accepted: true,
   })
+})
+
+test('switching away and back during a store cannot start a second store', () => {
+  const registry = createSecretStoreRegistry()
+  const workspaceKey = secretStoreWorkspaceKey({ thread_id: 'thread-a' })!
+  expect(secretStoreWorkspaceKey({ project_id: 'project-a' })).toBe('project:project-a')
+  expect(secretStoreWorkspaceKey(null)).toBeNull()
+
+  // Thread A starts storing, then its composer unmounts on a switch away.
+  const unmountA = registry.mount(workspaceKey, 'composer-a')
+  const first = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-a', name: 'FIRST_KEY', file: '.env.local' })
+  expect(first).not.toBeNull()
+  expect(registry.ownerMounted(first)).toBe(true)
+  unmountA()
+  expect(registry.ownerMounted(first)).toBe(false)
+
+  // Back on thread A before it settles: a fresh composer, whose held-secret
+  // ids restart at 1, sees the same pending store and cannot begin another.
+  const unmountBack = registry.mount(workspaceKey, 'composer-a-again')
+  expect(registry.current(workspaceKey)).toEqual(first)
+  expect(registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-a-again', name: 'SECOND_KEY', file: '.env' })).toBeNull()
+  // Another workspace is unaffected, and a stale token settles nothing.
+  const other = registry.begin({ workspaceKey: 'thread:thread-b', secretId: 1, ownerId: 'composer-b', name: 'OTHER_KEY', file: '.env' })
+  expect(other).not.toBeNull()
+  expect(registry.settle('secret-store-stale')).toBeNull()
+  expect(registry.current(workspaceKey)).toEqual(first)
+
+  // The first completion settles only its own token. Its owner is gone, so
+  // the caller lands it on a toast instead of the unmounted form.
+  expect(registry.settle(first!.token)).toEqual(first)
+  expect(registry.current(workspaceKey)).toBeNull()
+  expect(registry.current('thread:thread-b')).toEqual(other)
+  unmountBack()
+
+  // Only after that settle can the returned composer store again.
+  const retry = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-a-again', name: 'SECOND_KEY', file: '.env' })
+  expect(retry?.token).not.toBe(first!.token)
 })
