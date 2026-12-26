@@ -202,12 +202,13 @@ export function passwordCopy(input: Pick<PromptRequestInput, "purpose" | "confir
 }
 
 /** "Claude Code asked in “Install the Postgres service”. Koko never answers this on its own, even in Full access." */
-export function passwordMeta(input: Pick<PromptRequestInput, "purpose" | "confirm" | "host" | "harness">, threadTitle: string | null): string {
+export function passwordMeta(input: Pick<PromptRequestInput, "purpose" | "confirm" | "host" | "harness">, threadTitle: string | null, displayName?: string): string {
   if (passwordPurpose(input) === "ssh_host_key") {
     const host = input.host ?? "this server"
     return `This Mac has never connected to ${host}. Compare the fingerprint with the one your host shows before you trust it.`
   }
-  const asked = threadTitle ? `${input.harness} asked in “${threadTitle}”.` : `${input.harness} asked.`
+  const asker = displayName?.trim() || input.harness
+  const asked = threadTitle ? `${asker} asked in “${threadTitle}”.` : `${asker} asked.`
   return `${asked} Koko never answers this on its own, even in Full access.`
 }
 

@@ -226,7 +226,10 @@ impl AccountLogins {
         let terminal_login = !antigravity && params.instance.as_deref() == Some("default");
         if terminal_login {
             ensure!(
-                matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::GrokBuild),
+                matches!(
+                    kind,
+                    ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::GrokBuild | ProviderKind::Muse
+                ),
                 "Koko can't sign in the terminal login of {}. Sign in from your terminal.",
                 kind.display_name()
             );
@@ -313,6 +316,10 @@ impl AccountLogins {
         let mut env = crate::provider_accounts::environment(&staged, kind, &env_instance)?;
         if kind == ProviderKind::GrokBuild {
             let (key, value) = koko_drivers::grok::DISABLE_AUTOUPDATER;
+            env.insert(key.into(), value.into());
+        }
+        if kind == ProviderKind::Muse {
+            let (key, value) = koko_drivers::muse::DISABLE_AUTOUPDATER;
             env.insert(key.into(), value.into());
         }
 
@@ -935,8 +942,8 @@ impl AccountLogins {
                 if stdout_url.is_some() && stdout_url_since.is_none() {
                     *stdout_url_since = Some(Instant::now());
                 }
-                // An xAI sign-in page asks for the code Grok printed beside it; a Cursor one asks for none.
-                if spec.kind == ProviderKind::GrokBuild {
+                // An xAI or Meta sign-in page asks for the code printed beside it; a Cursor one asks for none.
+                if matches!(spec.kind, ProviderKind::GrokBuild | ProviderKind::Muse) {
                     user_code = auth::parse_device_code(buffer).1;
                 }
                 url = shim_url.or_else(|| stdout_url.filter(|_| stdout_url_since.is_some_and(|at| at.elapsed() >= STDOUT_URL_GRACE)));

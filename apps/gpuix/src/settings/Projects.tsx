@@ -13,6 +13,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Row, Section, Select } from './controls.tsx'
 import { formatBytes } from './Storage.tsx'
 import { useResource } from './resource.ts'
+import { projectWorktreesSpoken, WORKTREES_EMPTY_BODY, WORKTREES_EMPTY_TITLE, WORKTREES_FAILED_BODY, WORKTREES_FAILED_TITLE } from './projectWorktreesSpoken.ts'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
 
 const TABULAR = { fontVariantNumeric: 'tabular-nums' } as never
@@ -96,10 +97,19 @@ function FolderRow({ cleanup, onSave }: { cleanup: ThreadCleanupSettings; onSave
 function Worktrees({ projectId }: { projectId: string }) {
   const list = useResource('cleanup.worktrees', { project_id: projectId })
   const worktrees = list.data?.worktrees ?? []
-  if (list.error) return <Section id="project-worktrees" title="Worktrees"><Row title="Koko couldn’t list this project’s worktrees" description="Reopen this page to try again." /></Section>
-  if (!list.data) return <Section id="project-worktrees" title="Worktrees"><Row title="" description={<Working size={14} label="Reading worktrees" />} /></Section>
-  if (worktrees.length === 0) return <Section id="project-worktrees" title="Worktrees"><Row title="No worktrees" description="Threads that use a worktree show here with the space they take." /></Section>
-  return <Section id="project-worktrees" title="Worktrees">{worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}</Section>
+  const spoken = projectWorktreesSpoken({ loaded: !!list.data, loading: list.loading, failed: !!list.error, count: worktrees.length })
+  return <>
+    <div testId="project-worktrees-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="project-worktrees" title="Worktrees">
+      {list.error
+        ? <Row title={WORKTREES_FAILED_TITLE} description={WORKTREES_FAILED_BODY} />
+        : !list.data
+          ? <Row title="" description={<Working size={14} label="Reading worktrees" />} />
+          : worktrees.length === 0
+            ? <Row title={WORKTREES_EMPTY_TITLE} description={WORKTREES_EMPTY_BODY} />
+            : worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}
+    </Section>
+  </>
 }
 
 /** The last path component, for a worktree with no thread. */
