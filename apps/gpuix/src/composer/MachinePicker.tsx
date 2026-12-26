@@ -17,6 +17,7 @@ import { useBalancePrefs } from '../machines/balancePrefs.ts'
 import { chooseMachine, clearManualMachine, loadGroupPaths, type MachineTarget } from './machineTarget.ts'
 import { loadMachineLists } from './store.ts'
 import { finishMachineSetup } from './machineSetup.ts'
+import { machinePickerSpoken } from './machinePickerSpoken.ts'
 
 export function MachinePicker({ target, locked }: { target: MachineTarget; locked?: boolean }) {
   const t = useTheme()
@@ -31,9 +32,14 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
   const chosen = target.chosen
   // As the mode chip: the label leaves in a narrow footer or a split pane, the glyph stays.
   const showLabel = useFooterFit().labels && !usePaneCompact()
-  if (!target.show || !chosen) return null
+  const errorLine = error || target.groupPathsError || ''
+  // Mounted across shown and hidden states, so a failure that lands while
+  // the picker is away still speaks instead of remounting with its text.
+  const announcer = <div testId="machine-picker-announcer" role="status" aria-live="polite" aria-label={machinePickerSpoken(errorLine)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  if (!target.show || !chosen) return announcer
   return (
     <>
+    {announcer}
     <PickerMenu
       testId="machine-picker"
       side="top"
@@ -102,7 +108,7 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
         )
       })}
     </PickerMenu>
-    {(error || target.groupPathsError) && <Label color={t.red} size={12} truncate>{error || target.groupPathsError}</Label>}
+    {errorLine && <Label color={t.red} size={12} truncate>{errorLine}</Label>}
     {setup && target.projectId && <MachineSetupSheet projectId={target.projectId} targetId={setup} close={() => setSetup(null)} onReady={(plan) => {
       const hub = machineHub()
       return finishMachineSetup({ projectId: target.projectId!, targetId: setup, paneId, plan }, {
