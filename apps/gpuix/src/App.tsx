@@ -107,6 +107,7 @@ import { GhSetupSheet } from './pulls/PrStates.tsx'
 import { SINGLE_FILL } from './platform/translucency.ts'
 import { PalsLayer } from './pals/PalsLayer.tsx'
 import { usePalsFeed } from './pals/store.ts'
+import { RemotePalsFeed } from './pals/threadAvatar.tsx'
 
 const INSET = 8
 const CARD_RADIUS = 12
@@ -377,6 +378,7 @@ function Workspace() {
       <EnvironmentDialogs />
       <WorkspaceDialogs />
       <PalsLayer />
+      <RemotePalsFeed />
       <CloseGuard />
       <CloseDirtyDialog />
       <OutsideFileDialog />

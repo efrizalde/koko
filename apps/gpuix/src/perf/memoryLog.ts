@@ -1,10 +1,12 @@
 // Memory log: one JSON line a minute in the client's local data folder
 // (`memory.jsonl`, under 4 MiB with one rotated copy; `%LOCALAPPDATA%` on Windows), so a footprint spike in
 // a real session can be traced to what was open when it happened. Each line has
-// the physical footprint (Activity Monitor's number), JSC's heap and allocator
-// counters, every pane's thread and transcript size, and the steps since the
-// previous line (`startupMark` phases: thread opens, history pages). Cheap by
-// design: allocator counters and one `proc_pid_rusage` call per sample. A heap
+// the writing process's `pid` (two running apps share the file), the physical
+// footprint (Activity Monitor's number, macOS), private commit and private
+// working set (Windows), JSC's heap and allocator counters, every pane's thread
+// and transcript size, and the steps since the previous line (`startupMark`
+// phases: thread opens, history pages). Cheap by design: allocator counters and
+// one `proc_pid_rusage` or `GetProcessMemoryInfo` call per sample. A heap
 // census (object types, a full heap walk) runs only after a jump of
 // CENSUS_JUMP_MB, at most once every CENSUS_GAP_MS. `KOKO_MEMORY_LOG=0` turns
 // it off; `KOKO_MEMORY_LOG_MS` changes the interval.
@@ -48,9 +50,40 @@ function footprint(): number | null {
   return rusage && rusage(process.pid, 0, ptr(usage) as never) === 0 ? Number(usage[9]) : null
 }
 
+/** Fills `counters` for this process, asking for `size` bytes of it; `false` when Windows refuses. */
+type MemoryCounters = (counters: BigUint64Array, size: number) => boolean
+// `PROCESS_MEMORY_COUNTERS_EX2` as 64-bit words: [9] `PrivateUsage` (commit), [10] `PrivateWorkingSetSize`.
+const counters = new BigUint64Array(12)
+
+/** Private commit and private working set in bytes; `null` for whatever this Windows does not report. */
+export function privateMemory(read: MemoryCounters | null): { commit: number | null; workingSet: number | null } {
+  counters.fill(0n)
+  // An older Windows leaves the last field untouched or refuses the size; a running process never has 0 there.
+  if (read?.(counters, 96)) return { commit: Number(counters[9]), workingSet: Number(counters[10]) || null }
+  // `PROCESS_MEMORY_COUNTERS_EX`, which ends after `PrivateUsage`.
+  if (read?.(counters, 80)) return { commit: Number(counters[9]), workingSet: null }
+  return { commit: null, workingSet: null }
+}
+
+let windows: MemoryCounters | null | undefined
+function windowsCounters(): MemoryCounters | null {
+  if (windows === undefined) {
+    windows = null
+    if (process.platform === 'win32' && (process.arch === 'x64' || process.arch === 'arm64')) {
+      try {
+        const info = dlopen('kernel32.dll', { K32GetProcessMemoryInfo: { args: [FFIType.i64, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } }).symbols.K32GetProcessMemoryInfo
+        // -1 is the pseudo handle `GetCurrentProcess` returns.
+        windows = (buffer, size) => info(-1n, ptr(buffer), size) !== 0
+      } catch { /* Both fields stay `null`. */ }
+    }
+  }
+  return windows
+}
+
 function version() { try { return desktopVersion() } catch { return null } }
 
 const mb = (bytes: number) => Math.round(bytes / MB * 10) / 10
+const mbOrNull = (bytes: number | null) => bytes == null ? null : mb(bytes)
 
 function census() {
   const stats = heapStats()
@@ -76,9 +109,11 @@ export function sampleMemory(reason = 'tick') {
   const jsc = memoryUsage()
   const phys = footprint()
   if (phys != null) peak = Math.max(peak, phys)
+  const own = privateMemory(windowsCounters())
   const line: Record<string, unknown> = {
-    at: new Date().toISOString(), reason,
-    footprintMb: phys == null ? null : mb(phys), peakMb: mb(peak), rssMb: mb(process_.rss),
+    at: new Date().toISOString(), reason, pid: process.pid,
+    footprintMb: mbOrNull(phys), peakMb: mb(peak), rssMb: mb(process_.rss),
+    privateCommitMb: mbOrNull(own.commit), privateWorkingSetMb: mbOrNull(own.workingSet),
     js: { heapMb: mb(process_.heapUsed), capacityMb: mb(process_.heapTotal), externalMb: mb(process_.external), arrayBuffersMb: mb(process_.arrayBuffers) },
     allocator: { currentMb: mb(jsc.current), peakMb: mb(jsc.peak), commitMb: mb(jsc.currentCommit), peakCommitMb: mb(jsc.peakCommit) },
   }

@@ -15,6 +15,7 @@ import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { GROUP_COPY } from '../../../../packages/koko-client/src/groups.ts'
 import { showDialog } from './store.ts'
+import { PROJECT_PICKER_EMPTY, PROJECT_PICKER_TRUNCATED, projectPickerSpoken } from './projectPickerSpoken.ts'
 
 /** `group`: "Choose the group folder" for a group project (L3 sheet 1): the chosen folder opens the group sheet instead of being added. */
 export function ProjectPicker({ close, group = false }: { close: () => void; group?: boolean }) {
@@ -47,15 +48,16 @@ export function ProjectPicker({ close, group = false }: { close: () => void; gro
     } catch (e) { setError(asError(e)) } finally { setBusy(false) }
   }
   return <Dialog onClose={close} width={512} testId="project-picker"><DialogHeader title={group ? GROUP_COPY.chooseGroupFolder : 'Add project'} description={group ? GROUP_COPY.addMenuGroupDetail : `Choose a folder on ${activeEnvironment().name}.`} onClose={close} />
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft:16, paddingRight:16, paddingTop:0, paddingBottom:12 }}>
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 12, paddingLeft:16, paddingRight:16, paddingTop:0, paddingBottom:12 }}>
+      <div testId="project-picker-announcer" role="status" aria-live="polite" aria-label={projectPickerSpoken({ busy, failed: !!error, listing: listing ? { path: listing.path, count: listing.directories.length, hasMore: listing.has_more } : null })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} size={14}>Folder path</Label>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><TextField testId="project-picker-path" autoFocus size="lg" label="Project folder path" value={path} onChange={setPath} onSubmit={() => void browse(path)} width="100%" /><Button size="lg" variant="secondary" testId="project-picker-open" disabled={busy || !path} onClick={() => void browse(path)}>Open folder</Button></div>
       <div style={{height:256,width:'100%',borderWidth:1,borderColor:t.border,borderRadius:RADIUS.field,padding:4}}><virtual-list testId="project-picker-folders" style={{height:246,width:'100%'}}>
         {listing?.parent && <div key="parent"><FolderRow testId="project-picker-parent" disabled={busy} onClick={() => void browse(listing.parent!)} name="Parent folder" /></div>}
         {listing?.directories.map((directory) => <div key={directory.path}><FolderRow disabled={busy} onClick={() => void browse(directory.path)} name={directory.name} /></div>)}
         {busy && <div key="loading" style={{ padding: 12 }}><Working size={12} label="Loading folders" /></div>}
-        {!busy && listing?.directories.length === 0 && <div key="empty" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>No subfolders. Add this folder as a project, or enter another path.</Label></div>}
-        {listing?.has_more && <div key="more" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>Showing the first 1,000 folders. Enter a path to open another folder.</Label></div>}
+        {!busy && listing?.directories.length === 0 && <div key="empty" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>{PROJECT_PICKER_EMPTY}</Label></div>}
+        {listing?.has_more && <div key="more" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>{PROJECT_PICKER_TRUNCATED}</Label></div>}
       </virtual-list></div>
       <ProblemLine error={error} action={error && failed.current === 'browse' ? 'open that folder' : 'add that folder'} retry={() => void (failed.current === 'browse' ? browse(path) : add())} testId="project-picker-problem" />
       <div style={{ display: 'flex', justifyContent: 'flex-end',paddingTop:12 }}><Button size="lg" variant="primary" testId="project-picker-add" disabled={busy || !path.trim()} onClick={() => void add()}>{group ? 'Choose this folder' : 'Add this folder'}</Button></div>

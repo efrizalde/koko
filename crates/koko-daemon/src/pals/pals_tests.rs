@@ -246,3 +246,90 @@ fn attention_is_raised_only_for_blockers_the_user_can_fix() {
     s.service.set_attention(pal.id, None);
     assert!(s.service.get(pal.id).unwrap().attention.is_none());
 }
+
+#[test]
+fn heartbeat_is_opt_in_and_stale_reflections_cannot_revive_it() {
+    use koko_protocol::{HeartbeatAction, PalsHeartbeatParams};
+    let s = setup();
+    let pal = create(&s.service, "Mira");
+    assert!(pal.heartbeat.is_none());
+    let configure = |enabled, revision| {
+        s.service.heartbeat_action(PalsHeartbeatParams {
+            pal_id: pal.id,
+            revision,
+            action: HeartbeatAction::Configure { enabled, interval_minutes: 60, quiet_start: 22, quiet_end: 8 },
+        })
+    };
+    let h = configure(true, 0).unwrap().heartbeat.unwrap();
+    assert!(heartbeat::quiet(&h, 23) && heartbeat::quiet(&h, 7));
+    assert!(!heartbeat::quiet(&h, 8));
+    let mut row = s.service.heartbeat_candidates().unwrap().pop().unwrap().1;
+    assert!(configure(false, 0).is_err());
+    configure(false, h.revision).unwrap();
+    assert!(!s.service.heartbeat_save(pal.id, &mut row).unwrap());
+    assert!(s.service.heartbeat_candidates().unwrap().is_empty());
+}
+
+#[test]
+fn heartbeat_usage_survives_pal_deletion_and_caps_spontaneous_calls() {
+    let s = setup();
+    let pal = create(&s.service, "Mira");
+    let now = Utc::now();
+    for _ in 0..2 {
+        let key = s.service.heartbeat_reserve(now, true).unwrap().unwrap();
+        s.service.heartbeat_settle(&key, 400, false).unwrap();
+    }
+    s.service.forget(pal.id).unwrap();
+    assert!(s.service.heartbeat_reserve(now, true).unwrap().is_none());
+    for _ in 0..3 {
+        let key = s.service.heartbeat_reserve(now, false).unwrap().unwrap();
+        s.service.heartbeat_settle(&key, 400, true).unwrap();
+    }
+    assert!(s.service.heartbeat_reserve(now, false).unwrap().is_none());
+}
+
+#[test]
+fn heartbeat_reservations_count_before_completion() {
+    let s = setup();
+    let now = Utc::now();
+    for _ in 0..2 {
+        assert!(s.service.heartbeat_reserve(now, false).unwrap().is_some());
+    }
+    assert!(s.service.heartbeat_reserve(now, false).unwrap().is_none());
+}
+
+#[test]
+fn heartbeat_restart_and_chat_replacement_keep_ideas_but_retire_old_delivery() {
+    use koko_protocol::{HeartbeatAction, HeartbeatMessage, PalsHeartbeatParams};
+    let dir = crate::network::testutil::TempDir::new("heartbeat");
+    let open = || PalService::new(Store::open_in_memory().unwrap(), dir.path());
+    let service = open();
+    let pal = create(&service, "Mira");
+    let thread_id = uuid::Uuid::now_v7();
+    service.link(pal.id, thread_id, LinkRole::Canonical).unwrap();
+    service
+        .heartbeat_action(PalsHeartbeatParams {
+            pal_id: pal.id,
+            revision: 0,
+            action: HeartbeatAction::Configure { enabled: true, interval_minutes: 60, quiet_start: 0, quiet_end: 0 },
+        })
+        .unwrap();
+    let now = Utc::now();
+    let mut row = service.heartbeat_candidates().unwrap().pop().unwrap().1;
+    row.add("Offline mode", now).unwrap();
+    let id = uuid::Uuid::now_v7();
+    row.view.message = Some(HeartbeatMessage { id, thread_id, at: now, text: "Try airplane mode".into(), reason: "Test".into() });
+    assert!(service.heartbeat_save(pal.id, &mut row).unwrap());
+    let key = service.heartbeat_reserve(now, false).unwrap().unwrap();
+    service.heartbeat_settle(&key, 543, true).unwrap();
+    drop(service);
+    let service = open();
+    let h = service.get(pal.id).unwrap().heartbeat.unwrap();
+    assert_eq!(h.message.unwrap().id, id);
+    assert_eq!(h.month_tokens, 543);
+    service.link(pal.id, uuid::Uuid::now_v7(), LinkRole::Canonical).unwrap();
+    assert!(!service.heartbeat_save(pal.id, &mut row).unwrap());
+    let h = service.get(pal.id).unwrap().heartbeat.unwrap();
+    assert!(h.message.is_none());
+    assert_eq!(h.intentions[0].text, "Offline mode");
+}

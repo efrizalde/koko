@@ -132,6 +132,7 @@ const TOOL_LABELS: Record<string, string> = {
   acp: "The ACP agent",
   antigravity: "Antigravity",
   grok: "Grok Build",
+  muse: "Muse Code",
   pi: "Pi",
   omp: "Oh My Pi",
 }
@@ -554,6 +555,7 @@ const PROVIDER_TOOLS: Record<ProviderKind, string> = {
   cursor: "cursor",
   antigravity: "antigravity",
   "grok-build": "grok",
+  muse: "muse",
   acp: "acp",
 }
 

@@ -28,6 +28,8 @@ import { closePreview, openPreview, type PreviewPage } from "../state/previews";
 import { onPreviewRequested, usePreviewRequest } from "../state/previewRequests";
 import { errorText, getState, rpc, useApp } from "../state/runtime";
 import { useLayout } from "../state/layout";
+import { getPals } from "../state/pals";
+import { palForThread } from "../state/palsModel";
 import { showToast } from "../ui/Toast";
 import { MenuButton, type MenuItem } from "../ui/ActionMenu";
 import { confirm } from "../ui/Alert";
@@ -403,7 +405,8 @@ export function PreviewRequests() {
     () =>
       onPreviewRequested((request) => {
         const { wide, pathname, openInspector } = here.current;
-        if (wide && pathname === `/thread/${request.thread_id}`) return openInspector("preview");
+        // A Pal chat has no inspector, so its preview opens as its own screen.
+        if (wide && pathname === `/thread/${request.thread_id}` && !palForThread(getPals().pals, request.thread_id)) return openInspector("preview");
         const thread = getState().threads.find((t) => t.id === request.thread_id);
         showToast(`${request.requested_by_agent ? "The agent" : "Koko"} opened a preview${thread?.title ? ` in “${thread.title}”` : ""}`, {
           title: "Open",

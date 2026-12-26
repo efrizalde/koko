@@ -1,0 +1,55 @@
+namespace png;
+
+// PNG Paeth predictor. Break ties left, above, then upper left.
+fn distance(a: u32, b: u32) -> u32 {
+    if a >= b { a - b } else { b - a }
+}
+
+fn paeth(a: u32, b: u32, c: u32) -> u32 {
+    let da = distance(b, c)
+    let db = distance(a, c)
+    let dc = distance(a + b, c + c)
+    if da <= db && da <= dc { a } else if db <= dc { b } else { c }
+}
+
+// One decoded row (zeros at the top), followed by filtered RGB or RGBA scanlines.
+// Compact in place, dropping each filter byte. The caller carries the last
+// decoded row into the next batch for Up, Average and Paeth.
+@export("koko_png_rows")
+pub fn rows(mut data: [u8], width_bytes: u32, channels: u32) -> u32 {
+    let stride = width_bytes.to_u64()
+    let step = channels.to_u64()
+    if step != 3 && step != 4 { return 0 }
+    if stride == 0 || stride % step != 0 || data.len() < stride { return 0 }
+    let src = stride
+    let dst = stride
+    while src < data.len() {
+        let filter = data[src]
+        src += 1
+        if filter > 4 || data.len() - src < stride { return 0 }
+        if filter == 0 {
+            for x in 0..stride {
+                data[dst+x] = data[src+x]
+            }
+        } else if filter == 2 {
+            for x in 0..stride {
+                data[dst+x] = ((data[src+x].to_u32() + data[dst+x-stride].to_u32()) & 255).to_u8()
+            }
+        } else {
+            for x in 0..stride {
+                let left = if x >= step { data[dst+x-step].to_u32() } else { 0u32 }
+                let up = data[dst+x-stride].to_u32()
+                let predicted = if filter == 1 { left }
+                    else if filter == 3 { (left + up) / 2 }
+                    else {
+                        let corner = if x >= step { data[dst+x-stride-step].to_u32() } else { 0u32 }
+                        paeth(left, up, corner)
+                    }
+                data[dst+x] = ((data[src+x].to_u32() + predicted) & 255).to_u8()
+            }
+        }
+        dst += stride
+        src += stride
+    }
+    1
+}

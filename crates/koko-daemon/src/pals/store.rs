@@ -201,6 +201,7 @@ impl PalDb {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
+        conn.execute_batch(super::heartbeat::SCHEMA)?;
         conn.execute_batch(super::learning::LEARNING_SCHEMA)?;
         conn.execute_batch(super::channels::store::CHANNEL_SCHEMA)?;
         super::groups_store::ensure_group_columns(&conn)?;
@@ -212,6 +213,7 @@ impl PalDb {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
+        conn.execute_batch(super::heartbeat::SCHEMA)?;
         conn.execute_batch(super::learning::LEARNING_SCHEMA)?;
         conn.execute_batch(super::channels::store::CHANNEL_SCHEMA)?;
         super::groups_store::ensure_group_columns(&conn)?;
@@ -429,6 +431,13 @@ impl PalDb {
                 "UPDATE pal_session_links SET role = 'history' WHERE pal_id = ?1 AND role = 'canonical' AND thread_id != ?2",
                 params![id.to_string(), thread_id.to_string()],
             )?;
+            if !tx.query_row(
+                "SELECT canonical_thread_id IS ?2 FROM pals WHERE id = ?1",
+                params![id.to_string(), thread_id.to_string()],
+                |r| r.get::<_, bool>(0),
+            )? {
+                super::heartbeat::reset_chat(&tx, id)?;
+            }
             tx.execute(
                 "UPDATE pals SET canonical_thread_id = ?2, updated_at = ?3 WHERE id = ?1",
                 params![id.to_string(), thread_id.to_string(), now],
@@ -444,6 +453,9 @@ impl PalDb {
     }
 
     pub(crate) fn unlink(&self, thread_id: ThreadId) -> Result<(), PalError> {
+        if let Some((id, LinkRole::Canonical)) = self.link_of(thread_id)? {
+            super::heartbeat::reset_chat(&self.conn, id)?;
+        }
         self.conn.execute("UPDATE pals SET canonical_thread_id = NULL WHERE canonical_thread_id = ?1", [thread_id.to_string()])?;
         self.conn.execute("DELETE FROM pal_session_links WHERE thread_id = ?1", [thread_id.to_string()])?;
         Ok(())

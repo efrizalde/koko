@@ -112,6 +112,16 @@ const isTail = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x11
 
 export function findRanges(text: string, query: string, caseSensitive: boolean): [number, number][] {
   if (!query || query.includes('\n') || query.includes('\r')) return []
+  // ASCII case folding preserves offsets. Neither side needs decomposition or a character map.
+  if (!/[^\x00-\x7f]/.test(query) && !/[^\x00-\x7f]/.test(text)) {
+    const haystack = caseSensitive ? text : text.toLowerCase()
+    const needle = caseSensitive ? query : query.toLowerCase()
+    const ranges: [number, number][] = []
+    for (let i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + needle.length)) {
+      ranges.push([i, i + needle.length])
+    }
+    return ranges
+  }
   const needle = decompose(query, caseSensitive).map((part) => part.ch).join('')
   const parts = decompose(text, caseSensitive)
   const haystack = parts.map((part) => part.ch).join('')

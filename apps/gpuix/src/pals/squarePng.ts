@@ -2,6 +2,7 @@
 // PNGs (zlib from Node), keep the centred square, and write it back as an RGBA PNG. Other images (JPEG, WebP, 16-bit or
 // interlaced PNG) are sent as they are and drawn cropped to a circle with `objectFit="cover"`.
 import { deflateSync, inflateSync } from 'node:zlib'
+import { unfilterRows } from './pngRows.ts'
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10]
 
@@ -37,6 +38,10 @@ const paeth = (a: number, b: number, c: number) => {
 
 /** The image's pixels as RGBA, or null for a PNG this decoder does not read. */
 export function decodePng(bytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
+  return readPng(bytes)
+}
+
+function readPng(bytes: Uint8Array, max?: number) {
   if (bytes.length < 8 || SIGNATURE.some((value, i) => bytes[i] !== value)) return null
   const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let offset = 8
@@ -50,6 +55,7 @@ export function decodePng(bytes: Uint8Array): { width: number; height: number; r
     const body = view.subarray(offset + 8, offset + 8 + length)
     if (body.length !== length) return null
     if (type === 'IHDR') {
+      if (body.length < 13) return null
       width = body.readUInt32BE(0); height = body.readUInt32BE(4); depth = body[8]!; color = body[9]!; interlace = body[12]!
     } else if (type === 'PLTE') palette = body
     else if (type === 'tRNS') alpha = body
@@ -60,11 +66,64 @@ export function decodePng(bytes: Uint8Array): { width: number; height: number; r
   const channels = color === 0 ? 1 : color === 2 ? 3 : color === 3 ? 1 : color === 4 ? 2 : color === 6 ? 4 : 0
   if (!width || !height || depth !== 8 || interlace !== 0 || !channels || (color === 3 && !palette)) return null
   if (width * height > 40_000_000) return null
-  let raw: Buffer
-  try { raw = inflateSync(Buffer.concat(data)) } catch { return null }
   const stride = width * channels
-  if (raw.length < (stride + 1) * height) return null
-  const pixels = new Uint8Array(stride * height)
+  const expected = (stride + 1) * height
+  let raw: Buffer
+  try { raw = inflateSync(data.length === 1 ? data[0]! : Buffer.concat(data), { maxOutputLength: expected }) } catch { return null }
+  if (raw.length !== expected) return null
+  const side = Math.min(width, height)
+  const outWidth = max === undefined ? width : Math.min(side, max)
+  const outHeight = max === undefined ? height : outWidth
+  const left = max === undefined ? 0 : Math.floor((width - side) / 2)
+  const top = max === undefined ? 0 : Math.floor((height - side) / 2)
+  const rgba = new Uint8Array(outWidth * outHeight * 4)
+  const result = { width: outWidth, height: outHeight, rgba }
+
+  // Output row y reads source row top + floor(y * side / outHeight).
+  // Start each batch independently so a retry overwrites partial results.
+  function sample(pixels: Uint8Array, first: number, count: number, rowBytes = stride) {
+    if (max === undefined && color === 6 && rowBytes === stride) {
+      rgba.set(pixels, first * width * 4)
+      return
+    }
+    const start = max === undefined ? first : Math.max(0, Math.ceil((first - top) * outHeight / side))
+    for (let y = start; y < outHeight; y++) {
+      const sy = max === undefined ? y : top + Math.floor(y * side / outHeight)
+      if (sy >= first + count) break
+      const row = (sy - first) * rowBytes
+      for (let x = 0; x < outWidth; x++) {
+        const sx = max === undefined ? x : left + Math.floor(x * side / outWidth)
+        const p = row + sx * channels
+        const j = (y * outWidth + x) * 4
+        if (color === 0 || color === 4) {
+          rgba[j] = rgba[j + 1] = rgba[j + 2] = pixels[p]!
+          rgba[j + 3] = color === 4 ? pixels[p + 1]! : 255
+        } else if (color === 3) {
+          const index = pixels[p]!
+          rgba[j] = palette![index * 3] ?? 0
+          rgba[j + 1] = palette![index * 3 + 1] ?? 0
+          rgba[j + 2] = palette![index * 3 + 2] ?? 0
+          rgba[j + 3] = alpha?.[index] ?? 255
+        } else {
+          rgba[j] = pixels[p]!
+          rgba[j + 1] = pixels[p + 1]!
+          rgba[j + 2] = pixels[p + 2]!
+          rgba[j + 3] = color === 6 ? pixels[p + 3]! : 255
+        }
+      }
+    }
+  }
+
+  // Unfiltered images can be sampled directly, skipping the filter byte on each row.
+  let offsetInRaw = 0
+  while (offsetInRaw < raw.length && raw[offsetInRaw] === 0) offsetInRaw += stride + 1
+  if (offsetInRaw === raw.length) {
+    sample(raw.subarray(1), 0, height, stride + 1)
+    return result
+  }
+  if (channels >= 3 && stride * height >= 256 * 1024 && unfilterRows(raw, stride, channels, height, sample)) return result
+  // The inflater owns this buffer. Compact forward, always writing behind the unread filter bytes.
+  const pixels = raw.subarray(0, stride * height)
   for (let y = 0; y < height; y++) {
     const filter = raw[y * (stride + 1)]!
     const src = y * (stride + 1) + 1
@@ -79,20 +138,8 @@ export function decodePng(bytes: Uint8Array): { width: number; height: number; r
       pixels[row + x] = (value + predicted) & 0xff
     }
   }
-  const rgba = new Uint8Array(width * height * 4)
-  for (let i = 0, j = 0; i < width * height; i++, j += 4) {
-    const p = i * channels
-    if (color === 0) { rgba[j] = rgba[j + 1] = rgba[j + 2] = pixels[p]!; rgba[j + 3] = 255 }
-    else if (color === 4) { rgba[j] = rgba[j + 1] = rgba[j + 2] = pixels[p]!; rgba[j + 3] = pixels[p + 1]! }
-    else if (color === 2) { rgba[j] = pixels[p]!; rgba[j + 1] = pixels[p + 1]!; rgba[j + 2] = pixels[p + 2]!; rgba[j + 3] = 255 }
-    else if (color === 6) { rgba[j] = pixels[p]!; rgba[j + 1] = pixels[p + 1]!; rgba[j + 2] = pixels[p + 2]!; rgba[j + 3] = pixels[p + 3]! }
-    else {
-      const index = pixels[p]!
-      rgba[j] = palette![index * 3] ?? 0; rgba[j + 1] = palette![index * 3 + 1] ?? 0; rgba[j + 2] = palette![index * 3 + 2] ?? 0
-      rgba[j + 3] = alpha && index < alpha.length ? alpha[index]! : 255
-    }
-  }
-  return { width, height, rgba }
+  sample(pixels, 0, height)
+  return result
 }
 
 /** An RGBA PNG of `rgba` (`width` × `height`). */
@@ -107,20 +154,6 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
 
 /** The centred square of a PNG, at most `max` pixels a side (nearest-neighbour). Null when the PNG can't be read here. */
 export function squarePng(bytes: Uint8Array, max = 512): Uint8Array | null {
-  const image = decodePng(bytes)
-  if (!image) return null
-  const side = Math.min(image.width, image.height)
-  const left = Math.floor((image.width - side) / 2)
-  const top = Math.floor((image.height - side) / 2)
-  const out = Math.min(side, max)
-  const rgba = new Uint8Array(out * out * 4)
-  for (let y = 0; y < out; y++) {
-    const sy = top + Math.floor((y * side) / out)
-    for (let x = 0; x < out; x++) {
-      const sx = left + Math.floor((x * side) / out)
-      const from = (sy * image.width + sx) * 4
-      rgba.set(image.rgba.subarray(from, from + 4), (y * out + x) * 4)
-    }
-  }
-  return encodePng(out, out, rgba)
+  const image = readPng(bytes, max)
+  return image ? encodePng(image.width, image.height, image.rgba) : null
 }

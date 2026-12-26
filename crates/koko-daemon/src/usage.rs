@@ -42,8 +42,14 @@ use tokio::sync::broadcast;
 use crate::settings::SettingsStore;
 
 /// Providers with a turn-free way to read the account's limits.
-const LIVE: [ProviderKind; 5] =
-    [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild];
+const LIVE: [ProviderKind; 6] = [
+    ProviderKind::ClaudeCode,
+    ProviderKind::Codex,
+    ProviderKind::Cursor,
+    ProviderKind::Antigravity,
+    ProviderKind::GrokBuild,
+    ProviderKind::Muse,
+];
 /// The longest a `grok usage` read may take: it starts Grok's background service, about 10 seconds.
 pub(crate) const GROK_READ: Duration = Duration::from_secs(25);
 /// Forced reads closer together than this share one result.
@@ -62,8 +68,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 /// usage surfaces; Codex starts its app-server for about a second.
 fn fresh_for(kind: ProviderKind) -> Duration {
     match kind {
-        // Each read starts Grok's background service, and its allowance is weekly.
-        ProviderKind::GrokBuild => Duration::from_secs(5 * 60),
+        // Each read starts Grok's background service, and its allowance is weekly. Muse reports its own limits
+        // while it works, so a read only fills in the time between chats.
+        ProviderKind::GrokBuild | ProviderKind::Muse => Duration::from_secs(5 * 60),
         _ => Duration::from_secs(60),
     }
 }
@@ -966,6 +973,10 @@ impl UsageMonitor {
                 .flatten()
                 .map(plain)
                 .ok_or_else(|| unavailable("Grok Build reported no usage")),
+            ProviderKind::Muse => koko_drivers::muse::account::read_account_usage(home, binary.as_ref(), env)
+                .await
+                .map(|limits| plain((limits, None)))
+                .ok_or_else(|| unavailable("Muse Code reported no usage")),
             _ => Err(unavailable("no account limits to read")),
         };
         tracing::debug!(provider = %kind, ok = read.is_ok(), elapsed_ms = started.elapsed().as_millis() as u64, "read account limits");

@@ -15,6 +15,7 @@ import {
   parsePatchLines,
   queueDiffComment,
   quoteRange,
+  recheckDiffCommentsAgainstThread,
   revalidateDiffComments,
   removeDiffComment,
   serializeDiffComments,
@@ -33,6 +34,7 @@ import {
   hideWhitespaceOnlyPatch,
   whitespaceHiddenLabel,
 } from "../state/diffDisplayModel";
+import { onThreadEvent, rpc } from "../state/runtime";
 import { Button, Field, IconButton, T } from "../ui/primitives";
 import { scaleFont, scaleLine } from "../ui/textScale";
 import { MONO, radius, space, useTextScale, useTheme } from "../ui/theme";
@@ -477,6 +479,9 @@ function DiffCommentCard({ threadId, comment }: { threadId: string; comment: Dif
   );
 }
 
+/** Thread patches being fetched for a recheck, so every mounted bar shares one read. */
+const recheckInFlight = new Map<string, Promise<void>>();
+
 /**
  * The queue bar: how many comments wait, how many went stale, and the one
  * explicit handoff. Sending seeds the blocks into the composer draft and
@@ -485,6 +490,62 @@ function DiffCommentCard({ threadId, comment }: { threadId: string; comment: Dif
 export function DiffCommentBar({ threadId, spaced = false }: { threadId: string; spaced?: boolean }) {
   const { colors } = useTheme();
   const comments = useDiffComments(threadId);
+  // A comment anchored in one turn is not rechecked by that turn's own
+  // patch, which never changes. Recheck it against the cumulative thread
+  // patch when the bar mounts, when the queue changes, and after a later
+  // turn completes, so changed quoted lines read stale before sending.
+  const recheckPaths = [
+    ...new Set(
+      comments
+        .filter(
+          (comment) =>
+            !comment.stale &&
+            comment.side === "new" &&
+            comment.source.startsWith("turn:") &&
+            comment.quoted.length > 0 &&
+            comment.quoted.every((line) => line.kind === "add"),
+        )
+        .map((comment) => comment.path),
+    ),
+  ];
+  const recheckKey = recheckPaths.join("\n");
+  const [recheckNonce, setRecheckNonce] = useState(0);
+  useEffect(
+    () =>
+      onThreadEvent((event) => {
+        if (
+          event.thread_id === threadId &&
+          (event.kind === "turn_completed" || event.kind === "workspace_reverted")
+        )
+          setRecheckNonce((n) => n + 1);
+      }),
+    [threadId],
+  );
+  useEffect(() => {
+    if (!recheckKey) return;
+    const key = `${threadId}\n${recheckKey}`;
+    if (recheckInFlight.has(key)) return;
+    const run = (async () => {
+      for (const path of recheckKey.split("\n")) {
+        try {
+          const result = await rpc("threads.diff", {
+            thread_id: threadId,
+            path,
+            include_patch: true,
+          });
+          if (!result.patch_truncated)
+            recheckDiffCommentsAgainstThread(threadId, path, result.patch);
+        } catch {
+          // An away machine or a thread with no checkpoint yet leaves
+          // the queue as it is.
+        }
+      }
+    })();
+    recheckInFlight.set(key, run);
+    void run.finally(() => {
+      if (recheckInFlight.get(key) === run) recheckInFlight.delete(key);
+    });
+  }, [threadId, recheckKey, recheckNonce]);
   if (!comments.length) return null;
   const stale = comments.filter((comment) => comment.stale).length;
   const send = () => {

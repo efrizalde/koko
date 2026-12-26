@@ -20,7 +20,20 @@ use tokio::{io::AsyncReadExt, process::Command};
 pub struct UpdateCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
+    pub env: &'static [(&'static str, &'static str)],
 }
+
+/// Meta's launcher at `binary`, or where it links to. It keeps the program's version in a file beside itself; a
+/// program without that file can't update itself.
+pub(crate) fn muse_launcher(binary: &Path) -> Option<PathBuf> {
+    let launcher = |path: PathBuf| path.parent().is_some_and(|dir| dir.join(".muse-version").is_file()).then_some(path);
+    launcher(binary.to_path_buf()).or_else(|| launcher(std::fs::canonicalize(binary).ok()?))
+}
+
+/// The launcher has no update command: these settings make its next start check now and wait for the download,
+/// without asking anyone to sign in.
+const MUSE_UPDATE: &[(&str, &str)] =
+    &[("MUSE_NO_AUTO_UPDATE", "0"), ("MUSE_SYNC_UPDATE", "1"), ("MUSE_UPDATE_INTERVAL_SECONDS", "0"), ("MUSE_LOGIN", "0")];
 
 pub(crate) fn brew_package(kind: ProviderKind, path: &Path) -> Option<(PathBuf, String, bool)> {
     let components: Vec<_> = path.components().collect();
@@ -84,7 +97,13 @@ async fn plan_in(
             args.push("--cask".into());
         }
         args.push(package);
-        return Ok(UpdateCommand { program, args });
+        return Ok(UpdateCommand { program, args, env: &[] });
+    }
+    if kind == ProviderKind::Muse {
+        let Some(program) = muse_launcher(binary) else {
+            bail!("This Muse Code was not installed by Meta's installer, so it can't update itself. Update it the way you installed it.");
+        };
+        return Ok(UpdateCommand { program, args: vec!["--version".into()], env: MUSE_UPDATE });
     }
     let mut help = crate::binary::command(binary).no_window();
     help.arg("--help").current_dir(cwd).stdin(Stdio::null()).kill_on_drop(true);
@@ -113,7 +132,7 @@ async fn plan_in(
         }
         args.push("--self".into());
     }
-    Ok(UpdateCommand { program: binary.to_owned(), args })
+    Ok(UpdateCommand { program: binary.to_owned(), args, env: &[] })
 }
 
 fn advertises(help: &str, command: &str) -> bool {
@@ -168,6 +187,7 @@ async fn run_with_timeout(plan: &UpdateCommand, env: &BTreeMap<String, String>, 
     koko_protocol::process::apply_spawn_env(&mut command, env);
     command
         .args(&plan.args)
+        .envs(plan.env.iter().copied())
         .env("CI", "1")
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -250,6 +270,18 @@ mod tests {
         assert!(!root.path().join("updater-started").exists());
     }
 
+    #[tokio::test]
+    async fn only_metas_launcher_updates_muse() {
+        let root = tempfile::tempdir().unwrap();
+        let (launcher, env) = (root.path().join("muse"), BTreeMap::new());
+        std::fs::write(&launcher, "").unwrap();
+        assert!(plan(ProviderKind::Muse, &launcher, &env, root.path()).await.is_err());
+        // The launcher keeps its version beside itself, and updates as it starts.
+        std::fs::write(root.path().join(".muse-version"), "1.5.5-R11585.1").unwrap();
+        let command = plan(ProviderKind::Muse, &launcher, &env, root.path()).await.unwrap();
+        assert_eq!((command.args.as_slice(), command.env), (&["--version".to_string()][..], MUSE_UPDATE));
+    }
+
     #[test]
     fn a_homebrew_grok_cask_updates_through_brew() {
         let (_, name, cask) = brew_package(ProviderKind::GrokBuild, Path::new("/opt/homebrew/Caskroom/grok-build/1.2.3,456/grok")).unwrap();
@@ -264,7 +296,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let binary = root.path().join("updater");
         koko_protocol::process::write_executable(&binary, "#!/bin/sh\n(sleep 0.2; touch escaped) &\nwait\n").unwrap();
-        let command = UpdateCommand { program: binary, args: vec![] };
+        let command = UpdateCommand { program: binary, args: vec![], env: &[] };
         assert!(
             run_with_timeout(&command, &BTreeMap::new(), root.path(), Duration::from_millis(30))
                 .await

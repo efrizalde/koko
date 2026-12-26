@@ -21,6 +21,7 @@ import { useTasks } from '../tasks/store.ts'
 import { isEditorImagePath, loadEditorImage, uploadEditorImages, type ImageHome } from './images.ts'
 import { parseDoc, serializeDoc, type DocBlock, type ParsedDoc } from './markdown.ts'
 import { filterSlashItems, slashItemsFor, type SlashItem } from './slash.ts'
+import { slashSpoken } from './slashSpoken.ts'
 import { FormatBar, LinkBubble } from './FormatBar.tsx'
 import { shortcutLabel } from '../platform/keys.ts'
 
@@ -412,11 +413,14 @@ function SlashMenu({ rect, items, index, query, onHover, onChoose }: { rect: Rec
   // `max-h-[min(20rem,45vh)]`, scrolled so the highlighted item stays in view.
   const maxHeight = Math.min(320, size.height * 0.45)
   useEffect(() => { const row = rows.current.get(index); if (row) renderer?.scrollIntoView?.(row.id) }, [index])
+  const emptyText = `No blocks match “${query}”`
+  const spoken = slashSpoken({ query, count: items.length, emptyText })
   return <PopupLayer testId="editor-slash-menu" still position={above ? { x: left, y: y - 6 } : { x: left, y: y + h + 6 }} anchor={above ? 'bottomLeft' : 'topLeft'} kind="menu"
-    style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: SLASH_MENU_WIDTH }}>
+    style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: SLASH_MENU_WIDTH, position: 'relative' }}>
+    <div testId="editor-slash-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div testId="editor-slash-list" role="listbox" aria-label="Insert" style={{ display: 'flex', flexDirection: 'column', maxHeight, overflow: 'scroll', padding: 6 }}>
       {items.length === 0
-        ? <div style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8 }}><Label color={ink(t, 0.4)} size={13}>{`No blocks match “${query}”`}</Label></div>
+        ? <div style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8 }}><Label color={ink(t, 0.4)} size={13}>{emptyText}</Label></div>
         : items.map((item, i) => <div key={item.id} ref={(node) => { if (node) rows.current.set(i, node); else rows.current.delete(i) }} testId={`editor-slash-${item.id}`} role="option" aria-selected={i === index}
             onMouseEnter={() => onHover(i)} onClick={() => onChoose(item)}
             style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, borderRadius: 8, cursor: 'pointer', backgroundColor: i === index ? t.buttonSecondary : undefined }}>

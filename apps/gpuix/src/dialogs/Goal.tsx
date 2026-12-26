@@ -10,6 +10,7 @@ import { Button } from '../kit/Button.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { Dialog, useDialogClose } from '../nav/overlay.tsx'
 import { problemSentence } from '../problems/sentence.ts'
+import { goalSpoken, type GoalAction } from './goalSpoken.ts'
 import { callThread, useApp } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 
@@ -24,7 +25,8 @@ export function GoalDialog({ threadId, machineId, close }: { threadId: string; m
   const [goal, setGoal] = useState<ThreadGoal | null | undefined>(folded)
   const [draft, setDraft] = useState(folded?.text ?? '')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [action, setAction] = useState<GoalAction | null>(null)
+  const busy = action !== null
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -49,17 +51,17 @@ export function GoalDialog({ threadId, machineId, close }: { threadId: string; m
   const loaded = goal !== undefined
   const dirty = loaded && draft.trim() !== (goal?.text ?? '')
 
-  const run = async (action: () => Promise<unknown>, verb: string) => {
+  const run = async (work: () => Promise<unknown>, verb: string, spoken: GoalAction) => {
     if (busy) return
-    setBusy(true)
+    setAction(spoken)
     setError('')
     try {
-      await action()
+      await work()
       if (alive.current) dismiss()
     } catch (e) {
       if (!alive.current) return
       setError(problemSentence(e, { action: verb }))
-      setBusy(false)
+      setAction(null)
     }
   }
   const save = (paused?: boolean) =>
@@ -71,11 +73,13 @@ export function GoalDialog({ threadId, machineId, close }: { threadId: string; m
         expected_revision: goal?.revision ?? 0,
       }, machineId),
       'save the goal',
+      paused === undefined ? 'save' : paused ? 'pause' : 'resume',
     )
 
   return (
     <Dialog onClose={() => { if (!busy) close() }} width={440} testId="goal-dialog">
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}>
+        <div role="status" aria-live="polite" aria-label={goalSpoken({ error, action, over, loading: !loaded })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <Label weight={600} color={t.text}>{goal ? 'Thread goal' : 'Set a goal'}</Label>
         <Label color={t.textSecondary} size={13} lineHeight={18}>
           {goal?.paused
@@ -104,6 +108,7 @@ export function GoalDialog({ threadId, machineId, close }: { threadId: string; m
             <Button variant="ghost" size="sm" testId="goal-clear" disabled={busy} onClick={() => void run(
               () => callThread(threadId, 'threads.goal.clear', { thread_id: threadId, expected_revision: goal.revision }, machineId),
               'clear the goal',
+              'clear',
             )}>Clear</Button>
           )}
           <div style={{ flexGrow: 1 }} />

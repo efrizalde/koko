@@ -1,6 +1,6 @@
 import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '../kit/Button.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Section } from '../settings/controls.tsx'
@@ -10,11 +10,13 @@ import { showEnvironmentDialog } from '../environments/Dialogs.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { machineSetup, useMachineSetup } from './setupRuntime.ts'
 import { setupBusy, type SetupRow, type SetupState } from './setup.ts'
+import { machineSetupSpoken } from './machineSetupSpoken.ts'
 import { MachineSymbol, SETUP_ICONS, SetupStatus } from './SetupVisuals.tsx'
 import { Icon } from '../icons.tsx'
 import { glyph } from '../icons.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 const RETRY_ICON = glyph('rotate-clockwise')
+const NO_SAVED_CONNECTIONS = 'No other saved connections found. Add a machine by SSH or pairing invitation below.'
 
 export function MachineSetupSection() {
   const state = useMachineSetup()
@@ -33,13 +35,18 @@ export function MachineSetupPanel({ state, onCheck, onRetry, onInstall, onCancel
   onAccess: (row: SetupRow) => void
 }) {
   const t = useTheme()
+  // The panel mounts before the first check starts, so speech waits until a check has run.
+  const [checked, setChecked] = useState(state.discovering)
+  useEffect(() => { if (state.discovering) setChecked(true) }, [state.discovering])
+  const spoken = checked ? machineSetupSpoken(state.discovering, state.rows.map(row => row.phase), !!state.error, NO_SAVED_CONNECTIONS) : ''
   return <Section id="connect-machines" title="Connect your other machines" accessory={<Button testId="machine-setup-check" size="sm" busy={state.discovering} disabled={state.rows.some(row => setupBusy(row.phase))} onClick={onCheck}>Check again</Button>}>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20, padding: 18 }}>
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 20, padding: 18 }}>
+      <div testId="machine-setup-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
         <Icon name="shield" size={18} color={t.iconSecondary} style={{ marginTop: 2 }} />
         <div style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}><Label color={t.textSecondary} size={13} lineHeight={20}>Connect through saved pairing or verified SSH access. Machines you switched off stay off.</Label></div>
       </div>
-      {!state.rows.length && (state.discovering ? <Working lineHeight={20} label="Checking saved connections" /> : <Label color={t.textSecondary} size={13} lineHeight={20}>{'No other saved connections found. Add a machine by SSH or pairing invitation below.'}</Label>)}
+      {!state.rows.length && (state.discovering ? <Working lineHeight={20} label="Checking saved connections" /> : <Label color={t.textSecondary} size={13} lineHeight={20}>{NO_SAVED_CONNECTIONS}</Label>)}
       {state.rows.map(row => <div key={row.target.id} testId={`machine-setup-${row.target.id}`} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
         <MachineSymbol os={row.target.os} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}>

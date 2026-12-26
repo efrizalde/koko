@@ -23,27 +23,43 @@ impl Install {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     /// `downloads.claude.ai`, on the user's `autoUpdatesChannel` (`latest` or `stable`).
-    ClaudeNative { channel: String },
+    ClaudeNative {
+        channel: String,
+    },
     /// Codex's release channel, with GitHub's latest release as a fallback.
     CodexStandalone,
     /// Antigravity's updater manifest for one platform (`linux_amd64`, `darwin_arm64`, `windows_amd64`).
-    Antigravity { platform: String },
+    Antigravity {
+        platform: String,
+    },
     /// Grok Build's channel file (`stable`, `alpha` or `enterprise`).
-    Grok { channel: String },
+    Grok {
+        channel: String,
+    },
     /// pi's managed installer.
     PiManaged,
+    Muse,
     /// Oh My Pi's script installer for one target (`linux-x86_64`, `macos-arm64`, `windows-x86_64`).
-    OmpScript { target: String },
+    OmpScript {
+        target: String,
+    },
     /// OpenCode 1.x from its script installer: npm's `opencode-ai`, 1.x only.
     OpencodeV1,
     /// OpenCode 2 from its script installer.
     OpencodeV2,
     /// A global npm package.
-    Npm { package: String },
+    Npm {
+        package: String,
+    },
     /// A Homebrew formula or cask.
-    Homebrew { package: String, cask: bool },
+    Homebrew {
+        package: String,
+        cask: bool,
+    },
     /// Cursor publishes no feed; its install script names the version it installs.
-    CursorInstallPage { windows: bool },
+    CursorInstallPage {
+        windows: bool,
+    },
 }
 
 impl Source {
@@ -62,6 +78,8 @@ impl Source {
                 format!("https://x.ai/cli/{channel}"),
                 format!("https://storage.googleapis.com/grok-build-public-artifacts/cli/{channel}"),
             ],
+            // The channel Meta's own launcher reads.
+            Source::Muse => vec!["https://api.meta.ai/muse-code/channels/muse-stable".into()],
             Source::PiManaged => vec!["https://pi.dev/api/installer/releases/latest".into()],
             Source::OmpScript { target } => vec![format!("https://build.stencil.so/api/products/omp/latest/{target}?channel=stable")],
             Source::OpencodeV1 => vec!["https://registry.npmjs.org/opencode-ai/latest".into()],
@@ -86,6 +104,8 @@ impl Source {
             Source::Antigravity { .. } | Source::PiManaged | Source::OpencodeV1 | Source::OpencodeV2 | Source::Npm { .. } => {
                 field(&json()?, &["version"])
             }
+            // `1.5.5-R11585.1`; `muse --version` leads with the version alone.
+            Source::Muse => field(&json()?, &["version"]).map(|v| v.split("-R").next().unwrap_or_default().to_string()),
             Source::OmpScript { .. } => field(&json()?, &["build", "version"]),
             Source::Homebrew { cask: false, .. } => field(&json()?, &["versions", "stable"]),
             // A cask version can carry a build after a comma (`1.2.3,abcdef`).
@@ -304,6 +324,7 @@ pub fn detect(kind: ProviderKind, binary: &Path, places: &Places) -> Install {
             let script = resolved.contains("/.grok/") || grok.as_deref().is_some_and(|grok| within(&resolved, grok));
             script.then(|| Source::Grok { channel: grok_channel(grok.as_deref()) })
         }
+        ProviderKind::Muse => crate::update::muse_launcher(binary).is_some().then_some(Source::Muse),
         ProviderKind::Pi => {
             let managed = home.is_some_and(|home| home.join(".pi/agent/install/managed-install.json").is_file());
             managed.then_some(Source::PiManaged)
@@ -552,6 +573,9 @@ mod tests {
             .as_deref(),
             Some("1.0.12")
         );
+        let muse = parse(Source::Muse, r#"{"version":"1.5.5-R11585.1","channel":"muse-stable"}"#).unwrap();
+        assert_eq!(muse, "1.5.5");
+        assert!(!is_newer(&muse, "Muse Code 1.5.5 (1.5.5-R11585.1)") && is_newer(&muse, "Muse Code 1.5.4 (1.5.4-R11000.2)"));
         assert_eq!(parse(Source::Grok { channel: "stable".into() }, "0.1.207").as_deref(), Some("0.1.207"));
         assert_eq!(parse(Source::PiManaged, r#"{"version":"0.70.2","assets":[]}"#).as_deref(), Some("0.70.2"));
         assert_eq!(

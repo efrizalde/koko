@@ -11,6 +11,7 @@ import { SearchField } from '../kit/SearchField.tsx'
 import { HandoffTrailing } from './Handoff.tsx'
 import { migrateThread } from './actions.ts'
 import { migrationPathLabel, migrationTargets } from './migrate.ts'
+import { migrateSpoken } from './migrateSpoken.ts'
 import { N } from './glyphs.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
@@ -35,6 +36,12 @@ function MigrateBody({ threadId }: { threadId: string }) {
     () => thread ? migrationTargets(projects, { projectId: thread.project_id, machine: machineOfThreadId(thread.id) }, (id) => machineOfProjectId(id), query) : [],
     [projects, thread, query],
   )
+  const emptyText = !thread
+    ? 'This thread is no longer listed.'
+    : query.trim()
+      ? 'No project matches.'
+      : 'No other project on this machine. Add the right folder as a project first.'
+  const spoken = migrateSpoken({ query, results: choices.length, emptyText })
   const pick = async (project: Project) => {
     if (busy) return
     setBusy(project.id)
@@ -50,6 +57,7 @@ function MigrateBody({ threadId }: { threadId: string }) {
   }
   return (
     <Dialog onClose={close} width={448} testId="migrate-dialog">
+      <div testId="migrate-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader
         title="Migrate to project"
         description="Starts a new thread in the project you pick, on the same agent. It gets the conversation so far and is told the folder changed."
@@ -64,10 +72,7 @@ function MigrateBody({ threadId }: { threadId: string }) {
         </div>
         <SearchField size="lg" label="Search projects" autoFocus width="100%" value={query} testId="migrate-input" placeholder="Project name or folder" onChange={setQuery} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {!thread && <Label color={muted(t, 1)}>This thread is no longer listed.</Label>}
-          {thread && choices.length === 0 && (
-            <Label color={muted(t, 1)}>{query.trim() ? 'No project matches.' : 'No other project on this machine. Add the right folder as a project first.'}</Label>
-          )}
+          {choices.length === 0 && <Label color={muted(t, 1)}>{emptyText}</Label>}
           {choices.map((p) => {
             const lit = busy === p.id || hover === p.id
             return (
@@ -102,9 +107,11 @@ function MigrateBody({ threadId }: { threadId: string }) {
           })}
         </div>
         {error && (
-          <Label color={t.red} size={13}>
-            {error}
-          </Label>
+          <div role="alert" style={{ display: 'flex' }}>
+            <Label color={t.red} size={13}>
+              {error}
+            </Label>
+          </div>
         )}
       </div>
     </Dialog>

@@ -82,6 +82,8 @@ export interface NavState {
   heldProjects: string[]
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>
+  /** The Pals and Groups sidebar sections the reader folded (`pals/SectionToggle.tsx`). */
+  palSectionsCollapsed: Partial<Record<'pals' | 'groups', boolean>>
   /** Projects whose thread list the reader expanded past the bounded rows ("Show more"). Shared so the visible
    *  sidebar order can be rebuilt outside the panel (`sidebar/visibleRows.ts`). */
   sidebarShowAll: Record<string, boolean>
@@ -156,6 +158,7 @@ const initialNav: NavState = {
   heldProjects: [],
   activityCollapsed: {},
   settled: {},
+  palSectionsCollapsed: {},
   sidebarShowAll: {},
   sidebarExpanded: {},
   handoff: null,

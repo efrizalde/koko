@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use koko_git::Repo;
+use koko_git::{NO_HOOKS_CONFIG, Repo};
 use koko_protocol::{MAX_BUNDLE_BYTES, RepoIdentity};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -324,7 +324,10 @@ pub async fn import_bundle(repo: &Repo, bundle: &Path, operation_id: Uuid, commi
     }
     let incoming = incoming_ref(operation_id);
     let refspec = format!("+{}:{incoming}", transfer_ref(operation_id));
-    let fetch = repo.output(&["fetch", "--quiet", &bundle_arg, &refspec]).await?;
+    // The fetch writes only Koko's incoming transfer ref, so it runs no
+    // repository hooks. The best-effort `fetch origin` above stays a
+    // normal fetch of the user's remote refs, hooks included.
+    let fetch = repo.output(&["-c", NO_HOOKS_CONFIG, "fetch", "--quiet", &bundle_arg, &refspec]).await?;
     if !fetch.success {
         return Err(ImportError::Other(anyhow!("could not import the bundle: {}", fetch.stderr.trim())));
     }

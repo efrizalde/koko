@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
-import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardBatchWarning, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, batchVerbLabel, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardBatchWarning, draftIsStale, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, batchVerbLabel, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 
 const git = (over: Partial<GitStatus> = {}): GitStatus => ({ is_git: true, branch: 'feat', dirty_files: 1, ahead: 0, behind: 0, ...over })
 
@@ -151,5 +151,17 @@ describe('batch subsets and blocker scope', () => {
     expect(selectionBlockerLine('This thread is read only.', null, null)).toBe('This thread is read only.')
     expect(selectionBlockerLine('An agent run is in progress. Staging pauses until it finishes.', null, 'An agent run is in progress. Commit and push pause until it finishes.')).toBeNull()
     expect(selectionBlockerLine(null, null, operation)).toBeNull()
+  })
+})
+
+describe('generated commit draft set', () => {
+  const draft = { message: 'fix: staged part', includeUnstaged: false }
+  test('an untouched draft goes stale when the picked set changes', () => {
+    expect(draftIsStale(draft, 'fix: staged part', true)).toBe(true)
+    expect(draftIsStale(draft, 'fix: staged part', false)).toBe(false)
+  })
+  test('an edited message is never stale, and no draft is never stale', () => {
+    expect(draftIsStale(draft, 'fix: staged part, edited', true)).toBe(false)
+    expect(draftIsStale(null, '', true)).toBe(false)
   })
 })

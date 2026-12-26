@@ -17,6 +17,7 @@ import { clockDuration, ink, Label, useTheme } from '../ui.tsx'
 import { ErrorLine, Section } from './parts.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { G } from '../composer/glyphs.ts'
+import { activitySpoken, NO_BACKGROUND_WORK, NO_BACKGROUND_WORK_DETAIL } from './activitySpoken.ts'
 
 export const isActiveTask = (task: RuntimeTask) => ['pending', 'running', 'waiting', 'stopping'].includes(task.status)
 
@@ -125,9 +126,11 @@ export function Activity({ tasks, error, loaded, retry }: ReturnType<typeof useR
     { label: 'Active', tasks: tasks.filter(isActiveTask) },
     { label: 'Recent', tasks: tasks.filter((task) => !isActiveTask(task)) },
   ]
-  return <>
+  const spoken = activitySpoken(loaded, error != null, groups[0].tasks.length, groups[1].tasks.length)
+  return <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
+    <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <ErrorLine error={error} action="load the background tasks" retry={retry} />
-    {tasks.length === 0 ? loaded && !error ? <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 32, paddingRight: 32 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, backgroundColor: t.buttonSecondary, marginBottom: 12 }}><Icon source={DOCK_ICONS.activity} size={16} color={muted(t, 0.7)} /></div><Label color={ink(t, 0.8)} size={14} weight={500}>No background work</Label><Label color={muted(t, 0.6)} size={13} lineHeight={16} style={{ marginTop: 4, maxWidth: 256, textAlign: 'center' }}>Agents and processes started by this thread appear here.</Label></div> : null :
+    {tasks.length === 0 ? loaded && !error ? <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 32, paddingRight: 32 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, backgroundColor: t.buttonSecondary, marginBottom: 12 }}><Icon source={DOCK_ICONS.activity} size={16} color={muted(t, 0.7)} /></div><Label color={ink(t, 0.8)} size={14} weight={500}>{NO_BACKGROUND_WORK}</Label><Label color={muted(t, 0.6)} size={13} lineHeight={16} style={{ marginTop: 4, maxWidth: 256, textAlign: 'center' }}>{NO_BACKGROUND_WORK_DETAIL}</Label></div> : null :
       <div {...FILL_ISLAND} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
         <virtual-list testId="dock-activity-list" style={{ width: '100%', height: '100%' }}>
           {groups.flatMap((group) => group.tasks.length ? [
@@ -136,7 +139,7 @@ export function Activity({ tasks, error, loaded, retry }: ReturnType<typeof useR
           ] : [])}
         </virtual-list>
       </div>}
-  </>
+  </div>
 }
 
 const Task = memo(function Task({ task, thread }: { task: RuntimeTask; thread?: Thread }) {

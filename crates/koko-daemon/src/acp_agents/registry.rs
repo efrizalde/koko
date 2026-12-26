@@ -25,7 +25,8 @@ pub const FRESH_FOR: chrono::Duration = chrono::Duration::hours(24);
 
 /// Registry ids of agents Koko drives with its own driver: Claude Code, Codex, Cursor, Grok Build,
 /// Antigravity, OpenCode and pi (T3 Code hides the same).
-pub const NATIVE: &[&str] = &["claude-acp", "codex-acp", "cursor", "grok-build", "antigravity-acp", "opencode", "opencode-v2", "pi-acp"];
+pub const NATIVE: &[&str] =
+    &["claude-acp", "codex-acp", "cursor", "grok-build", "antigravity-acp", "opencode", "opencode-v2", "pi-acp", "muse-code"];
 
 /// Well-known agent names a look-alike would imitate, besides the registry's own ids.
 const FAMOUS: &[&str] = &["claude", "codex", "gemini", "cursor", "copilot", "opencode", "goose", "cline", "qwen", "kimi", "amp", "junie"];

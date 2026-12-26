@@ -51,6 +51,7 @@ import { retryMachineUpdate, useUpdateRun } from '../machines/network.ts'
 import { leftOf, outdatedMachineLabel, outdatedMachines, standings, type HarnessGroup, type MachineAccounts, type UnifiedAccount } from '../accounts/unified.ts'
 import { A } from '../motion/actionGlyphs.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
+import { accountsSpoken } from './accountsSpoken.ts'
 
 /** Skeleton rows fade in after 150 ms (the fade's own `delay`, no timer), so a fast answer never flashes them. */
 const SKELETON_DELAY = PATCHED_NATIVE ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { delay: 0.15, duration: DURATION.quick, ease: [0.23, 1, 0.32, 1] as [number, number, number, number] } } : undefined
@@ -65,6 +66,7 @@ export const TERMINAL_COMMANDS: Partial<Record<ProviderKind, { signIn: string; s
   cursor: { signIn: 'cursor-agent login', signOut: 'cursor-agent logout' },
   antigravity: { signIn: 'agy', signOut: 'agy' },
   'grok-build': { signIn: 'grok login', signOut: 'grok logout' },
+  muse: { signIn: 'muse login', signOut: 'muse logout' },
 }
 const copyCommand = (command: string) => { void copyText(command); toast.success(`Copied ${command}`) }
 
@@ -113,6 +115,7 @@ export function Accounts() {
   const close = (opened?: Pending | null) => setPending((current) => (opened === undefined || current === opened ? null : current))
   const loading = !(view.loaded && providersLoaded) && items.length === 0
   return <>
+    <div testId="accounts-announcer" role="status" aria-live="polite" aria-label={accountsSpoken({ loading, accounts: items.filter((item) => item.account).length, agentsWithoutAccount: items.filter((item) => !item.account).length, outdated: outdated.map((machine) => outdatedMachineLabel(machine.name)) })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     {listed.length > 0 && <OfferRows offers={listed} view={view} />}
     {loading && outdated.length === 0 && <PageBlock><div testId="accounts-loading" role="status" paintTransform={SKELETON_DELAY} style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30 }}>{[0, 1].map((i) => <Skeleton key={i} height={72} radius={12} />)}</div></PageBlock>}
     {current && <PageBlock testId="accounts-split"><div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 30 }}>

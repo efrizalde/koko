@@ -3,7 +3,7 @@
 // A Pal's calm two-pane settings panel (#248 redesign): opened from its floating chat chip or sidebar card menu, saving
 // on its own. Status pills live in the header tray and jump straight to their section; the left rail switches cleanly
 // between Profile, Personality, About you, Memory, Model, Capabilities, Chat apps, Advanced, and Lifecycle.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Pal, PalCapabilities, PalModel } from '../../../../packages/koko-client/src/types.ts'
 import { PAL_DESCRIPTION_MAX_CHARS, PAL_SOUL_MAX_CHARS, PAL_SYSTEM_PROMPT_MAX_CHARS, PAL_USER_CONTEXT_MAX_CHARS } from '../../../../packages/koko-client/src/types.ts'
 import {
@@ -17,6 +17,7 @@ import {
   type PalForm,
 } from '../../../../packages/koko-client/src/pals.ts'
 import { glyph, Icon } from '../icons.tsx'
+import { palHeartbeatMark } from '../icons/meanings.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -39,6 +40,7 @@ import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { ChatApps } from './channels/ChatApps.tsx'
 import { useChannels } from './channels/store.ts'
 import { PalField } from './Field.tsx'
+import { HeartbeatSettings } from './Heartbeat.tsx'
 import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
@@ -71,6 +73,7 @@ const PAGES: readonly PageDef[] = [
   { id: 'memory', label: 'Memory', icon: glyph('ai-brain-01'), group: 'core' },
   { id: 'model', label: 'Model', icon: glyph('cpu'), group: 'core' },
   { id: 'capabilities', label: 'Capabilities', icon: N.tasks, group: 'core' },
+  { id: 'heartbeat', label: 'Heartbeat', icon: palHeartbeatMark, group: 'core' },
   { id: 'chat-apps', label: 'Chat apps', icon: N.mention, group: 'core' },
   { id: 'advanced', label: 'Advanced', icon: N.settings, group: 'system' },
   { id: 'lifecycle', label: 'Lifecycle', icon: glyph('pause-circle'), group: 'system' },
@@ -387,7 +390,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
       )}
 
       {/* Two-pane body: calm section rail on the left, single focused section on the right */}
-      <div style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
+      <div style={{ display: 'flex', height: 0, flexGrow: 1, minHeight: 0 }}>
         <div
           role="tablist"
           aria-label="Sections"
@@ -405,16 +408,18 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
           }}
         >
           {corePages.map((item) => (
-            <RailItem key={item.id} item={item} selected={active === item.id} onSelect={() => setActive(item.id)} />
+            <RailItem key={item.id} item={item} selected={active === item.id} onSelect={setActive} />
           ))}
           <div style={{ height: 1, backgroundColor: ink(t, 0.07), marginTop: 8, marginBottom: 8, marginLeft: 8, marginRight: 8 }} />
           {systemPages.map((item) => (
-            <RailItem key={item.id} item={item} selected={active === item.id} danger={item.id === 'lifecycle'} onSelect={() => setActive(item.id)} />
+            <RailItem key={item.id} item={item} selected={active === item.id} danger={item.id === 'lifecycle'} onSelect={setActive} />
           ))}
         </div>
 
-        <div testId="pal-settings-body" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, minHeight: 0, overflowY: 'scroll' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 22, paddingLeft: 28, paddingRight: 28, paddingTop: 24, paddingBottom: 32, flexShrink: 0 }}>
+        {/* Start at zero and grow into the space beside the rail. Carry that width down
+            so GPUIX can wrap labels without measuring every section at intrinsic widths. */}
+        <div testId="pal-settings-body" style={{ width: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, minHeight: 0, overflowY: 'scroll' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 22, paddingLeft: 28, paddingRight: 28, paddingTop: 24, paddingBottom: 32, flexShrink: 0 }}>
             {active === 'profile' && (
               <DrawerSection id="profile" title="Profile" description="How this Pal appears in your sidebar and chat header.">
                 <AvatarPicker
@@ -479,7 +484,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
             )}
 
             {active === 'model' && (
-              <DrawerSection id="model" title="Model" description="Every Pal runs on an explicitly chosen agent and model — never a default fallback.">
+              <DrawerSection id="model" title="Model" description="This Pal runs only on the agent and model you pick here.">
                 <ModelSection model={form.capabilities.model} onChange={(model) => edit('capabilities', { ...form.capabilities, model })} />
               </DrawerSection>
             )}
@@ -511,6 +516,11 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
               </DrawerSection>
             )}
 
+            {active === 'heartbeat' && (
+              <DrawerSection id="heartbeat" title="Heartbeat" description="Revisit open ideas and share a suggestion when it helps.">
+                <HeartbeatSettings pal={pal} />
+              </DrawerSection>
+            )}
             {active === 'lifecycle' && (
               <DrawerSection id="lifecycle" title="Lifecycle" description="Pause, restart, or remove this Pal.">
                 <LifecycleRows pal={pal} onChanged={autosave.adopt} />
@@ -523,7 +533,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
   )
 }
 
-function RailItem({ item, selected, danger = false, onSelect }: { item: PageDef; selected: boolean; danger?: boolean; onSelect: () => void }) {
+const RailItem = memo(function RailItem({ item, selected, danger = false, onSelect }: { item: PageDef; selected: boolean; danger?: boolean; onSelect: (id: PalSettingsPage) => void }) {
   const t = useTheme()
   const fg = danger && !selected ? t.red : selected ? t.text : t.textSecondary
   const iconColor = danger && !selected ? t.red : selected ? t.text : t.iconSecondary
@@ -534,8 +544,8 @@ function RailItem({ item, selected, danger = false, onSelect }: { item: PageDef;
       aria-selected={selected}
       tabIndex={0}
       aria-label={item.label}
-      onClick={onSelect}
-      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onSelect() }}
+      onClick={() => onSelect(item.id)}
+      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onSelect(item.id) }}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -553,12 +563,12 @@ function RailItem({ item, selected, danger = false, onSelect }: { item: PageDef;
       <Label color={fg} size={13} weight={selected ? 600 : 500} lineHeight={18} truncate>{item.label}</Label>
     </div>
   )
-}
+})
 
 function DrawerSection({ id, title, description, children }: { id: PalSettingsPage; title: string; description?: string; children: ReactNode }) {
   const t = useTheme()
   return (
-    <div testId={`pal-settings-${id}`} tabIndex={-1} aria-label={title} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div testId={`pal-settings-${id}`} tabIndex={-1} aria-label={title} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 16 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
         <Label color={t.text} size={17} lineHeight={22} weight={600}>{title}</Label>
         {description && <Label color={t.textSecondary} size={13} lineHeight={19}>{description}</Label>}
@@ -594,7 +604,7 @@ function CapabilityRows({ capabilities, onChange }: { capabilities: PalCapabilit
   )
 }
 
-/** Every Pal uses an explicitly chosen agent and model — never the app's default agent. */
+/** Every Pal uses an explicitly chosen agent and model, never the app's default agent. */
 function ModelSection({ model, onChange }: { model: PalModel; onChange: (next: PalModel) => void }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

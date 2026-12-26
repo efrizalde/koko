@@ -232,9 +232,10 @@ const toolOutput = new ToolOutputHydrator({
   },
 })
 
-/** Fetch an omitted result or stream once and fold it into the open transcript. */
-export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock): Promise<void> {
-  return toolOutput.hydrate(threadId, block)
+/** Fetch an omitted result or stream once and fold it into the open transcript. `quiet` reads (a delegation row
+ * naming its child) report no error and are not retried when the row remounts. */
+export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock, options?: { quiet?: boolean }): Promise<void> {
+  return toolOutput.hydrate(threadId, block, options)
 }
 
 // ---- turn diffs (`loadDiff`, `loadFileDiff`) ----

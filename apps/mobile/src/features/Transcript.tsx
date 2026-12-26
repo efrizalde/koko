@@ -305,7 +305,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   if (row.kind === "agents")
     return (
       <View style={{ paddingTop: space.md }}>
-        <AgentsGroupRow launches={row.launches} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
+        <AgentsGroupRow launches={row.launches} threadId={threadId} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
       </View>
     );
   if (row.kind === "processes")
@@ -676,7 +676,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     }
     case "tool":
-      return orchestrationRowFor(block) ?? <ToolWorkRow block={block} threadId={threadId} signIn={signIn} expanded={expanded} onToggle={setExpanded} />;
+      return orchestrationRowFor(block, threadId) ?? <ToolWorkRow block={block} threadId={threadId} signIn={signIn} expanded={expanded} onToggle={setExpanded} />;
     case "approval": {
       // A summoned card whose turn ended unanswered reads as its record ("ended with the turn").
       const ended = !block.decision && !threadLive(threadId) && !!requestRecord(block.approval, null, false);

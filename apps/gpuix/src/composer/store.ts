@@ -22,7 +22,7 @@ import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { NO_REFUSALS } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import { QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
+import { PAL_QUEUE_JOIN_FEATURE, QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
 // choices. Every RPC here is the one the desktop uses (`state/rpc.ts`,
@@ -643,8 +643,15 @@ async function deliverPending(send: PendingSend) {
         if (done?.adoptedId) return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, send.id)
         if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', held: !!done.held, ...(done.machineId ? { machineId: done.machineId } : {}) })
       }
-    } else if (send.delivery === 'send') await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
-    else {
+    } else if (send.delivery === 'send') {
+      const result = await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
+      // The turn had already started (a Pal chat takes it anyway): the queue row is its one representation.
+      if (result?.queued) {
+        removePending(send.threadId, send.id)
+        await loadQueue(send.threadId)
+        return
+      }
+    } else {
       const result = await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message, ...(send.expectedTurnId ? { expected_turn_id: send.expectedTurnId } : {}) })
       if (result?.queued) {
         // The turn could not take it and the daemon queued it as a normal
@@ -927,6 +934,11 @@ export async function resumeQueued(threadId: ThreadId, hold: QueueHold) {
  * instead of a control that would only fail. */
 export function supportsQueuePause(threadId: ThreadId): boolean {
   try { return !!rpc(threadId).info?.features?.includes(QUEUE_PAUSE_FEATURE) } catch { return false }
+}
+
+/** True when the daemon that runs `threadId` hands a Pal chat's queued message into the running turn itself. */
+export function supportsPalJoin(threadId: ThreadId): boolean {
+  try { return !!rpc(threadId).info?.features?.includes(PAL_QUEUE_JOIN_FEATURE) } catch { return false }
 }
 
 /** Pause or resume one queued follow-up. The row shows its new state at

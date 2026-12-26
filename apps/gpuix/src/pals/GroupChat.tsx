@@ -59,6 +59,7 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { MemberPicker, REPLY_MODES } from './CreateGroup.tsx'
 import { PalField } from './Field.tsx'
 import { GroupAvatars } from './GroupsSection.tsx'
+import { groupMentionSpoken } from './groupMentionSpoken.ts'
 import {
   askDeleteGroup,
   closeGroupSettings,
@@ -516,7 +517,8 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
   const cardBg = frostFill(g, 'menus', t.v('--popover'), 'frostMenu')
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+      <div testId="group-mention-announcer" role="status" aria-live="polite" aria-label={query && matches ? groupMentionSpoken({ query: query.query, members: matches.members.length, everyone: matches.everyone }) : ''} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {showPicker && matches && (
         <div
           testId="group-mention-picker"

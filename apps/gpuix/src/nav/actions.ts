@@ -9,7 +9,7 @@ import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
-import { getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
+import { forgetThreadTranscript, getPane, getPaneIds, getState, localClient, machineOfThreadId, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { archivedBatchCount } from './archiveSearch.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -149,23 +149,39 @@ function countArchived(projectId: string, by: number) {
  */
 export async function archiveThread(threadId: ThreadId, options?: { title?: string; onUndo?: () => void }): Promise<boolean> {
   const attempt = newChats.get(threadId)
-  const owner = rpc({ thread: threadId })
   const listed = getState().threads.find((t) => t.id === threadId) as StateThread | undefined
+  const childRow = listed ? undefined : (getNav().children[threadId] as (Thread & { machineId?: MachineId }) | undefined)
+  // A failed create belongs to the machine it was attempted on, even when a
+  // same id thread is listed on another machine: resolving through the listed
+  // row would archive or forget the wrong machine's thread and copy. Without
+  // an attempt, the listed or child row names the owner, and the hub lookup
+  // is the last resort. `undefined` is the machine the user is at.
+  const ownerMachineId = attempt
+    ? attempt.machineId ? machineOfThreadId(threadId, attempt.machineId) : undefined
+    : listed?.machineId ?? childRow?.machineId ?? machineOfThreadId(threadId)
+  // Only the owner's own row may name the seen sequence, the count, or Undo.
+  const ownListed = listed?.machineId === ownerMachineId ? listed : undefined
+  const ownChild = childRow?.machineId === ownerMachineId ? childRow : undefined
+  const ownerClient = attempt && !ownerMachineId ? localClient() : threadClient(threadId, ownerMachineId)
+  if (!ownerClient) throw new Error('Not connected to kokod')
+  const owner = ownerClient
   let archivedChildren = 0
+  let archivedChildIds: ThreadId[] = []
   try {
     // Finished children archived with it (#457): the Undo toast names them.
     // The archive names the listed row's `last_seq`, so activity that landed
     // after a stale sidebar row was drawn refuses it instead of being buried
     // unseen (#1085). An older daemon ignores the sequence.
-    const result = await owner.call('threads.archive', { thread_id: threadId, ...(listed ? { seen_last_seq: listed.last_seq } : {}) })
-    archivedChildren = result.archived_child_thread_ids?.length ?? 0
+    const result = await owner.call('threads.archive', { thread_id: threadId, ...(ownListed ? { seen_last_seq: ownListed.last_seq } : {}) })
+    archivedChildIds = result.archived_child_thread_ids ?? []
+    archivedChildren = archivedChildIds.length
   } catch (error) {
     // The row stays, the lists refresh to what actually landed, and one
     // short notice says why; this is not a failure to report again.
     if (isArchiveNewActivity(error)) {
       // Its turn-completed event may never have arrived here either: the
       // row reads unread until opened, unless it is the open thread.
-      if (listed && !listed.parent_thread_id && getState().selectedId !== threadId && !getNav().automaticUnread[threadId])
+      if (ownListed && !ownListed.parent_thread_id && getState().selectedId !== threadId && !getNav().automaticUnread[threadId])
         setNav({ automaticUnread: { ...getNav().automaticUnread, [threadId]: true } })
       void refreshLists()
       toast('Not archived: this thread has new activity')
@@ -178,32 +194,36 @@ export async function archiveThread(threadId: ThreadId, options?: { title?: stri
       if (getPane(paneId)?.selectedId === threadId) void selectPaneThread(paneId, null)
     }
     for (const send of pendingFor(threadId)) removePending(threadId, send.id)
+    forgetThreadTranscript(threadId, ownerMachineId)
     newChats.forget(threadId)
     return true
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
-  if (listed?.machineId) machineHub().set.removeThread(listed.machineId, threadId)
-  else noteConfirmedArchive(threadId)
+  // The saved copies go now, not when the archive event lands: parent and
+  // children archived with it, keyed by the machine that owns them.
+  for (const id of [threadId, ...archivedChildIds]) forgetThreadTranscript(id, ownerMachineId)
+  if (ownListed?.machineId) machineHub().set.removeThread(ownListed.machineId, threadId)
+  else if (!ownerMachineId) noteConfirmedArchive(threadId)
   // The Archived count moves by the whole batch (#457): a child thread lives
   // only in the children map, and archiving one counts its finished children
   // even though the child itself is not counted. Another machine's threads
   // are not in this machine's count. Undo takes the same number back off.
-  const child = listed ? undefined : (getNav().children[threadId] as (Thread & { machineId?: MachineId }) | undefined)
-  const counted = listed && !listed.machineId ? archivedBatchCount(listed, archivedChildren) : child && !child.machineId ? archivedBatchCount(child, archivedChildren) : 0
-  const countedProjectId = listed?.project_id ?? child?.project_id
+  const child = ownChild
+  const counted = ownListed && !ownListed.machineId ? archivedBatchCount(ownListed, archivedChildren) : child && !child.machineId ? archivedBatchCount(child, archivedChildren) : 0
+  const countedProjectId = ownListed?.project_id ?? child?.project_id
   if (counted && countedProjectId) countArchived(countedProjectId, counted)
-  if (!listed?.parent_thread_id) {
+  if (!ownListed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
     // place in the lists instead of jumping to the top. Archiving ends a
     // snooze, so Undo also puts the snooze back: exact prior state, not just
     // place. An explicit Unarchive still comes back awake.
-    const prior = listed ?? child
+    const prior = ownListed ?? child
     const priorSnooze = prior ? { snoozed_until: prior.snoozed_until, snoozed_indefinitely: prior.snoozed_indefinitely } : undefined
     undoToast(options?.title ?? (archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived'), () =>
-      void unarchiveThread(threadId, owner, listed?.updated_at, counted, priorSnooze)
+      void unarchiveThread(threadId, owner, ownListed?.updated_at, counted, priorSnooze)
         .then(() => options?.onUndo?.())
-        .catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
+        .catch((e) => toastProblem(e, { action: 'bring the thread back', ...(ownListed ? { projectId: ownListed.project_id } : {}) })),
     )
   }
   // Hold the project in place (#722): if this was its last visible thread,
@@ -211,10 +231,10 @@ export async function archiveThread(threadId: ThreadId, options?: { title?: stri
   // it up under the pointer. A child thread lives only in the children map,
   // so its project comes from there. Navigation clears the hold; more
   // archives add to it.
-  const heldProjectId = listed?.project_id ?? getNav().children[threadId]?.project_id
+  const heldProjectId = ownListed?.project_id ?? ownChild?.project_id
   if (heldProjectId && !isFreeChatProject(heldProjectId) && !getNav().heldProjects.includes(heldProjectId))
     setNav({ heldProjects: [...getNav().heldProjects, heldProjectId] })
-  set({ threads: getState().threads.filter((t) => t.id !== threadId) })
+  set({ threads: getState().threads.filter((t) => t.id !== threadId || t.machineId !== ownerMachineId) })
   if (getNav().children[threadId]) {
     const children = { ...getNav().children }
     delete children[threadId]

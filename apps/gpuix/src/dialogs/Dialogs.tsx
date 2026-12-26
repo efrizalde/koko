@@ -8,6 +8,7 @@ import { Repositories } from './Repositories.tsx'
 import { Folders } from './Folders.tsx'
 import { NewProject } from './NewProject.tsx'
 import { WorktreeCleanup } from './WorktreeCleanup.tsx'
+import { MergeBranch } from './MergeBranch.tsx'
 import { ExportThread } from './ExportThread.tsx'
 import { ForkSheet } from '../fork/ForkSheet.tsx'
 import { ForkFromTurnDialog } from '../transcript/ForkFromTurnDialog.tsx'
@@ -29,6 +30,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'folders') return <Folders key={key(`folders:${dialog.projectId}`)} projectId={dialog.projectId} initialPaths={dialog.initialPaths} close={close} />
   if (dialog?.kind === 'new-project') return <NewProject key={key('new-project')} paths={dialog.paths} close={close} />
   if (dialog?.kind === 'worktree') return <WorktreeCleanup key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
+  if (dialog?.kind === 'worktree-merge') return <MergeBranch key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'export') return <ExportThread key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'fork') return <ForkSheet key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'fork-turn') return <ForkFromTurnDialog key={key(`${dialog.threadId}:${dialog.turnId ?? ''}`)} threadId={dialog.threadId} turnId={dialog.turnId ?? null} onClose={close} />

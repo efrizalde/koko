@@ -53,6 +53,7 @@ import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machin
 import { draftFor, draftZone, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
+import { scheduleEditorSpoken, type ScheduleEditorAction } from './scheduleEditorSpoken.ts'
 import { savedProvider, selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
@@ -154,7 +155,15 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   // "Certain days" and "Every weekday" are both weekly timings: the choice stays what was picked, even on Monday to Friday.
   const [preset, setPreset] = useState<Preset>(() => presetOf(draft.timing))
   const [saving, setSaving] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const [repointing, setRepointing] = useState(false)
+  const [approving, setApproving] = useState(false)
+  const [cardAction, setCardAction] = useState<'resume' | 'run' | null>(null)
+  // One editor action at a time, so a completion cannot overwrite another action's spoken line.
+  const busy = saving || moving || repointing || approving || cardAction !== null
   const [error, setError] = useState('')
+  const [action, setAction] = useState<ScheduleEditorAction>(null)
+  const actionName = () => draft.name.trim() || schedule?.name || firstLine(draft.prompt) || 'the schedule'
   const saved = schedule ? draftOf(schedule) : null
   const dirty = !saved || JSON.stringify(saved) !== JSON.stringify(draft)
   // A schedule saved elsewhere (paused, resumed, or moved on by a run) replaces the form when it still shows the copy it was
@@ -180,6 +189,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const patch = (next: Partial<ScheduleDraft>) => {
     if (locked) return
     setError('')
+    setAction((current) => current?.landed ? null : current)
     setDraft((d) => ({ ...d, ...next }))
   }
   const choose = (next: Preset) => {
@@ -225,17 +235,22 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const permission: PermissionMode = onlyFullAccess(status ?? draft.provider.kind) ? 'full-access' : draft.permission_mode ?? 'supervised'
 
   const save = async () => {
-    if (saving) return
-    if (!draft.prompt.trim()) return setError('Write what the agent should do each time.')
-    if (!draft.project_id) return setError('Choose a project for this schedule.')
+    if (busy) return
+    if (!draft.prompt.trim()) { setAction(null); return setError('Write what the agent should do each time.') }
+    if (!draft.project_id) { setAction(null); return setError('Choose a project for this schedule.') }
+    const name = actionName()
     setSaving(true)
     setError('')
+    setAction({ kind: schedule ? 'save' : 'create', name })
     try {
       const body = { ...draft, permission_mode: permission }
       if (schedule) await saveTo(schedule, body)
       else if (target) await createThreadSchedule(draft, target)
       else await createSchedule(body)
+      // Creating, moving, and a save that changes keeper open a fresh editor, so those landed states stay silent. Saving in place keeps this one, so its landed line can speak.
+      setAction(schedule ? { kind: 'save', name, landed: true } : null)
     } catch (e) {
+      setAction(null)
       setError(problemLine(e, { action: schedule ? 'save the schedule' : 'create the schedule' }))
     } finally {
       setSaving(false)
@@ -260,13 +275,16 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const alwaysOn = useAlwaysOn(keeper !== undefined && !dirty && !!schedule && !schedule.unavailable && draft.machine.kind === 'any')
   const offer = schedule && !dirty ? moveOffer(schedule, here, (id) => !!machines.find((row) => row.machineId === id && !row.offline)) ?? (alwaysOn.includes(holderMachine(schedule.holder, here)) ? null : alwaysOn[0] ?? null) : null
   const offerName = offer ? machines.find((row) => row.machineId === offer)?.name ?? offer : ''
-  const [moving, setMoving] = useState(false)
   const move = async () => {
-    if (!schedule || !offer || moving) return
+    if (!schedule || !offer || busy) return
     setMoving(true)
+    setError('')
+    setAction({ kind: 'move', name: actionName(), detail: offerName })
     try {
       await moveSchedule(schedule, offer)
+      setAction(null)
     } catch (e) {
+      setAction(null)
       setError(problemLine(e, { action: 'move the schedule' }))
     } finally {
       setMoving(false)
@@ -284,12 +302,17 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         ? holderName
         : 'this computer'
     : ''
-  const [repointing, setRepointing] = useState(false)
   const repoint = async (target: { thread_id: string; machine_id?: string } | null) => {
-    if (!schedule || repointing) return
+    if (!schedule || busy) return
+    const next: ScheduleEditorAction = target
+      ? { kind: 'repoint-moved', name: actionName(), detail: movedName }
+      : { kind: 'repoint-new', name: actionName() }
     setRepointing(true)
+    setError('')
+    setAction(next)
     try {
-      await repointSchedule(schedule, target)
+      const landed = await repointSchedule(schedule, target)
+      setAction(landed && next ? { ...next, landed: true } : null)
     } finally {
       setRepointing(false)
     }
@@ -298,17 +321,38 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const reviewAgent = `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`
   const review = schedule ? (repoReview(schedule, reviewAgent) ?? proposalReview(schedule, reviewAgent)) : null
   const proposed = !schedule?.repo && !!review
-  const [approving, setApproving] = useState(false)
   // Approves the content this page shows: the hash it was read with. A newer edit (to the file, or the agent's revision) is
   // refused by the daemon. Unsaved changes here would not be what gets approved, so approving waits until they are saved or undone.
   const approve = async () => {
     const hash = schedule?.repo?.content_hash ?? schedule?.proposal?.content_hash
-    if (!schedule || !hash || approving || dirty) return
+    if (!schedule || !hash || busy || dirty) return
     setApproving(true)
+    setError('')
+    setAction({ kind: 'approve', name: actionName() })
     try {
       await approveSchedule(schedule, hash)
     } finally {
+      setAction(null)
       setApproving(false)
+    }
+  }
+  // The problem card actions hold the same lock while they run, so they cannot run beside a save, move, repoint, or approve.
+  const resume = async () => {
+    if (!schedule || busy) return
+    setCardAction('resume')
+    try {
+      await setScheduleEnabled(schedule, true)
+    } finally {
+      setCardAction(null)
+    }
+  }
+  const runNow = async () => {
+    if (!schedule || busy) return
+    setCardAction('run')
+    try {
+      await runScheduleNow(schedule)
+    } finally {
+      setCardAction(null)
     }
   }
   // Opening a schedule clears its count of failed runs nobody has seen (#106).
@@ -318,6 +362,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div role="status" aria-live="polite" aria-label={scheduleEditorSpoken(action, error)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div onAuxClick={nameEditMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
       <textarea
         ref={(el) => { nameField.current = el; ownerRef(el) }} testId="schedule-name"
@@ -344,7 +389,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             title={review.title}
             body={dirty && review.approve ? `${review.body} Save or undo your changes to approve it.` : review.body}
             detail={'detail' in review ? review.detail : undefined}
-            primary={review.approve && !dirty ? { label: proposed ? 'Approve' : 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
+            primary={review.approve && !dirty ? { label: proposed ? 'Approve' : 'Approve on this computer', busy: approving, disabled: busy, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
           />
         </div>
       )}
@@ -361,7 +406,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             icon={N.laptop}
             title={draft.machine.kind === 'any' ? `${offerName} stays on` : `Let ${offerName} keep the timer`}
             body={`Then it runs even while ${schedule?.holder ? holderName : 'this computer'} sleeps.`}
-            primary={{ label: `Move to ${offerName}`, busy: moving, testId: 'schedule-move', onClick: () => void move() }}
+            primary={{ label: `Move to ${offerName}`, busy: moving, disabled: busy, testId: 'schedule-move', onClick: () => void move() }}
           />
         </div>
       )}
@@ -379,8 +424,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               icon={N.alert}
               title="Paused · needs permission"
               body={schedule.paused_reason}
-              primary={{ label: 'Resume', testId: 'schedule-resume-permission', onClick: () => void setScheduleEnabled(schedule, true) }}
-              secondary={{ label: 'Run now', testId: 'schedule-run-now-permission', onClick: () => void runScheduleNow(schedule) }}
+              primary={{ label: 'Resume', busy: cardAction === 'resume', disabled: busy, testId: 'schedule-resume-permission', onClick: () => void resume() }}
+              secondary={{ label: 'Run now', busy: cardAction === 'run', disabled: busy, testId: 'schedule-run-now-permission', onClick: () => void runNow() }}
             />
           ) : (
             <ProblemRow
@@ -391,13 +436,13 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               body={schedule.paused_reason}
               primary={
                 movedTarget
-                  ? { label: `Continue on ${movedName}`, busy: repointing, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
-                  : { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+                  ? { label: `Continue on ${movedName}`, busy: repointing, disabled: busy, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
+                  : { label: 'Start a new thread', busy: repointing, disabled: busy, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
               }
               secondary={
                 movedTarget
-                  ? { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
-                  : { label: 'Resume anyway', testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
+                  ? { label: 'Start a new thread', busy: repointing, disabled: busy, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+                  : { label: 'Resume anyway', busy: cardAction === 'resume', disabled: busy, testId: 'schedule-resume-anyway', onClick: () => void resume() }
               }
             />
           )}
@@ -412,7 +457,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               title="The last run failed"
               body={lastFailed.reason ?? 'Open its thread to see why.'}
               primary={{ label: 'Open thread', onClick: () => openThread(lastFailed.thread_id!, lastFailed.machine_id || schedule!.holder || undefined) }}
-              secondary={{ label: 'Try again', onClick: () => void runScheduleNow(schedule!) }}
+              secondary={{ label: 'Try again', busy: cardAction === 'run', disabled: busy, onClick: () => void runNow() }}
             />
           ) : (
             <ProblemRow
@@ -420,7 +465,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               tone="danger"
               title="The last run didn’t start"
               body={lastFailed.reason ?? 'Try again, or check the agent and the computer it runs on.'}
-              primary={{ label: 'Try again', onClick: () => void runScheduleNow(schedule!) }}
+              primary={{ label: 'Try again', busy: cardAction === 'run', disabled: busy, onClick: () => void runNow() }}
             />
           )}
         </div>
@@ -554,8 +599,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {!schedule && parts && <div testId="schedule-summary" style={{ paddingTop: 18 }}><Summary parts={parts} tone="on" /></div>}
       {(!schedule || dirty) && !locked && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: schedule ? 'flex-start' : 'flex-end', gap: 10, paddingTop: 14 }}>
-          {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
-          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.plus} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
+          {schedule && <Button testId="schedule-revert" variant="ghost" disabled={busy} onClick={() => { setError(''); setAction(null); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
+          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.plus} busy={saving} disabled={busy || !dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
             {schedule ? 'Save changes' : 'Create schedule'}
           </Button>
         </div>

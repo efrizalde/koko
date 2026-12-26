@@ -30,6 +30,7 @@ import { TextArea } from '../kit/TextArea.tsx'
 import { DialogBody, DialogFooter, DialogHeader, ErrorText, Field, Hint } from '../environments/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { forkTargetsOf } from './targets.ts'
+import { forkSheetSpoken } from './forkSheetSpoken.ts'
 import { provisionContextOf } from '../provision/targets.ts'
 import { FolderField, useProvisionPlan } from '../provision/parts.tsx'
 import { defaultPath, displayPath, expandPath, notYetDetail, partialGroupDetail, pathAccepted } from '../../../../packages/koko-client/src/provision.ts'
@@ -56,6 +57,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
   const [noteError, setNoteError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [action, setAction] = useState<string | null>(null)
   // The note is written by the thread's own machine; the sheet opens at once and the field fills when it is ready.
   useEffect(() => {
     let live = true
@@ -92,7 +94,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
   const [sourceClient] = useState(() => { try { return threadClient(threadId, machineId) } catch { return null } })
   const [addPath, setAddPath] = useState<string | null>(null)
   const [changing, setChanging] = useState(false)
-  const { plan: addPlan, check: addCheck, checking: addChecking } = useProvisionPlan(sourceClient, thread ? ownProjectOf(thread) : '', target?.missing ? target.machineId : null, addPath)
+  const { plan: addPlan, check: addCheck, checking: addChecking, error: addPlanError } = useProvisionPlan(sourceClient, thread ? ownProjectOf(thread) : '', target?.missing ? target.machineId : null, addPath)
   useEffect(() => { setAddPath(null); setChanging(false) }, [target?.machineId])
   useEffect(() => { if (addPlan && addPath === null) setAddPath(defaultPath(addPlan)) }, [addPlan, addPath])
   const addReady = !target?.missing || (!!addPlan && !addPlan.blocked && !addChecking && pathAccepted(addCheck) && (addPath !== null || !addPlan.target.online))
@@ -121,7 +123,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
   }
   const fork = async () => {
     if (!target || generated === null || blocked || !addReady) return
-    setBusy(true); setError('')
+    setBusy(true); setAction(move ? `Moving the thread to ${target.machineName}.` : `Forking the thread to ${target.machineName}.`); setError('')
     try {
       if (move) {
         const result = await callThread(threadId, 'threads.move_to_machine', { ...moveParams(threadId, target, state, generated, null, agent, choice), ...provision }, machineId)
@@ -131,12 +133,19 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
         toast.success(forkQueuedText(result.target_name, target.online), { description: target.online ? 'A notice in this thread links to the new one when it arrives.' : 'It waits in the outbox.' })
       }
       close()
-    } catch (e) { setError(problemSentence(e, { action: 'fork the thread' })); setBusy(false) }
+    } catch (e) { setError(problemSentence(e, { action: 'fork the thread' })); setBusy(false); setAction(null) }
   }
   const dismiss = () => { if (!busy) close() }
   const signedOut = agents?.find((item) => item.kind === agent && item.available && item.signedIn === false)
   const installed = agents?.filter((item) => item.available) ?? []
   return <Dialog onClose={dismiss} width={560} testId={move ? 'move-sheet' : 'fork-sheet'}>
+    <div role="status" aria-live="polite" aria-label={forkSheetSpoken({
+      action,
+      writing: generated === null,
+      checkingAgents: target?.online && agents === undefined ? target.machineName : null,
+      asking: target?.missing && !addPlan && !addPlanError ? target.machineName : null,
+      noteReady: generated !== null && !noteError,
+    })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <DialogHeader title={move ? 'Continue on another machine' : 'Fork to another machine'} description={move ? 'Moves the thread and its uncommitted work. This one becomes read-only.' : 'Starts a copy there with a hand-off note. Both threads keep going.'} onClose={dismiss} />
     <DialogBody footer scroll>
       {targets.length === 0
@@ -146,7 +155,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
             detail={item.missing ? (target?.machineId === item.machineId && addPlan ? partialGroupDetail(addPlan) : null) ?? notYetDetail(item.machineName, target?.machineId === item.machineId ? addShown : null) : undefined} onSelect={() => setState({ ...state, machine: item.machineId })} />)}
         </div></Field>}
       {target?.missing && <div testId="fork-provision" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {addPlan?.blocked ? <ErrorText testId="fork-provision-blocked">{addPlan.blocked}</ErrorText> : changing && addPlan
+        {addPlan?.blocked ? <ErrorText testId="fork-provision-blocked">{addPlan.blocked}</ErrorText> : addPlanError ? <ErrorText testId="fork-provision-error">{addPlanError}</ErrorText> : changing && addPlan
           ? <Field label={`Folder on ${target.machineName}`}><FolderField testId="fork-provision-folder" plan={addPlan} path={addPath ?? ''} onPath={setAddPath} check={addCheck} checking={addChecking} disabled={busy} /></Field>
           : <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <div style={{ display: 'flex', flexShrink: 1, flexGrow: 1, minWidth: 0 }}><Hint>{addPlan ? `${partialGroupDetail(addPlan) ? "The missing repos are added first" : `${target.machineName} gets the project first`}${addPlan.env_files.length ? `, with ${addPlan.env_files.length === 1 ? 'its env file' : `its ${addPlan.env_files.length} env files`}` : ''}; then the ${move ? 'thread moves' : 'fork starts'} there.` : `Asking ${target.machineName} where it keeps projects…`}</Hint></div>

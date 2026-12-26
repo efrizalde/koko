@@ -85,8 +85,10 @@ import {
 } from "../state/machineRequests";
 import {
   addPromptStash,
+  discardPromptStash,
   PROMPT_STASH_LIMIT,
   removePromptStash,
+  restorePromptStash,
   stashAttachmentAction,
   stashPreview,
   usePromptStash,
@@ -644,6 +646,7 @@ export const Composer = memo(function Composer({
   thread,
   onSend,
   onSteer,
+  chatOnly = false,
   onStop,
   stopping,
   disabled,
@@ -663,6 +666,8 @@ export const Composer = memo(function Composer({
   thread?: Thread | null;
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
   onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
+  /** A Pal chat: a chat with a person, so no model, permission, send mode or workspace controls. */
+  chatOnly?: boolean;
   onStop?: () => void;
   /** A stop is already pending: the stop control reads disabled "Stopping…". */
   stopping?: boolean;
@@ -2104,7 +2109,7 @@ export const Composer = memo(function Composer({
         { title: "Files", icon: "paperclip", onPress: () => void attach() },
       ],
     },
-    {
+    ...(chatOnly ? [] : [{
       title: "Workspace",
       inline: true,
       children: [
@@ -2119,7 +2124,7 @@ export const Composer = memo(function Composer({
             ]
           : []),
       ],
-    },
+    }] satisfies MenuItem[]),
     {
       title: "Reference",
       inline: true,
@@ -2136,7 +2141,7 @@ export const Composer = memo(function Composer({
         { title: "Skills and plugins", icon: "sparkles", onPress: () => openCapabilities("Skills") },
       ],
     },
-    {
+    ...(chatOnly ? [] : [{
       title: "Prompt",
       inline: true,
       children: [
@@ -2159,7 +2164,7 @@ export const Composer = memo(function Composer({
           onPress: () => setStashOpen(true),
         },
       ],
-    },
+    }] satisfies MenuItem[]),
   ];
   const modeItems: MenuItem[] = [
     ...(onSteer
@@ -2295,8 +2300,23 @@ export const Composer = memo(function Composer({
                       label={`Delete stashed prompt: ${stashPreview(entry)}`}
                       disabled={stashBusy}
                       onPress={() => {
-                        if (!removePromptStash(entry.id))
+                        const discarded = discardPromptStash(entry.id);
+                        if (!discarded) {
                           setError("That stashed prompt could not be deleted.");
+                          return;
+                        }
+                        showToast(
+                          "Draft discarded",
+                          {
+                            title: "Undo",
+                            icon: "arrow.uturn.backward",
+                            onPress: () => {
+                              if (!restorePromptStash(discarded.entry, discarded.index))
+                                setError("That draft could not be put back. The stash may be full.");
+                            },
+                          },
+                          5000,
+                        );
                       }}
                     />
                   </View>
@@ -3052,6 +3072,7 @@ export const Composer = memo(function Composer({
         </View>
         <ComposerControls
           thread={thread}
+          chatOnly={chatOnly}
           disabled={disabled}
           leading={
             <Animated.View ref={addButton} collapsable={false}>
@@ -3074,7 +3095,7 @@ export const Composer = memo(function Composer({
           }
           trailing={
             <View style={[styles.line, { gap: 0 }]}>
-              {running && (
+              {running && !chatOnly && (
                 <View ref={modeButton} collapsable={false}>
                   <Tap
                     label={`${steering ? "Steer now" : "Queue follow-up"}. Change send mode`}
@@ -3097,9 +3118,18 @@ export const Composer = memo(function Composer({
                   </Tap>
                 </View>
               )}
+              {chatOnly && running && onStop && !empty && (
+                <SendButton
+                  state={stopping ? "stopping" : "stop"}
+                  icon="stop.fill"
+                  label={stopping ? "Stopping…" : "Stop agent"}
+                  onPress={onStop}
+                  disabled={stopping}
+                />
+              )}
               <SendButton
                 state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
-                icon={running && !steering ? "arrow.turn.down.right" : "arrow.up"}
+                icon={running && !steering && !chatOnly ? "arrow.turn.down.right" : "arrow.up"}
                 label={
                   stopping && empty
                     ? "Stopping…"
@@ -3107,7 +3137,7 @@ export const Composer = memo(function Composer({
                     ? "Stop agent"
                     : steering
                       ? "Steer now"
-                      : running
+                      : running && !chatOnly
                         ? "Queue follow-up"
                         : "Send message"
                 }
@@ -3128,7 +3158,7 @@ export const Composer = memo(function Composer({
       )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
-          {busy && running
+          {busy && running && !chatOnly
             ? steering
               ? "Steering…"
               : "Queueing follow-up…"

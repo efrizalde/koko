@@ -35,6 +35,7 @@ import {
 } from '../theme/store.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { ColorField } from './ColorField.tsx'
+import { themeStudioSpoken } from './themeStudioSpoken.ts'
 
 export type StudioMode =
   | { kind: 'edit'; initial: KokoThemeDefinition; isNew: boolean }
@@ -217,6 +218,7 @@ function EditBody({ initial, isNew, active, onClose }: { initial: KokoThemeDefin
 
   return (
     <>
+      <div testId="theme-studio-announcer" role="status" aria-live="polite" aria-label={themeStudioSpoken(error)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <SheetHeader>
         <SheetTitle>{isNew ? 'Create custom theme' : `Edit ${initial.name}`}</SheetTitle>
         <SheetDescription>Changes preview live on this window until you save or cancel.</SheetDescription>
@@ -346,8 +348,10 @@ function ImportBody({ onClose }: { onClose: () => void }) {
     onClose()
   }
 
+  const detected = parsed ? `Detected ${parsed.format.toUpperCase()} ${parsed.theme.variant} theme${parsed.background ? ' with background' : ''}` : ''
   return (
     <>
+      <div testId="theme-import-announcer" role="status" aria-live="polite" aria-label={themeStudioSpoken(error || parseErr, detected)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <SheetHeader>
         <SheetTitle>Import theme</SheetTitle>
         <SheetDescription>Supports Koko codes, Codex codes, VS Code JSON, Zed JSON, Ghostty, and Base16.</SheetDescription>
@@ -370,7 +374,7 @@ function ImportBody({ onClose }: { onClose: () => void }) {
           />
           {parsed && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <Label color={t.textSecondary} size={12}>{`Detected ${parsed.format.toUpperCase()} ${parsed.theme.variant} theme${parsed.background ? ' with background' : ''}`}</Label>
+              <Label color={t.textSecondary} size={12}>{detected}</Label>
               <MiniPreview def={{ ...parsed.theme, name: customName.trim() || parsed.theme.name }} />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <Label color={t.text} size={13} weight={500}>Name</Label>

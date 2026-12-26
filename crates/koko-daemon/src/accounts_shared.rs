@@ -40,7 +40,12 @@ pub const MAX_OFFERS: usize = 256;
 pub fn has_identity(kind: ProviderKind) -> bool {
     matches!(
         kind,
-        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::Antigravity | ProviderKind::GrokBuild
+        ProviderKind::ClaudeCode
+            | ProviderKind::Codex
+            | ProviderKind::Cursor
+            | ProviderKind::Antigravity
+            | ProviderKind::GrokBuild
+            | ProviderKind::Muse
     )
 }
 

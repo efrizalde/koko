@@ -35,12 +35,14 @@ interface RowProps {
   disabled?: boolean
   decorative?: boolean
   spinning?: boolean
+  /** A ready-made 14 px glyph (a Pal avatar) in place of `mark` and `icon`. */
+  lead?: ReactNode
   tooltip?: string
   /** A small mark on the icon's corner; hovering the icon names it. */
   iconBadge?: { icon: string; label: string; testId?: string }
 }
 
-export function DetailRow({ label, icon, mark, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip, iconBadge }: RowProps) {
+export function DetailRow({ label, icon, mark, lead, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip, iconBadge }: RowProps) {
   const t = useTheme()
   const c = useControls()
   const action = !disabled && !decorative ? onClick : undefined
@@ -50,7 +52,7 @@ export function DetailRow({ label, icon, mark, testId, onClick, onHoverChange, t
     style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', flexShrink: 0, borderRadius: 6, pointerEvents: decorative && !iconBadge ? 'none' : undefined,
       ...((action || decorative) && { cursor: 'pointer', hover: { backgroundColor: c.ghost.hover }, active: { backgroundColor: c.ghost.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus } }) }}>
     <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 28, gap: 8, paddingLeft: 8, paddingRight: 6 }}>
-      {spinning ? <Spinner size={14} /> : mark ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 }}><ProviderMark kind={mark} size={12} /></div> : icon && (iconBadge
+      {spinning ? <Spinner size={14} /> : lead ? <div style={{ display: 'flex', flexShrink: 0 }}>{lead}</div> : mark ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 }}><ProviderMark kind={mark} size={12} /></div> : icon && (iconBadge
         ? <Tip side="left" size={22} label={iconBadge.label}><div testId={iconBadge.testId} style={{ position: 'relative', display: 'flex', flexShrink: 0, width: 14, height: 14 }}>
             <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />
             <div style={{ position: 'absolute', right: -5, bottom: -5, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 11, height: 11, borderRadius: 6, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>

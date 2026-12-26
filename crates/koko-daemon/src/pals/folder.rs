@@ -87,7 +87,7 @@ pub(crate) fn write_profile(home: &Path, profile: &PalProfile) -> Result<(), Pal
 }
 
 /// Read one hand-editable file. `None` when it is missing; an error when it is too long.
-fn read_text(home: &Path, file: &str, max_chars: usize, field: &str) -> Result<Option<String>, PalError> {
+pub(crate) fn read_text(home: &Path, file: &str, max_chars: usize, field: &str) -> Result<Option<String>, PalError> {
     let path = home.join(file);
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,

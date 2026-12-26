@@ -52,6 +52,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         snoozed_indefinitely: false,
         snooze_woke_at: None,
         last_turn_attention: None,
+        problem: None,
         archived_with: None,
         diff_layout: None,
         interaction_mode: Default::default(),

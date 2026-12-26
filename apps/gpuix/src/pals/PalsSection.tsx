@@ -19,9 +19,10 @@ import { accent, accentActive, INSET } from '../sidebar/rows.tsx'
 import { iconGap, rowIndent } from '../sidebar/marks.tsx'
 import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { usePalMark } from './marks.tsx'
+import { PalSectionMark, usePalMark, usePalsMark } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
+import { SectionToggle, usePalSectionOpen } from './SectionToggle.tsx'
 import { commitStepPal, orderPals, usePalOrder } from './palOrder.ts'
 import {
   beginPalDrag,
@@ -32,10 +33,10 @@ import {
   usePalDragState,
 } from './palReorder.tsx'
 import { leftSource } from '../drag/leave.ts'
-import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
+import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, usePals } from './store.ts'
 import { ComputerFilter, PalsEmptyLine, PalTransferItems, RemotePalsList, useImportPal } from './transfer/ComputerPals.tsx'
 import { computerChoices, newPalLabel, selectedChoice, showComputerFilter } from './transfer/logic.ts'
-import { remotePalThreadIds, useComputerPals, useLocalComputerName, useRemotePals, useRemotePalsFeed } from './transfer/remote.ts'
+import { useComputerPals, useLocalComputerName, useRemotePals } from './transfer/remote.ts'
 
 const HIDE = glyph('eye-off')
 const SHOW = glyph('eye')
@@ -91,20 +92,22 @@ export function PalsSection() {
   const [showHidden, setShowHidden] = useState(false)
   const [expanded, setExpanded] = useState(false)
   // Other computers' Pals: one computer at a time, behind a filter shown only while another computer publishes Pals.
-  useRemotePalsFeed()
   const remotes = useComputerPals()
   const localName = useLocalComputerName()
   const selected = useRemotePals((s) => s.selected)
-  const byMachine = useRemotePals((s) => s.byMachine)
-  useEffect(() => { setRemotePalThreadIds(remotePalThreadIds()) }, [byMachine])
   const choices = computerChoices({ name: localName, pals }, remotes, selected)
   const choice = selectedChoice(choices, selected)
   const importPal = useImportPal(choice.machineId)
-  if (supported !== true) return null
+  const open = usePalSectionOpen('pals')
   const remote = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
   const newLabel = newPalLabel(choice)
   const defaultCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
   const allCards = orderPals(defaultCards, savedOrder)
+  // Folded, the header carries one summary glyph for the Pals inside, so waiting, a problem, work or unread
+  // never folds away unseen. Another computer's rows only ever say waiting, so its summary says the same.
+  const remoteSections = remote ? palSections(remote.pals ?? []) : null
+  const foldedMark = usePalsMark(remoteSections ? [...remoteSections.tiles, ...remoteSections.rows] : allCards)
+  if (supported !== true) return null
   const allCardIds = allCards.map((pal) => pal.id)
   const shownCards = expanded ? allCards : allCards.slice(0, CARD_LIMIT)
   const rows = chunkRows(shownCards, COLS)
@@ -112,7 +115,8 @@ export function PalsSection() {
   return (
     <div testId="pals-section" style={{ display: 'flex', flexDirection: 'column', paddingTop: 6, paddingBottom: 2 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
-        <Label color={muted(t, 0.58)}>Pals</Label>
+        <SectionToggle section="pals" label="Pals" color={muted(t, 0.58)} />
+        {!open && <PalSectionMark mark={remote && foldedMark === 'error' ? 'waiting' : foldedMark} />}
         {showComputerFilter(choices) ? <ComputerFilter choices={choices} choice={choice} /> : null}
         <div style={{ flexGrow: 1 }} />
         <Tip label={newLabel} side="bottom">
@@ -142,8 +146,8 @@ export function PalsSection() {
           ))}
         </Menu>
       </div>
-      {remote && <RemotePalsList machineId={remote.machineId} name={remote.name} pals={remote.pals ?? []} />}
-      {!remote && rows.length > 0 && (
+      {open && remote && <RemotePalsList machineId={remote.machineId} name={remote.name} pals={remote.pals ?? []} />}
+      {open && !remote && rows.length > 0 && (
         <div testId="pals-grid" style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: INSET.paddingLeft + 4, paddingRight: INSET.paddingRight + 4, paddingTop: 2, paddingBottom: 4 }}>
           {rows.map((row, rowIndex) => (
             <div key={rowIndex} style={{ display: 'flex', gap: 6, width: '100%' }}>
@@ -158,7 +162,7 @@ export function PalsSection() {
           ))}
         </div>
       )}
-      {!remote && (more > 0 || expanded) ? (
+      {open && !remote && (more > 0 || expanded) ? (
         <div style={{ paddingTop: 2, ...INSET }}>
           <div
             testId="pals-more"
@@ -173,12 +177,12 @@ export function PalsSection() {
           </div>
         </div>
       ) : null}
-      {!remote && pals.length === 0 && !showComputerFilter(choices) && (
+      {open && !remote && pals.length === 0 && !showComputerFilter(choices) && (
         <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft + 20 }}>
           <Label color={muted(t, 0.48)}>No Pals yet</Label>
         </div>
       )}
-      {!remote && showComputerFilter(choices) && <PalsEmptyLine pals={pals} computer={localName} />}
+      {open && !remote && showComputerFilter(choices) && <PalsEmptyLine pals={pals} computer={localName} />}
       {!remote && pals.length > 0 && <PalGroupsArea />}
     </div>
   )

@@ -21,6 +21,7 @@ import { getClient, selectDraft } from '../state.ts'
 import { setNav } from '../nav/store.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { showDialog } from './store.ts'
+import { groupProjectSpoken } from './groupProjectSpoken.ts'
 import { isPrimary } from '../platform/keys.ts'
 
 /** What the sheet shows before (or instead of) a live scan: fixtures pass one in. */
@@ -54,6 +55,7 @@ function GroupSheet({ path, close, seed, busy, setBusy }: { path: string; close:
   const [loading, setLoading] = useState(!seed)
   const [addError, setAddError] = useState(seed?.addError ?? '')
   const [error, setError] = useState('')
+  const [busyName, setBusyName] = useState('')
   const nameEdited = useRef(false)
 
   useEffect(() => {
@@ -110,13 +112,13 @@ function GroupSheet({ path, close, seed, busy, setBusy }: { path: string; close:
 
   const submit = async () => {
     if (!canAdd) return
-    setBusy(true); setError('')
+    const trimmed = name.trim()
+    setBusy(true); setBusyName(trimmed); setError('')
     try {
-      const trimmed = name.trim()
       await addProjectToCurrentSpace(folder, { kind: 'group', members: orderMemberPaths(selected), ...(trimmed !== group ? { name: trimmed } : {}) })
       if (getClient() !== client) return
       close()
-    } catch (e) { setError(problemLine(e, { action: 'create the group' })) } finally { setBusy(false) }
+    } catch (e) { setError(problemLine(e, { action: 'create the group' })) } finally { setBusy(false); setBusyName('') }
   }
 
   const openExisting = () => {
@@ -126,11 +128,20 @@ function GroupSheet({ path, close, seed, busy, setBusy }: { path: string; close:
     close()
   }
 
+  const settled = existing
+    ? GROUP_COPY.alreadyProject(group)
+    : loading
+      ? ''
+      : candidates.length === 0
+        ? `${GROUP_COPY.nothingFoundTitle(group)}. ${GROUP_COPY.nothingFoundBody} ${memberSelectionHelper(selected)}`
+        : memberSelectionHelper(selected)
+
   return (
     <div
       onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void submit() }}
       style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 16 }}
     >
+      <div role="status" aria-live="polite" aria-label={groupProjectSpoken({ busyName, error, addError, scanning: loading ? GROUP_COPY.scanning(group) : '', settled })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <Label color={t.text} size={17} lineHeight={22} weight={600}>{GROUP_COPY.newGroupTitle}</Label>
         <Label color={t.textSecondary} size={13} lineHeight={19}>{GROUP_COPY.newGroupSubtitle}</Label>

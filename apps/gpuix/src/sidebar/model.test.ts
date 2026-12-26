@@ -427,3 +427,29 @@ describe('hide empty projects (#744)', () => {
     expect(rows.map((row) => row.kind)).toContain('recents')
   })
 })
+
+describe('model comparison runs in the sidebar (#42)', () => {
+  const project = { id: 'p', name: 'p', path: '/p', is_git: true, brief_in_all_threads: false } as unknown as Project
+  const run = (id: string, created_at: string, extra: Partial<Thread> = {}) =>
+    ({ id, title: 'Same prompt', project_id: 'p', status: 'idle', pinned: false, created_at, updated_at: created_at, last_seq: 1, provider: { kind: 'codex', instance: 'default' }, comparison_group_id: 'g1', ...extra }) as unknown as Thread
+  const nav = { children: {}, activity: {}, unread: {}, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: [] as string[], composerDrafts: {}, attentionDismissals: {} }
+  const labels = (threads: Thread[], sidebarView?: 'activity') =>
+    buildRows({ projects: [project], threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav: sidebarView ? { ...nav, sidebarView } : nav, now: 0 })
+      .flatMap((row) => row.kind === 'thread' && row.compareLabel ? [[row.thread.id, row.compareLabel]] : [])
+
+  test('live runs are numbered oldest first in both views; archived and lone runs get no label', () => {
+    const threads = [
+      run('third', '2026-10-20T00:00:03Z'),
+      run('first', '2026-10-20T00:00:01Z'),
+      run('second', '2026-10-20T00:00:02Z'),
+      run('gone', '2026-10-20T00:00:04Z', { status: 'archived' }),
+      run('lone', '2026-10-20T00:00:05Z', { comparison_group_id: 'g2' }),
+    ]
+    const expected = [['third', 'Compare 3 of 3'], ['first', 'Compare 1 of 3'], ['second', 'Compare 2 of 3']]
+    expect(labels(threads)).toEqual(expected)
+    expect(labels(threads, 'activity')).toEqual(expected)
+    // Archiving one run renumbers the rest and never touches them.
+    expect(labels(threads.map((t) => t.id === 'first' ? { ...t, status: 'archived' as const } : t)))
+      .toEqual([['third', 'Compare 2 of 2'], ['second', 'Compare 1 of 2']])
+  })
+})

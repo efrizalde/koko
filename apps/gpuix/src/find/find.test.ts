@@ -7,6 +7,7 @@ import { getFocusedPaneId, set } from '../state.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { editorHasFocus, noteEditorFocus } from '../dock/editorFocus.ts'
 import { setNav } from '../nav/store.ts'
+import { resetAllBindings, setCommandBinding } from '../nav/keybindings.ts'
 import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
 import { findRanges, matchesBefore, nthMatch, resolveSearchHit, searchHitPageDirection, searchJumpTarget, stepIndex, targetOf } from './model.ts'
 import { closeFind, findCount, findDay, findKey, findRange, getFind } from './store.ts'
@@ -41,6 +42,15 @@ function entries(from: number, to: number): TranscriptEntry[] {
 const page = (from: number, to: number, nextBefore: number | null): ThreadsGetResult => ({
   thread: { id: 'thread', last_seq: 200 } as never, transcript: entries(from, to), pending_approvals: [], next_before_seq: nextBefore ?? undefined,
 } as unknown as ThreadsGetResult)
+
+test('ASCII hits preserve offsets, case rules and non-overlapping matches', () => {
+  expect(findRanges('aAaaa\r\nAA', 'AA', false)).toEqual([[0, 2], [2, 4], [7, 9]])
+  expect(findRanges('aAaaa\r\nAA', 'AA', true)).toEqual([[7, 9]])
+  expect(findRanges('a\r\nb', '\r', false)).toEqual([])
+  expect(findRanges('abc', '', true)).toEqual([])
+  // Even an ASCII haystack can match a Unicode query after normalization.
+  expect(findRanges('K', 'K', true)).toEqual([[0, 1]])
+})
 
 describe('composed and decomposed spellings', () => {
   test('either spelling of the query finds both spellings in the text, whole', () => {
@@ -137,11 +147,13 @@ describe('⌘F', () => {
   let restore: (() => void) | null = null
   beforeEach(() => {
     restore = setKeyPlatform('darwin')
+    resetAllBindings()
     setNav({ page: 'home', settingsOpen: false, paletteOpen: false })
     set({ selectedId: 'thread-1' })
   })
   afterEach(() => {
     restore?.(); restore = null
+    resetAllBindings()
     closeFind(getFocusedPaneId())
     while (terminalHasFocus()) noteTerminalFocus(false)
     while (editorHasFocus()) noteEditorFocus(false)
@@ -170,6 +182,31 @@ describe('⌘F', () => {
     restore?.()
     restore = setKeyPlatform('linux')
     expect(press('f', { ctrl: true })).toBe(true)
+  })
+
+  test('a recorded chord moves find, unassign stops it', () => {
+    setCommandBinding('find-in-thread', 'alt+f')
+    expect(press('f', { cmd: true })).toBe(false)
+    expect(getFind(getFocusedPaneId())).toBeNull()
+    expect(press('f', { alt: true })).toBe(true)
+    expect(getFind(getFocusedPaneId())?.threadId).toBe('thread-1')
+    closeFind(getFocusedPaneId())
+    setCommandBinding('find-in-thread', null)
+    expect(press('f', { alt: true })).toBe(false)
+    expect(getFind(getFocusedPaneId())).toBeNull()
+  })
+
+  test('a focused terminal keeps the shipped chord; a recorded chord reaches the app, an editor keeps its own either way', () => {
+    noteTerminalFocus(true)
+    expect(press('f', { cmd: true })).toBe(false)
+    setCommandBinding('find-in-thread', 'alt+f')
+    expect(press('f', { alt: true })).toBe(true)
+    expect(getFind(getFocusedPaneId())?.threadId).toBe('thread-1')
+    closeFind(getFocusedPaneId())
+    noteTerminalFocus(false)
+    noteEditorFocus(true)
+    expect(press('f', { alt: true })).toBe(false)
+    expect(getFind(getFocusedPaneId())).toBeNull()
   })
 })
 

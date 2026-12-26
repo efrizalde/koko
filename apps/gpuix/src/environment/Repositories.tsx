@@ -12,27 +12,34 @@ import { load, save } from '../shell/persist.ts'
 import { callThread, ownProjectId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { DetailRow, EmptyDetail } from './detailParts.tsx'
+import { branchChoicesSpoken } from './branchChoicesSpoken.ts'
+import { repositoriesSpoken } from './repositoriesSpoken.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
 
 export function BranchChoices({ thread, machineId, rootId, onSwitch, writable, unsupported }: Omit<Props, 'runGit'> & { rootId?: string; onSwitch: (branch: string, create: boolean) => void; unsupported?: boolean }) {
   const [branches, setBranches] = useState<BranchInfo[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [name, setName] = useState('')
   useEffect(() => {
     let closed = false
     void callThread(thread.id, 'git.branches', { project_id: ownProjectId(thread), ...(rootId ? { thread_id: thread.id, root_id: rootId } : {}), include_remote: true }, machineId).then(result => {
-      if (!closed) setBranches(result.branches.filter(b => !b.is_current))
-    }, e => { if (!closed) toastProblem(e, { action: 'list branches' }) })
+      if (!closed) { setBranches(result.branches.filter(b => !b.is_current)); setLoaded(true) }
+    }, e => { if (!closed) { setFailed(true); toastProblem(e, { action: 'list branches' }) } })
     return () => { closed = true }
   }, [thread.id, thread.project_id, machineId, rootId])
   const query = name.trim()
   const matches = branches.filter(branch => branch.name.toLowerCase().includes(query.toLowerCase()))
+  const canCreate = !!query && !query.startsWith('-') && !branches.some(b => b.name === query)
+  const spoken = branchChoicesSpoken({ query, matches: matches.length, loaded, failed, canCreate })
   return <>
     <MenuSeparator />
     <MenuLabel>{writable ? 'Switch branch in this checkout' : unsupported ? 'Branches · update Koko here to switch' : 'Branches · finish work and commit first'}</MenuLabel>
     <TextField label="Find or create a branch" size="sm" value={name} onChange={setName} placeholder="Find or create a branch" testId="environment-branch-search" disabled={!writable} />
-    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => onSwitch(query, true)} />}
+    <div testId="environment-branch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    {canCreate && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => onSwitch(query, true)} />}
     {matches.map(b => <MenuItem key={b.name} id={`switch:${b.name}`} icon={N.branch} label={b.name} disabled={!writable || b.name.startsWith('-')}
       onSelect={() => onSwitch(b.name, false)} />)}
   </>
@@ -45,11 +52,13 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
   const [open, setOpen] = useState(false)
   const [scan, setScan] = useState<ProjectsScanReposResult>()
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   if (!paths.length && !showEmpty && !open) return <EmptyDetail id="repository" />
   const discover = async () => {
     setBusy(true)
+    setFailed(false)
     try { setScan(await callThread(thread.id, 'projects.scan_repos', { path: thread.cwd, depth: 4 }, machineId)) }
-    catch (e) { toastProblem(e, { action: 'find repositories' }) }
+    catch (e) { setFailed(true); toastProblem(e, { action: 'find repositories' }) }
     finally { setBusy(false) }
   }
   const show = (value: boolean) => { setOpen(value); if (value && !busy) void discover() }
@@ -59,6 +68,9 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
     setPaths(next)
   }
   const candidates = scan?.candidates.filter(repo => repo.path !== '.')
+  const emptyText = 'No other repositories'
+  const limitText = 'Scan limit reached'
+  const spoken = repositoriesSpoken({ open, busy, failed, found: candidates?.length ?? null, truncated: !!scan?.truncated, emptyText, limitText })
   const label = 'Choose repositories'
   return <>
     <div style={{ display: 'flex', alignItems: 'center' }}>
@@ -68,10 +80,11 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
       </div>
       <Menu testId="environment-repositories" align="end" width={252} panel={{ maxHeight: 330, overflow: 'scroll' }} open={open} onOpenChange={show}
         trigger={() => <Tip label={label} size={24} side="left"><IconButton label={label} icon={N.plus} size="sm" /></Tip>}>
+        <div testId="environment-repositories-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <MenuLabel>{busy ? 'Finding repositories…' : 'Show in this thread'}</MenuLabel>
         {candidates?.map(repo => <MenuItem key={repo.path} id={repo.path} label={repo.path} detail={repo.branch ?? undefined} checked={paths.includes(repo.path)} keepOpen onSelect={() => toggle(repo.path)} />)}
-        {candidates?.length === 0 && !busy && <MenuLabel>No other repositories</MenuLabel>}
-        {scan?.truncated && <MenuLabel>Scan limit reached</MenuLabel>}
+        {candidates?.length === 0 && !busy && <MenuLabel>{emptyText}</MenuLabel>}
+        {scan?.truncated && <MenuLabel>{limitText}</MenuLabel>}
         {!busy && <MenuItem id="refresh" icon={A.scanAgain} label="Scan again" keepOpen onSelect={() => void discover()} />}
       </Menu>
     </div>

@@ -32,6 +32,7 @@ import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
 import { dropFilesOnRow } from './fileDrop.ts'
 import { nameIsTruncated } from './projectNameTooltip.ts'
+import { threadHasProblem } from '../../../../packages/koko-client/src/threadProblem.ts'
 import { threadStatusLabel } from './statusLabel.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
@@ -234,9 +235,9 @@ type GlyphState = 'pending' | 'working' | 'failed' | 'monitoring' | 'unread' | '
  * the way `IconSwap` does (the old glyph shrinks and blurs out while the new one grows in, 250 ms), and a failed or unread dot that
  * appears after the row first rendered also pops, like "Pending". The box keeps its size, so the swap never moves the row.
  */
-export function StatusGlyph({ status, activity, unread, pinned = false, badge, tipOpen }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean; badge?: string | null; tipOpen?: boolean }) {
+export function StatusGlyph({ status, activity, unread, pinned = false, badge, problem = false, tipOpen }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean; badge?: string | null; problem?: boolean; tipOpen?: boolean }) {
   const t = useTheme()
-  const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
+  const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : problem || status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
   // Every state owns a silhouette, not a dot told apart by colour alone:
   // hourglass waits, octagon failed, radar watches, envelope is unread.
   const glyph =
@@ -247,7 +248,7 @@ export function StatusGlyph({ status, activity, unread, pinned = false, badge, t
     : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : state === 'pinned' ? <Icon source={N.pinFilled} size={12} color={muted(t, 0.34)} />
     : null
-  const label = threadStatusLabel(status, activity, unread, pinned, badge)
+  const label = threadStatusLabel(status, activity, unread, pinned, badge, problem)
   const box = (
     <SwapOnChange kind="icon" active={state} style={{ width: 15, height: 15 }}>
       {glyph}
@@ -870,6 +871,36 @@ function TagChips({ thread }: { thread: Thread }) {
   )
 }
 
+/**
+ * "Compare 1 of 3" with tabular digits: GPUIX text has no font-variant-numeric, so each digit
+ * sits in a fixed cell (the Elapsed pattern) and the run number pads to the total's digit
+ * count. Every row of a set then reserves the same label width, so identical titles truncate
+ * identically; the label itself never truncates, since it tells same-title runs apart.
+ */
+function CompareLabel({ label, color, testId }: { label: string; color: string; testId: string }) {
+  const match = label.match(/^Compare (\d+) of (\d+)$/)
+  if (!match) return <div testId={testId} style={{ display: 'flex', flexShrink: 0 }}><Label color={color} size={11}>{label}</Label></div>
+  const [, index, total] = match as unknown as [string, string, string]
+  const digits = (text: string, pad: number) => (
+    <>
+      {Array.from({ length: pad }, (_, i) => <div key={`pad-${i}`} style={{ width: 7, flexShrink: 0 }} />)}
+      {[...text].map((digit, i) => (
+        <div key={i} style={{ display: 'flex', justifyContent: 'center', width: 7, flexShrink: 0 }}>
+          <Label color={color} size={11}>{digit}</Label>
+        </div>
+      ))}
+    </>
+  )
+  return (
+    <div testId={testId} style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{'Compare '}</Label>
+      {digits(index, total.length - index.length)}
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{' of '}</Label>
+      {digits(total, 0)}
+    </div>
+  )
+}
+
 export const ThreadRow = memo(function ThreadRow({
   thread,
   depth,
@@ -879,6 +910,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject,
   activityProjectName,
   settle,
+  compareLabel,
   last = false,
   rails = 0,
   selected,
@@ -897,6 +929,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject?: Project | null
   activityProjectName?: string
   settle?: 'settle' | 'reopen'
+  compareLabel?: string
   last?: boolean
   rails?: number
   selected: boolean
@@ -956,8 +989,9 @@ export const ThreadRow = memo(function ThreadRow({
   // apart from the unread dot; it stays until the mention is seen or dismissed.
   const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
-  const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge)
-  const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
+  const problem = threadHasProblem(thread)
+  const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
+  const hasGlyph = thread.status !== 'idle' || problem || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
   const dim = settle === 'reopen' && !selected && !hover && !rowFocus.focused && !renaming
   const secondary = dim ? settledInk(t) : t.textSecondary
@@ -987,7 +1021,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
           aria-description={statusLabel ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
@@ -1078,6 +1112,9 @@ export const ThreadRow = memo(function ThreadRow({
                 {`Snoozed ${wakeLabel(thread)}`}
               </Label>
             )}
+            {compareLabel && !renaming && !tagging && (
+              <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
+            )}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
             {badge && (
               <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
@@ -1124,7 +1161,7 @@ export const ThreadRow = memo(function ThreadRow({
         {!reveal && (
           <div style={{ position: 'absolute', top: 0, bottom: activityView ? 18 : 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
             <FadeBack play={wasRevealed} style={{ width: 15 }}>
-              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} tipOpen={rowFocus.focused ? true : undefined} />
+              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} problem={problem} tipOpen={rowFocus.focused ? true : undefined} />
             </FadeBack>
           </div>
         )}

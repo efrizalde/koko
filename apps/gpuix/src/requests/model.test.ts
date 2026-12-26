@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { ApprovalRequest } from '../../../../packages/koko-client/src/types.ts'
 import { agentName, answerFloorMs, approvalCard, commandOf, diffLines, editDiff, forwardsDeclineReason, grantLines, listParts, rowForDigit, sessionLabel, shellQuote, stepHighlight, type CardModel, type Part } from './model.ts'
+import { basename } from '../shared/lib/format.ts'
 
 const base = { id: 'a1', thread_id: 't', turn_id: 'u', tool_call_id: 'c', created_at: '2026-10-23T00:00:00Z', summary: '' }
 const request = (tool_name: string, input: unknown, suggestions: unknown[] = [], summary = ''): ApprovalRequest => ({ ...base, tool_name, input: input as never, suggestions: suggestions as never, summary })
@@ -99,6 +100,17 @@ describe('the rows of each card, in key order', () => {
     expect(rowLabels(card)).toEqual(['Run once', 'Decline and tell Claude what to do instead'])
     expect(rowForDigit(card!.rows, 2)?.id).toBe('decline')
     expect(rowForDigit(card!.rows, 3)).toBeNull()
+  })
+  test('a Pal chat names the Pal, not the harness under it', () => {
+    const card = approvalCard(request('Edit', { file_path: 'C:\\data\\free-chat\\abc\\shopping.txt', old_string: 'a', new_string: 'a\nb\nc' }), 'claude-code', undefined, 'Vega')
+    expect(card?.agent).toBe('Vega')
+    expect(rowLabels(card)?.at(-1)).toBe('Decline and tell Vega what to do instead')
+    expect(approvalCard(request('Read', { file_path: '/a' }), 'claude-code', undefined, 'Vega')?.title).toBe('Let Vega read this file?')
+    expect(rowLabels(approvalCard(request('Bash', { command: 'ls' }), 'claude-code'))?.at(-1)).toBe('Decline and tell Claude what to do instead')
+  })
+  test('basename splits Windows paths, so the diff count keeps its room', () => {
+    expect(basename('C:\\data\\free-chat\\abc\\shopping.txt')).toBe('shopping.txt')
+    expect(basename('/p/src/date.ts')).toBe('date.ts')
   })
   test('Codex names Codex', () => {
     expect(rowLabels(approvalCard(request('shell', { command: 'ls' }), 'codex'))?.at(-1)).toBe('Decline and tell Codex what to do instead')

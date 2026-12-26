@@ -25,6 +25,7 @@ export interface ProblemButton {
   onClick: () => void
   testId?: string
   busy?: boolean
+  disabled?: boolean
 }
 
 export interface ProblemProps {
@@ -110,8 +111,8 @@ export function ProblemState({ tone: name = 'danger', icon = 'alert', title, bod
           <div style={{ ...column, alignItems: 'center', gap: 8, width: '100%', maxWidth: 320 }}>
             {(primary || secondary) && (
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
-                {primary && <Button testId={primary.testId ?? `${testId}-primary`} variant="primary" busy={primary.busy} onClick={primary.onClick}>{primary.label}</Button>}
-                {secondary && <Button testId={secondary.testId ?? `${testId}-secondary`} variant={primary ? 'secondary' : 'primary'} busy={secondary.busy} onClick={secondary.onClick}>{secondary.label}</Button>}
+                {primary && <Button testId={primary.testId ?? `${testId}-primary`} variant="primary" busy={primary.busy} disabled={primary.disabled} onClick={primary.onClick}>{primary.label}</Button>}
+                {secondary && <Button testId={secondary.testId ?? `${testId}-secondary`} variant={primary ? 'secondary' : 'primary'} busy={secondary.busy} disabled={secondary.disabled} onClick={secondary.onClick}>{secondary.label}</Button>}
               </div>
             )}
             {details.toggle}
@@ -139,8 +140,8 @@ export function ProblemRow({ tone: name = 'danger', icon = 'alert', title, body,
         {body && <Label color={t.problem.help} size={13} lineHeight={18}>{body}</Label>}
         {(primary || secondary || details.toggle) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 }}>
-            {primary && <Button testId={primary.testId ?? `${testId}-primary`} size="sm" variant="primary" busy={primary.busy} onClick={primary.onClick}>{primary.label}</Button>}
-            {secondary && <Button testId={secondary.testId ?? `${testId}-secondary`} size="sm" variant={primary ? 'secondary' : 'primary'} busy={secondary.busy} onClick={secondary.onClick}>{secondary.label}</Button>}
+            {primary && <Button testId={primary.testId ?? `${testId}-primary`} size="sm" variant="primary" busy={primary.busy} disabled={primary.disabled} onClick={primary.onClick}>{primary.label}</Button>}
+            {secondary && <Button testId={secondary.testId ?? `${testId}-secondary`} size="sm" variant={primary ? 'secondary' : 'primary'} busy={secondary.busy} disabled={secondary.disabled} onClick={secondary.onClick}>{secondary.label}</Button>}
             {details.toggle}
           </div>
         )}
@@ -156,8 +157,8 @@ export function ProblemRow({ tone: name = 'danger', icon = 'alert', title, body,
         {body && <Label color={t.problem.help} size={13} lineHeight={18}>{body}</Label>}
         {(primary || secondary || details.toggle) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 10 }}>
-            {primary && <Button testId={primary.testId ?? `${testId}-primary`} size="sm" variant="primary" busy={primary.busy} onClick={primary.onClick}>{primary.label}</Button>}
-            {secondary && <Button testId={secondary.testId ?? `${testId}-secondary`} size="sm" variant={primary ? 'secondary' : 'primary'} busy={secondary.busy} onClick={secondary.onClick}>{secondary.label}</Button>}
+            {primary && <Button testId={primary.testId ?? `${testId}-primary`} size="sm" variant="primary" busy={primary.busy} disabled={primary.disabled} onClick={primary.onClick}>{primary.label}</Button>}
+            {secondary && <Button testId={secondary.testId ?? `${testId}-secondary`} size="sm" variant={primary ? 'secondary' : 'primary'} busy={secondary.busy} disabled={secondary.disabled} onClick={secondary.onClick}>{secondary.label}</Button>}
             {details.toggle}
           </div>
         )}

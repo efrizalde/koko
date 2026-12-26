@@ -265,6 +265,7 @@ pub const READ_METHODS: &[&str] = &[
     "threads.visuals.read",
     "threads.visuals.snapshot",
     "threads.worktree.inspect",
+    "threads.worktree.merge_preview",
     "usage.limits",
     "usage.quota_sources.get",
     "usage.summary",

@@ -24,7 +24,7 @@ import { getState } from '../state.ts'
 import { useForwardSources } from './PortForwardBar.tsx'
 import { activeEnvironment } from '../shell/environment.ts'
 import { copyText } from '../transcript/store.ts'
-import { SHORTCUT } from '../platform/keys.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { stripUrlCredentials } from '../nav/copySurface.ts'
 import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelection.ts'
 import { currentAddress } from './address.ts'
@@ -42,6 +42,7 @@ const reloadIcon = glyph('rotate-clockwise'), stopIcon = glyph('stop'), zoomInIc
 
 export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** The address control, input or rest row, so the bookmark list can land focus on it. */ addressRef?: { current: PublicInstance | null } }) {
   const t = useTheme(), s = usePreview(threadId), entry = s.entries[s.index], environment = activeEnvironment()
+  const copySurfaceChord = useCommandChord('copy-surface')
   const picking = useSyncExternalStore(subscribeUserPicks, () => isUserPicking(threadId))
   const { renderer } = useGpuix(), input = useRef<PublicInstance | null>(null), ports = usePorts(threadId), forwardFrom = useForwardSources()
   const [editing, setEditing] = useState(!entry), [draft, setDraft] = useState(''), [focus, setFocus] = useState(0), [hover, setHover] = useState(false)
@@ -144,7 +145,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
         </div>
         <MenuSeparator />
         {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={A.reloadNoCache} disabled={!entry} onSelect={() => previewCommand(threadId, 'reload', true)} />}
-        <MenuItem id="copy" label="Copy address" icon={A.copyAddress} shortcut={SHORTCUT.copySurface} disabled={!entry} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
+        <MenuItem id="copy" label="Copy address" icon={A.copyAddress} shortcut={copySurfaceChord ? chordCaps(copySurfaceChord).join('') : undefined} disabled={!entry} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
         <MenuItem id="browser" label="Open in browser" icon={externalIcon} disabled={!entry || fileRemote} onSelect={() => void launchPreview(threadId)} />
         {entry?.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={A.showFileExplorer} disabled={!thread?.project_id || !canShowFileInExplorer(owner, thread.project_id, explorerPath)} onSelect={showExplorer} />}
         <MenuSeparator />

@@ -12,6 +12,7 @@ import { openThread } from '../nav/history.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { useApp } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { forkFromTurnSpoken } from './forkFromTurnSpoken.ts'
 import { forkThread } from './store.ts'
 
 export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: ThreadId; turnId: TurnId | null; onClose: () => void }) {
@@ -21,7 +22,7 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
   const group = project?.kind === 'group' || (thread?.members?.length ?? 0) > 0
   const worktreeBlocked = !project?.is_git && !group ? "This project isn't a git repository, so the fork can't get its own worktree." : null
   const [environment, setEnvironment] = useState<ForkEnvironment>(worktreeBlocked ? 'local' : 'worktree')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<ForkEnvironment | null>(null)
   const [error, setError] = useState<string | null>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -32,7 +33,7 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
 
   const confirm = async () => {
     if (busy) return
-    setBusy(true)
+    setBusy(environment)
     setError(null)
     try {
       const result = await forkThread(threadId, turnId, environment)
@@ -43,12 +44,13 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
     } catch (e) {
       if (!alive.current) return
       setError(problemSentence(e, { action: 'fork this thread' }))
-      setBusy(false)
+      setBusy(null)
     }
   }
 
   return (
     <AlertDialog open onOpenChange={(open) => { if (!open && !busy) onClose() }} testId="fork-from-turn-dialog">
+      <div testId="fork-from-turn-announcer" role="status" aria-live="polite" aria-label={forkFromTurnSpoken({ busy, error })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <AlertDialogHeader>
         <AlertDialogTitle>{turnId ? 'Fork from here' : 'Fork thread'}</AlertDialogTitle>
         <AlertDialogDescription>
@@ -63,7 +65,7 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
           label="New worktree"
           detail={worktreeBlocked ?? 'Starts from this reply’s files on its own branch. Both threads can work at once without colliding.'}
           checked={environment === 'worktree'}
-          disabled={busy || !!worktreeBlocked}
+          disabled={!!busy || !!worktreeBlocked}
           onSelect={() => setEnvironment('worktree')}
         />
         <Choice
@@ -71,7 +73,7 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
           label="Same folder"
           detail={localDetail}
           checked={environment === 'local'}
-          disabled={busy}
+          disabled={!!busy}
           onSelect={() => setEnvironment('local')}
         />
         {error && (
@@ -81,10 +83,10 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
         )}
       </div>
       <AlertDialogFooter>
-        <Button size="lg" variant="secondary" disabled={busy} onClick={onClose}>
+        <Button size="lg" variant="secondary" disabled={!!busy} onClick={onClose}>
           Cancel
         </Button>
-        <Button size="lg" variant="primary" testId="fork-from-turn-confirm" busy={busy} onClick={() => void confirm()}>
+        <Button size="lg" variant="primary" testId="fork-from-turn-confirm" busy={!!busy} onClick={() => void confirm()}>
           Fork
         </Button>
       </AlertDialogFooter>

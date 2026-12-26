@@ -42,6 +42,7 @@ import { pairingQrSvg } from './qr.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { listSshHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
+import { sshHostSpoken } from './sshHostSpoken.ts'
 import { FONT_MONO } from '../theme.ts'
 import { relativeTime } from '../shared/lib/format.ts'
 import { DialogBody, DialogFooter, DialogHeader, Disclosure, ErrorText, Field, Hint } from './kit.tsx'
@@ -104,7 +105,8 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
     }
     catch (e) { setError(asError(e)) } finally { setBusy(false) }
   }
-  const suggestions = !!target && hosts.some(host => host.startsWith(target) && host !== target) ? hosts.filter(host => host.startsWith(target) && host !== target).slice(0, 4) : []
+  const hostMatches = target ? hosts.filter(host => host.startsWith(target) && host !== target) : []
+  const suggestions = hostMatches.slice(0, 4)
   const host = target.trim().replace(/^ssh:\/\//, '').replace(/^[^@]*@/, '')
   return <>
     <DialogHeader title="Add a machine" description="It joins your list of machines. Each keeps its own projects and threads, and you see them all together." onClose={close} />
@@ -112,6 +114,7 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
       {chooser}
       <Field label="Name"><TextField size="lg" width="100%" testId="environment-name" label="Name" autoFocus value={name} onChange={setName} disabled={busy} placeholder="Dev server" onSubmit={() => void submit()} /></Field>
       <Field label="Machine"><TextField size="lg" width="100%" testId="environment-machine" label="SSH machine" value={target} onChange={setTarget} disabled={busy} placeholder="user@host" onSubmit={() => void submit()} />
+        <div testId="ssh-host-announcer" role="status" aria-live="polite" aria-label={sshHostSpoken(target, hostMatches.length, suggestions.length)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {suggestions.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{suggestions.map(item => <Button key={item} variant="ghost" size="sm" testId={`ssh-host-${item}`} onClick={() => setTarget(item)}>{item}</Button>)}</div>}
       </Field>
       <Hint>Koko signs in with your SSH keys, never a password, installs and starts the daemon there, and pairs this device through a tunnel it keeps open. Aliases from ~/.ssh/config and host:port work too.</Hint>

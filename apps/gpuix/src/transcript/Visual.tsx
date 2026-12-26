@@ -81,7 +81,6 @@ const still = (on: boolean) => PATCHED_NATIVE ? {} : { opacity: on ? 1 : 0 }
 /** The page's theme for pictures and live documents: the app's tokens and fonts on a transparent page. */
 export function figureTheme(t: Theme): VisualTheme {
   const theme = visualTheme(t)
-  theme.variables['--background'] = 'transparent'
   theme.variables['--font-sans'] = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
   theme.variables['--font-mono'] = `"JetBrains Mono", "SF Mono", ${FONT_MONO}, Menlo, monospace`
   return theme

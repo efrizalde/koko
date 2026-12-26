@@ -1258,6 +1258,15 @@ const MIGRATIONS: &[&str] = &[
       WHERE secret_like != 0 AND command != display_command;
     COMMIT;
     ",
+    // A thread whose stored events this build cannot decode keeps a named
+    // problem marker beside its status, so clients can say why it cannot
+    // be read instead of showing a generic failure. Only startup recovery
+    // writes it; a thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN problem TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

@@ -5,6 +5,7 @@ import { PROJECT_ROOTS_GIT_HISTORY_FEATURE, type BranchInfo, type Checkpoint, ty
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { branchSpoken } from '../kit/branchSpoken.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
@@ -12,6 +13,7 @@ import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { autoFollowPull } from '../pulls/follow.ts'
 import { filterFiles } from '../pulls/changes/model.ts'
+import { diffFilesSpoken } from './diffFilesSpoken.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -136,6 +138,8 @@ export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: Branch
     return exact.concat(folded)
   }, [candidates, index, query])
   const start = Math.min(page, Math.max(0, Math.ceil(matches.length / BASE_PAGE_SIZE) - 1)) * BASE_PAGE_SIZE
+  const emptyText = `No branches match “${query.trim()}”`
+  const spoken = branchSpoken({ query, matches: matches.length, start, shown: Math.min(BASE_PAGE_SIZE, matches.length - start), emptyText })
   return <Menu align="end" minWidth={260} testId="diff-base-menu" open={open}
     onOpenChange={(next) => { setOpen(next); setPage(0); setQuery('') }}
     trigger={() => <Button size="sm" variant="ghost">{`Base: ${base ?? automatic ?? 'automatic'}`}</Button>}>
@@ -144,8 +148,9 @@ export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: Branch
       <SearchField testId="diff-base-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={(value) => { setPage(0); setQuery(value) }}
         onSubmit={() => { const first = matches[start]; if (first) { setOpen(false); onPick(first.name) } }} />
     </div>}
+    <div testId="diff-base-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     {matches.length === 0 && searchable
-      ? <MenuItem id="base-nomatch" label={`No branches match “${query.trim()}”`} disabled onSelect={() => {}} />
+      ? <MenuItem id="base-nomatch" label={emptyText} disabled onSelect={() => {}} />
       : <div key={start} style={{ display: 'flex', flexDirection: 'column', maxHeight: BASE_LIST_HEIGHT, overflowY: 'scroll' }}>
         {matches.slice(start, start + BASE_PAGE_SIZE).map((branch) => <MenuItem key={branch.name} id={`base-${branch.name}`} testId={`diff-base-item-${branch.name}`} label={branch.name} checked={base === branch.name} onSelect={() => onPick(branch.name)} />)}
       </div>}
@@ -594,7 +599,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       </div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Filter files" testId="diff-files-filter" value={pathFilter} onChange={setPathFilter} placeholder="Filter files" size="sm" width="100%" /></div>
-        <div testId="diff-files-filter-count" role="status" aria-live="polite" aria-label={filtering ? `${files.length} of ${sourceFiles.length} files shown` : ''} style={{ display: 'flex', flexShrink: 0 }}>{filtering && !files.length && <Label color={t.textTertiary} size={11}>{`${files.length} of ${sourceFiles.length}`}</Label>}</div>
+        <div testId="diff-files-filter-count" role="status" aria-live="polite" aria-label={diffFilesSpoken({ ready: loaded && error == null, shown: files.length, total: allFiles.length, repository: repoFilter, pathFiltering: filtering })} style={{ display: 'flex', flexShrink: 0 }}>{filtering && !files.length && <Label color={t.textTertiary} size={11}>{`${files.length} of ${allFiles.length}`}</Label>}</div>
       </div>
       {mode === 'all' && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Find in diff" testId="diff-find" value={findQuery} onChange={setFindQuery} placeholder="Find in diff" size="sm" width="100%" /></div>

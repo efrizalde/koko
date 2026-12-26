@@ -21,6 +21,7 @@ import { Icon } from '../icons.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { toast } from '../shell/toasts.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { memoriesSpoken } from './memoriesSpoken.ts'
 import { deleteMemory, readMemory, searchMemory, updateMemory, useMemoryEntries } from './memory.ts'
 import { isConflict } from './store.ts'
 
@@ -40,26 +41,33 @@ export function SavedMemories({ scope, emptyText = 'Nothing saved yet', initialN
   const list = useMemoryEntries(scope)
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<MemorySearchHit[] | null>(null)
+  const [searching, setSearching] = useState(false)
   const [open, setOpen] = useState<string | null>(initialName)
   const scopeKey = memoryScopeKey(scope)
-  useEffect(() => { setOpen(initialName); setQuery('') }, [scopeKey])
+  useEffect(() => { setOpen(initialName); setQuery(''); setSearching(false) }, [scopeKey])
   useEffect(() => {
     const text = query.trim()
-    if (!text) { setHits(null); return }
+    if (!text) { setHits(null); setSearching(false); return }
     let alive = true
     const timer = setTimeout(() => {
-      searchMemory(scope, text).then((found) => { if (alive) setHits(found) }, () => { if (alive) setHits([]) })
+      searchMemory(scope, text).then(
+        (found) => { if (alive) { setHits(found); setSearching(false) } },
+        () => { if (alive) { setHits([]); setSearching(false) } },
+      )
     }, SEARCH_DELAY_MS)
     return () => { alive = false; clearTimeout(timer) }
   }, [query, scopeKey])
   const groups = useMemo(() => groupMemoryEntries(list.entries), [list.entries])
+  const noMatchText = 'No memories match'
+  const spoken = memoriesSpoken({ query, searching, results: hits ? hits.length : null, emptyText: noMatchText })
 
   if (open) return <MemoryEntryEditor key={`${scopeKey}:${open}`} scope={scope} name={open} onBack={() => setOpen(null)} testId={`${testId}-entry`} />
   if (list.unsupported) return <Label color={muted(t, 0.7)}>Saved memories need a newer Koko on this machine.</Label>
   return (
     <div testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div testId={`${testId}-announcer`} role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {(list.entries.length > 0 || query) && (
-        <SearchField label="Search memories" placeholder="Search memories" value={query} onChange={setQuery} width="100%" testId={`${testId}-search`} />
+        <SearchField label="Search memories" placeholder="Search memories" value={query} onChange={(value) => { setQuery(value); setSearching(!!value.trim()) }} width="100%" testId={`${testId}-search`} />
       )}
       {!list.loaded && <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Spinner size={12} color={muted(t, 0.6)} /><Label color={muted(t, 0.7)}>Reading memories…</Label></div>}
       {list.loaded && !!list.error && !list.unsupported && (
@@ -67,7 +75,7 @@ export function SavedMemories({ scope, emptyText = 'Nothing saved yet', initialN
       )}
       {hits ? (
         hits.length === 0
-          ? <Label color={muted(t, 0.7)}>No memories match</Label>
+          ? <Label color={muted(t, 0.7)}>{noMatchText}</Label>
           : <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               {hits.map((hit) => <MemoryRow key={`${memoryScopeKey(hit.scope)}:${hit.name}`} entry={hit} preview={hit.snippet.replace(/\*\*/g, '')} onOpen={() => setOpen(hit.name)} testId={`${testId}-hit-${hit.name}`} />)}
             </div>

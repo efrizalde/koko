@@ -515,17 +515,44 @@ export function stoppableDescendants<T extends LineageThread>(rows: readonly Lin
 
 /**
  * The word and phase of a delegation launch row: from the delegating machine's own record of a child on another machine
- * (`delegations.remote_list`) when it says more than the child thread does, else from the child thread when it is known.
+ * (`delegations.remote_list`) when it says more than the child thread does, else from the child thread when it is known,
+ * else from the status the call's own result carried. Rows and their group header share this rule, so a group count
+ * cannot say working over rows that say done. A result that arrived omitted carries no status until it is fetched, and
+ * the row reads Working until then.
  */
 export function launchState(
   thread: LineageThread | undefined,
   call: { complete: boolean; isError: boolean },
   record?: Pick<RemoteChild, "state" | "stop_requested" | "info" | "updated_at" | "completed_at_from_target"> | null,
+  resultStatus?: DelegationStatus | null,
 ): { phase: ChildPhase; word: string } {
   if (record && remoteRecordWins(thread, record)) return remoteChildState(record);
   if (thread) return childState(thread);
+  if (resultStatus) return delegationState(resultStatus);
   if (!call.complete) return { phase: "working", word: "Starting" };
   return call.isError ? { phase: "failed", word: "Failed" } : { phase: "working", word: "Working" };
+}
+
+/**
+ * The child a delegation launch started, from the parent's child list: by the thread or task its result names, else by
+ * the operation the call carried. Delegated children are not in the main thread list, so a lookup there finds nothing
+ * and the row stays on Working. A child on another machine, added there first, has no thread id in the result: its
+ * task id finds it, so the row follows it to Done instead of staying on Working.
+ */
+export function findDelegationChild<T extends LineageThread>(
+  children: readonly T[],
+  result: { threadId: string; taskId: string } | null | undefined,
+  operationId?: string | null,
+): T | undefined {
+  if (result?.threadId) {
+    const byThread = children.find((thread) => thread.id === result.threadId);
+    if (byThread) return byThread;
+  }
+  if (result?.taskId) {
+    const byTask = children.find((thread) => thread.delegation?.task_id === result.taskId);
+    if (byTask) return byTask;
+  }
+  return operationId ? children.find((thread) => thread.delegation?.operation_id === operationId) : undefined;
 }
 
 // ---- children on other machines: the delegating machine's record ----

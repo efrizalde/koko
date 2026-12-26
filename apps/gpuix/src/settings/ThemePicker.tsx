@@ -28,6 +28,7 @@ import {
 } from '../theme/store.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { PageBlock, SectionHeading } from './controls.tsx'
+import { themePickerSpoken } from './themePickerSpoken.ts'
 import { openThemeStudio } from './ThemeStudioSheet.tsx'
 
 const IMPORT_ICON = glyph('upload-01')
@@ -121,6 +122,8 @@ export function ThemePicker() {
   const activeId = studio.activeThemeIds[target]
   const activeDef = allThemes.find((item) => item.id === activeId) ?? allThemes[0]!
   const filtered = category === 'all' ? allThemes : allThemes.filter((item) => item.category === category)
+  const emptyText = 'No custom themes for this mode yet. Create one or import a theme file.'
+  const spoken = themePickerSpoken({ category, variant: target, count: filtered.length, emptyText })
 
   const copyTheme = async (def: KokoThemeDefinition) => {
     try {
@@ -162,7 +165,8 @@ export function ThemePicker() {
         }
       />
       <PageBlock>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30, position: 'relative' }}>
+          <div testId="theme-picker-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               {THEME_CATEGORIES.map((item) => {
@@ -262,7 +266,7 @@ export function ThemePicker() {
           {filtered.length === 0 ? (
             <div style={{ paddingTop: 12, paddingBottom: 12 }}>
               <Label color={t.textSecondary} size={13}>
-                No custom themes for this mode yet. Create one or import a theme file.
+                {emptyText}
               </Label>
             </div>
           ) : (

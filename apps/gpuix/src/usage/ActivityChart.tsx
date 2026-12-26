@@ -16,7 +16,7 @@ import { useBoxWidth } from './useBoxWidth.ts'
 const COLORS: Record<ProviderKind, [string, string]> = {
   'claude-code': ['#F08555', '#C85728'], codex: ['#E4E6EF', '#3B4558'], omp: ['#45C6AE', '#148477'],
   antigravity: ['#A08BEF', '#7853CA'], opencode: ['#629FF9', '#2368CC'], pi: ['#DF71AC', '#BE4081'],
-  cursor: ['#4ABBD9', '#1689A6'], 'grok-build': ['#99C750', '#658E24'], acp: ['#E9BC5C', '#AD7817'],
+  cursor: ['#4ABBD9', '#1689A6'], 'grok-build': ['#99C750', '#658E24'], muse: ['#4C93FF', '#0B5FD9'], acp: ['#E9BC5C', '#AD7817'],
 }
 export const providerColor = (key: string, light: boolean) => COLORS[key as ProviderKind]?.[light ? 1 : 0] ?? '#8192AC'
 export const providerName = (key: string) => PROVIDER_NAMES[key] ?? (key || 'All providers')

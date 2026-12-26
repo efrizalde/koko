@@ -13,6 +13,7 @@ import {
   mostRecentSideChat,
   parsePendingSideChat,
   pendingOperationId,
+  serialQueue,
   sideChatRefusal,
   singleFlight,
   type PendingSideChat,
@@ -20,15 +21,42 @@ import {
 
 const PENDING_KEY = "koko.sideChat.pending";
 
+// Every touch of the restart record goes through this queue, so a clear
+// finishes before the next start saves and can never erase a newer record.
+const pendingStore = serialQueue();
+
 async function readPending(): Promise<PendingSideChat | null> {
   return parsePendingSideChat(await SecureStore.getItemAsync(PENDING_KEY).catch(() => null));
 }
 
+/** Save this start before the call, reusing a saved retry for the parent. */
+function claimPending(parentId: string, fresh: string): Promise<string> {
+  return pendingStore(async () => {
+    const operationId = pendingOperationId(await readPending(), parentId, fresh);
+    await SecureStore.setItemAsync(
+      PENDING_KEY,
+      JSON.stringify({ parentId, operationId } satisfies PendingSideChat),
+    ).catch(() => {});
+    return operationId;
+  });
+}
+
 /** Clear the saved start only while it still names this operation. */
-async function clearPending(operationId: string): Promise<void> {
-  const pending = await readPending();
-  if (pending?.operationId === operationId)
-    await SecureStore.deleteItemAsync(PENDING_KEY).catch(() => {});
+function clearPending(operationId: string): Promise<void> {
+  return pendingStore(async () => {
+    const pending = await readPending();
+    if (pending?.operationId === operationId)
+      await SecureStore.deleteItemAsync(PENDING_KEY).catch(() => {});
+  });
+}
+
+/** Clear a saved start for this parent; it already landed as `recent`. */
+function clearPendingForParent(parentId: string): Promise<void> {
+  return pendingStore(async () => {
+    const pending = await readPending();
+    if (pending?.parentId === parentId)
+      await SecureStore.deleteItemAsync(PENDING_KEY).catch(() => {});
+  });
 }
 
 export function openThread(threadId: string, replace = false) {
@@ -66,13 +94,7 @@ async function startSideChat(
 ): Promise<void> {
   const refusal = sideChatRefusal(parent);
   if (refusal) throw new Error(refusal);
-  const operationId = pendingOperationId(await readPending(), parent.id, randomUUID());
-  // Save first, awaited: a newer record replaces the older whole, so no
-  // late deletion can erase it.
-  await SecureStore.setItemAsync(
-    PENDING_KEY,
-    JSON.stringify({ parentId: parent.id, operationId } satisfies PendingSideChat),
-  ).catch(() => {});
+  const operationId = await claimPending(parent.id, randomUUID());
   const result = await rpc("threads.fork", {
     thread_id: parent.id,
     environment: "local",
@@ -99,8 +121,7 @@ async function openSideChatOnce(parent: Thread, threads: readonly Thread[]): Pro
   const recent = mostRecentSideChat(threads, parent.id);
   if (recent) {
     // A saved start for this parent already landed; it is this chat.
-    const pending = await readPending();
-    if (pending?.parentId === parent.id) await clearPending(pending.operationId);
+    await clearPendingForParent(parent.id);
     openThread(recent.id);
     return;
   }

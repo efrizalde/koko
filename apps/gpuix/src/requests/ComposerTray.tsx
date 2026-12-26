@@ -15,6 +15,7 @@ import { ActivityToggle, useActivitySlot } from '../composer/ActivitySlot.tsx'
 // loader for a check or alert and dims to the finished ink (`Dim`, 150 ms, paint-only); a changed count in the summary swaps
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueueHold, QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
@@ -24,13 +25,15 @@ import { AttentionDot, glyph, Icon } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
-import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, setQueuedPaused, steerQueued, supportsQueuePause, useComposer } from '../composer/store.ts'
+import { canSteer, palQueueNote } from '../../../../packages/koko-client/src/steering.ts'
+import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, setQueuedPaused, steerQueued, supportsPalJoin, supportsQueuePause, useComposer } from '../composer/store.ts'
 import { queueHoldLabel, queuedPausedCount } from '../../../../packages/koko-client/src/queueHold.ts'
 import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
 import { Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
+import { useMachineLists } from '../composer/machineTarget.ts'
+import { usePalForThread } from '../pals/store.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse, DURATION, EASE, Rise, SwapOnChange, revealTransform } from '../motion/kit.tsx'
 import { openThread } from '../nav/history.ts'
@@ -199,10 +202,18 @@ function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayDat
   // Queued rows keep their last frame to leave (removed by hand, or sent when the turn ends); the others just go.
   const [entries, gone] = useLeavingList(queued)
   const editingId = useComposer(d => d.queuedEditing[threadId])
+  // A Pal chat's messages join the running turn on their own: no Steer, and a line only when one has to wait.
+  const pal = usePalForThread(threadId)
+  const joins = !!pal && supportsPalJoin(threadId)
   const steerable = useApp(s => {
-    if (!entries.length) return false
+    if (!entries.length || joins) return false
     const thread = s.threads.find(x => x.id === threadId)
     return thread?.status === 'running' && canSteer(thread.provider)
+  })
+  const { providers } = useMachineLists(useApp(s => s.threads.find(x => x.id === threadId)?.machineId))
+  const note = useApp(s => {
+    const thread = joins && entries.length ? s.threads.find(x => x.id === threadId) : undefined
+    return thread ? palQueueNote(pal!.profile.name, thread, providers.find(p => p.kind === thread.provider.kind)?.version) : null
   })
   // A reorder slides each moved row from its old place to its new one (paint-only, one row height per step).
   const slide = useQueueSlide(queued)
@@ -222,7 +233,7 @@ function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayDat
     { key: 'queued', leaving: queued.length === 0, rows: entries.map(({ item, leaving, fresh }) => {
       const at = leaving ? -1 : liveIndex++
       const previousId = at > 0 ? queued[at - 1]!.id : null
-      const row = <QueuedRow item={item} threadId={threadId} steerable={steerable} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1}
+      const row = <QueuedRow item={item} threadId={threadId} steerable={steerable} note={note} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1}
         canMerge={at > 0 && canMergeQueued(queued, item.id) && editingId !== item.id && editingId !== previousId}
         confirmOrder={at > 0 ? mergeConfirmation(queued, item.id)?.order ?? null : null} />
       const offset = leaving ? undefined : slide?.(item.id, at)
@@ -235,6 +246,8 @@ function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayDat
   ]
   const sections = all.filter(section => section.rows.length > 0)
   const queuedOnly = sections.length === 1 && sections[0]!.key === 'queued' && !data.queuedHold
+  // A Pal's rows carry their own reason, so they need no "Queued" heading beside other sections.
+  const unlabelled = (section: Section) => queuedOnly || (joins && section.key === 'queued' && !data.queuedHold)
   const freshSections = useFreshIds(sections.map(section => ({ id: section.key })))
   const stopAllAction = stopAll ? <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button> : undefined
   const label = (section: Section, first: boolean) => {
@@ -267,7 +280,7 @@ function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayDat
     <div testId="composer-tray-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD, paddingRight: BODY_PAD, ...(compact && !queuedOnly ? { paddingTop: 4 } : {}), paddingBottom: 6 }}>
       {sections.map((section, i) => (
         <div key={section.key} testId={`composer-tray-section-${section.key}`} style={{ display: 'flex', flexDirection: 'column' }}>
-          {queuedOnly ? <div style={{ height: 6 }} /> : label(section, i === 0)}
+          {unlabelled(section) ? <div style={{ height: 6 }} /> : label(section, i === 0)}
           {section.key === 'subagents'
             ? <div style={{ display: 'flex', flexDirection: 'column', marginLeft: INDENT }}><TreeGroup {...SUBAGENT_TREE} open={open}>{section.rows.map(row => row.node)}</TreeGroup></div>
             : section.rows.map(row => row.node)}
@@ -440,7 +453,7 @@ const SubagentRow = memo(function SubagentRow({ thread }: { thread: Thread }) {
   const canStop = phase === 'working' && info.capabilities?.stop !== false
   const actions = canBackground || canStop ? <>
     {canBackground && <IconAction testId={`subagent-background-${thread.id}`} label={`Run ${thread.title || 'subagent'} in background`} glyph={G.background} size={13} onClick={() => void controlSubagent(thread, 'background')} />}
-    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stopOutline} color={t.red} size={14} onClick={() => void controlSubagent(thread, 'stop')} />}
+    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stopOutline} color={t.textSecondary} size={14} onClick={() => void controlSubagent(thread, 'stop')} />}
   </> : undefined
   const tree = useTreeSlot()
   return (
@@ -473,7 +486,7 @@ const TaskRow = memo(function TaskRow({ task, threadId }: { task: RuntimeTask; t
   const name = summary.text || 'background task'
   const stop = () => { setAsked(true); void stopRuntimeTask(task).then(ok => { if (!ok) setAsked(false) }) }
   const actions = stopping || (task.capabilities.stop && isActiveTask(task))
-    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stopOutline} color={t.red} size={14} busy={stopping} onClick={stop} />
+    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stopOutline} color={t.textSecondary} size={14} busy={stopping} onClick={stop} />
     : undefined
   return (
     <Row testId={`runtime-task-${task.id}`} onOpen={() => showDock(threadId, 'activity')} glyph={<Icon source={process ? G.terminal : task.kind === 'agent' ? T.robot : G.workflow} size={14} color={ink(t, 0.5)} />}
@@ -499,7 +512,7 @@ const HelperRow = memo(function HelperRow({ thread }: { thread: Thread }) {
   )
 })
 
-const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp, canMoveDown, canMerge, confirmOrder }: { item: QueuedMessage; threadId: string; steerable: boolean; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; confirmOrder: string[] | null }) {
+const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, note, canMoveUp, canMoveDown, canMerge, confirmOrder }: { item: QueuedMessage; threadId: string; steerable: boolean; /** Why a Pal chat's row waits. */ note: string | null; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; confirmOrder: string[] | null }) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const preview = useMemo(() => queuedPreview(item.message), [item.message])
@@ -570,7 +583,9 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
         : <Meta shrink cap={item.paused || item.blocked_reason ? '30%' : undefined}>{preview.detail}</Meta>)}
       {item.paused
         ? <Meta color={t.warning}>Paused</Meta>
-        : item.blocked_reason && <Meta color={t.warning}>{item.blocked_reason}</Meta>}
+        : item.blocked_reason
+          ? <Meta color={t.warning}>{item.blocked_reason}</Meta>
+          : note && <Meta>{note}</Meta>}
     </Row>
     {confirming && confirmOrder && (
       <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>
@@ -597,6 +612,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
  *  would never reveal the actions. */
 function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canPause, move, markKeyboardMove, edit, merge, steer, remove, togglePaused, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; canPause: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; togglePaused: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
+  const editQueuedChord = useCommandChord('edit-newest-queued')
   const reveal = useContext(RowReveal)
   // Steering only helps while the turn runs, so Steer stays showing at rest and the rest reveal around it.
   // The actions before it collapse to nothing and grow back to its left, so the row text truncates and
@@ -611,10 +627,10 @@ function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canP
       {slot(<QueueButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />)}
       {slot(<QueueButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />)}
     </>}
-    {slot(<QueueButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} shortcut={!canMoveDown ? ['⌘', '⇧', 'E'] : undefined} onClick={edit} {...focus} />)}
+    {slot(<QueueButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} shortcut={!canMoveDown && editQueuedChord ? chordCaps(editQueuedChord) : undefined} onClick={edit} {...focus} />)}
     {canMerge && slot(<QueueButton testId={`queued-merge-${item.id}`} label="Merge with previous follow-up" icon={glyph('git-merge')} onClick={merge} {...focus} />)}
     {canPause && slot(<QueueButton testId={`queued-pause-${item.id}`} label={item.paused ? 'Resume follow-up' : 'Pause follow-up'} icon={item.paused ? glyph('play') : glyph('pause')} onClick={togglePaused} {...focus} />)}
-    {steerable && <SteerButton id={item.id} steer={steer} />}
+    {steerable && <SteerButton id={item.id} steer={steer} oldest={!canMoveUp} />}
     {slot(<QueueButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} onClick={remove} {...focus} />, true)}
   </>
 }
@@ -623,14 +639,15 @@ function QueueButton({ shortcut, tip, ...props }: IconButtonProps & { shortcut?:
   return <Tip label={tip ?? props.label} shortcut={shortcut}><IconButton size="sm" {...props} /></Tip>
 }
 
-function SteerButton({ id, steer }: { id: string; steer: () => void }) {
+function SteerButton({ id, steer, oldest }: { id: string; steer: () => void; oldest: boolean }) {
+  const sendOldestChord = useCommandChord('send-oldest-queued')
   const t = useTheme()
   const focus = useRowFocus()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   const expanded = hover || focused
   return (
-    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" onClick={steer}
+    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" shortcut={oldest && sendOldestChord ? chordCaps(sendOldestChord) : undefined} onClick={steer}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
       onFocus={() => { setFocused(true); focus.onFocus?.() }} onBlur={() => { setFocused(false); focus.onBlur?.() }}
       motion={false} style={{ width: undefined }}>

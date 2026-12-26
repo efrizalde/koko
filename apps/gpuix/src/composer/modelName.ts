@@ -21,12 +21,13 @@ export function threadModels(d: Pick<ComposerData, 'catalog' | 'providers' | 're
 /**
  * A model id the catalog has not listed yet (it loads a few seconds after
  * launch): `claude-fable-5-1` reads "Claude Fable 5.1", as the desktop's
- * fallback comment in `views/Composer.tsx` intends, and `grok-4.7[fast=true]` "Grok 4.7"; other ids show as they are.
+ * fallback comment in `views/Composer.tsx` intends, and `grok-4.7[fast=true]` "Grok 4.7", `muse-spark-1.3` "Muse Spark 1.3"; other ids show as they are.
  */
 export function uncataloguedName(model: string): string {
   const claude = model.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{6,})?$/)
   const grok = model.match(/^(grok|composer)-(\d+(?:\.\d+)?)(?:\[[^\]]*=[^\]]*\])?$/)
   if (grok) return `${grok[1]![0]!.toUpperCase()}${grok[1]!.slice(1)} ${grok[2]}`
+  if (/^muse(-[a-z]+)+-\d+(\.\d+)?$/.test(model)) return model.split('-').map((word) => word[0]!.toUpperCase() + word.slice(1)).join(' ')
   if (!claude) return model
   return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
 }

@@ -1,7 +1,7 @@
 // History graph drawing: lane geometry, the flat fallback past the
 // drawable width, and labels that never repeat the subject row.
 import { expect, test } from 'bun:test'
-import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, MAX_GRAPH_LANES } from './commitHistory.ts'
+import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, historySpoken, MAX_GRAPH_LANES } from './commitHistory.ts'
 import type { GitLogEntry } from '../../../../packages/koko-client/src/types.ts'
 
 const commit = (over: Partial<GitLogEntry>): GitLogEntry => ({
@@ -47,4 +47,31 @@ test('the body never repeats the subject', () => {
   expect(commitBody(commit({ message: 'work' }))).toBe('')
   expect(commitBody(commit({ message: 'work\n\nwhy it matters' }))).toBe('why it matters')
   expect(commitBody(commit({}))).toBe('')
+})
+
+test('history search speaks searching, count, more, and the empty line', () => {
+  const base = { query: '', debounced: '', allBranches: false, count: 100, hasMore: true, pending: false, failed: false, emptyText: 'No commits match “zzz”.' }
+  // Browsing the current branch stays silent, whitespace included, and
+  // clearing a search back to browsing goes silent at once.
+  expect(historySpoken(base)).toBe('')
+  expect(historySpoken({ ...base, query: '   ' })).toBe('')
+  expect(historySpoken({ ...base, debounced: 'fix', pending: true })).toBe('')
+  // Searching is marked at the keystroke, before the debounce lands.
+  expect(historySpoken({ ...base, query: 'fix' })).toBe('Searching history.')
+  // The debounce handoff: the debounced query has landed but the fresh
+  // walk has not, so the previous count must not speak under it. The
+  // same pending state covers a scope switch.
+  expect(historySpoken({ ...base, query: 'fix', debounced: 'fix', pending: true })).toBe('Searching history.')
+  expect(historySpoken({ ...base, allBranches: true, pending: true })).toBe('Searching history.')
+  // Paging keeps the count; the grown count speaks when the page lands.
+  expect(historySpoken({ ...base, query: 'fix', debounced: 'fix' })).toBe('Showing 100 commits matching “fix”. More available.')
+  expect(historySpoken({ ...base, query: ' fix ', debounced: 'fix', count: 1, hasMore: false })).toBe('1 commit matches “fix”.')
+  expect(historySpoken({ ...base, query: 'fix', debounced: 'fix', count: 3, hasMore: false })).toBe('3 commits match “fix”.')
+  // The All scope is a filter too, even with no query.
+  expect(historySpoken({ ...base, allBranches: true })).toBe('Showing 100 commits. More available.')
+  expect(historySpoken({ ...base, allBranches: true, count: 3, hasMore: false })).toBe('3 commits.')
+  // No matches speaks the visible empty line word for word.
+  expect(historySpoken({ ...base, query: 'zzz', debounced: 'zzz', count: 0, hasMore: false })).toBe(base.emptyText)
+  // A failed load leaves the alert line to speak.
+  expect(historySpoken({ ...base, query: 'fix', debounced: 'fix', failed: true })).toBe('')
 })

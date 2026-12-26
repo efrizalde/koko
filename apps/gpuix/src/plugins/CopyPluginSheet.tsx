@@ -13,6 +13,7 @@ import { DialogBody, DialogFooter, DialogHeader, ErrorText, Field, Hint } from '
 import { Label, useTheme } from '../ui.tsx'
 import { useControls } from '../kit/controls.ts'
 import { copyPlugin, pluginsClient } from './store.ts'
+import { copyResultsSpoken, type CopyResultState } from './copyResultsSpoken.ts'
 import { isWindowVisible } from '../native/visibility.ts'
 
 interface Plan {source: PluginsMachineView; plugin: MachinePlugin}
@@ -72,9 +73,16 @@ export function CopyPluginSheet({view, rows, targetId, close, inline = false}: {
     }
     void read();return () => {stopped = true;clearTimeout(timer)}
   }, [results])
+  const spoken = copyResultsSpoken(results?.map((r): CopyResultState => {
+    const job = live?.machines.flatMap(m => m.inventory?.jobs ?? []).find(j => j.id === r.outbox_id)
+    if (r.error || r.result?.state === 'failed' || job?.error || job?.result?.state === 'failed' || job?.state === 'failed' || job?.state === 'expired' || job?.state === 'cancelled') return 'failed'
+    if (r.result || job?.result || job?.state === 'delivered') return 'done'
+    return 'waiting'
+  }) ?? null)
   return <Frame testId="plugin-copy-sheet" onClose={dismiss} width={600}>
     <DialogHeader title={results ? 'Copy results' : single ? `Copy ${plans[0]?.plugin.name ?? 'plugin'}` : `Copy ${rows.length} missing plugins and sources`} description={results ? 'Queued installs continue when the target is reachable. Results also appear on the Plugins page.' : 'Review what each plugin brings. Its agent installs it on the target; plugin code can run hooks, tools and servers.'} onClose={dismiss} />
     <DialogBody scroll>
+      <div testId="plugin-copy-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {results ? <div testId="plugin-copy-results" style={{display: 'flex', flexDirection: 'column', gap: 12}}>{results.map((r, i) => {
         const job = live?.machines.flatMap(m => m.inventory?.jobs ?? []).find(j => j.id === r.outbox_id)
         const message = job ? jobText(job) : r.result?.message ?? r.error ?? 'Queued · installs when reachable'

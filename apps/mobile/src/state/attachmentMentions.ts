@@ -21,6 +21,12 @@ export interface DraftAttachment {
   part: ContentPart;
   /** `image1`, `file1`, … for attachment parts; absent for other context parts. */
   label?: string;
+  /**
+   * Restored from a sent message: the upload belongs to the original
+   * thread, so removing it or clearing the draft drops only the draft
+   * reference and never deletes the file. Absent on a fresh attachment.
+   */
+  borrowed?: boolean;
 }
 
 /** What the `@` menu needs to list one draft attachment. */
@@ -152,9 +158,10 @@ export function restoreDraftAttachments(
   for (const token of tokens) used.add(token);
   return parts.map((part, index) => {
     const restored = mentioned.get(index);
-    if (restored) return { part, label: restored };
+    const borrowed = part.type === "attachment" ? { borrowed: true } : {};
+    if (restored) return { part, label: restored, ...borrowed };
     const label = labelFor(part, used);
-    return label ? { part, label } : { part };
+    return label ? { part, label, ...borrowed } : { part, ...borrowed };
   });
 }
 

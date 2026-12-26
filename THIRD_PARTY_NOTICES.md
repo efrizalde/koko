@@ -4,6 +4,32 @@ Koko distributes the assets and libraries described here under their applicable 
 
 ## Code and design work from other projects
 
+**[Blood 0.0.23](https://github.com/anomalyco/blood/tree/v0.0.23).** The desktop PNG decoder includes the Blood runtime compiled into WebAssembly.
+
+```text
+MIT License
+
+Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 **Additional MIT-licensed source.** The following notice applies to portions of the source tree:
 
 ```text
@@ -333,6 +359,7 @@ The desktop and mobile icon sets bundle only the glyphs named in their meaning r
 - Kubai artwork and its downloadable variants: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
 - Downloadable Hugeicons artwork: `@hugeicons/core-free-icons` 4.5.0, Stroke Rounded style. Copyright (c) Hugeicons.
 - Current artwork: duotone silhouettes vendored from the previously bundled MIT-licensed glyph package, version 4.3.3.
+- Muse Code's mark in `apps/gpuix/src/assets/providers/` and `apps/mobile/src/generated/provider-marks.json`: from T3 Code, MIT License, Copyright (c) 2026 T3 Tools Inc. (text above). The Meta logo remains a trademark of Meta Platforms, Inc.; it identifies the agent only.
 - File identity marks: language, framework, and tool brand paths in `packages/koko-client/src/fileIcons.ts` come from Simple Icons 16.41.0, dedicated to the public domain under CC0 1.0 Universal. The package is not a runtime dependency. Brand names and logos remain trademarks of their owners; the marks identify file types only.
 
 ```text

@@ -1006,7 +1006,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     )
 
   if (turns.length === 0 && !marker) {
-    if (pal) return <PalEmptyHero pal={pal} />
+    if (pal) return <PalEmptyHero key={pal.id} pal={pal} />
     return (
       <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
         {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
@@ -1111,7 +1111,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         ]}
       </virtual-list>
       </div>
-      {overflow && railFits && <OverlayRail items={navigationItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
+      {/* A Pal chat keeps growing and the rail only knows loaded prompts, so it stays off there. Find covers the whole history. */}
+      {!pal && overflow && railFits && <OverlayRail items={navigationItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       <LeftOffPill visible={showLeftOffPill} newer={leftOffNewer} onClick={() => { if (threadId && leftOffKey) { setLeftOffSeen(leftOffKey); requestRowJump(pane.id, threadId, leftOffKey) } }} />
       {find.open && !pane.frozen && <FindBar />}

@@ -36,7 +36,7 @@ import {
   type ThreadsUnreadChangedNotification,
   type UsageLimitsResult,
 } from '../../../../packages/koko-client/src/types.ts'
-import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteConfirmedArchive, noteConfirmedThread, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
+import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteConfirmedArchive, noteConfirmedThread, noteOriginChild, onThreadActivity, reconcileArchivedTranscripts, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
 import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './store.ts'
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
@@ -78,7 +78,7 @@ const childKey = (t: Thread) =>
 
 /** Fields the panel, title bar and palette show for a top-level thread. */
 const threadKey = (t: Thread) =>
-  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.last_turn_attention ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
+  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.last_turn_attention ?? ''}|${t.problem ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
 
 /** Threads archived here or by an event, with the event's sequence (Infinity until it arrives): a late `thread_updated`
  *  must not bring their rows back. Only an update after the archive (`threads.unarchive`) does. */
@@ -405,6 +405,7 @@ interface Prefs {
   hideEmptyProjects?: boolean
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
+  palSectionsCollapsed?: NavState['palSectionsCollapsed']
   spaceId?: string
   spaceViews?: NavState['spaceViews']
 }
@@ -439,6 +440,7 @@ function persistPrefs() {
     hideEmptyProjects: getNav().hideEmptyProjects,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
+    palSectionsCollapsed: getNav().palSectionsCollapsed,
     spaceId: getNav().spaceId ?? undefined,
     spaceViews: getNav().spaceViews,
   }
@@ -492,6 +494,7 @@ export function startLive() {
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
     hideEmptyProjects: prefs.hideEmptyProjects === true,
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
+    palSectionsCollapsed: prefs.palSectionsCollapsed ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
   // State publications stream through the open transcript without changing these; only write prefs when they do.
@@ -519,6 +522,11 @@ export function startLive() {
     setUnread: (automaticUnread) => setNav({ automaticUnread }),
     publish: publishActivity,
     onProgress: resortThreads,
+    forgetTranscript: (machineId, threadId) => forgetThreadTranscript(threadId, machineId),
+    reconcileArchived: (machineId) => {
+      try { return reconcileArchivedTranscripts(machineHub().clientFor(machineId), machineId).then(() => true, () => false) }
+      catch { return false /* away: a later activity read retries */ }
+    },
   })
   remote.start()
   stops.push(() => { remote?.stop(); remote = undefined; localActivity = {}; localPending = {} })

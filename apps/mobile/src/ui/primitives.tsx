@@ -204,6 +204,8 @@ export function Tap({
   disabled,
   selected,
   expanded,
+  role = "button",
+  checked,
   feedback,
   hitSlop,
   static: isStatic = false,
@@ -221,6 +223,10 @@ export function Tap({
   disabled?: boolean;
   selected?: boolean;
   expanded?: boolean;
+  /** "radio" for one choice in a radiogroup; pair it with `checked`. */
+  role?: "button" | "radio";
+  /** Radio state. Screen readers announce it, so labels omit it. */
+  checked?: boolean;
   feedback?: "scale" | "highlight" | "opacity" | "none";
   /** Grow the target past a small visual (keep the visual small, the target 44). */
   hitSlop?: number | { top?: number; bottom?: number; left?: number; right?: number };
@@ -240,10 +246,10 @@ export function Tap({
       // The Pressable is what sits in the parent's row, so it takes the sizing the caller asked of the Tap: a chip
       // with `flexShrink` shrinks (and truncates its text) instead of running past the row and under its neighbour.
       style={{ flex: flat.flex, alignSelf: flat.alignSelf, flexShrink: flat.flexShrink, minWidth: flat.minWidth }}
-      accessibilityRole="button"
+      accessibilityRole={role}
       accessibilityLabel={label}
       accessibilityHint={hint}
-      accessibilityState={{ disabled, selected, expanded }}
+      accessibilityState={{ disabled, selected, expanded, checked }}
       accessibilityActions={actions?.map(({ name, label: actionLabel }) => ({ name, label: actionLabel }))}
       onAccessibilityAction={({ nativeEvent }) => {
         if (!disabled) actions?.find((action) => action.name === nativeEvent.actionName)?.onPress();

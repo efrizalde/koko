@@ -1,18 +1,21 @@
-// New Pal (#248): a name (the one thing it needs), a self-introduction, an emoji, and a personality with its live
+// New Pal (#248): a name and a model (the two things it needs), a self-introduction, an emoji, and a personality with its live
 // character count. A preset from the menu fills only the fields not touched yet. Create stays off and says what is
 // missing until it can run; a started form asks before it closes. Creating opens the new Pal's conversation.
 import { router, Stack, usePreventRemove } from "expo-router";
 import { useRef, useState } from "react";
 import { Platform, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { findModel } from "../../../packages/koko-client/src/models";
+import { PalModelPicker } from "../src/features/PalModelPicker";
 import { EmojiChoices, openPalChat } from "../src/features/Pals";
 import { createPal, usePals } from "../src/state/pals";
-import { applyPreset, charCount, createParams, createProblem, EMPTY_PAL_DRAFT, hueColor, type PalDraft, type PalDraftField } from "../src/state/palsModel";
+import { applyPreset, charCount, createParams, createProblem, EMPTY_PAL_DRAFT, hueColor, modelChosen, type PalDraft, type PalDraftField } from "../src/state/palsModel";
 import { PAL_SOUL_MAX_CHARS } from "../src/state/protocol";
-import { problemFor } from "../src/state/runtime";
+import { problemFor, useApp } from "../src/state/runtime";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
+import { InsetGroup, ListRow } from "../src/ui/List";
 import { Button, ErrorBanner, Field, T } from "../src/ui/primitives";
 import { radius, space, useTheme } from "../src/ui/theme";
 
@@ -24,6 +27,12 @@ export default function PalCreate() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [leaving, setLeaving] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const app = useApp();
+  const picked = modelChosen(draft.model) ? draft.model : null;
+  const modelName = picked
+    ? (findModel(app.providers.find((item) => item.kind === picked.provider?.kind)?.models ?? [], picked.model!)?.display_name ?? picked.model!)
+    : "Choose a model";
   const problem = createProblem(draft);
   const started = touched.size > 0 || draft !== EMPTY_PAL_DRAFT;
 
@@ -148,6 +157,21 @@ export default function PalCreate() {
           <T variant="footnote" tone={Array.from(draft.soul).length > PAL_SOUL_MAX_CHARS ? "negative" : "muted"} style={{ textAlign: "right" }}>
             {charCount(draft.soul, PAL_SOUL_MAX_CHARS)}
           </T>
+        </View>
+        <View>
+          <InsetGroup>
+            <ListRow title="Model" leading="cpu" value={modelName} disabled={busy} onPress={() => setPicking((open) => !open)} />
+          </InsetGroup>
+          {picking ? (
+            <PalModelPicker
+              value={draft.model}
+              busy={busy}
+              onChange={(model, done) => {
+                setDraft((old) => ({ ...old, model }));
+                if (done) setPicking(false);
+              }}
+            />
+          ) : null}
         </View>
         <ErrorBanner error={error} />
         {problem ? (

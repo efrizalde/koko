@@ -38,6 +38,13 @@ export const ACCEPTED_TTL_MS = 60_000;
 
 const NONE: readonly PendingSend[] = [];
 
+/** A `threads.send` answer for a pending send. Taken as a queued message (a busy Pal chat), the
+ * queue row is its one representation; otherwise the bubble stays until its event arrives. */
+export function settleReceipt(store: PendingStore, threadId: ThreadId, id: string, receipt: { queued?: boolean }): void {
+  if (receipt.queued) store.remove(threadId, id);
+  else store.update(threadId, id, { state: "accepted" });
+}
+
 export interface PendingStore {
   /** The thread's pending sends; the same array until they change, so it works as a snapshot for `useSyncExternalStore`. */
   pendingFor(threadId: ThreadId | null | undefined): readonly PendingSend[];

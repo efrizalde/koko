@@ -10,6 +10,7 @@ import { leaveNotice } from '../dock/leaveGuard.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { closeTab } from '../split/store.ts'
 import { requestCloseDirty, useCloseDirtyRequest, type CloseDirtyRequest as Pending } from './closeDirtyRequest.ts'
+import { closeDirtySpoken } from './closeDirtySpoken.ts'
 
 const set = requestCloseDirty
 
@@ -21,21 +22,29 @@ export function CloseDirtyDialog() {
   const current = request ?? shown
   const buffer = useBufferState(current?.buffer ?? null)
   const [saving, setSaving] = useState(false)
+  // The save attempt made in this dialog, keyed to its request so a later dialog opens silent.
+  const [attempt, setAttempt] = useState<{ request: Pending; busy: { name: string; overwrite: boolean } | null; result: string | null } | null>(null)
   if (!current) return null
   const close = 'close' in current ? current.close : () => closeTab(current.leafId, current.key)
   const state = buffer ?? { dirty: true, saving: false, conflict: null, gone: false, error: null }
   const notice = leaveNotice(state, current.name)
-  const detail = state.error && !state.conflict && !state.gone
-    ? `${problemSentence(state.error, { action: `save ${current.name}` })} Your edits are kept here.`
-    : notice.detail
+  const detailFor = (s: typeof state) => s.error && !s.conflict && !s.gone
+    ? `${problemSentence(s.error, { action: `save ${current.name}` })} Your edits are kept here.`
+    : leaveNotice(s, current.name).detail
+  const detail = detailFor(state)
   const finish = () => { set(null); close() }
   const save = async () => {
     if (saving) return
+    const overwrite = !!state.conflict
+    setAttempt({ request: current, busy: { name: current.name, overwrite }, result: null })
     setSaving(true)
-    const saved = state.conflict ? await overwriteBuffer(current.buffer) : await saveBuffer(current.buffer)
+    const saved = overwrite ? await overwriteBuffer(current.buffer) : await saveBuffer(current.buffer)
     setSaving(false)
     // Still dirty (typed during the save, or the save failed): stay, with the notice now naming the failure.
-    if (saved && !getBuffer(current.buffer)?.dirty) finish()
+    if (saved && !getBuffer(current.buffer)?.dirty) { finish(); return }
+    const fresh = getBuffer(current.buffer) ?? state
+    const result = fresh.error || fresh.conflict || fresh.gone ? detailFor(fresh) : `${current.name} still has unsaved edits.`
+    setAttempt({ request: current, busy: null, result })
   }
   const discard = () => {
     if (state.conflict) reloadBuffer(current.buffer)
@@ -44,6 +53,7 @@ export function CloseDirtyDialog() {
   }
   return (
     <AlertDialog open={!!request} onOpenChange={(open) => { if (!open && !saving) set(null) }} width={448} testId="close-dirty">
+      <div testId="close-dirty-announcer" role="status" aria-live="polite" aria-label={attempt?.request === current ? closeDirtySpoken(attempt) : ''} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <AlertDialogHeader>
         <AlertDialogTitle>{notice.title}</AlertDialogTitle>
         <AlertDialogDescription>{detail}</AlertDialogDescription>

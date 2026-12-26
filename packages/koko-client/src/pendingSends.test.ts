@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createPendingStore, withPending, type PendingSend } from "./pendingSends.ts";
+import { createPendingStore, settleReceipt, withPending, type PendingSend } from "./pendingSends.ts";
 import { createNewChats, optimisticThread } from "./newChat.ts";
 
 const failed = (id: string, text: string): PendingSend => ({
@@ -78,4 +78,13 @@ test("a held chat that fails keeps its thread and the failure line for Retry", a
   expect(failedChat?.state).toBe("failed");
   expect(failedChat?.error).toContain("b.bin");
   expect(failedChat?.thread.status).toBe("failed");
+});
+
+test("a retried send the daemon queued leaves only the queue row", () => {
+  const store = createPendingStore();
+  store.add(failed("m1", "while you work"));
+  store.add(failed("m2", "now"));
+  settleReceipt(store, "t1", "m1", { queued: true });
+  settleReceipt(store, "t1", "m2", { queued: false });
+  expect(store.pendingFor("t1").map((send) => [send.id, send.state])).toEqual([["m2", "accepted"]]);
 });

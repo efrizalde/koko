@@ -71,7 +71,7 @@ export type IconMotion =
   'projectsView' | 'activityView' | 'tagFilter' | 'rename' | 'repositories' | 'moveUp' |
   'moveDown' | 'provision' | 'removeProject' | 'tags' | 'markUnread' | 'copyReference' |
   'exportThread' | 'handoff' | 'migrateThread' | 'neverSettle' | 'forkMachine' | 'continueMachine' | 'splitRight' | 'splitDown' |
-  'removeWorktree' | 'branchInfo' | 'openParent' | 'stop' | 'snooze' | 'snoozeCustom' |
+  'removeWorktree' | 'mergeBranch' | 'branchInfo' | 'openParent' | 'stop' | 'snooze' | 'snoozeCustom' |
   'wake' | 'home' | 'notes' | 'tasks' | 'schedules' | 'pulls' |
   'usage' | 'settings' | 'toggleSidebar' | 'toggleDock' | 'back' | 'forward' |
   'threadActions' | 'actualSize' | 'commands' | 'reloadAgents' | 'agentSettings' | 'about' |
@@ -323,6 +323,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   splitRight: ARCHETYPES.nudgeRight,
   splitDown: ARCHETYPES.nudgeDown,
   removeWorktree: ARCHETYPES.gentleRock,
+  mergeBranch: ARCHETYPES.nudgeRight,
   branchInfo: ARCHETYPES.pop,
   openParent: ARCHETYPES.nudgeLeft,
   stop: ARCHETYPES.press,

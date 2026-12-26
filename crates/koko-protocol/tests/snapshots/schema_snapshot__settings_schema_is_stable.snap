@@ -77,6 +77,9 @@ expression: schema_for!(Settings)
         "grok-build": {
           "$ref": "#/$defs/ProviderSettings"
         },
+        "muse": {
+          "$ref": "#/$defs/ProviderSettings"
+        },
         "omp": {
           "$ref": "#/$defs/ProviderSettings"
         },
@@ -215,6 +218,12 @@ expression: schema_for!(Settings)
             "type": "string"
           }
         },
+        "muse": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "omp": {
           "type": "array",
           "items": {
@@ -325,6 +334,7 @@ expression: schema_for!(Settings)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },
@@ -1002,6 +1012,11 @@ expression: schema_for!(Settings)
               "format": "uint64",
               "minimum": 0
             },
+            "muse": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
             "omp": {
               "type": "integer",
               "format": "uint64",
@@ -1111,6 +1126,9 @@ expression: schema_for!(Settings)
             "grok-build": {
               "type": "string"
             },
+            "muse": {
+              "type": "string"
+            },
             "omp": {
               "type": "string"
             },
@@ -1145,6 +1163,9 @@ expression: schema_for!(Settings)
                 "type": "string"
               },
               "grok-build": {
+                "type": "string"
+              },
+              "muse": {
                 "type": "string"
               },
               "omp": {

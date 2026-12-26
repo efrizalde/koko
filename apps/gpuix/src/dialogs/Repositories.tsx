@@ -43,6 +43,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { openQuietly, osLabels, revealQuietly } from '../platform/os.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { addRepositoriesSpoken, repositoriesSpoken } from './repositoriesSpoken.ts'
 
 const UNDO_MS = 8000
 
@@ -65,6 +66,10 @@ function RepositoriesBody({ project, close }: { project: Project; close: () => v
     : <MemberList project={project} close={close} onAdd={() => setMode('add')} />
 }
 
+type MemberAction =
+  | { kind: 'retrying' | 'creating' }
+  | { kind: 'cancelling' | 'dismissing'; name: string; path: string }
+
 function MemberList({ project, close, onAdd }: { project: Project; close: () => void; onAdd: () => void }) {
   const t = useTheme()
   const c = useControls()
@@ -75,7 +80,13 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   const status = useMemberStatus(project.id)
   const [error, setError] = useState('')
   const [removed, setRemoved] = useState<{ name: string; before: string[] } | null>(null)
-  const [creating, setCreating] = useState(false)
+  const [action, setActionState] = useState<MemberAction | null>(null)
+  const actionRef = useRef<MemberAction | null>(null)
+  const setAction = (next: MemberAction | null) => { actionRef.current = next; setActionState(next) }
+  const retrying = action?.kind === 'retrying'
+  const creating = action?.kind === 'creating'
+  const cancelling = action?.kind === 'cancelling' ? action.path : ''
+  const dismissing = action?.kind === 'dismissing' ? action.path : ''
   const [copyOpen, setCopyOpen] = useState(false)
   useEscapeLayer(copyOpen)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -89,34 +100,31 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
     const timer = setInterval(() => void loadMemberStatus(project.id, true), 1000)
     return () => clearInterval(timer)
   }, [adding, project.id])
-  const [retrying, setRetrying] = useState(false)
   const retryPending = async (copyLarge: boolean, shallow = false) => {
-    if (retrying) return
-    setRetrying(true); setError('')
+    if (actionRef.current) return
+    setAction({ kind: 'retrying' }); setError('')
     try {
       await requireProjectClient(project.id).call('projects.members.retry', { project_id: project.id, ...(copyLarge ? { copy_large: true } : {}), ...(shallow ? { shallow: true } : {}) })
       await loadMemberStatus(project.id, true)
-    } catch (e) { setError(problemLine(e, { action: 'add the repositories' })) } finally { setRetrying(false) }
+    } catch (e) { setError(problemLine(e, { action: 'add the repositories' })) } finally { setAction(null) }
   }
 
-  const [cancelling, setCancelling] = useState('')
-  const cancelPending = async (path: string) => {
-    if (cancelling) return
-    setCancelling(path); setError('')
+  const cancelPending = async (path: string, name: string) => {
+    if (actionRef.current) return
+    setAction({ kind: 'cancelling', path, name }); setError('')
     try {
       await requireProjectClient(project.id).call('projects.members.cancel', { project_id: project.id, path })
       await loadMemberStatus(project.id, true)
-    } catch (e) { setError(problemLine(e, { action: 'cancel the clone' })) } finally { setCancelling('') }
+    } catch (e) { setError(problemLine(e, { action: 'cancel the clone' })) } finally { setAction(null) }
   }
 
-  const [dismissing, setDismissing] = useState('')
-  const dismissPending = async (path: string) => {
-    if (dismissing) return
-    setDismissing(path); setError('')
+  const dismissPending = async (path: string, name: string) => {
+    if (actionRef.current) return
+    setAction({ kind: 'dismissing', path, name }); setError('')
     try {
       await requireProjectClient(project.id).call('projects.members.dismiss', { project_id: project.id, path })
       await loadMemberStatus(project.id, true)
-    } catch (e) { setError(problemLine(e, { action: 'dismiss the failure' })) } finally { setDismissing('') }
+    } catch (e) { setError(problemLine(e, { action: 'dismiss the failure' })) } finally { setAction(null) }
   }
 
   const members = project.members ?? []
@@ -152,13 +160,13 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
     await save(paths.map((p) => (p === member.path ? relative : p))).catch(() => {})
   }
   const createFiles = async () => {
-    if (creating) return
-    setCreating(true); setError('')
+    if (actionRef.current) return
+    setAction({ kind: 'creating' }); setError('')
     try {
       const result = await requireProjectClient(project.id).call('projects.instructions.create', { project_id: project.id })
       toast(instructionsCreatedText(result.created, group))
       void loadMemberStatus(project.id, true)
-    } catch (e) { setError(problemLine(e, { action: 'create the instruction files' })) } finally { setCreating(false) }
+    } catch (e) { setError(problemLine(e, { action: 'create the instruction files' })) } finally { setAction(null) }
   }
   const reveal = (path: string) => { if (local) revealQuietly(path) }
   const openFile = (path: string) => { if (local) openQuietly(path) }
@@ -168,9 +176,11 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   const copy = project.worktree_copy ?? []
   const choices = copyChoices(status?.copy_candidates ?? [], copy, paths)
   const saveCopy = (next: string[]) => updateGroup(project.id, { worktree_copy: next }).catch((e) => setError(problemLine(e, { action: 'save the copied files' })))
+  const brokenLine = broken && !error ? (broken.status === 'missing' ? memberMissingError(broken.name, folder) : memberNotGitError(broken.name)) : ''
 
   return (
     <>
+      <div role="status" aria-live="polite" aria-label={repositoriesSpoken({ error, action, removedLine: removed ? GROUP_COPY.removed(removed.name) : '', brokenLine })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader title={GROUP_COPY.repositories} description={`${project.name} · ${folder}`} onClose={close} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: 4 }}>
         <div testId="repositories-list" style={{ display: 'flex', flexDirection: 'column', borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, overflow: 'hidden' }}>
@@ -190,7 +200,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
               onOwnProject={() => void addProjectToCurrentSpace(absolute(member.path)).catch((e) => setError(problemLine(e, { action: 'add this project' })))}
             />
           ))}
-          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} compact={window.width < 520} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path)} dismissing={dismissing === member.path} onDismiss={() => void dismissPending(member.path)} retrying={retrying} onRetry={() => void retryPending(false)} />)}
+          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} compact={window.width < 520} locked={!!action} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path, member.name)} dismissing={dismissing === member.path} onDismiss={() => void dismissPending(member.path, member.name)} retrying={retrying} onRetry={() => void retryPending(false)} />)}
         </div>
         {pending.filter((m) => m.problem).map((member) => {
           const view = describe({ data: { problem: member.problem } }, { action: `add ${member.name}` })
@@ -200,15 +210,15 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
               tone="warning"
               title={view.title}
               body={view.body}
-              primary={{ label: view.action?.label ?? 'Try again', busy: retrying, onClick: () => void retryPending(view.action?.params?.copy_large === true), testId: `repositories-pending-retry-${member.path}` }}
-              secondary={{ label: GROUP_COPY.shallowClone, busy: retrying, onClick: () => void retryPending(false, true), testId: `repositories-pending-shallow-${member.path}` }}
+              primary={{ label: view.action?.label ?? 'Try again', busy: retrying, disabled: !!action && !retrying, onClick: () => void retryPending(view.action?.params?.copy_large === true), testId: `repositories-pending-retry-${member.path}` }}
+              secondary={{ label: GROUP_COPY.shallowClone, busy: retrying, disabled: !!action && !retrying, onClick: () => void retryPending(false, true), testId: `repositories-pending-shallow-${member.path}` }}
               detail={view.detail}
               testId={`repositories-pending-problem-${member.path}`}
             />
           )
         })}
         <div style={{ display: 'flex' }}>
-          <Button testId="repositories-add" variant="ghost" size="sm" icon={N.plus} onClick={onAdd}>{GROUP_COPY.addRepositories}</Button>
+          <Button testId="repositories-add" variant="ghost" size="sm" icon={N.plus} disabled={!!action} onClick={onAdd}>{GROUP_COPY.addRepositories}</Button>
         </div>
         {removed && (
           <Rise kind="row">
@@ -218,7 +228,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
             </div>
           </Rise>
         )}
-        {broken && !error && <Label color={t.red} size={12} lineHeight={17}>{broken.status === 'missing' ? memberMissingError(broken.name, folder) : memberNotGitError(broken.name)}</Label>}
+        {brokenLine && <Label color={t.red} size={12} lineHeight={17}>{brokenLine}</Label>}
         {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
         <Label color={t.textTertiary} size={12} lineHeight={17}>{GROUP_COPY.membersNote}</Label>
 
@@ -233,7 +243,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
             </div>
             {status && (shared.length === 2
               ? local && <Button testId="repositories-open-agents" variant="ghost" size="sm" onClick={() => openFile(`${project.path}/AGENTS.md`)}>{GROUP_COPY.openAgentsMd}</Button>
-              : <Button testId="repositories-create-files" size="sm" busy={creating} onClick={() => void createFiles()}>{creating ? GROUP_COPY.creating : GROUP_COPY.createFiles}</Button>)}
+              : <Button testId="repositories-create-files" size="sm" busy={creating} disabled={!!action && !creating} onClick={() => void createFiles()}>{creating ? GROUP_COPY.creating : GROUP_COPY.createFiles}</Button>)}
           </div>
         </Section>
 
@@ -273,7 +283,7 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
 }
 
 /** A repository another machine added to this group: cloning here, or waiting for Try again. Never first in the list. */
-function PendingRow({ member, compact, cancelling, onCancel, dismissing, onDismiss, retrying, onRetry }: { member: PendingMember; compact: boolean; cancelling: boolean; onCancel: () => void; dismissing: boolean; onDismiss: () => void; retrying: boolean; onRetry: () => void }) {
+function PendingRow({ member, compact, locked, cancelling, onCancel, dismissing, onDismiss, retrying, onRetry }: { member: PendingMember; compact: boolean; locked: boolean; cancelling: boolean; onCancel: () => void; dismissing: boolean; onDismiss: () => void; retrying: boolean; onRetry: () => void }) {
   const t = useTheme()
   return (
     <div testId={`repositories-pending-${member.path}`} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 50, paddingLeft: 12, paddingRight: 12, paddingTop: 7, paddingBottom: 7, borderTopWidth: 1, borderColor: t.borderLight }}>
@@ -285,16 +295,16 @@ function PendingRow({ member, compact, cancelling, onCancel, dismissing, onDismi
           : <Label color={t.textTertiary} size={11.5} lineHeight={16} font={FONT_MONO} truncate>{remoteSlug(member.remote_url) ?? member.path}</Label>}
       </div>
       {member.problem && (
-        <Button testId={`repositories-pending-dismiss-${member.path}`} variant="ghost" size="sm" busy={dismissing} onClick={onDismiss}>{GROUP_COPY.dismissClone}</Button>
+        <Button testId={`repositories-pending-dismiss-${member.path}`} variant="ghost" size="sm" busy={dismissing} disabled={locked && !dismissing} onClick={onDismiss}>{GROUP_COPY.dismissClone}</Button>
       )}
       {member.dismissed && (
-        <Button testId={`repositories-pending-try-again-${member.path}`} variant="ghost" size="sm" busy={retrying} onClick={onRetry}>{GROUP_COPY.tryAgain}</Button>
+        <Button testId={`repositories-pending-try-again-${member.path}`} variant="ghost" size="sm" busy={retrying} disabled={locked && !retrying} onClick={onRetry}>{GROUP_COPY.tryAgain}</Button>
       )}
       {!member.problem && !member.dismissed && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Spinner size={12} />
           <Label color={t.textTertiary} size={12} lineHeight={16}>{cloneProgressLabel(member.progress, compact)}</Label>
-          <Button testId={`repositories-pending-cancel-${member.path}`} variant="ghost" size="sm" busy={cancelling} onClick={onCancel}>{GROUP_COPY.cancelClone}</Button>
+          <Button testId={`repositories-pending-cancel-${member.path}`} variant="ghost" size="sm" busy={cancelling} disabled={locked && !cancelling} onClick={onCancel}>{GROUP_COPY.cancelClone}</Button>
         </div>
       )}
     </div>
@@ -371,6 +381,7 @@ function AddRepositories({ project, onDone }: { project: Project; onDone: () => 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(0)
   const folder = local ? tildify(project.path, homedir()) : project.path
   const group = folderName(project.path)
 
@@ -409,12 +420,17 @@ function AddRepositories({ project, onDone }: { project: Project; onDone: () => 
     const next = orderMemberPaths([...members, ...selected])
     const invalid = memberSelectionError(next)
     if (invalid) return setError(invalid)
-    setBusy(true); setError('')
-    try { await updateGroup(project.id, { members: next }); onDone() } catch (e) { setError(problemLine(e, { action: 'save the repositories' })) } finally { setBusy(false) }
+    setBusy(true); setAdding(selected.length); setError('')
+    try { await updateGroup(project.id, { members: next }); onDone() } catch (e) { setError(problemLine(e, { action: 'save the repositories' })) } finally { setBusy(false); setAdding(0) }
   }
+
+  const settledLine = candidates.length
+    ? `${candidates.length} ${candidates.length === 1 ? 'repository' : 'repositories'} found`
+    : `${GROUP_COPY.nothingFoundTitle(group)}. ${GROUP_COPY.nothingFoundBody}`
 
   return (
     <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void submit() }} style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 16 }}>
+      <div role="status" aria-live="polite" aria-label={addRepositoriesSpoken({ error, action: adding ? { kind: 'adding', count: adding } : null, loading, settledLine })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <Label color={t.text} size={17} lineHeight={22} weight={600}>{GROUP_COPY.addRepositoriesTitle(project.name)}</Label>
         <Label color={t.textSecondary} size={13} lineHeight={19}>{GROUP_COPY.addRepositoriesBody(folder)}</Label>

@@ -34,6 +34,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { openExternal } from '../settings/external.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { reportProblemSpoken, type ReportProblemAction } from './reportProblemSpoken.ts'
 
 /** One staged screenshot: its bytes in memory only, named for the dialog; the report calls it `screenshot-N`. */
 interface StagedImage {
@@ -62,12 +63,16 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
   // person adds them here, landing in the editable body where they can be checked or removed.
   const [diagnostics, setDiagnostics] = useState<UnrecognizedEventEntry[]>([])
   const [diagnosticsAdded, setDiagnosticsAdded] = useState(false)
+  const [spoken, setSpoken] = useState<ReportProblemAction | null>(null)
   useEffect(() => {
     let live = true
     void getClient()
       ?.call('diagnostics.unrecognized', {})
       .then((result) => {
-        if (live) setDiagnostics(result.entries ?? [])
+        if (!live) return
+        const entries = result.entries ?? []
+        setDiagnostics(entries)
+        if (entries.length) setSpoken({ kind: 'diagnostics', count: entries.length })
       })
       .catch(() => {
         // An older daemon has no diagnostics to offer.
@@ -81,6 +86,7 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
     if (!section) return
     setBody((current) => `${current.trimEnd()}\n\n${section}`)
     setDiagnosticsAdded(true)
+    setSpoken({ kind: 'diagnostics-added' })
   }
   const stagedRef = useRef(staged)
   stagedRef.current = staged
@@ -113,6 +119,7 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
     const next = [...stagedRef.current, { hash, name, mediaType, data }]
     stagedRef.current = next
     setStaged(next)
+    setSpoken({ kind: 'staged', name: stagedImageName(next.length - 1, mediaType), count: next.length })
     return true
   }
   const stageRef = useRef(stage)
@@ -174,6 +181,7 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 16 }}>
+      <div role="status" aria-live="polite" aria-label={reportProblemSpoken(spoken)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} size={17} lineHeight={22} weight={600}>Report a problem</Label>
       <TextField testId="report-title" label="Title" value={title} onChange={setTitle} width="100%" />
       <TextArea testId="report-body" label="Details" value={body} onChange={setBody} minRows={Math.min(rows, Math.max(8, draft.body.split('\n').length))} maxRows={rows} width="100%" style={{ fontSize: 12 }} />
@@ -202,7 +210,7 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
               <Label color={t.text} size={12} truncate>{`${stagedImageName(index, image.mediaType)} · ${image.name} · ${stagedImageSize(image.data.byteLength)}`}</Label>
             </div>
             <Button testId={`report-screenshot-copy-${index}`} variant="ghost" size="sm" onClick={() => copyStaged(image, index)}>Copy image</Button>
-            <Button testId={`report-screenshot-remove-${index}`} variant="ghost" size="sm" danger onClick={() => { const next = stagedRef.current.filter((item) => item.hash !== image.hash); stagedRef.current = next; setStaged(next) }}>Remove</Button>
+            <Button testId={`report-screenshot-remove-${index}`} variant="ghost" size="sm" danger onClick={() => { const next = stagedRef.current.filter((item) => item.hash !== image.hash); stagedRef.current = next; setStaged(next); setSpoken({ kind: 'removed', name: stagedImageName(index, image.mediaType), count: next.length }) }}>Remove</Button>
           </div>
         ))}
       </div>

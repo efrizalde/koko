@@ -10,6 +10,7 @@ import {
   addStashEntry,
   parsePromptStash,
   removeStashEntry,
+  restoreStashEntry,
   serializePromptStash,
   stashNewestFirst,
   type PromptStashEntry,
@@ -60,6 +61,26 @@ export function addPromptStash(entry: PromptStashEntry): boolean {
 export function removePromptStash(id: string): boolean {
   if (!entries.some((entry) => entry.id === id)) return true;
   return publish(removeStashEntry(entries, id));
+}
+
+/**
+ * Discard one entry and hand it back with its place, so the Undo toast can
+ * restore the exact prior state. Null when it was not held or the phone
+ * could not keep the shorter list.
+ */
+export function discardPromptStash(
+  id: string,
+): { entry: PromptStashEntry; index: number } | null {
+  const index = entries.findIndex((entry) => entry.id === id);
+  if (index < 0) return null;
+  const entry = entries[index]!;
+  return publish(removeStashEntry(entries, id)) ? { entry, index } : null;
+}
+
+/** Undo a discard, back at its prior place. False when the stash filled meanwhile or the write failed. */
+export function restorePromptStash(entry: PromptStashEntry, index: number): boolean {
+  const next = restoreStashEntry(entries, entry, index);
+  return next !== null && publish(next);
 }
 
 const subscribe = (fn: () => void) => {

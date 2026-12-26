@@ -520,6 +520,10 @@ expression: scopes
   - "orchestration:read"
 - - threads.worktree.remove
   - "orchestration:operate"
+- - threads.worktree.merge_preview
+  - "orchestration:read"
+- - threads.worktree.merge
+  - "orchestration:operate"
 - - files.search
   - "orchestration:read"
 - - files.search_content
@@ -963,6 +967,8 @@ expression: scopes
 - - pals.groups.stop
   - "orchestration:operate"
 - - pals.drafts.create
+  - "orchestration:operate"
+- - pals.heartbeat
   - "orchestration:operate"
 - - pals.learning.get
   - "orchestration:read"

@@ -7,7 +7,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuSeparator, Tip } from '../nav/overlay.tsx'
-import { isMacKeys, shortcutLabel } from '../platform/keys.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
+import { shortcutLabel } from '../platform/keys.ts'
 import { toast } from '../shell/toasts.tsx'
 import { focusPane, getFocusedPaneId, usePaneAccess } from '../state.ts'
 import {
@@ -34,6 +35,7 @@ export function PalTitleActions({
   inSplit: boolean
 }) {
   const pane = usePaneAccess()
+  const findChord = useCommandChord('find-in-thread')
   const dock = useDock(threadId)
   const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
   const iconSize = size === 28 ? 'md' : 'sm'
@@ -64,7 +66,7 @@ export function PalTitleActions({
           icon={N.find}
           motion="findInThread"
           label="Find in chat"
-          shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'}
+          shortcut={findChord ? chordCaps(findChord).join('') : undefined}
           onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', threadId)}
         />
         <MenuItem

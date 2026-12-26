@@ -20,6 +20,8 @@ const STATES: Record<string, { mode: string; page?: string }> = {
   create: { mode: 'create' },
   memory: { mode: 'drawer', page: 'memory' },
   model: { mode: 'drawer', page: 'model' },
+  'heartbeat-chat': { mode: 'pal-chat', page: 'heartbeat-chat' },
+  heartbeat: { mode: 'drawer', page: 'heartbeat' },
   lifecycle: { mode: 'drawer', page: 'lifecycle' },
   'chat-apps': { mode: 'drawer', page: 'chat-apps' },
 }

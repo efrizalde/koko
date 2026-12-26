@@ -16,6 +16,7 @@ import { canSplitPane, getGroup, getSplitRoot } from '../split/store.ts'
 import { dropZoneAt, splitForZone, type DropZone } from '../split/geometry.ts'
 import { DropOverlay, paneRects } from '../split/Workspace.tsx'
 import { moveTabToGroup, reorderTab, splitTab, keepTab } from './open.ts'
+import { CHAT } from './model.ts'
 
 type Target = { kind: 'strip'; leafId: string; index: number } | { kind: 'edge'; leafId: string; zone: DropZone }
 interface Drag { leafId: string; key: string; item: TabsItem; size: 'md' | 'sm'; x: number; y: number; target?: Target; refused?: boolean }
@@ -134,7 +135,8 @@ export function TabsDragLayer() {
       style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', cursor: current.refused ? 'not-allowed' : 'grabbing' }} />}
     {current && rect && current.target?.kind === 'edge' && <DropOverlay key={`${current.target.leafId}:${current.target.zone}`} rect={{ x: rect.x, y: rect.y - origin, width: rect.width, height: rect.height }} zone={current.target.zone} whole={false} />}
     {current && <div testId="tabs-drag-ghost" style={{ position: 'absolute', left: current.x + 10, top: current.y - origin + 10, display: 'flex', alignItems: 'center', gap: 6, height: current.size === 'md' ? 28 : 24, paddingLeft: 8, paddingRight: 10, borderRadius: 8, backgroundColor: g.on ? g.denseFloat : t.surface, borderWidth: 1, borderColor: t.border, boxShadow: { offsetX: 0, offsetY: 8, blurRadius: 24, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.2)' }, pointerEvents: 'none', opacity: current.refused ? 0.6 : 1 }}>
-      {current.item.mark ? <ProviderMark kind={current.item.mark} size={14} /> : current.item.icon ? <Icon source={current.item.icon} size={14} color={t.textSecondary} /> : null}
+      {/* A Pal tab's glyph is its avatar; other `iconNode` tabs keep their ghost as it was. */}
+      {(current.key === CHAT || current.key.startsWith('thread:')) && current.item.iconNode ? current.item.iconNode : current.item.mark ? <ProviderMark kind={current.item.mark} size={14} /> : current.item.icon ? <Icon source={current.item.icon} size={14} color={t.textSecondary} /> : null}
       <Label color={t.text} size={current.size === 'md' ? 13 : 12} weight={500}>{current.item.label}</Label>
     </div>}
   </>

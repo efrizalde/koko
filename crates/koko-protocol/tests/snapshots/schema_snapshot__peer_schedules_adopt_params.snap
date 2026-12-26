@@ -285,6 +285,7 @@ expression: schema_for!(PeerSchedulesAdoptParams)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

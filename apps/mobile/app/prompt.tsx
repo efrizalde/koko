@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { promptLinkFromParams } from "../../../packages/koko-client/src/promptLinks";
+import { promptLinkFromParams, promptLinkRepoRemote } from "../../../packages/koko-client/src/promptLinks";
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../packages/koko-client/src/types";
 import { beginFreeChat, getDraft, seedComposerText, setDraft } from "../src/state/draft";
 import { supportsWorktree } from "../src/state/groups";
@@ -58,9 +58,11 @@ export default function PromptLinkRoute() {
     // spaces list that filters it) so an added repo is not reported
     // missing; the effect re-runs when the lists first populate.
     const spacesSettled = spaces.supported !== null || currentSpaceId(spaces) === null;
-    if (!waited && promptLinkWaits(link.repo, projectsLoaded, spacesSettled)) return;
+    // A vendor pull request URL names its repository when no repo does.
+    const namedRepo = link.repo ?? (promptLinkRepoRemote(link.pullRequest) ? link.pullRequest : undefined);
+    if (!waited && promptLinkWaits(namedRepo, projectsLoaded, spacesSettled)) return;
     opened.current = true;
-    const project = findPromptProject(projects, link.repo);
+    const project = findPromptProject(projects, namedRepo);
     if (project) {
       const draft = getDraft();
       setDraft(projectSwitchPatch(
@@ -76,7 +78,7 @@ export default function PromptLinkRoute() {
       setDraft({ ...providerPatch, provider: providerPatch.provider as ProviderKind });
     // Seeding prepends, so words already drafted stay. Nothing sends.
     seedComposerText("new", link.pullRequest ? `${link.text}\n\nPull request: ${link.pullRequest}` : link.text);
-    const toast = promptLinkToast(project ? undefined : link.repo, link.removedInvisible);
+    const toast = promptLinkToast(project ? undefined : namedRepo, link.removedInvisible);
     if (toast) showToast(toast);
     router.replace("/new-thread");
   }, [params, projects, projectsLoaded, spaces, waited]);

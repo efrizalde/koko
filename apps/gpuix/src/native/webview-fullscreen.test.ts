@@ -2,6 +2,8 @@
 // trusted wrapper (`webDocument`), so it is exercised here by running that wrapper script against a stood-in DOM:
 // entering fullscreen off-panel exits at once, entering in the panel stays, and leaving the panel exits.
 import { expect, test } from 'bun:test'
+import { THEMES } from '../theme.ts'
+import { figureTheme } from '../transcript/Visual.tsx'
 import { webDocument } from './webview.ts'
 
 function wrapper(kind: 'file' | 'server' | 'visual' = 'server') {
@@ -48,4 +50,19 @@ test('only preview pages carry the fullscreen permission the guard polices', () 
   expect(wrapper('server').html).toContain('allow="fullscreen" allowfullscreen')
   expect(wrapper('file').html).toContain('allow="fullscreen" allowfullscreen')
   expect(wrapper('visual').html).not.toContain('allowfullscreen')
+})
+
+test('visuals keep the surface color for inverted labels while the wrapper stays transparent', () => {
+  const visual = wrapper('visual')
+  const file = wrapper('file')
+  for (const t of [THEMES.dark, THEMES.light]) {
+    const theme = figureTheme(t)
+    expect(theme.variables['--background']).toBe(t.surface)
+    for (const page of [visual, file]) {
+      const applyTheme = page.window.kokoTheme as (value: typeof theme) => void
+      applyTheme(theme)
+    }
+    expect(visual.document.documentElement.style.background).toBe('transparent')
+    expect(file.document.documentElement.style.background).toBe(t.surface)
+  }
 })

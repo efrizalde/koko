@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -84,12 +84,18 @@ test("a preset fills only untouched fields, and Create names what is missing", (
   const preset = { id: "p", name: "Mira", description: "A planner", avatar: { kind: "emoji", emoji: "🗺️" }, hue: 200, soul: "Calm and exact." };
   const draft = { ...model.EMPTY_PAL_DRAFT, name: "Ada" };
   const filled = model.applyPreset(draft, new Set(["name"]), preset);
-  assert.deepEqual(filled, { name: "Ada", description: "A planner", emoji: "🗺️", soul: "Calm and exact.", hue: 200 });
+  assert.deepEqual(filled, { name: "Ada", description: "A planner", emoji: "🗺️", soul: "Calm and exact.", hue: 200, model: {} });
   assert.equal(model.applyPreset(filled, new Set(["name", "emoji"]), { ...preset, avatar: { kind: "emoji", emoji: "🐙" }, hue: 5 }).emoji, "🗺️");
   assert.equal(model.createProblem(model.EMPTY_PAL_DRAFT), "Add a name to create this Pal.");
   assert.equal(model.createProblem({ ...filled, soul: "x".repeat(12002) }), "The personality is 2 characters too long.");
-  assert.equal(model.createProblem(filled), null);
-  assert.deepEqual(model.createParams({ ...filled, name: " Ada " }), { name: "Ada", description: "A planner", avatar: { kind: "emoji", emoji: "🗺️" }, hue: 200, soul: "Calm and exact." });
+  assert.equal(model.createProblem(filled), "Choose a model to create this Pal.");
+  assert.equal(model.createProblem({ ...filled, model: { provider: { kind: "codex", instance: "default" } } }), "Choose a model to create this Pal.");
+  const chosen = { provider: { kind: "codex", instance: "default" }, model: "gpt-5.4" };
+  const ready = { ...filled, model: chosen };
+  assert.equal(model.createProblem(ready), null);
+  const params = model.createParams({ ...ready, name: " Ada " });
+  assert.deepEqual(params.capabilities.model, chosen);
+  assert.equal(params.name, "Ada");
   assert.equal(model.charCount("héllo", 12000), "5 / 12000");
 });
 
@@ -187,4 +193,25 @@ test("a settled turn with memory calls gets a receipts row under its reply", () 
   assert.ok(at < kinds.indexOf("turn_end"), kinds.join());
   const row = rows(blocks, new Set()).find((r) => r.kind === "memory");
   assert.deepEqual(row.receipts.remembered, [{ scope: "user", name: "user_tea", title: "Likes tea" }]);
+});
+
+test("a Pal chat composer speaks to the Pal", () => {
+  assert.equal(model.palPlaceholder("Vega", false), "Message Vega…");
+  assert.equal(model.palPlaceholder("  ", false), "Message your Pal…");
+  assert.equal(model.palPlaceholder("Vega", true), "Ask for follow-up changes…");
+});
+
+test("a Pal chat hides the coding controls and keeps Stop", () => {
+  const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const screen = source("app/thread/[id].tsx");
+  assert.match(screen, /chatOnly=\{!!pal\}/);
+  assert.match(screen, /onSteer=\{thread && !subagent && !pal &&/);
+  assert.match(screen, /!pal && thread && threadRunning && \(\s*<ProjectContextRow/);
+  assert.match(screen, /\{!pal && <InspectorColumn/);
+  assert.match(source("src/features/ThreadHeader.tsx"), /\{!pal && <WorkspaceMenu/);
+  assert.match(source("src/features/ComposerControls.tsx"), /if \(chatOnly\)/);
+  const composer = source("src/features/Composer.tsx");
+  assert.match(composer, /chatOnly \? \[\] : \[\{\s*title: "Workspace"/);
+  assert.match(composer, /running && !chatOnly && \(/);
+  assert.match(composer, /chatOnly && running && onStop && !empty/);
 });

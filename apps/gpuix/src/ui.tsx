@@ -156,7 +156,7 @@ export function ProviderMark({ kind, size = 14, tone = 'default' }: { kind: stri
   const t = useTheme()
   const style = { width: size, height: size, flexShrink: 0, pointerEvents: 'none' as const }
   if (kind === 'opencode') return <img src={PROVIDER_IMAGES.opencode[t.variant]} objectFit="contain" style={style} />
-  if (kind === 'omp' || kind === 'antigravity') return <img src={PROVIDER_IMAGES[kind]} objectFit="contain" style={style} />
+  if (kind === 'omp' || kind === 'antigravity' || kind === 'muse') return <img src={PROVIDER_IMAGES[kind]} objectFit="contain" style={style} />
   const source = PROVIDER_VECTORS[kind]
   if (source) return <svg source={source} style={{ ...style, color: kind === 'claude-code' || kind === 'claudeAgent' ? '#D97757' : kind === 'codex' && tone === 'header' ? t.textSecondary : t.text, opacity: kind === 'codex' && tone === 'header' ? 0.85 : 1 }} />
   return <Icon name="bot" size={size} color={t.iconSecondary} />

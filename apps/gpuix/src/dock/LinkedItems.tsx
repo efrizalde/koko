@@ -20,6 +20,7 @@ import { machineOfThreadId, ownProjectId, threadSyncKey, useApp, useMachineView,
 import { Label, useTheme } from '../ui.tsx'
 import { column, row } from '../usage/controls.tsx'
 import { appendLinkedIssues, LINKED_SORTS, linkedItemKey, linkedSortOf, matchingLinkedItems, restoreLinkedView, sortLinkedPulls, type LinkedItem, type LinkedSort, type LinkedView } from './linkedItemsModel.ts'
+import { linkedItemsSpoken } from './linkedItemsSpoken.ts'
 import { DockEmpty } from './parts.tsx'
 import { chooseTab, setDock } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -140,7 +141,10 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
   }
   const failure = page?.failures[0]
   const error = page?.error ?? (failure && { message: failure.error, data: { problem: failure.problem } })
+  const emptyText = query.trim() ? `No matching ${noun}` : `No ${state === 'all' ? '' : state + ' '}${noun}`
+  const spoken = linkedItemsSpoken({ query, noun, results: rows.length, loaded: !!page, failed: !!error, more: page?.next !== undefined, emptyText })
   return <>
+    <div testId="dock-links-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ ...column, padding: 12, gap: 8, flexShrink: 0 }}>
       <div style={{ ...row, gap: 8 }}>
         <Segmented testId="dock-links-kind" size="sm" tone="neutral" aria-label="Project items" options={KINDS} value={kind} onChange={value => { update({ ...view, kind: value as LinkedView['kind'] }); setQuery(''); refresh() }} />
@@ -162,7 +166,7 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
         <Problem error={error} projectId={project.id} noun={noun} refresh={refresh} />
       </div>}
       {page && !error && !rows.length && <div key="empty" testId="dock-links-empty" style={{ ...column, padding: 20, gap: 8, alignItems: 'flex-start' }}>
-        <Label color={t.text} size={14} weight={500}>{query.trim() ? `No matching ${noun}` : `No ${state === 'all' ? '' : state + ' '}${noun}`}</Label>
+        <Label color={t.text} size={14} weight={500}>{emptyText}</Label>
         {query.trim() && <Button size="sm" onClick={() => setQuery('')}>Clear search</Button>}
       </div>}
       {rows.map((item, i) => {

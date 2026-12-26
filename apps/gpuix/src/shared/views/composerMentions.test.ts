@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
+import { fuzzyScore, hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
 import type { PullRequest } from '../../../../../packages/koko-client/src/types.ts'
 
 const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): PullRequest => ({
@@ -13,6 +13,15 @@ const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): Pu
   author: 'ana',
   updated_at: '2026-12-11T00:00:00Z',
   ...extra,
+})
+
+test('mention scores prefer a later word start and treat query punctuation literally', () => {
+  for (const separator of [' ', '\t', '\u3000', ':', '_', '-']) {
+    expect(fuzzyScore('xa+b' + separator + 'A+B', ' a+b ')).toBe(2.04)
+  }
+  expect(fuzzyScore('za+b', 'a+b')).toBe(4.01)
+  expect(fuzzyScore('aaab', 'a+b')).toBeNull()
+  expect(fuzzyScore('x---', '--')).toBe(2.01)
 })
 
 describe('mentionAtCaret', () => {

@@ -126,6 +126,16 @@ export function wakeCountdown(thread: Pick<Thread, "snoozed_until" | "snoozed_in
   return `in ${Math.floor(hours / 24)}d`;
 }
 
+/**
+ * The composer strip line on a snoozed thread, identical on desktop and
+ * mobile: the wake time and countdown, and that sending cancels it.
+ * Callers show it only while `isSnoozed` holds.
+ */
+export function snoozeStripText(thread: Pick<Thread, "snoozed_until" | "snoozed_indefinitely">, now = Date.now()): string {
+  if (thread.snoozed_indefinitely) return "Snoozed indefinitely. Sending cancels the snooze.";
+  return `Snoozed ${wakeLabel(thread, new Date(now))} (${wakeCountdown(thread, now)}). Sending cancels the reminder.`;
+}
+
 const DURATION = /^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)$/i;
 const UNIT_MS: Record<string, number> = {
   m: 60_000, min: 60_000, mins: 60_000, minute: 60_000, minutes: 60_000,

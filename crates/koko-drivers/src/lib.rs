@@ -64,6 +64,7 @@ pub mod login_recipes;
 pub mod login_refresh;
 pub mod mcp_apps;
 pub mod models;
+pub mod muse;
 mod ndjson;
 pub mod no_browser;
 pub mod omp_profile;
@@ -1063,6 +1064,7 @@ mod lifecycle_tests {
                     // Cursor runs in Auto; Grok Build works in any mode.
                     ProviderKind::Cursor | ProviderKind::GrokBuild => PermissionMode::Auto,
                     ProviderKind::Antigravity => PermissionMode::FullAccess,
+                    ProviderKind::Muse => PermissionMode::AcceptEdits,
                     _ => PermissionMode::Supervised,
                 },
                 native_tool_bridge: None,

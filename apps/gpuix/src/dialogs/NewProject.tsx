@@ -13,6 +13,7 @@ import { problemLine } from '../problems/describe.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { getClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { newProjectSpoken } from './newProjectSpoken.ts'
 import { showDialog } from './store.ts'
 
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
@@ -20,27 +21,29 @@ const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).
 export function NewProject({ paths, close }: { paths: string[]; close: () => void }) {
   const t = useTheme()
   const [main, setMain] = useState(paths[0])
-  const [busy, setBusy] = useState(false)
+  const [creating, setCreating] = useState<string | null>(null)
+  const busy = creating !== null
   const [error, setError] = useState('')
   const supported = supportsProjectRoots(getClient()?.info?.features)
   const rest = paths.filter((path) => path !== main)
 
   const create = async () => {
     if (busy || !supported) return
-    setBusy(true); setError('')
+    setCreating(folderName(main)); setError('')
     try {
       const project = await addProjectToCurrentSpace(main)
       if (project) showDialog({ kind: 'folders', projectId: project.id, initialPaths: rest })
       else close()
     } catch (e) {
       setError(problemLine(e, { action: 'add this project' }))
-      setBusy(false)
+      setCreating(null)
     }
   }
 
   return (
     <Dialog onClose={() => { if (!busy) close() }} width={512} testId="new-project-folders">
       <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void create() }}>
+        <div role="status" aria-live="polite" aria-label={newProjectSpoken({ creating })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <DialogHeader title="New project" description={`${paths.length} folders picked. Choose the main folder.`} onClose={close} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: 4 }}>
           <div role="radiogroup" aria-label="Main folder" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>

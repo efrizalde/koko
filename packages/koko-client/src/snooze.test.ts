@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, wakeCountdown, wakeLabel } from "./snooze.ts";
+import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, snoozeStripText, wakeCountdown, wakeLabel } from "./snooze.ts";
 import type { Thread } from "./types.ts";
 
 const thread = (patch: Partial<Thread>): Thread => ({ id: "t", updated_at: "2026-12-15T00:00:00Z", ...patch }) as Thread;
@@ -79,5 +79,11 @@ describe("wake labels", () => {
     expect(wakeCountdown(thread({ snoozed_until: "2026-12-15T12:25:00Z" }), now)).toBe("in 25m");
     expect(wakeCountdown(thread({ snoozed_indefinitely: true }), now)).toBe("indefinitely");
     expect(wakeLabel(thread({ snoozed_indefinitely: true }))).toBe("indefinitely");
+  });
+  test("strip text names the wake and that sending cancels", () => {
+    const now = new Date(2026, 11, 15, 12, 0).getTime();
+    const until = new Date(2026, 11, 15, 12, 25).toISOString();
+    expect(snoozeStripText(thread({ snoozed_until: until }), now)).toMatch(/^Snoozed until .+ \(in 25m\)\. Sending cancels the reminder\.$/);
+    expect(snoozeStripText(thread({ snoozed_indefinitely: true }), now)).toBe("Snoozed indefinitely. Sending cancels the snooze.");
   });
 });

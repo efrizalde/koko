@@ -60,6 +60,7 @@ import { PickerChip } from '../kit/PickerChip.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useFooterFit } from './footerWidth.tsx'
+import { modelPickerSpoken } from './modelPickerSpoken.ts'
 import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { G } from './glyphs.ts'
@@ -815,19 +816,34 @@ function ModelPickerPanel({
     )
   }
   // The empty states and the result cap, after the rows in either list.
+  const customAvailable = blocks.some((b) => b.key === 'custom')
+  const emptyText = showFavorites
+    ? search ? `No favorites match “${search}”` : 'Star a model to keep it here, whichever agent it belongs to.'
+    : `No models match “${search}”`
+  const modelCount = rows.filter((row) => row.kind === 'model').length
+  const spoken = modelPickerSpoken({
+    query,
+    favorites: showFavorites,
+    loading: !showFavorites && catalogLoading && catalog.length === 0,
+    count: modelCount,
+    total: showFavorites ? modelCount : results.length,
+    shown: Math.min(SEARCH_RESULT_LIMIT, results.length),
+    custom: customAvailable,
+    emptyText,
+  })
   const notes: [string, ReactNode][] = []
   if (showFavorites && !rows.length)
     notes.push(['note:favorites', (
       <div style={{ display: 'flex', justifyContent: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 28, paddingBottom: 28 }}>
         <Label color={muted(t, 0.7)} style={{ textAlign: 'center' }}>
-          {query.trim() ? `No favorites match “${query.trim()}”` : 'Star a model to keep it here, whichever agent it belongs to.'}
+          {emptyText}
         </Label>
       </div>
     )])
-  if (!showFavorites && query.trim() && results.length === 0 && !blocks.some((b) => b.key === 'custom'))
+  if (!showFavorites && search && results.length === 0 && !customAvailable)
     notes.push(['note:none', (
       <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24, paddingBottom: 24 }}>
-        <Label color={muted(t, 0.7)}>{`No models match “${query.trim()}”`}</Label>
+        <Label color={muted(t, 0.7)}>{emptyText}</Label>
       </div>
     )])
   if (!showFavorites && results.length > SEARCH_RESULT_LIMIT)
@@ -861,6 +877,7 @@ function ModelPickerPanel({
     <div style={{ display: 'flex', flexDirection: 'row', height: PANEL_HEIGHT }}>
       {rail}
       <div style={{ display: 'flex', flexDirection: 'column', width: PANE_WIDTH, minWidth: 0, height: '100%' }}>
+        <div testId="model-picker-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {follow && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, paddingLeft: 12, paddingRight: 12, flexShrink: 0 }}>
             <Label color={t.textSecondary} size={13} truncate>

@@ -27,6 +27,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -265,7 +266,7 @@ fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
 
 /// Handle a session request. Every refusal is logged under `koko::network::session` without the
 /// token, signature or nonce.
-pub async fn serve(State(state): State<AppState>, Peer(peer): Peer, Json(request): Json<SessionRequest>) -> Response {
+pub async fn serve(State(state): State<AppState>, Peer(peer): Peer, body: Bytes) -> Response {
     let network = &state.network;
     let Some(membership) = network.membership() else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "the machine network is unavailable on this machine");
@@ -276,6 +277,10 @@ pub async fn serve(State(state): State<AppState>, Peer(peer): Peer, Json(request
         return refuse(StatusCode::NOT_FOUND, "the machine network is turned off on this machine");
     }
     let Some(peer) = peer else { return refuse(StatusCode::BAD_REQUEST, "the source address is unknown") };
+    let request: SessionRequest = match crate::http::parse_json_body(&body, "send a session request as a JSON object") {
+        Ok(request) => request,
+        Err(message) => return refuse(StatusCode::BAD_REQUEST, message),
+    };
     if let Some(notice) = removal_notice(network, membership, &request) {
         tracing::info!(target: "koko::network::session", machine = %request.from, source = %peer.ip(), "told a removed machine that it was removed");
         return (StatusCode::FORBIDDEN, Json(notice)).into_response();

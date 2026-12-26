@@ -126,6 +126,7 @@ expression: schema_for!(SessionsScanChanged)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

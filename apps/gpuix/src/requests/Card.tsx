@@ -297,7 +297,7 @@ function FileRow({ path, stats }: { path: string; stats?: { added: number; remov
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
       <Icon source={T.file} size={14} color={k.t.textSecondary} />
-      <Label color={k.t.text} size={13} lineHeight={18} weight={500}>{name}</Label>
+      <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate>{name}</Label>
       {dir && <Label color={k.t.textTertiary} size={11} lineHeight={16} font={FONT_MONO} truncate>{dir}</Label>}
       <div style={{ flexGrow: 1 }} />
       {stats && (

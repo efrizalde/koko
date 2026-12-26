@@ -3,7 +3,7 @@
 // once a minute while shown; the daemon wakes the thread on send, so the
 // strip clears itself through the live thread update.
 import { useEffect, useState } from 'react'
-import { isSnoozed, wakeCountdown, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, snoozeStripText } from '../../../../packages/koko-client/src/snooze.ts'
 import { Button } from '../kit/Button.tsx'
 import { showDialog } from '../dialogs/store.ts'
 import { Icon } from '../icons.tsx'
@@ -24,9 +24,7 @@ export function SnoozeStrip({ thread }: { thread: StateThread }) {
     return () => clearInterval(tick)
   }, [snoozed, thread.snoozed_until])
   if (!snoozed) return null
-  const text = thread.snoozed_indefinitely
-    ? 'Snoozed indefinitely. Sending cancels the snooze.'
-    : `Snoozed ${wakeLabel(thread, new Date(now))} (${wakeCountdown(thread, now)}). Sending cancels the reminder.`
+  const text = snoozeStripText(thread, now)
   return (
     <TrayFrame testId="snooze-strip">
       <div role="status" aria-live="polite" aria-label={text} style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, minHeight: 32, paddingLeft: 4, paddingRight: 2 }}>

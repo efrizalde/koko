@@ -410,9 +410,15 @@ fn walk(root: &Path) -> (Vec<String>, Vec<String>) {
 /// Search key: case-folded and Unicode-normalized, so a name stored composed
 /// matches a query typed decomposed (and back). Only the key is normalized;
 /// results keep their original paths, and look-alike collisions stay separate.
-fn search_key(text: &str) -> String {
+fn search_key(text: &str, key: &mut String) {
     use unicode_normalization::UnicodeNormalization;
-    text.to_lowercase().nfc().collect()
+    key.clear();
+    if text.is_ascii() {
+        key.push_str(text);
+        key.make_ascii_lowercase();
+    } else {
+        key.extend(text.to_lowercase().nfc());
+    }
 }
 
 /// Score paths against a query across the full candidate set, then apply the
@@ -427,23 +433,27 @@ pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
 /// Every match, best first, borrowed: delivery checks walk this until the
 /// limit is filled with paths that may still be shown.
 fn rank_refs<'a>(files: &'a [String], query: &str) -> Vec<&'a str> {
-    let query = search_key(query.trim());
+    let mut key = String::new();
+    search_key(query.trim(), &mut key);
+    let query = key.as_str();
+    let mut lower = String::new();
     let mut scored: Vec<(u32, usize, &str)> = files
         .iter()
         .filter_map(|path| {
-            let lower = search_key(path);
-            let name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
-            let score = if query.is_empty() {
-                1
-            } else if name == query {
+            if query.is_empty() {
+                return Some((1, path.len(), path.as_str()));
+            }
+            search_key(path, &mut lower);
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            let score = if name == query {
                 5
-            } else if name.starts_with(&query) {
+            } else if name.starts_with(query) {
                 4
-            } else if name.contains(&query) {
+            } else if name.contains(query) {
                 3
-            } else if lower.contains(&query) {
+            } else if lower.contains(query) {
                 2
-            } else if is_subsequence(&query, &lower) {
+            } else if is_subsequence(query, &lower) {
                 1
             } else {
                 return None;
@@ -2206,6 +2216,14 @@ mod tests {
         let files = vec!["src/views/sidebar.rs".into(), "docs/side-notes.md".into(), "src/app.rs".into(), "README.md".into()];
         let ranked = rank(&files, "side", 10);
         assert_eq!(ranked, vec!["docs/side-notes.md", "src/views/sidebar.rs"]);
+    }
+
+    #[test]
+    fn ranking_reuses_keys_across_ascii_and_unicode_paths() {
+        let files = vec!["Very/Long/Previous/Name.rs".into(), "K.rs".into(), "src/K.rs".into(), "k".into()];
+        assert_eq!(rank(&files, " K.RS ", 10), ["K.rs", "src/K.rs"]);
+        assert_eq!(rank(&files, "K.rs", 10), ["K.rs", "src/K.rs"]);
+        assert_eq!(rank(&files, "  ", 10), ["k", "K.rs", "src/K.rs", "Very/Long/Previous/Name.rs"]);
     }
 
     #[test]

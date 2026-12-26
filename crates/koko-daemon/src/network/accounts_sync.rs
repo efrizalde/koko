@@ -94,6 +94,7 @@ fn installed_here(state: &AppState) -> Vec<ProviderKind> {
     let settings = state.settings.get();
     ProviderKind::ALL
         .into_iter()
+        .filter(|kind| kind.older_peers_read())
         .filter(|kind| {
             let provider = crate::settings::provider_settings(&settings, *kind, None);
             let binary = provider.binary.map(std::path::PathBuf::from);
@@ -237,17 +238,13 @@ pub fn own_holdings(state: &AppState) -> MachineHoldings {
 /// Record what this machine holds, from a full account list. The next sync pass sends it.
 pub fn publish_holdings(state: &AppState, accounts: &[AccountSummary]) {
     let mut holdings = MachineHoldings {
-        premigration: crate::accounts_shared::premigration(&state.store),
+        // Only kinds every machine reads: one that an older daemon can't read fails the whole set there.
+        premigration: crate::accounts_shared::premigration(&state.store).into_iter().filter(|(kind, _)| kind.older_peers_read()).collect(),
         installed: Some(installed_here(state)),
-        // Never ACP agents: daemons before 0.28 can't read the `acp` kind, and one they can't read fails the whole set.
-        threads: state
-            .store
-            .thread_provider_kinds()
-            .ok()
-            .map(|kinds| kinds.into_iter().filter(|kind| *kind != ProviderKind::Acp).collect()),
+        threads: state.store.thread_provider_kinds().ok().map(|kinds| kinds.into_iter().filter(|kind| kind.older_peers_read()).collect()),
         ..Default::default()
     };
-    for summary in accounts.iter().filter(|summary| summary.provider.kind != ProviderKind::Acp) {
+    for summary in accounts.iter().filter(|summary| summary.provider.kind.older_peers_read()) {
         // A harness that isn't installed has nothing to say about its terminal login.
         if summary.terminal && summary.status == AccountStatus::Unknown {
             continue;
@@ -519,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn holdings_never_name_acp_agents_which_older_peers_cannot_read() {
+    fn holdings_never_name_kinds_older_peers_cannot_read() {
         let root = std::env::temp_dir().join(format!("koko-holdings-acp-{}", uuid::Uuid::now_v7()));
         let paths = crate::config::Paths::resolve(Some(root.join("data"))).unwrap();
         let state = AppState::initialize(&paths).unwrap();
@@ -539,10 +536,12 @@ mod tests {
             terminal: false,
             checked_at: None,
         };
-        publish_holdings(&state, &[acp]);
+        let mut muse = acp.clone();
+        muse.provider = koko_protocol::ProviderInstance::default_for(ProviderKind::Muse);
+        publish_holdings(&state, &[acp, muse]);
         let text = serde_json::to_string(&own_holdings(&state)).unwrap();
-        assert!(!text.contains("\"acp\""), "{text}");
-        // What a daemon before ACP agents parses: every kind it knows, or it drops the machine's whole set.
+        assert!(!text.contains("\"acp\"") && !text.contains("\"muse\""), "{text}");
+        // What a daemon before these kinds parses: every kind it knows, or it drops the machine's whole set.
         let older: MachineHoldings = serde_json::from_str(&text).unwrap();
         assert!(older.accounts.is_empty());
         let _ = std::fs::remove_dir_all(&root);

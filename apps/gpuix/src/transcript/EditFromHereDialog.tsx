@@ -13,13 +13,14 @@ import { problemSentence } from '../problems/sentence.ts'
 import { useApp } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { editFromHere } from './editFromHere.ts'
+import { editFromHereSpoken } from './editFromHereSpoken.ts'
 
 export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threadId: ThreadId; turnId: TurnId; parts: ContentPart[]; onClose: () => void }) {
   const t = useTheme()
   const threads = useApp((s) => s.threads)
   const thread = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread : s.threads.find((th) => th.id === threadId)))
   const [restoreFiles, setRestoreFiles] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'keep' | 'revert' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -28,7 +29,7 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
 
   const confirm = async () => {
     if (busy) return
-    setBusy(true)
+    setBusy(restoreFiles ? 'revert' : 'keep')
     setError(null)
     try {
       await editFromHere(threadId, turnId, restoreFiles, parts)
@@ -36,12 +37,13 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
     } catch (e) {
       if (!alive.current) return
       setError(problemSentence(e, { action: 'rewind this thread' }))
-      setBusy(false)
+      setBusy(null)
     }
   }
 
   return (
     <AlertDialog open onOpenChange={(open) => { if (!open && !busy) onClose() }} testId="edit-from-here-dialog">
+      <div testId="edit-from-here-announcer" role="status" aria-live="polite" aria-label={editFromHereSpoken({ busy, error })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <AlertDialogHeader>
         <AlertDialogTitle>Edit from here</AlertDialogTitle>
         <AlertDialogDescription>
@@ -54,7 +56,7 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
           label="Keep changes"
           detail="Rewind the conversation only. Files stay as they are now."
           checked={!restoreFiles}
-          disabled={busy}
+          disabled={!!busy}
           onSelect={() => setRestoreFiles(false)}
         />
         <Choice
@@ -62,7 +64,7 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
           label="Revert"
           detail={revertBlocked ?? 'Rewind, and restore files to before this message. Later edits, including yours, are undone.'}
           checked={restoreFiles}
-          disabled={busy || !!revertBlocked}
+          disabled={!!busy || !!revertBlocked}
           onSelect={() => setRestoreFiles(true)}
         />
         {error && (
@@ -72,14 +74,14 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
         )}
       </div>
       <AlertDialogFooter>
-        <Button size="lg" variant="secondary" disabled={busy} onClick={onClose}>
+        <Button size="lg" variant="secondary" disabled={!!busy} onClick={onClose}>
           Cancel
         </Button>
         <Button
           size="lg"
           variant={restoreFiles ? 'destructive' : 'primary'}
           testId="edit-from-here-confirm"
-          busy={busy}
+          busy={!!busy}
           onClick={() => void confirm()}
         >
           {restoreFiles ? 'Revert' : 'Rewind'}

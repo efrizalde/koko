@@ -6,6 +6,26 @@ The desktop memory logger writes JSONL once per minute in the client configurati
 
 In replay, decoding large images caused transient allocations. Smaller image work and prompt release reduced the peak and improved post-navigation recovery. Active conversations in development React exposed a separate retention path. When retesting, label the React build and workload, include the peak as well as the settled point, and capture evidence in a scratch environment.
 
+## Compare processes and retained transcripts
+
+Group `memory.jsonl` by `pid` and start a new series at each launch. On Windows,
+`privateCommitMb` measures private committed memory and `privateWorkingSetMb`
+measures the private pages resident in RAM. Both use MiB. An unavailable
+counter reads `null`. On macOS use `footprintMb`.
+
+`retained` groups nonempty transcript block lists by holder. The first group
+referencing a list counts it once. In order, these are panes (including background
+tabs), hidden running sessions, hidden idle sessions, prefetched pages and
+snapshots of closed panes. Each group reports list count (`threads`), block
+count and an estimated size in KiB (`kb`). If `partial` is true, the estimate
+stopped at 2,000 values. Compare counts first. The estimate can count shared
+strings twice and omits native resources, history prefetch and pending writes.
+
+Run `bun perf/memlog/closed-panes.ts` from `apps/gpuix` to check the snapshot
+cache. Pass another checkout's `apps/gpuix` directory to compare versions.
+The script closes 32 synthetic panes with no subscribers and checks which
+lists survive a forced collection. It measures JS heap change in isolation.
+
 ## Retained reference material
 
 These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.

@@ -19,6 +19,7 @@ import { DockFooter, DockSection, ScopeHeader } from './Notes.tsx'
 import { DockEmpty, ErrorLine, Section } from './parts.tsx'
 import { isPrimary } from '../platform/keys.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { tasksPaneSpoken, TASKS_EMPTY_BODY, TASKS_EMPTY_TITLE } from './tasksPaneSpoken.ts'
 /** A task opens as a tab beside the chat (ADE-54); the Tasks page is a click away from its footer. */
 const open = (id: string) => { if (!openTabFromPane(getFocusedPaneId(), { kind: 'task', id })) { openTask(id); goPage('tasks') } }
 export function TasksPane({ thread }: { thread: Thread }) {
@@ -36,12 +37,16 @@ export function TasksPane({ thread }: { thread: Thread }) {
     entries.push({ key: task.id, height: 29, render: () => <TaskRow task={task} /> })
   }
   if (entries.length) entries.push({ key: 'footer', height: 40, render: () => <DockFooter testId="dock-all-tasks" onClick={() => { chooseFilter(project ? `project:${project}` : 'global'); goPage('tasks') }}>{sorted.length > 50 ? `Show all ${sorted.length} in Tasks` : 'Show all in Tasks'}</DockFooter> })
-  return <div testId="dock-tasks" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+  const shown = sorted.slice(0, 50)
+  const sections = [...new Set(shown.map(task => task.status))].map(status => ({ label: STATUS_LABEL[status], count: sorted.filter(task => task.status === status).length }))
+  const spoken = tasksPaneSpoken({ loaded, failed: !!error, total: sorted.length, shown: shown.length, sections })
+  return <div testId="dock-tasks" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+    <div testId="dock-tasks-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <ScopeHeader thread={thread} action={<IconButton icon={A.newTask} motion="newTask" size="sm" label="New task" testId="dock-new-task" onClick={() => setAdding(true)} />} />
     {own && <><Section label="This thread" /><TaskRow task={own} /><Section label={`${splitTaskBody(own.body).criteria.filter(c => c.checked).length} of ${splitTaskBody(own.body).criteria.length} done`}><Button variant="ghost" size="sm" onClick={() => open(own.id)}>Open task</Button></Section></>}
     {adding && <QuickAdd project={project} done={() => setAdding(false)} />}
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshTasks()} />
-    {!loaded ? <Working size={11} label="Loading tasks" style={{ height: 32, flexShrink: 0, paddingLeft: 14 }} /> : entries.length ? <TaskWindow entries={entries} testId="dock-tasks-list" /> : <DockEmpty icon={N.tasks} title="No open tasks" body="Tasks for this project appear here." />}
+    {!loaded ? <Working size={11} label="Loading tasks" style={{ height: 32, flexShrink: 0, paddingLeft: 14 }} /> : entries.length ? <TaskWindow entries={entries} testId="dock-tasks-list" /> : <DockEmpty icon={N.tasks} title={TASKS_EMPTY_TITLE} body={TASKS_EMPTY_BODY} />}
   </div>
 }
 const TaskRow = memo(function TaskRow({ task }: { task: TaskItem }) {
