@@ -29,6 +29,7 @@ import { switchSpace } from './current.ts'
 import { SPACE_GLYPHS } from './glyphs.ts'
 import { SpaceLogo } from './SpaceLogo.tsx'
 import { createSpace, moveProjectToSpace, updateSpace, useSpaces } from './store.ts'
+import { spaceEditorSpoken, type SpaceEditorAction } from './spaceEditorSpoken.ts'
 import { closeSpaceEditor, useSpaceUi } from './ui.ts'
 import { isPrimary } from '../platform/keys.ts'
 
@@ -66,6 +67,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [action, setAction] = useState<SpaceEditorAction | null>(null)
   const [fileHover, setFileHover] = useState(false)
   const [zone, setZone] = useState<Zone>('name')
   const [gridIndex, setGridIndex] = useState(0)
@@ -82,32 +84,37 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
 
   const changed = mode === 'create' || trimmed !== space?.name || color !== space?.color || !sameLogo(logo, stored)
   const canSave = trimmed.length > 0 && !uploading && !saving && changed
+  const busy = uploading || saving
+  const close = () => { if (!busy) closeSpaceEditor() }
 
   const pick = async (paths: readonly string[] | null | undefined) => {
     const path = paths?.[0]
-    if (!path) return
+    if (!path || busy) return
     const media = spaceLogoMediaType(path)
     const file = Bun.file(path)
     if (!media || file.size > SPACE_LOGO_MAX_BYTES) { setError(SPACE_COPY.imageError); return }
-    setError(''); setUploading(true)
+    const fileName = path.split(/[\\/]/).pop() || path
+    setError(''); setUploading(true); setAction({ kind: 'uploading', name: fileName })
     try {
       const [bytes, asset] = await Promise.all([file.arrayBuffer(), uploadPath(path)])
       setLogo({ kind: 'image', assetId: asset.id, preview: `data:${media};base64,${Buffer.from(bytes).toString('base64')}` })
+      setAction({ kind: 'uploaded', name: fileName })
     } catch {
       setError(SPACE_COPY.uploadFailure)
+      setAction(null)
     } finally {
       setUploading(false)
     }
   }
   const choose = async () => {
-    if (uploading) return
+    if (busy) return
     const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Choose' })
     await pick(paths)
   }
 
   const submit = async () => {
     if (!canSave) return
-    setSaving(true); setError('')
+    setSaving(true); setError(''); setAction({ kind: mode === 'create' ? 'creating' : 'saving', name: trimmed })
     try {
       if (mode === 'create') {
         const created = await createSpace(trimmed, color, toLogo(logo), { pop: !still })
@@ -128,14 +135,16 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
       }
     } catch (e) {
       setError(saveError(e))
+      setAction(null)
       setSaving(false)
     }
   }
   // Closing unmounts this editor, so `saving` is only cleared on failure.
 
   const onKey = (e: EventPayload) => {
+    if (saving) return
     const key = e.key
-    if (key === 'escape') { closeSpaceEditor(); return }
+    if (key === 'escape') { close(); return }
     if (key === 'enter' && isPrimary(e.modifiers)) { void submit(); return }
     if (key === 'tab') {
       const at = ZONES.indexOf(zone)
@@ -155,13 +164,15 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
     }
     if (key === 'enter' || key === 'space') {
       if (zone === 'upload') void choose()
-      else if (zone === 'cancel') closeSpaceEditor()
+      else if (zone === 'cancel') close()
       else if (zone === 'primary') void submit()
     }
   }
   const chooseCell = (index: number) => {
+    if (saving) return
     setGridIndex(index)
     setLogo(index === 0 ? { kind: 'initials' } : { kind: 'icon', icon: SPACE_ICONS[index - 1]! })
+    if (action?.kind === 'uploaded') setAction(null)
   }
   const selectedCell = logo.kind === 'initials' ? 0 : logo.kind === 'icon' ? SPACE_ICONS.indexOf(logo.icon) + 1 : -1
 
@@ -184,9 +195,10 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
       still={still}
       tabIndex={0}
       onKeyDown={onKey}
-      onMouseDownOutside={() => closeSpaceEditor()}
+      onMouseDownOutside={close}
       style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: 320, padding: 16, gap: 14 }}
     >
+      <div testId="space-editor-announcer" role="status" aria-live="polite" aria-label={spaceEditorSpoken({ error, action })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} size={13} weight={600}>{mode === 'create' ? SPACE_COPY.editorNewTitle : SPACE_COPY.editorEditTitle}</Label>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -199,6 +211,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
             placeholder={SPACE_COPY.namePlaceholder}
             value={name}
             width="100%"
+            disabled={saving}
             onChange={(value) => setName([...value].slice(0, SPACE_NAME_MAX).join(''))}
             onSubmit={() => void submit()}
             onFocus={() => setZone('name')}
@@ -227,15 +240,15 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: -8 }}>
-            <Button testId="space-upload" size="sm" onClick={() => void choose()}>{hasImage ? SPACE_COPY.replaceImage : SPACE_COPY.uploadImage}</Button>
-            {hasImage && <Button testId="space-remove-image" variant="ghost" size="sm" onClick={() => setLogo({ kind: 'initials' })}>{SPACE_COPY.removeImage}</Button>}
+            <Button testId="space-upload" size="sm" disabled={busy} onClick={() => void choose()}>{hasImage ? SPACE_COPY.replaceImage : SPACE_COPY.uploadImage}</Button>
+            {hasImage && <Button testId="space-remove-image" variant="ghost" size="sm" disabled={busy} onClick={() => { setLogo({ kind: 'initials' }); if (action?.kind === 'uploaded') setAction(null) }}>{SPACE_COPY.removeImage}</Button>}
           </div>
           <Label color={t.textSecondary} size={12}>{SPACE_COPY.imageHint}</Label>
         </div>
       </div>
 
       <div testId="space-swatches" style={{ display: 'flex', gap: 8, padding: 4, opacity: hasImage ? 0.5 : 1 }}>
-        {SPACE_COLORS.map((c, i) => <Swatch key={c} color={c} on={c === color} focused={zone === 'swatches' && i === colorIndex} onPick={() => { setColor(c); setZone('swatches') }} />)}
+        {SPACE_COLORS.map((c, i) => <Swatch key={c} color={c} on={c === color} focused={zone === 'swatches' && i === colorIndex} onPick={() => { if (!saving) { setColor(c); setZone('swatches') } }} />)}
       </div>
 
       <div testId="space-icons" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -262,7 +275,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
         <div style={{ display: 'flex', borderRadius: RADIUS.lg, ...focusRing(zone === 'cancel') }}>
-          <Button testId="space-cancel" onClick={() => closeSpaceEditor()}>{SPACE_COPY.cancel}</Button>
+          <Button testId="space-cancel" disabled={busy} onClick={close}>{SPACE_COPY.cancel}</Button>
         </div>
         <div style={{ display: 'flex', borderRadius: RADIUS.lg, ...focusRing(zone === 'primary') }}>
           <Button variant="primary" kbd="⌘↵" testId="space-save" disabled={!canSave} onClick={() => void submit()}>{mode === 'create' ? SPACE_COPY.create : SPACE_COPY.save}</Button>
