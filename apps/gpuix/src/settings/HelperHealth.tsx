@@ -31,28 +31,29 @@ export function HelperHealthNotice() {
   const [hadNotice, setHadNotice] = useState(false)
   if (candidates.length > 0 && !hadNotice) setHadNotice(true)
   const announcer = <div testId="settings-helper-health-announcer" role="status" aria-live="polite" aria-label={helperHealthSpoken(candidates, providerLabel, hadNotice)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-  if (candidates.length === 0) return announcer
   return (
     <>
       {announcer}
-    <Row
-      testId="settings-helper-health"
-      title={helperHealthTitle(candidates)}
-      description={
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {candidates.map((candidate) => (
-            <Label key={candidate.kind} color={t.textSecondary} size={14} lineHeight={21.7}>
-              {candidateLine(candidate, providerLabel)}
-            </Label>
-          ))}
-        </div>
-      }
-    >
-      <Badge variant="warning">Helper</Badge>
-      <Button testId="settings-helper-health-providers" size="sm" variant="ghost" label="Open agent provider settings" onClick={() => openSettingsTab('agents')}>
-        Providers
-      </Button>
-    </Row>
+      {candidates.length > 0 && (
+        <Row
+          testId="settings-helper-health"
+          title={helperHealthTitle(candidates)}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {candidates.map((candidate) => (
+                <Label key={candidate.kind} color={t.textSecondary} size={14} lineHeight={21.7}>
+                  {candidateLine(candidate, providerLabel)}
+                </Label>
+              ))}
+            </div>
+          }
+        >
+          <Badge variant="warning">Helper</Badge>
+          <Button testId="settings-helper-health-providers" size="sm" variant="ghost" label="Open agent provider settings" onClick={() => openSettingsTab('agents')}>
+            Providers
+          </Button>
+        </Row>
+      )}
     </>
   )
 }
