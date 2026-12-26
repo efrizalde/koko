@@ -17,6 +17,7 @@ import {
   type PalForm,
 } from '../../../../packages/koko-client/src/pals.ts'
 import { glyph, Icon } from '../icons.tsx'
+import { palHeartbeatMark } from '../icons/meanings.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -72,7 +73,7 @@ const PAGES: readonly PageDef[] = [
   { id: 'memory', label: 'Memory', icon: glyph('ai-brain-01'), group: 'core' },
   { id: 'model', label: 'Model', icon: glyph('cpu'), group: 'core' },
   { id: 'capabilities', label: 'Capabilities', icon: N.tasks, group: 'core' },
-  { id: 'heartbeat', label: 'Heartbeat', icon: N.clock, group: 'core' },
+  { id: 'heartbeat', label: 'Heartbeat', icon: palHeartbeatMark, group: 'core' },
   { id: 'chat-apps', label: 'Chat apps', icon: N.mention, group: 'core' },
   { id: 'advanced', label: 'Advanced', icon: N.settings, group: 'system' },
   { id: 'lifecycle', label: 'Lifecycle', icon: glyph('pause-circle'), group: 'system' },

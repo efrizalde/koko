@@ -78,11 +78,15 @@ export function HeartbeatSettings({ pal }: { pal: Pal }) {
         <Button size="sm" variant="secondary" onClick={() => update({ quiet_end: (config.quiet_end + 1) % 24 })}>{heartbeatHour(config.quiet_end)}</Button>
       </div>
       <Label size={12} color={dim}>Tap an hour to advance it. Equal hours turn quiet time off.</Label>
+    </>}
+    {h && (h.enabled || h.intentions.length > 0) && <>
       <Label size={13} weight={500} color={t.text}>Ideas to revisit</Label>
       {h.intentions.map(i => <div key={i.id} style={row}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><Label size={13} color={t.text}>{i.text}</Label></div>
         <Button size="sm" variant="secondary" onClick={() => void changeHeartbeat(pal, { action: 'forget', id: i.id })}>Forget</Button>
       </div>)}
+    </>}
+    {h?.enabled && <>
       <div style={row}>
         <div style={{ flexGrow: 1 }}><TextField label="New idea" placeholder="Something to think about" value={text} onChange={setText} /></div>
         <Button size="sm" variant="secondary" disabled={!text.trim() || text.length > 240} onClick={() => void changeHeartbeat(pal, { action: 'remember', text }).then(ok => { if (ok) setText('') })}>Save idea</Button>

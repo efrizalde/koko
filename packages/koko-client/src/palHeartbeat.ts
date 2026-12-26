@@ -1,7 +1,7 @@
 import type { HeartbeatAction, Pal } from "./types.ts"
 
 export const heartbeatConsent = "Uses Claude Code Haiku on this computer. Sends up to three recent chat prompts, a saved idea and short excerpts from the Pal’s personality and HEARTBEAT.md."
-export const heartbeatBudget = "Shared target of 100,000 tokens per month. A call can exceed the remaining estimate."
+export const heartbeatBudget = "All Pals share a 100,000-token monthly target. Checks pause after about 3,225 tokens per day. A call can exceed the estimate."
 export function heartbeatConfig(pal: Pal): Extract<HeartbeatAction, { action: "configure" }> {
   const h = pal.heartbeat
   return { action: "configure", enabled: h?.enabled ?? false, interval_minutes: h?.interval_minutes ?? 60, quiet_start: h?.quiet_start ?? 0, quiet_end: h?.quiet_end ?? 8 }

@@ -87,9 +87,11 @@ export function PalHeartbeatSettings({ pal }: { pal: Pal }) {
           </>
         )}
       </InsetGroup>
-      {h?.enabled && (
+      {h && (h.enabled || h.intentions.length > 0) && (
         <>
-          <SectionFooter>{`Tap an hour to advance it. Equal hours turn quiet time off. ${h.month_tokens.toLocaleString()} tokens this month. ${heartbeatBudget}`}</SectionFooter>
+          {h.enabled && (
+            <SectionFooter>{`Tap an hour to advance it. Equal hours turn quiet time off. ${h.month_tokens.toLocaleString()} tokens this month. ${heartbeatBudget}`}</SectionFooter>
+          )}
           <SectionHeader title="Ideas to revisit" inset />
           <InsetGroup>
             {h.intentions.map((i) => (
@@ -101,26 +103,30 @@ export function PalHeartbeatSettings({ pal }: { pal: Pal }) {
                 onPress={() => void change(pal, { action: "forget", id: i.id })}
               />
             ))}
-            <TextInput
-              style={{ color: colors.ink, padding: space.lg }}
-              placeholderTextColor={colors.muted}
-              placeholder="Something to think about"
-              accessibilityLabel="New idea"
-              value={idea}
-              maxLength={240}
-              onChangeText={setIdea}
-            />
-            <ListRow
-              title="Save idea"
-              disabled={!idea.trim()}
-              onPress={() =>
-                void change(pal, { action: "remember", text: idea }).then((saved) => {
-                  if (saved) setIdea("");
-                })
-              }
-            />
+            {h.enabled && (
+              <TextInput
+                style={{ color: colors.ink, padding: space.lg }}
+                placeholderTextColor={colors.muted}
+                placeholder="Something to think about"
+                accessibilityLabel="New idea"
+                value={idea}
+                maxLength={240}
+                onChangeText={setIdea}
+              />
+            )}
+            {h.enabled && (
+              <ListRow
+                title="Save idea"
+                disabled={!idea.trim()}
+                onPress={() =>
+                  void change(pal, { action: "remember", text: idea }).then((saved) => {
+                    if (saved) setIdea("");
+                  })
+                }
+              />
+            )}
           </InsetGroup>
-          {h.history.length > 0 && (
+          {h.enabled && h.history.length > 0 && (
             <>
               <SectionHeader title="Recent checks" inset />
               <InsetGroup>
