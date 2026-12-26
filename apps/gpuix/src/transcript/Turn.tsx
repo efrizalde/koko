@@ -19,8 +19,8 @@ import { AgentItemCard } from '../coordinator/AgentItem.tsx'
 // the answer with its error/stopped lines, the "Edited N files" card and the footer.
 import { SubagentDivider } from '../subagents/Page.tsx'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
-import { anyVisible, useTranscriptDensity } from './density.ts'
+import { useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
+import { anyVisible, memberVisible, useTranscriptDensity } from './density.ts'
 import { calendarDateKey, calendarDateLabel, elapsedSince } from '../shared/lib/format.ts'
 import { clockTime } from './clock.ts'
 import { isImageGenerationTool } from '../../../../packages/koko-client/src/toolActivity.ts'
@@ -60,7 +60,7 @@ import { agentName } from '../requests/model.ts'
 import { TurnProblem, TurnTextProblem } from './TurnProblem.tsx'
 import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
 import { isEventNotice } from './EventNotices.tsx'
-import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
+import { GROUP_TREE, HEADER_STEM, useFindInWork, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
 import { hydrateToolOutput, regenerateReply, reportError, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
 import { EditedFilesCard } from './EditedFiles.tsx'
@@ -238,11 +238,11 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   }, [roots, tasksByToolCall, group.answer, lateReport])
   const [expanded, setExpanded] = useRowState(`work:${group.key}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
-  const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)
+  const foldFindInside = useFindInWork(running ? null : settled.disclosureBlocks, ctx)
   useOpenForFind(foldFindInside, expanded, setExpanded)
   // Density (`density.ts`): a fold whose contents all fold away hides its header too; Find reveals it.
   const density = useTranscriptDensity()
-  const foldVisible = settled.disclosureBlocks.length > 0 && (density === 'all' || !!foldFindInside || anyVisible(settled.disclosureBlocks, density, group.liveThinkingId))
+  const foldVisible = settled.disclosureBlocks.length > 0 && (density === 'all' || !!foldFindInside || anyVisible(settled.disclosureBlocks, density, group.liveThinkingId, ctx.childrenByParent))
   const promptTarget = useFindTarget(group.user?.seq, 'message')
   const promptMark = useFindMark(promptTarget, promptTarget?.occurrence ?? null)
   const markPrompt = promptMark.ref
@@ -282,7 +282,11 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     [palCalm, settled.agentBlocks],
   )
   const doing = useMemo(() => running ? liveMark(group.work) : null, [running, group.work])
-  const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
+  const endsInRun = useMemo(() => {
+    if (!running || hasLiveWork) return false
+    const last = chunkRuns(roots, tasksByToolCall).at(-1)
+    return last?.kind === 'run' && last.blocks.some(block => memberVisible(block, density, group.liveThinkingId, ctx.childrenByParent))
+  }, [running, hasLiveWork, roots, tasksByToolCall, density, group.liveThinkingId, ctx.childrenByParent])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>

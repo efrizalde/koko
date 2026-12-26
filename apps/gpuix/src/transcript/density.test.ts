@@ -2,7 +2,7 @@
 // minimal also drops intermediate narration. Errors show in every mode.
 import { expect, test } from 'bun:test'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
-import { anyVisible, foldThoughts, memberVisible, narrationVisible, normalizeDensity, visibleChunks, visibleMembers } from './density.ts'
+import { anyVisible, foldThoughts, matchesWork, memberVisible, narrationVisible, normalizeDensity, visibleChunks, visibleMembers } from './density.ts'
 
 const tool = (id: string, complete: boolean, isError = false) => ({ kind: 'tool', id, complete, isError }) as unknown as Block
 const task = (id: string, status: string) => ({ kind: 'runtime_task', id, task: { status } }) as unknown as Block
@@ -72,4 +72,41 @@ test('repeated thoughts fold together, preserving failures, live thinking and th
   expect(folded.rows.map(b => b.id)).toEqual(['b', 'd', 'live'])
   expect(foldThoughts(blocks, 'live', true).rows).toBe(blocks)
   expect(foldThoughts(blocks.slice(0, 2), null, false).count).toBe(0)
+})
+
+test('hidden parents yield their visible children and Find restores the full path', () => {
+  const call = (seq: number, complete = true, isError = false) => ({
+    ...tool(String(seq), complete, isError), seq, call: { id: String(seq) },
+  }) as Extract<Block, { kind: 'tool' }>
+  const root = call(1), parent = call(2), success = call(3)
+  const nested = new Map([['1', [parent]], ['2', [success]]])
+  const run = { kind: 'run' as const, blocks: [root] }
+  expect(matchesWork(root, 3, nested)).toBe(true)
+  expect(matchesWork(root, 4, nested)).toBe(false)
+  expect(visibleChunks([run], 'minimal', null, 3, nested)).toEqual([run])
+  expect(visibleChunks([run], 'minimal', null, 4, nested)).toEqual([])
+  const running = call(4, false), failure = call(5, true, true)
+  nested.set('2', [success, running])
+  expect(anyVisible([root], 'hide-successful', null, nested)).toBe(true)
+  expect(anyVisible([root], 'hide-all', null, nested)).toBe(false)
+  nested.set('2', [success, running, failure])
+  for (const mode of ['all', 'hide-successful', 'hide-all', 'minimal'] as const) {
+    expect(anyVisible([root], mode, null, nested)).toBe(true)
+    expect(visibleChunks([run], mode, null, undefined, nested)).toEqual([run])
+    expect(visibleMembers([root], mode, null, nested)).toEqual(
+      mode === 'all' ? [root] : mode === 'hide-successful' ? [running, failure] : [failure],
+    )
+    expect(visibleMembers([success, running, failure], mode, null, nested)).toEqual(
+      mode === 'all' ? [success, running, failure] : mode === 'hide-successful' ? [running, failure] : [failure],
+    )
+  }
+})
+
+test('filtering across page boundaries keeps only visible runs in order, including a Find hit', () => {
+  const runs = Array.from({ length: 80 }, (_, seq) => ({
+    kind: 'run' as const, blocks: [{ ...tool(String(seq), true, seq % 2 === 0), seq }],
+  }))
+  const visible = visibleChunks(runs, 'hide-successful', null, 33)
+  expect(visible).toEqual(runs.filter((_, i) => i % 2 === 0 || i === 33))
+  expect(visible.at(-1)).toBe(runs[78])
 })

@@ -74,8 +74,8 @@ import { markTreeOpen, TICK_GAP, TreeBox, TreeGroup, TreeItem, TreeLines, useTre
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
 import { copyText, hydrateToolOutput, useSavedDisclosure, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
-import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
-import { useTranscriptDensity, visibleChunks } from './density.ts'
+import { useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
+import { matchesWork, useTranscriptDensity, visibleChunks, visibleMembers } from './density.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -95,9 +95,22 @@ export interface RowContext {
   signIn?: ReadonlyMap<string, LoginRecipe>
 }
 
-export function matchesWork(block: Block, seq: number, ctx: RowContext): boolean {
-  return block.seq === seq || (block.kind === 'tool' &&
-    !!ctx.childrenByParent.get(block.call.id)?.some(child => child.seq === seq))
+export function useFindInWork(blocks: readonly Block[] | null, ctx: RowContext) {
+  return useFind(session => {
+    const target = session?.target
+    return target && blocks?.some(block => matchesWork(block, target.seq, ctx.childrenByParent)) ? target.generation : 0
+  })
+}
+
+export function useToolChildren(block: ToolBlock, ctx: RowContext) {
+  const children = ctx.childrenByParent.get(block.call.id)
+  const nestedTarget = useFindInWork(children ?? null, ctx)
+  const density = useTranscriptDensity()
+  const nested = useMemo(() => {
+    if (!children) return []
+    return nestedTarget || density === 'all' ? children : visibleMembers(children, density, null, ctx.childrenByParent)
+  }, [children, nestedTarget, density, ctx.childrenByParent])
+  return { children: nested, nestedTarget }
 }
 
 /** The child thread a launch started: a subagent by its task or call
@@ -260,7 +273,7 @@ export const WorkRows = memo(function WorkRows({
   }, [blocks, ctx.tasksByToolCall, compact])
   const density = useTranscriptDensity()
   const targetSeq = useFind(session => session?.target?.seq)
-  const chunks = useMemo(() => visibleChunks(allChunks, density, liveThinkingId, targetSeq), [allChunks, density, liveThinkingId, targetSeq])
+  const chunks = useMemo(() => visibleChunks(allChunks, density, liveThinkingId, targetSeq, ctx.childrenByParent), [allChunks, density, liveThinkingId, targetSeq, ctx.childrenByParent])
   // Inside a disclosure (`TreeGroup`) every row hangs from the parent's stem; outside one `TreeItem` adds nothing.
   const places = useMemo(() => {
     const list = chunks.map((chunk, i) => {
@@ -277,7 +290,7 @@ export const WorkRows = memo(function WorkRows({
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2 }}>
       <WorkWindow count={chunks.length} gap={2} pageSize={4} rowKey={i => chunkKey(chunks[i]!)} matches={(i, seq) => {
         const chunk = chunks[i]!
-        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx) : chunk.blocks.some(b => matchesWork(b, seq, ctx))
+        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx.childrenByParent) : chunk.blocks.some(b => matchesWork(b, seq, ctx.childrenByParent))
       }} estimate={i => {
         const chunk = chunks[i]!
         if (chunk.kind !== 'run' && chunk.kind !== 'tools') return 26
@@ -611,14 +624,13 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
   const task = ctx.tasksByToolCall.get(block.call.id)
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
-  const children = ctx.childrenByParent.get(block.call.id) ?? []
+  const { children, nestedTarget } = useToolChildren(block, ctx)
   // A launch whose child thread is known opens it (`SubagentLaunchRow`, `DelegationLaunchRow`).
   const child = isAgentLaunchBlock(block, task) || isDelegationLaunchBlock(block) ? launchThread(block, ctx) : undefined
   const opensActivity = isAgentLaunchBlock(block, task) || !!child
   const canExpand = !opensActivity && (children.length > 0 || view.hasOutput)
   // Find in thread: a match in this call's result, or in a call nested under it, opens it; one in its input marks the line.
   const outputTarget = useFindTarget(block.seq, 'tool_output')
-  const nestedTarget = useFindInside(children)
   useOpenForFind(canExpand ? (outputTarget?.generation ?? nestedTarget) : 0, open, setOpen)
   const inputTarget = useFindTarget(block.seq, 'tool_input')
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
