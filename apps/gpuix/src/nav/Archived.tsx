@@ -22,6 +22,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { unarchiveThread } from './actions.ts'
 import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, archivedBatchCount, filtersActive, foldArchivedHits, matchReason, withoutRestoredHits, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
+import { archivedSpoken } from './archivedSpoken.ts'
 import { openThread } from './history.ts'
 import { searchJumpTarget } from '../find/model.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
@@ -56,6 +57,10 @@ function ArchivedList({ projectId }: { projectId: string }) {
   // One bounded search per filter state (debounced while typing); earlier results stay up while the next page loads.
   useEffect(() => {
     let live = true
+    // Mark searching at the filter change, not after the typing debounce,
+    // so the count line and its spoken form never name the previous
+    // filter's results as the new filter's.
+    setLoad((current) => (current.state === 'ready' ? { ...current, searching: true } : current))
     const timer = setTimeout(() => {
       setLoad((current) => (current.state === 'ready' ? { ...current, searching: true } : { state: 'loading' }))
       let client
@@ -124,9 +129,19 @@ function ArchivedList({ projectId }: { projectId: string }) {
   }
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? ''
   const narrowed = filtersActive(filters)
+  const emptyText = narrowed ? 'No archived threads match these filters' : 'No archived threads'
+  const spoken = archivedSpoken({
+    narrowed,
+    searching: load.state === 'ready' && load.searching,
+    failed: load.state === 'failed',
+    results: load.state === 'ready' ? hits.length : null,
+    moreAvailable: load.state === 'ready' && !!load.nextCursor,
+    emptyText,
+  })
 
   return (
     <Dialog onClose={close} width={560} testId="archived-dialog">
+      <div testId="archived-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader title="Archived" description={project?.name} onClose={close} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 4 }}>
         <SearchField testId="archived-search" label="Search archived threads" autoFocus value={filters.query} onChange={(query) => setFilters((f) => ({ ...f, query }))} placeholder="Search titles and messages" />
@@ -222,7 +237,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
         )}
         {load.state === 'ready' && hits.length === 0 && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 96 }}>
-            <Label color={muted(t, 0.79)}>{narrowed ? 'No archived threads match these filters' : 'No archived threads'}</Label>
+            <Label color={muted(t, 0.79)}>{emptyText}</Label>
           </div>
         )}
         {load.state === 'ready' && load.nextCursor && (
