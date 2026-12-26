@@ -3,7 +3,7 @@
 // hairline-underlined 4-tab text navigation (Work, Safety, Mind, Device), and flat hairline-ruled
 // workbench sections with carbon-and-bone neutrals and Koko's brand lime/olive accent reserved for state.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { ComputerStatus, Pal, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { ComputerStatus, MessagePin, Pal, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { setDock } from '../dock/store.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -11,6 +11,7 @@ import { highlightRing } from '../kit/highlightRing.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Switch, withAlpha } from '../kit/Switch.tsx'
 import { TokenChip } from '../kit/TokenChip.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { Tip } from '../nav/overlay.tsx'
@@ -21,8 +22,10 @@ import { openSchedule, sortedSchedules, useSchedules, useSchedulesFeed } from '.
 import { DRIVER_NAME, activeDriver, computerOs } from '../settings/computerModel.ts'
 import { openSettingsTab } from '../settings/SettingsScreen.tsx'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from '../settings/store.ts'
-import { getClient, useApp } from '../state.ts'
+import { getClient, useApp, usePaneId } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
+import { requestPinJump } from '../transcript/pinJump.ts'
+import { useThreadPins, useUnpin } from '../transcript/pins.ts'
 import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { PROVIDER_NAME, statusChip, type ChannelTone } from './channels/model.ts'
@@ -592,6 +595,7 @@ export function PalDetailPane({
         {tab === 'activity' && (
           <WorkTab
             pal={pal}
+            threadId={thread.id}
             childThreads={childThreads}
             palSchedules={palSchedules}
             allSchedulesCount={allSchedules.length}
@@ -612,16 +616,139 @@ export function PalDetailPane({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 1: Work (Telemetry Strip + Routines + Activity Stream)                 */
+/* Tab 1: Work (Telemetry Strip + Pinned + Routines + Activity Stream)        */
 /* -------------------------------------------------------------------------- */
+
+const PINS_SHOWN = 4
+
+/** Pinned messages, newest first: the way back to what matters in a chat that never ends. A row jumps to its message. */
+export function PinnedSection({ pal, threadId }: { pal: Pal; threadId: string }) {
+  const t = useTheme()
+  const paneId = usePaneId()
+  const { pins, reverted } = useThreadPins()
+  const [collapsed, setCollapsed] = useState(false)
+  const [all, setAll] = useState(false)
+  const newest = useMemo(() => [...pins].reverse(), [pins])
+  const extra = newest.length - PINS_SHOWN
+  return (
+    <div testId="pal-detail-pins" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>
+      <SectionRowHeader
+        title="Pinned"
+        count={pins.length}
+        collapsible={pins.length > 0}
+        collapsed={collapsed}
+        onToggle={() => setCollapsed((c) => !c)}
+        action={extra > 0 && !collapsed && (
+          <QuietAction testId="pal-detail-pins-all" label={all ? 'Show less' : `Show ${extra} more`} onClick={() => setAll(!all)} />
+        )}
+      />
+      {pins.length === 0 ? (
+        <Label color={t.textSecondary} size={12} lineHeight={17} style={{ paddingTop: 2, paddingBottom: 2 }}>
+          Pin a message to find it here later.
+        </Label>
+      ) : !collapsed && (
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {(all ? newest : newest.slice(0, PINS_SHOWN)).map((pin, idx) => (
+            <PinnedRow
+              key={pin.message_id}
+              threadId={threadId}
+              pin={pin}
+              author={pin.role === 'user' ? 'You' : pal.profile.name || 'Untitled Pal'}
+              reverted={reverted(pin)}
+              first={idx === 0}
+              onJump={() => requestPinJump(paneId, threadId, pin)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function PinnedRow({ threadId, pin, author, reverted, first, onJump }: {
+  threadId: string
+  pin: MessagePin
+  author: string
+  reverted: boolean
+  first: boolean
+  onJump: () => void
+}) {
+  const t = useTheme()
+  const { busy, unpin } = useUnpin(threadId, pin.message_id)
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 4,
+        borderTopWidth: first ? 0 : 1,
+        borderColor: ink(t, t.variant === 'dark' ? 0.065 : 0.06),
+        opacity: reverted ? 0.7 : 1,
+      }}
+    >
+      <div
+        testId={`pal-detail-pin-${pin.message_id}`}
+        role="button"
+        tabIndex={0}
+        aria-label={`Go to pinned message: ${pin.preview}`}
+        onClick={onJump}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onJump() }}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 2,
+          flexGrow: 1,
+          flexBasis: 0,
+          minWidth: 0,
+          paddingTop: 9,
+          paddingBottom: 9,
+          paddingLeft: 4,
+          paddingRight: 4,
+          borderRadius: 6,
+          cursor: 'pointer',
+          hover: { backgroundColor: t.hover },
+          focusVisible: { boxShadow: highlightRing(t) },
+        }}
+      >
+        <Label color={t.text} size={13} lineHeight={18} style={{ lineClamp: 2, textOverflow: 'ellipsis', pointerEvents: 'none' }}>
+          {pin.preview}
+        </Label>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, pointerEvents: 'none' }}>
+          <Label color={t.textSecondary} size={11.5} lineHeight={15} truncate>
+            {reverted ? `${author} · Reverted` : author}
+          </Label>
+          <Label color={t.textTertiary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO, flexShrink: 0 }}>
+            {formatRelativeAgo(pin.pinned_at)}
+          </Label>
+        </div>
+      </div>
+      <div style={{ paddingTop: 7, flexShrink: 0 }}>
+        <Tip label="Unpin message" side="left" size={24}>
+          <IconButton
+            testId={`pal-detail-unpin-${pin.message_id}`}
+            icon={A.pinMessageFilled}
+            motion="pinMessage"
+            label="Unpin message"
+            size="sm"
+            glyph={13}
+            disabled={busy}
+            onClick={() => void unpin()}
+          />
+        </Tip>
+      </div>
+    </div>
+  )
+}
 
 function WorkTab({
   pal,
+  threadId,
   childThreads,
   palSchedules,
   allSchedulesCount,
 }: {
   pal: Pal
+  threadId: string
   childThreads: readonly Thread[]
   palSchedules: ReturnType<typeof matchPalSchedules>
   allSchedulesCount: number
@@ -687,6 +814,10 @@ function WorkTab({
           </div>
         ))}
       </div>
+
+      <PinnedSection pal={pal} threadId={threadId} />
+
+      <Hairline inset />
 
       {/* Scheduled Routines */}
       <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>

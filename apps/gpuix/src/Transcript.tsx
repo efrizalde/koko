@@ -1111,7 +1111,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         ]}
       </virtual-list>
       </div>
-      {overflow && railFits && <OverlayRail items={navigationItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
+      {/* A Pal chat keeps growing and the rail only knows loaded prompts, so it stays off there. Find covers the whole history. */}
+      {!pal && overflow && railFits && <OverlayRail items={navigationItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       <LeftOffPill visible={showLeftOffPill} newer={leftOffNewer} onClick={() => { if (threadId && leftOffKey) { setLeftOffSeen(leftOffKey); requestRowJump(pane.id, threadId, leftOffKey) } }} />
       {find.open && !pane.frozen && <FindBar />}
