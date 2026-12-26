@@ -524,7 +524,8 @@ function PaletteDialog() {
         group: 'Threads' as const,
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
+        // The Archived pill already names the state, so a Pal row keeps its avatar here.
+        icon: palAvatar(thread.id, 15) ?? <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
           <>
             <div style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 9, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}>

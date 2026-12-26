@@ -19,6 +19,7 @@ import { Switch } from '../kit/Switch.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { requireProjectClient, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { unarchiveThread } from './actions.ts'
 import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, archivedBatchCount, filtersActive, foldArchivedHits, matchReason, withoutRestoredHits, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
 import { openThread } from './history.ts'
@@ -39,6 +40,7 @@ type Load =
 
 function ArchivedList({ projectId }: { projectId: string }) {
   const t = useTheme()
+  const palAvatar = useThreadPalAvatar()
   const { renderer } = useGpuix()
   const project = useApp((s) => s.projects.find((p) => p.id === projectId))
   const projects = useApp((s) => s.projects)
@@ -177,7 +179,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
                 style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 40, paddingTop: 4, paddingBottom: 4, paddingLeft: 12, paddingRight: 112, cursor: 'pointer' }}
               >
                 <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                  <ProviderMark kind={thread.provider.kind} size={14} />
+                  {palAvatar(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} />}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
                   <Label color={t.text} truncate>
