@@ -239,7 +239,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('')).toHaveLength(20)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -300,6 +300,25 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
   expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
   expect(shadow.builtins).toEqual(['Search'])
   resetAllBindings()
+})
+
+test('next thread needing attention ships on mod+shift+a, listed and rebindable', () => {
+  resetAllBindings()
+  const next = NAV_COMMANDS.find(command => command.id === 'next-attention')!
+  expect(next.label).toBe('Next thread needing attention')
+  expect(next.defaultChord).toBe('mod+shift+a')
+  expect(next.context).toBe('Everywhere')
+  expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
+  expect(builtinCollision(parseChord('mod+shift+a')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+a')!).commands.map((owner) => owner.command.id)).toEqual(['next-attention'])
+  expect(searchCommands('attention').map(command => command.id)).toContain('next-attention')
+  expect(searchCommands('mod+shift+a').map(command => command.id)).toEqual(['next-attention'])
+  setCommandBinding('next-attention', 'alt+a')
+  expect(formatChord(commandChord('next-attention')!)).toBe('alt+a')
+  setCommandBinding('next-attention', null)
+  expect(commandChord('next-attention')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('next-attention')!)).toBe('mod+shift+a')
 })
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
