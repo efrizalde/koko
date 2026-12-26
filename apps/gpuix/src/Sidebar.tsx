@@ -13,7 +13,8 @@ import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
-import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
+import { buildRows, filterSummary, isFiltering, type Row, type SidebarInput } from './sidebar/model.ts'
+import { sidebarFilterSpoken } from './sidebar/filterSpoken.ts'
 import { planOpens, revealPlan } from './sidebar/reveal.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
@@ -159,6 +160,9 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
     [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
   )
   const rows = useMemo(() => buildRows(rowInput), [rowInput])
+  const filterShowing = rows.filter((row) => row.kind === 'thread').length
+  const filterEmpty = rows.find((row) => row.kind === 'message' && row.clearFilter)
+  const filterSpoken = sidebarFilterSpoken(isFiltering(filter), filterSummary(filter), filterShowing, filterEmpty?.kind === 'message' ? filterEmpty.text : '')
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
     setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
@@ -548,6 +552,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       <PalsSection />
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+        <div testId="sidebar-filter-announcer" role="status" aria-live="polite" aria-label={filterSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SidebarMachines.Provider value={machineNames}>
           <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
