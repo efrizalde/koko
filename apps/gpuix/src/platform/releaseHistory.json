@@ -3,7 +3,7 @@
     "version": "0.5.1",
     "channel": "Stable",
     "date": "2026-12-27",
-    "summary": "Pals can take a message at any time, with queued messages joining the running turn or waiting with a clear reason, and a Pal with no chosen model runs on the computer default. Pal avatars show in thread lists, pinned messages live in the Work tab, hourly Pal heartbeats are opt in, and the Pals and Groups sidebar sections collapse. Desktop results are spoken for screen readers across search, pickers, panes, and settings, more keyboard shortcuts can be rebound, worktree branches can be previewed and merged, Arabic and Hebrew transcript prose reads right to left, and notes, math, mobile projects, and startup reliability get fixes across 169 updates.",
+    "summary": "Pals can take a message at any time, with queued messages joining the running turn or waiting with a clear reason, and a Pal with no chosen model runs on the computer default. Pal avatars show in thread lists, pinned messages live in the Work tab, hourly Pal heartbeats are opt in, and the Pals and Groups sidebar sections collapse. Desktop results are spoken for screen readers across search, pickers, panes, and settings, more keyboard shortcuts can be rebound, worktree branches can be previewed and merged, Arabic and Hebrew transcript prose reads right to left, and notes, math, mobile projects, and startup reliability get fixes across 173 updates.",
     "links": [
       {
         "label": "Keep repository hooks out of internal ref writes",
@@ -286,12 +286,28 @@
         "url": "https://github.com/efrizalde/koko/pull/1943"
       },
       {
+        "label": "Crop RGB and RGBA avatars in batches with Blood WebAssembly",
+        "url": "https://github.com/efrizalde/koko/pull/1944"
+      },
+      {
+        "label": "Reuse path search keys when ranking files and folders",
+        "url": "https://github.com/efrizalde/koko/pull/1945"
+      },
+      {
+        "label": "Release stale pane snapshots and reduce search and render work",
+        "url": "https://github.com/efrizalde/koko/pull/1946"
+      },
+      {
         "label": "Make the Edit newest queued shortcut rebindable",
         "url": "https://github.com/efrizalde/koko/pull/1947"
       },
       {
         "label": "Make the Split shortcuts rebindable",
         "url": "https://github.com/efrizalde/koko/pull/1948"
+      },
+      {
+        "label": "Add Muse Code as a native provider",
+        "url": "https://github.com/efrizalde/koko/pull/1949"
       },
       {
         "label": "Speak agent search results",

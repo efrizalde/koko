@@ -2,7 +2,7 @@
 
 ### Stable 0.5.1 · 2026-12-27
 
-Pals can take a message at any time, with queued messages joining the running turn or waiting with a clear reason, and a Pal with no chosen model runs on the computer default. Pal avatars show in thread lists, pinned messages live in the Work tab, hourly Pal heartbeats are opt in, and the Pals and Groups sidebar sections collapse. Desktop results are spoken for screen readers across search, pickers, panes, and settings, more keyboard shortcuts can be rebound, worktree branches can be previewed and merged, Arabic and Hebrew transcript prose reads right to left, and notes, math, mobile projects, and startup reliability get fixes across 169 updates.
+Pals can take a message at any time, with queued messages joining the running turn or waiting with a clear reason, and a Pal with no chosen model runs on the computer default. Pal avatars show in thread lists, pinned messages live in the Work tab, hourly Pal heartbeats are opt in, and the Pals and Groups sidebar sections collapse. Desktop results are spoken for screen readers across search, pickers, panes, and settings, more keyboard shortcuts can be rebound, worktree branches can be previewed and merged, Arabic and Hebrew transcript prose reads right to left, and notes, math, mobile projects, and startup reliability get fixes across 173 updates.
 
 - [[daemon] fix(git): keep repository hooks out of internal ref writes](https://github.com/efrizalde/koko/pull/1868)
 - [[mobile] feat(projects): pick several folders at once](https://github.com/efrizalde/koko/pull/1869)
@@ -74,8 +74,12 @@ Pals can take a message at any time, with queued messages joining the running tu
 - [[desktop] feat(accessibility): speak saved memories search results](https://github.com/efrizalde/koko/pull/1941)
 - [[desktop] feat(keyboard): make the Stash draft shortcut rebindable](https://github.com/efrizalde/koko/pull/1942)
 - [[desktop] feat(keyboard): make the Open parent thread shortcut rebindable](https://github.com/efrizalde/koko/pull/1943)
+- [[desktop] perf(pals): crop RGB and RGBA avatars in batches with Blood WebAssembly](https://github.com/efrizalde/koko/pull/1944)
+- [[daemon] perf(files): reuse path search keys when ranking files and folders](https://github.com/efrizalde/koko/pull/1945)
+- [[desktop] perf(transcript): release stale pane snapshots and reduce search and render work](https://github.com/efrizalde/koko/pull/1946)
 - [[desktop] feat(keyboard): make the Edit newest queued shortcut rebindable](https://github.com/efrizalde/koko/pull/1947)
 - [[desktop] feat(keyboard): make the Split shortcuts rebindable](https://github.com/efrizalde/koko/pull/1948)
+- [[providers] feat(muse): add Muse Code as a native provider](https://github.com/efrizalde/koko/pull/1949)
 - [[desktop] feat(accessibility): speak agent search results](https://github.com/efrizalde/koko/pull/1950)
 - [[desktop] feat(accessibility): speak linked item search results](https://github.com/efrizalde/koko/pull/1951)
 - [[desktop] feat(accessibility): speak commit history search results](https://github.com/efrizalde/koko/pull/1953)
