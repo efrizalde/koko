@@ -2,10 +2,12 @@
 // running (`SettledWork.tsx`). Stop and Stop all only spun their button:
 // success shrank or removed the card in silence, and the daemon's skipped
 // reasons were dropped. Stopping speaks by the process name pinned at
-// press, or as everything the thread started. The result says what
-// stopped, each distinct skipped reason word for word, and what still
-// runs. A failure already speaks once through the toast announcer, so
-// idle stays silent.
+// press, or as everything the thread started. The result carries the
+// target PID through the daemon's stopped, skipped, and remaining
+// identities, so a surviving target is never claimed as stopped just
+// because processes below it stopped. Each distinct skipped reason
+// speaks word for word. A failure already speaks once through the toast
+// announcer, so idle stays silent.
 const sentence = (line: string) => (/[.!?]$/.test(line) ? line : `${line}.`)
 const processes = (count: number) => (count === 1 ? '1 process' : `${count} processes`)
 
@@ -14,30 +16,38 @@ export function settledWorkSpoken(input: { stopping: string | null; result: stri
 }
 
 export function settledStopResult(input: {
-  target: string | null
-  stopped: number
-  skipped: readonly string[]
-  remaining: number
+  target: { pid: number; name: string } | null
+  stopped: readonly number[]
+  skipped: readonly { pid: number; reason: string }[]
+  remaining: readonly number[]
 }): string {
   const lines: string[] = []
-  if (input.stopped > 0) {
-    if (input.target) {
-      const below = input.stopped - 1
-      lines.push(below > 0 ? `Stopped ${input.target} and ${processes(below)} below it.` : `Stopped ${input.target}.`)
+  const remaining = input.remaining.length
+  if (input.target) {
+    const { pid, name } = input.target
+    const survives = input.remaining.includes(pid)
+    const targetStopped = input.stopped.includes(pid) && !survives
+    const belowStopped = input.stopped.filter((stoppedPid) => stoppedPid !== pid).length
+    if (targetStopped) {
+      lines.push(belowStopped > 0 ? `Stopped ${name} and ${processes(belowStopped)} below it.` : `Stopped ${name}.`)
+    } else if (belowStopped > 0) {
+      lines.push(`${name} did not stop. Stopped ${processes(belowStopped)} below it.`)
+    } else if (input.skipped.length > 0 || survives) {
+      lines.push(`${name} did not stop.`)
     } else {
-      lines.push(`Stopped ${processes(input.stopped)} from this thread.`)
+      lines.push(`${name} was already stopped.`)
     }
-  } else if (input.skipped.length > 0) {
-    lines.push(input.target ? `${input.target} did not stop.` : 'Nothing stopped.')
-  } else if (input.remaining === 0) {
-    lines.push(input.target ? `${input.target} was already stopped.` : 'Nothing from this thread was still running.')
-  } else {
+  } else if (input.stopped.length > 0) {
+    lines.push(`Stopped ${processes(input.stopped.length)} from this thread.`)
+  } else if (input.skipped.length > 0 || remaining > 0) {
     lines.push('Nothing stopped.')
+  } else {
+    lines.push('Nothing from this thread was still running.')
   }
-  for (const reason of new Set(input.skipped)) lines.push(sentence(reason))
-  if (input.remaining > 0) {
-    lines.push(`${processes(input.remaining)} from this thread ${input.remaining === 1 ? 'is' : 'are'} still running.`)
-  } else if (input.stopped > 0 || input.skipped.length > 0) {
+  for (const reason of new Set(input.skipped.map((skipped) => skipped.reason))) lines.push(sentence(reason))
+  if (remaining > 0) {
+    lines.push(`${processes(remaining)} from this thread ${remaining === 1 ? 'is' : 'are'} still running.`)
+  } else if (input.stopped.length > 0 || input.skipped.length > 0) {
     lines.push('Nothing from this thread is still running.')
   }
   return lines.join(' ')

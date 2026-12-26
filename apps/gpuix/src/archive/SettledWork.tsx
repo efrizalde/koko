@@ -26,49 +26,65 @@ export function settledHeadline(processes: readonly ThreadProcess[]): string {
 }
 
 export function SettledWork({ thread, machineId }: { thread: Thread; machineId?: MachineId }) {
-  const [cleanup, setCleanup] = useState<ThreadCleanup | null>(null)
-  const [busy, setBusy] = useState<'all' | number | null>(null)
+  const identity = `${machineId ?? ''}:${thread.id}`
+  const [cleanupState, setCleanupState] = useState<{ key: string; value: ThreadCleanup | null }>({ key: '', value: null })
+  const [busyState, setBusyState] = useState<{ key: string; value: 'all' | number | null }>({ key: '', value: null })
   const [spoken, setSpoken] = useState<{ key: string; stopping: string | null; result: string }>({ key: '', stopping: null, result: '' })
-  const stopping = useRef(false)
-  const spokenKey = `${machineId ?? ''}:${thread.id}`
+  const stopping = useRef(new Set<string>())
+  const identityRef = useRef(identity)
+  identityRef.current = identity
+  const cleanup = cleanupState.key === identity && cleanupState.value?.thread_id === thread.id ? cleanupState.value : null
+  const busy = busyState.key === identity ? busyState.value : null
   const { settings } = useSettings()
   const live = useThreadLive(thread.id, machineId)
   // Only a thread that can be settled is asked: archived, or in a project that settles idle threads.
   const settles = thread.status === 'archived' || (settings?.thread_cleanup?.[thread.project_id]?.settle_after ?? 'never') !== 'never'
   useEffect(() => {
     const client = threadClientOrNull(thread.id, machineId)
-    if (!client || !settles) { setCleanup(null); return }
+    if (!client || !settles) { setCleanupState({ key: identity, value: null }); return }
     let live = true
-    void client.call('cleanup.thread', { thread_id: thread.id }).then((next) => { if (live) setCleanup(next) }, () => { if (live) setCleanup(null) })
+    void client.call('cleanup.thread', { thread_id: thread.id }).then(
+      (next) => { if (live && next.thread_id === thread.id) setCleanupState({ key: identity, value: next }) },
+      () => { if (live) setCleanupState({ key: identity, value: null }) },
+    )
     return () => { live = false }
-  }, [thread.id, thread.status, machineId, settles, live])
+  }, [identity, thread.id, thread.status, machineId, settles, live])
   const stop = async (pid?: number) => {
-    if (stopping.current) return
+    if (stopping.current.has(identity)) return
     const client = threadClient(thread.id, machineId)
     if (!client) return
-    const target = pid ? cleanup?.processes.find((process) => process.pid === pid)?.name ?? `process ${pid}` : null
-    stopping.current = true
-    setBusy(pid ?? 'all')
-    setSpoken({ key: spokenKey, stopping: target ? `Stopping ${target}.` : 'Stopping everything this thread started.', result: '' })
+    const target = pid ? { pid, name: cleanup?.processes.find((process) => process.pid === pid)?.name ?? `process ${pid}` } : null
+    const threadId = thread.id
+    const projectId = thread.project_id
+    stopping.current.add(identity)
+    setBusyState({ key: identity, value: pid ?? 'all' })
+    setSpoken({ key: identity, stopping: target ? `Stopping ${target.name}.` : 'Stopping everything this thread started.', result: '' })
     try {
-      const result = await client.call('cleanup.thread.stop', { thread_id: thread.id, ...(pid ? { pids: [pid] } : {}) })
-      setCleanup(result.cleanup)
-      setSpoken({
-        key: spokenKey,
-        stopping: null,
-        result: settledStopResult({
-          target,
-          stopped: result.stopped.length,
-          skipped: (result.skipped ?? []).map((skipped) => skipped.reason),
-          remaining: result.cleanup.processes.length,
-        }),
-      })
+      const result = await client.call('cleanup.thread.stop', { thread_id: threadId, ...(pid ? { pids: [pid] } : {}) })
+      if (identityRef.current === identity && result.cleanup.thread_id === threadId) {
+        setCleanupState({ key: identity, value: result.cleanup })
+        setSpoken({
+          key: identity,
+          stopping: null,
+          result: settledStopResult({
+            target,
+            stopped: result.stopped,
+            skipped: result.skipped ?? [],
+            remaining: result.cleanup.processes.map((process) => process.pid),
+          }),
+        })
+      } else {
+        setSpoken((current) => current.key === identity ? { key: identity, stopping: null, result: '' } : current)
+      }
     } catch (e) {
-      setSpoken({ key: spokenKey, stopping: null, result: '' })
-      toastProblem(e, { action: 'stop what this thread started', projectId: thread.project_id })
-    } finally { stopping.current = false; setBusy(null) }
+      setSpoken((current) => current.key === identity ? { key: identity, stopping: null, result: '' } : current)
+      if (identityRef.current === identity) toastProblem(e, { action: 'stop what this thread started', projectId })
+    } finally {
+      stopping.current.delete(identity)
+      setBusyState((current) => current.key === identity ? { key: identity, value: null } : current)
+    }
   }
-  const line = spoken.key === spokenKey ? settledWorkSpoken(spoken) : ''
+  const line = spoken.key === identity ? settledWorkSpoken(spoken) : ''
   return (
     <>
       <div testId="settled-work-announcer" role="status" aria-live="polite" aria-label={line} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
