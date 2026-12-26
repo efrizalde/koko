@@ -129,7 +129,6 @@ expression: schema_for!(RemoteChild)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

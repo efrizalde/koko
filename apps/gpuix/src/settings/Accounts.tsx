@@ -66,7 +66,6 @@ export const TERMINAL_COMMANDS: Partial<Record<ProviderKind, { signIn: string; s
   cursor: { signIn: 'cursor-agent login', signOut: 'cursor-agent logout' },
   antigravity: { signIn: 'agy', signOut: 'agy' },
   'grok-build': { signIn: 'grok login', signOut: 'grok logout' },
-  muse: { signIn: 'muse login', signOut: 'muse logout' },
 }
 const copyCommand = (command: string) => { void copyText(command); toast.success(`Copied ${command}`) }
 

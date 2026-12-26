@@ -39,18 +39,17 @@ pub async fn run_all(state: &AppState, kinds: &[ProviderKind]) -> HarnessUpdates
             continue;
         };
         let presence = state.network.peers.status(id).presence;
-        let kinds = kinds_for(kinds, presence.as_ref().map(|presence| presence.features.as_slice()));
         if let Some(presence) = &presence
-            && (kinds.is_none() || !presence.features.iter().any(|feature| feature == features::HARNESS_UPDATE_V1))
+            && !presence.features.iter().any(|feature| feature == features::HARNESS_UPDATE_V1)
         {
             result.skipped.push(NetworkUpdateSkipped { machine_id: id.clone(), reason: needs_newer(&presence.version) });
             continue;
         }
-        asked.push((id.clone(), link, kinds.unwrap_or_default()));
+        asked.push((id.clone(), link));
     }
     // Members answer on their own sessions at the same time; one slow machine does not hold the rest.
-    let answers = futures::future::join_all(asked.into_iter().map(|(id, link, kinds)| {
-        let params = PeerHarnessUpdatesRunParams { kinds };
+    let answers = futures::future::join_all(asked.into_iter().map(|(id, link)| {
+        let params = PeerHarnessUpdatesRunParams { kinds: kinds.to_vec() };
         async move { (id, tokio::time::timeout(ASK_BUDGET, link.call::<PeerHarnessUpdatesRun>(params)).await) }
     }))
     .await;
@@ -66,27 +65,6 @@ pub async fn run_all(state: &AppState, kinds: &[ProviderKind]) -> HarnessUpdates
     result.started.sort_by_key(|started| position(&started.machine_id));
     result.skipped.sort_by_key(|skipped| position(&skipped.machine_id));
     result
-}
-
-/// The kinds to name to a member with these features (`None`: it sent no presence yet, so nothing is known).
-/// `None` when it can read none of them; an empty list would ask it to update everything.
-fn kinds_for(kinds: &[ProviderKind], features: Option<&[String]>) -> Option<Vec<ProviderKind>> {
-    let reads = |kind: &ProviderKind| kind.older_peers_read() || features.is_none_or(|list| list.iter().any(|f| f == features::MUSE_V1));
-    let named: Vec<ProviderKind> = kinds.iter().copied().filter(reads).collect();
-    (kinds.is_empty() || !named.is_empty()).then_some(named)
-}
-
-/// `peer.harness_updates.run`: this machine's own updates, answered in kinds the member that asked can read.
-pub fn serve(state: &AppState, asker: &str, kinds: &[ProviderKind]) -> PeerHarnessUpdatesRunResult {
-    let mut answer = crate::harness_updates::start_local(state, kinds);
-    let presence = state.network.peers.status(asker).presence;
-    if !presence.is_some_and(|presence| presence.features.iter().any(|feature| feature == features::MUSE_V1)) {
-        answer.started.retain(|kind| kind.older_peers_read());
-        if answer.started.is_empty() && answer.reason.is_none() {
-            answer.reason = Some("Updating an agent your Koko doesn't know yet. Update Koko to see it".into());
-        }
-    }
-    answer
 }
 
 fn needs_newer(version: &str) -> String {
@@ -113,17 +91,6 @@ fn record(result: &mut HarnessUpdatesRunAllResult, id: &MachineId, answer: PeerH
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_member_is_only_named_kinds_it_can_read() {
-        let older = [features::HARNESS_UPDATE_V1.to_string()];
-        let newer = [features::HARNESS_UPDATE_V1.to_string(), features::MUSE_V1.to_string()];
-        let both = [ProviderKind::Codex, ProviderKind::Muse];
-        assert_eq!(kinds_for(&both, Some(&older)), Some(vec![ProviderKind::Codex]));
-        assert_eq!(kinds_for(&both, Some(&newer)), Some(both.to_vec()));
-        assert_eq!(kinds_for(&[ProviderKind::Muse], Some(&older)), None, "an empty list would update everything there");
-        assert_eq!(kinds_for(&[], Some(&older)), Some(vec![]));
-    }
 
     #[test]
     fn failures_and_old_members_are_described_for_people() {

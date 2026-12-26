@@ -19,7 +19,7 @@
 
 mod fts;
 mod prompt;
-mod secrets;
+pub(crate) mod secrets;
 mod shard;
 mod tool;
 
