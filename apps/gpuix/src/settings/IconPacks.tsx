@@ -26,6 +26,7 @@ import { PageBlock, SectionHeading } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { toast } from '../shell/toasts.tsx'
+import { iconPacksSpoken } from './iconPacksSpoken.ts'
 
 const ICON_PREVIEW = ['home-01', 'folder-01', 'notification-03', 'settings-01', 'search-01', 'pin'] as const
 
@@ -67,7 +68,7 @@ export function IconSetPicker() {
   const animate = useIconAnimation()
   const [index, setIndex] = useState<InstalledIndex>(() => loadInstalledIndex())
   const [moreOpen, setMoreOpen] = useState(false)
-  const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress>>({})
+  const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress & { updating: boolean }>>({})
   const [remotePreviews, setRemotePreviews] = useState<Record<string, string | null>>({})
 
   const installedDownloadable = DOWNLOADABLE_PACKS.filter(pack => index.packs[pack.id])
@@ -95,10 +96,10 @@ export function IconSetPicker() {
     if (downloading[pack.id]) return
     setDownloading(current => ({
       ...current,
-      [pack.id]: { filesDone: 0, filesTotal: pack.glyphCount, bytesDone: 0, bytesTotal: pack.size },
+      [pack.id]: { filesDone: 0, filesTotal: pack.glyphCount, bytesDone: 0, bytesTotal: pack.size, updating: !!index.packs[pack.id] },
     }))
     void downloadAndInstallPack(pack, index, progress =>
-      setDownloading(current => ({ ...current, [pack.id]: progress })))
+      setDownloading(current => ({ ...current, [pack.id]: { ...progress, updating: current[pack.id]?.updating ?? !!index.packs[pack.id] } })))
       .then(({ index, artwork }) => {
         setIndex(index)
         // Updating an inactive pack must not evict the active artwork.
@@ -190,7 +191,12 @@ export function IconSetPicker() {
     </div>
   }
 
+  const spoken = iconPacksSpoken(DOWNLOADABLE_PACKS
+    .filter(pack => downloading[pack.id])
+    .map(pack => ({ name: pack.name, updating: downloading[pack.id].updating })))
+
   return <>
+    <div testId="icon-packs-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <SectionHeading id="icons" title="Icons" accessory={<>
       <Label color={t.textSecondary} size={13} lineHeight={18}>Use Animation</Label>
       <Switch testId="settings-icon-animation" aria-label="Use Animation" checked={animate} onCheckedChange={setIconAnimation} />
