@@ -30,6 +30,8 @@ export interface BindableCommand {
   label: string
   /** The shipped chord, or null when the command is unbound until the person binds it. */
   defaultChord: string | null
+  /** The shipped chord off macOS, when it differs there (open parent: Alt+Up). */
+  defaultChordOffMac?: string
   /** Where the command acts, shown beside it in Settings › Keyboard. */
   context: string
   /** Context clause (`evaluateWhen`); the binding only fires while it holds. */
@@ -67,6 +69,11 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // Open parent thread (#35): mod+up ships on macOS and alt+up elsewhere,
+  // so a person whose terminal or window manager owns it can move or
+  // unassign it. Off macOS a focused terminal keeps the shipped Alt+Up for
+  // its shell; an explicit binding is the override (`nav/keys.ts`).
+  { id: 'open-parent-thread', label: 'Open parent thread', defaultChord: 'mod+up', defaultChordOffMac: 'alt+up', context: 'Thread' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -188,6 +195,8 @@ export function chordMatches(chord: Chord, event: { key?: string | null; keyChar
   return [event.key, event.keyChar].some((name) => !!name && chordKeyName(name, chord.shift) === chord.key)
 }
 
+const ARROW_CAPS: Record<string, string> = { up: '↑', down: '↓', left: '←', right: '→' }
+
 /** The chord as key caps for `Kbd` (macOS glyphs; converted off macOS there). */
 export function chordCaps(chord: Chord): string[] {
   return [
@@ -195,7 +204,7 @@ export function chordCaps(chord: Chord): string[] {
     ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
-    chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key,
+    ARROW_CAPS[chord.key] ?? (chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key),
   ]
 }
 
@@ -221,7 +230,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+\\', label: 'Split vertically' },
   { chord: 'mod+[', label: 'Back' },
   { chord: 'mod+]', label: 'Forward' },
-  { chord: 'mod+up', label: 'Open parent thread' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
   { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
   { chord: 'mod+shift+s', label: 'Stash draft' },
@@ -402,7 +410,8 @@ const parseCached = (text: string | null | undefined): Chord | null => {
 export function commandChord(id: string): Chord | null {
   const bound = bindings[id]
   if (bound !== undefined) return parseCached(bound)
-  return parseCached(COMMANDS.get(id)?.defaultChord)
+  const command = COMMANDS.get(id)
+  return parseCached(!isMacKeys() && command?.defaultChordOffMac ? command.defaultChordOffMac : command?.defaultChord)
 }
 
 /** Bind (or, with null, explicitly unbind) a command. The recorder (#35) writes through here. */

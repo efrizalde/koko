@@ -460,6 +460,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const pal = usePalForThread(thread?.id)
   const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
   const openGroupRecord = usePalGroup(openGroupId)
+  const parentChord = useCommandChord('open-parent-thread')
   if (openGroupRecord && !inSplit) {
     const box = size === 'md' ? 28 : 24
     return (
@@ -603,7 +604,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               {thread.subagent && (
                 <>
                   <MenuSeparator />
-                  <MenuItem id="parent" icon={N.backToParent} motion="openParent" label="Open parent" shortcut={SHORTCUT.openParent} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
+                  <MenuItem id="parent" icon={N.backToParent} motion="openParent" label="Open parent" shortcut={parentChord ? chordCaps(parentChord).join('') : undefined} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
                   {subagentPhase(thread.subagent.status) === 'working' && thread.subagent.capabilities?.stop !== false && (
                     <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
                   )}

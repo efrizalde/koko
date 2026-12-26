@@ -3,7 +3,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel (rebindable in Settings), ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
-// parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// parent (rebindable in Settings), ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
@@ -43,7 +43,7 @@ import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attenti
 import { toggleThreadSettled } from './actions.ts'
 import { chordMatches, commandChord, isCustomized } from './keybindings.ts'
 import { getNav, setNav } from './store.ts'
-import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
+import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { cycleFocusRegion } from './focusRegions.ts'
@@ -102,19 +102,28 @@ function tabShortcut(event: EventPayload): boolean {
   return false
 }
 
-/** Back, forward and a subagent's parent: ⌘[ ⌘] ⌘↑ on macOS, Alt+← Alt+→ Alt+↑ elsewhere. */
+/** Back and forward: ⌘[ ⌘] on macOS, Alt+← Alt+→ elsewhere. */
 function historyShortcut(event: EventPayload): boolean {
   const nav = getNav()
   if (isBackKey(event)) { if (nav.paletteOpen) return false; goBack(); return true }
   if (isForwardKey(event)) { if (nav.paletteOpen) return false; goForward(); return true }
-  if (isOpenParentKey(event)) {
-    if (nav.settingsOpen || nav.page !== 'home') return false
-    const parent = subagentParent()
-    if (!parent) return false
-    openThread(parent)
-    return true
-  }
   return false
+}
+
+/** Open parent thread (#35): ⌘↑ on macOS, Alt+↑ elsewhere by default,
+ *  rebindable in Settings. It acts exactly where the fixed chord did (home
+ *  page, outside Settings, consumed only when a parent opens), and a bare
+ *  hand-edited chord does not steal typing. */
+function parentShortcut(event: EventPayload): boolean {
+  const chord = commandChord('open-parent-thread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const nav = getNav()
+  if (nav.settingsOpen || nav.page !== 'home') return false
+  const parent = subagentParent()
+  if (!parent) return false
+  openThread(parent)
+  return true
 }
 
 /**
@@ -184,6 +193,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
+  const parent = commandChord('open-parent-thread')
+  if (parent && isCustomized('open-parent-thread') && chordMatches(parent, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -322,18 +333,18 @@ export function onWindowKeyDown(event: EventPayload) {
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
   if (tabCycleDirection(event)) return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
-  if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
+  if (isBackKey(event) || isForwardKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
   return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
