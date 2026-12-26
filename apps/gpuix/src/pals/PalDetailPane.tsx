@@ -41,7 +41,6 @@ import {
   groupActivityThreads,
   matchPalSchedules,
   type PalApprovalCategory,
-  type PalApprovalItem,
 } from './palDetailHelpers.ts'
 import { hasExplicitPalModel, palModelLabel } from './PalModelControl.tsx'
 import { SavedMemories } from './SavedMemories.tsx'
@@ -216,7 +215,7 @@ function QuietAction({
 export function PalDetailPane({
   pal,
   thread,
-  width: _width,
+  width,
   initialTab = 'activity',
 }: {
   pal: Pal
@@ -236,8 +235,7 @@ export function PalDetailPane({
   const mark = usePalMark(pal)
   const ring = mark === 'none' ? 'idle' : mark
   const connected = useApp((s) => s.status === 'open')
-  const pendingApprovals = useApp((s) => s.open.pendingApprovals)
-  const openBlocks = useApp((s) => s.open.blocks)
+  const pendingApprovalCount = useApp((s) => s.open.pendingApprovals.length)
   const allThreads = useApp((s) => s.threads)
   const parentId = pal.canonical_thread_id ?? ''
   const fetchedChildren = useChildThreads(parentId, connected && !!getClient() && !!parentId)
@@ -276,11 +274,6 @@ export function PalDetailPane({
   const allSchedules = useMemo(() => sortedSchedules(schedulesMap), [schedulesMap])
   const palSchedules = useMemo(() => matchPalSchedules(allSchedules, pal), [allSchedules, pal])
 
-  const approvals = useMemo(
-    () => extractPalApprovals(pendingApprovals, openBlocks),
-    [pendingApprovals, openBlocks],
-  )
-  const pendingApprovalCount = approvals.filter((a) => a.pending).length
   const runningCount = childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
 
   const name = pal.profile.name || 'Untitled Pal'
@@ -587,6 +580,8 @@ export function PalDetailPane({
           flexGrow: 1,
           minHeight: 0,
           minWidth: 0,
+          width,
+          maxWidth: '100%',
           overflowY: 'scroll',
           paddingTop: 14,
           paddingBottom: 24,
@@ -601,7 +596,7 @@ export function PalDetailPane({
             allSchedulesCount={allSchedules.length}
           />
         )}
-        {tab === 'approvals' && <SafetyTab pal={pal} approvals={approvals} />}
+        {tab === 'approvals' && <SafetyTab pal={pal} />}
         {tab === 'identity' && (
           <MindTab
             pal={pal}
@@ -766,7 +761,7 @@ function WorkTab({
   const toggleBucket = (id: string) => setCollapsedBuckets((prev) => ({ ...prev, [id]: !prev[id] }))
 
   return (
-    <div testId="pal-detail-tab-panel-activity" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div testId="pal-detail-tab-panel-activity" style={{ display: 'flex', flexDirection: 'column', width: '100%', flexShrink: 0, gap: 16 }}>
       {/* 3-Column Tabular Telemetry Strip */}
       <div
         style={{
@@ -1031,7 +1026,13 @@ function WorkTab({
 /* Tab 2: Safety (Behavior Controls + Approvals Log)                          */
 /* -------------------------------------------------------------------------- */
 
-function SafetyTab({ pal, approvals }: { pal: Pal; approvals: readonly PalApprovalItem[] }) {
+function SafetyTab({ pal }: { pal: Pal }) {
+  const pendingApprovals = useApp((s) => s.open.pendingApprovals)
+  const openBlocks = useApp((s) => s.open.blocks)
+  const approvals = useMemo(
+    () => extractPalApprovals(pendingApprovals, openBlocks),
+    [pendingApprovals, openBlocks],
+  )
   const t = useTheme()
   const dark = t.variant === 'dark'
   const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
@@ -1043,7 +1044,7 @@ function SafetyTab({ pal, approvals }: { pal: Pal; approvals: readonly PalApprov
   const toggleItem = (id: string) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
 
   return (
-    <div testId="pal-detail-tab-panel-approvals" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div testId="pal-detail-tab-panel-approvals" style={{ display: 'flex', flexDirection: 'column', width: '100%', flexShrink: 0, gap: 16 }}>
       {/* Flat Hairline-Divided Controls */}
       <div
         testId="pal-detail-controls"
@@ -1241,7 +1242,7 @@ function MindTab({
   const latestMemoryAt = memoryList.entries[0]?.updated_at ?? pal.updated_at
 
   return (
-    <div testId="pal-detail-tab-panel-identity" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div testId="pal-detail-tab-panel-identity" style={{ display: 'flex', flexDirection: 'column', width: '100%', flexShrink: 0, gap: 16 }}>
       {/* Editorial Voice Pull-Quote */}
       <div testId="pal-detail-vibe-card" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 8 }}>
         <SectionRowHeader
@@ -1534,7 +1535,7 @@ function DeviceTab({ computerStatus }: { computerStatus: ComputerStatus | null }
   const statusTint = !enabled ? t.textTertiary : ready ? positive : amber
 
   return (
-    <div testId="pal-detail-tab-panel-computer" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 14 }}>
+    <div testId="pal-detail-tab-panel-computer" style={{ display: 'flex', flexDirection: 'column', width: '100%', flexShrink: 0, paddingLeft: 16, paddingRight: 16, gap: 14 }}>
       {/* Live Computer Use Module (surface step + top state bar) */}
       <div
         testId="pal-detail-computer-card"
