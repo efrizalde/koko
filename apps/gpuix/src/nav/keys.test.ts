@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { EventPayload } from '@gpuix/react'
 import { setKeyPlatform } from '../platform/keys.ts'
 import { getFocusedPaneId, getState, set, setPane } from '../state.ts'
-import { closeTab, getGroup, startSplitView } from '../split/store.ts'
+import { closeTab, getGroup, startSplitView, getSplitRoot } from '../split/store.ts'
 import { openTab } from '../tabs/open.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
@@ -645,6 +645,80 @@ describe('rebindable tab cycling', () => {
     } finally {
       resetAllBindings()
       setNav({ paletteOpen: false })
+    }
+  })
+})
+
+describe('bindable close pane', () => {
+  const split = () => {
+    startSplitView()
+    if (getSplitRoot().kind === 'leaf') press('\\', { cmd: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+  }
+  test('the shipped chord closes, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    split()
+    press('w', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).toBe('leaf')
+    expect(getNav().keyboardNav).toBe(true)
+    split()
+    setCommandBinding('close-pane', 'mod+shift+y')
+    press('w', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).toBe('leaf')
+    split()
+    setCommandBinding('close-pane', null)
+    press('y', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    resetAllBindings()
+    press('w', { cmd: true, shift: true })
+    expect(getSplitRoot().kind).toBe('leaf')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('close-pane', 'w')
+    split()
+    noteEditableFocus(true)
+    try {
+      press('w', {})
+      expect(getSplitRoot().kind).not.toBe('leaf')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('w', {})
+    expect(getSplitRoot().kind).toBe('leaf')
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    startSplitView()
+    if (getSplitRoot().kind === 'leaf') press('\\', { ctrl: true })
+    expect(getSplitRoot().kind).not.toBe('leaf')
+    noteTerminalFocus(true)
+    try {
+      press('w', { ctrl: true, shift: true })
+      expect(getSplitRoot().kind).toBe('leaf')
+      noteTerminalFocus(false)
+      press('\\', { ctrl: true })
+      expect(getSplitRoot().kind).not.toBe('leaf')
+      setCommandBinding('close-pane', 'ctrl+w')
+      noteTerminalFocus(true)
+      press('w', { ctrl: true })
+      expect(getSplitRoot().kind).toBe('leaf')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
     }
   })
 })

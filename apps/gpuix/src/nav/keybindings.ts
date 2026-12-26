@@ -102,6 +102,11 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // the shipped chord still reaches the app from a focused terminal, and a
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'reopen-tab', label: 'Reopen tab', defaultChord: 'mod+shift+t', context: 'Thread tabs' },
+  // Close pane (#35): mod+shift+w ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // the shipped chord still reaches the app from a focused terminal, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'close-pane', label: 'Close pane', defaultChord: 'mod+shift+w', context: 'Thread tabs' },
 ]
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
@@ -243,7 +248,6 @@ export function chordCaps(chord: Chord): string[] {
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
-  { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
   { chord: 'mod+\\', label: 'Split' },
   { chord: 'mod+shift+\\', label: 'Split vertically' },

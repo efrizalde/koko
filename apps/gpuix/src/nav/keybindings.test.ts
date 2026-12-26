@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(26)
+  expect(searchCommands('')).toHaveLength(27)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -500,7 +500,7 @@ test('a shipped effort default yields to an explicit binding on the same chord',
 
 test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   resetAllBindings()
-  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab'])
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab', 'close-pane'])
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
   expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
   expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
@@ -511,4 +511,23 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('close pane ships on mod+shift+w, listed and rebindable', () => {
+  resetAllBindings()
+  const close = TAB_COMMANDS.find(command => command.id === 'close-pane')!
+  expect(close.label).toBe('Close pane')
+  expect(close.defaultChord).toBe('mod+shift+w')
+  expect(close.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('close-pane')!)).toBe('mod+shift+w')
+  expect(builtinCollision(parseChord('mod+shift+w')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+w')!).commands.map((owner) => owner.command.id)).toEqual(['close-pane'])
+  expect(searchCommands('close pane').map(command => command.id)).toContain('close-pane')
+  expect(searchCommands('mod+shift+w').map(command => command.id)).toEqual(['close-pane'])
+  setCommandBinding('close-pane', 'alt+w')
+  expect(formatChord(commandChord('close-pane')!)).toBe('alt+w')
+  setCommandBinding('close-pane', null)
+  expect(commandChord('close-pane')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('close-pane')!)).toBe('mod+shift+w')
 })
