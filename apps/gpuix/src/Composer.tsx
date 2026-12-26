@@ -121,7 +121,7 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
-import { chordMatches, commandChord, customChordClaim, isCustomized } from './nav/keybindings.ts'
+import { chordCaps, chordMatches, commandChord, customChordClaim, isCustomized, useCommandChord } from './nav/keybindings.ts'
 import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep.ts'
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
@@ -1259,6 +1259,7 @@ export function ComposerView(input: ComposerViewProps) {
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
   const stashEntries = useStashes()
+  const stashChord = useCommandChord('stash-draft')
   const registerModelPicker = useCallback(
     (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
     [props.currentThreadId],
@@ -2527,7 +2528,7 @@ export function ComposerView(input: ComposerViewProps) {
     stashCurrent: () => stashCurrent(),
     copyPromptLink: () => copyPromptLink(),
     openStash: () => setStashOpen(true),
-    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
+    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(stashChord ? `No stashed prompts yet, ${shortcutLabel(chordCaps(stashChord).join(''))} stashes the current draft` : 'No stashed prompts yet') },
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
@@ -2952,11 +2953,19 @@ export function ComposerView(input: ComposerViewProps) {
                     if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
                     // Esc leaves a queued edit: the text stays as a normal draft.
                     if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
-                    // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
-                    // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
+                    // Stash (`composer/stash.ts`): ⌘⇧S by default, rebindable in Settings › Keyboard (#35).
+                    // Never during IME composition; a bare hand-edited chord does not steal typing, and
+                    // the shipped default yields to an explicit binding on the same chord.
+                    const stash = commandChord('stash-draft')
+                    if (stash && chordMatches(stash, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (stash.mod || stash.ctrl || stash.alt || stash.key.length > 1)
+                      && (isCustomized('stash-draft') || !customChordClaim(e, ['stash-draft']))) {
+                      e.preventDefault(); stashCurrent(); return
+                    }
+                    // Queued editing and send-now: ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never during IME
+                    // composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
                     if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
                       const key = (e.key ?? '').toLowerCase()
-                      if (key === 's') { e.preventDefault(); stashCurrent(); return }
                       if (key === 'e') {
                         e.preventDefault()
                         const last = currentQueue()?.at(-1)
@@ -3119,6 +3128,7 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const stashChord = useCommandChord('stash-draft')
   const clipboardSend = sendTargets(machines)
   const clipboardPaste = clipboardSources(machines)
   return (
@@ -3138,7 +3148,7 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
     </PickerItem>
     <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
       <Label color={t.text}>Stash prompt</Label>
-      <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+      {stashChord && <Label color={muted(t, 0.6)} size={12}>{shortcutLabel(chordCaps(stashChord).join(''))}</Label>}
     </PickerItem>
     <PickerItem id="copy-prompt-link" testId="copy-prompt-link" icon={A.copyReference} motion="copyReference" disabled={empty || readOnly} onSelect={() => actionsRef.current.copyPromptLink()}>
       <Label color={t.text}>Copy prompt link</Label>
