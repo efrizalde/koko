@@ -58,6 +58,7 @@ import { problemLine } from '../problems/describe.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { machineOfProjectId, projectClient, useApp } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
+import { FOLDERS_BROWSER_EMPTY, FOLDERS_BROWSER_TRUNCATED, foldersBrowserSpoken } from './foldersBrowserSpoken.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { tildify } from '../groups/model.ts'
 
@@ -474,18 +475,26 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
   const [listing, setListing] = useState<ProjectsBrowseResult | null>(null)
   const [selected, setSelected] = useState<string[]>([])
   const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
   const [typed, setTyped] = useState('')
   const known = useMemo(() => new Set([...already, project.path]), [already, project.path])
 
   useEffect(() => {
     let live = true
     setError('')
+    setLoading(true)
     client.call('projects.browse', at ? { path: at } : {}).then(
-      (result) => { if (live) { setListing(result); setTyped(result.path) } },
-      (e) => { if (live) setError(problemLine(e, { action: 'open that folder' })) },
+      (result) => { if (live) { setListing(result); setTyped(result.path); setLoading(false) } },
+      (e) => { if (live) { setError(problemLine(e, { action: 'open that folder' })); setLoading(false) } },
     )
     return () => { live = false }
   }, [client, at])
+
+  const spoken = foldersBrowserSpoken({
+    loading,
+    failed: !!error,
+    listing: listing ? { path: listing.path, count: listing.directories.length, hasMore: !!listing.has_more } : null,
+  })
 
   const toggle = (path: string) => setSelected((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]))
   const count = selected.length
@@ -502,8 +511,9 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
         <IconButton size="sm" icon={A.homeFolder} motion="homeFolder" label="Home folder" onClick={() => setAt(null)} />
       </div>
       <div testId="folders-browse-list" role="list" aria-label={listing ? `Folders in ${listing.path}` : 'Loading folders'} style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 4, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, backgroundColor: c.ink(0.015), overflowY: 'scroll', height: Math.max(180, Math.min(380, window.height - 340)) }}>
+        <div testId="folders-browse-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {!listing && !error && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24 }}><Spinner size={14} /></div>}
-        {listing?.directories.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>No folders here.</Label>}
+        {listing?.directories.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>{FOLDERS_BROWSER_EMPTY}</Label>}
         {listing?.directories.map((dir) => {
           const taken = known.has(dir.path)
           const checked = selected.includes(dir.path)
@@ -519,7 +529,7 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
             </div>
           )
         })}
-        {listing?.has_more && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 8 }}>Showing the first 1,000 folders. Type a path to go further.</Label>}
+        {listing?.has_more && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 8 }}>{FOLDERS_BROWSER_TRUNCATED}</Label>}
       </div>
       {count > 0 && (
         <div testId="folders-browse-selected" aria-live="polite">
@@ -528,7 +538,7 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
           </Label>
         </div>
       )}
-      {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
+      {error && <div testId="folders-browse-error" role="alert"><Label color={t.red} size={12} lineHeight={17}>{error}</Label></div>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
         <Button testId="folders-browse-cancel" variant="secondary" onClick={onCancel}>Back</Button>
         <Button testId="folders-browse-add" variant="primary" kbd="⌘↵" disabled={locateAlias ? count !== 1 : !count} onClick={() => onAdd(selected)}>
