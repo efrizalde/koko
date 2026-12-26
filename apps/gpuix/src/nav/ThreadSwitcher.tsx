@@ -17,6 +17,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { rowHighlightStyle } from '../kit/highlightRing.ts'
 import { recentThreadStatus } from './recentThreads.ts'
 import { useNav } from './store.ts'
+import { switcherSpoken } from './switcherSpoken.ts'
 import { commitSwitcherAt, highlightSwitcher, resolveRecentThread, useSwitcherSession } from './threadSwitcher.ts'
 
 export function ThreadSwitcher() {
@@ -47,8 +48,22 @@ export function ThreadSwitcher() {
   if (!rows.length) return null
   const highlighted = rows.some((row) => row.index === session.index) ? session.index : rows[0]!.index
   const cardWidth = Math.min(440, width - 32)
+  // The preview takes no focus, so the highlight moving is silent without
+  // this: the announcer names the highlighted row and its place, and each
+  // step changes the label. It sits outside the listbox so the list keeps
+  // only its options.
+  const at = rows.findIndex((row) => row.index === highlighted)
+  const spoken = switcherSpoken({
+    position: at + 1,
+    total: rows.length,
+    title: rows[at]?.thread.title || 'Untitled',
+    meta: rows[at]?.meta ?? '',
+    current: highlighted === 0 && session.hasCurrent,
+  })
   return (
     <anchored position={{ x: Math.round((width - cardWidth) / 2), y: Math.round(height / 2) }} anchor="leftCenter" fit="snap" snapMargin={16} deferred priority={8} backdrop={{ blur: 0 }} style={{ borderRadius: 16 }}>
+      <div style={{ position: 'relative', width: cardWidth }}>
+      <div testId="thread-switcher-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div
         testId="thread-switcher"
         role="listbox"
@@ -83,6 +98,7 @@ export function ThreadSwitcher() {
             </div>
           )
         })}
+      </div>
       </div>
     </anchored>
   )
