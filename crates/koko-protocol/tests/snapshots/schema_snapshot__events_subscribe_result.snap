@@ -752,6 +752,7 @@ expression: schema_for!(EventsSubscribeResult)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

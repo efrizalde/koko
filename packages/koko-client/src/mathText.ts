@@ -494,27 +494,39 @@ const UNICODE_COMMANDS: Record<string, string> = {
   circ: '∘', bullet: '•', oplus: '⊕', otimes: '⊗', odot: '⊙', ominus: '⊖',
   sum: '∑', prod: '∏', coprod: '∐', int: '∫', iint: '∬', iiint: '∭', oint: '∮',
   nabla: '∇', partial: '∂', infty: '∞', aleph: 'ℵ', hbar: 'ℏ', ell: 'ℓ',
-  prime: '′', deg: '°', angle: '∠', triangle: '△', square: '□',
+  prime: '′', deg: '°', angle: '∠', triangle: '△', square: '□', Box: '□',
+  blacksquare: '■', Diamond: '◇', diamond: '⋄', checkmark: '✓',
+  imath: 'ı', jmath: 'ȷ', Re: 'ℜ', Im: 'ℑ', wp: '℘',
+  bigcup: '⋃', bigcap: '⋂', bigvee: '⋁', bigwedge: '⋀', bigoplus: '⨁',
+  bigotimes: '⨂', bigodot: '⨀', biguplus: '⨄', bigsqcup: '⨆',
   // Logic & sets
   forall: '∀', exists: '∃', nexists: '∄', in: '∈', notin: '∉', ni: '∋',
   subset: '⊂', subseteq: '⊆', supset: '⊃', supseteq: '⊇', nsubset: '⊄',
+  subsetneq: '⊊', supsetneq: '⊋', nsubseteq: '⊈', nsupseteq: '⊉',
   cup: '∪', cap: '∩', setminus: '∖', emptyset: '∅', varnothing: '∅',
   land: '∧', wedge: '∧', lor: '∨', vee: '∨', lnot: '¬', neg: '¬', top: '⊤', bot: '⊥',
-  vdash: '⊢', vDash: '⊨',
+  vdash: '⊢', vDash: '⊨', dashv: '⊣', models: '⊨',
   // Relations
   leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠',
-  approx: '≈', equiv: '≡', cong: '≅', sim: '∼', simeq: '≃', propto: '∝',
+  approx: '≈', equiv: '≡', cong: '≅', sim: '∼', simeq: '≃', propto: '∝', asymp: '≍',
+  leqslant: '≤', geqslant: '≥',
   ll: '≪', gg: '≫', prec: '≺', succ: '≻', preceq: '⪯', succeq: '⪰',
   perp: '⊥', parallel: '∥', mid: '∣',
   // Arrows
   to: '→', rightarrow: '→', leftarrow: '←', gets: '←', leftrightarrow: '↔',
   Rightarrow: '⇒', implies: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', iff: '⇔',
   mapsto: '↦', uparrow: '↑', downarrow: '↓', Uparrow: '⇑', Downarrow: '⇓',
+  longrightarrow: '⟶', longleftarrow: '⟵', longleftrightarrow: '⟷',
+  Longrightarrow: '⟹', Longleftarrow: '⟸', Longleftrightarrow: '⟺',
+  nearrow: '↗', searrow: '↘', swarrow: '↙', nwarrow: '↖',
+  hookrightarrow: '↪', hookleftarrow: '↩', twoheadrightarrow: '↠',
+  rightleftharpoons: '⇌', leadsto: '⇝',
   // Dots & spacing
   cdots: '⋯', ldots: '…', dots: '…', vdots: '⋮', ddots: '⋱',
   quad: ' ', qquad: '  ', ',': ' ', ';': ' ', ':': ' ', '!': '',
+  thinspace: ' ', medspace: ' ', thickspace: ' ', enspace: ' ',
   langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
-  Vert: '‖', bmod: 'mod', mod: 'mod',
+  Vert: '‖', '|': '‖', bmod: 'mod', mod: 'mod',
 }
 
 /** Combining marks for TeX accents, applied to the accented character. */
@@ -522,6 +534,7 @@ const ACCENTS: Record<string, string> = {
   hat: '̂', widehat: '̂', check: '̌', breve: '̆', acute: '́', grave: '̀',
   tilde: '̃', widetilde: '̃', bar: '̄', overline: '̅', underline: '̲',
   vec: '⃗', dot: '̇', ddot: '̈', mathring: '̊',
+  overrightarrow: '⃗', overleftarrow: '⃖', overleftrightarrow: '⃡',
   cancel: '̸', bcancel: '̸', xcancel: '̸',
 }
 
@@ -541,6 +554,28 @@ const SUBSCRIPTS: Record<string, string> = {
 
 const BLACKBOARD: Record<string, string> = {
   R: 'ℝ', N: 'ℕ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ', P: 'ℙ', E: '𝔼', H: 'ℍ', F: '𝔽',
+}
+
+/**
+ * Fraktur and script letters with a letterlike form the text fonts carry (ℜ, ℒ).
+ * The rest of those alphabets lives in the math alphanumeric block, which the
+ * code face has no glyphs for, so those letters read plain instead of as tofu.
+ */
+const FONT_FORMS: Record<string, Record<string, string>> = {
+  fraktur: { C: 'ℭ', H: 'ℌ', I: 'ℑ', R: 'ℜ', Z: 'ℨ' },
+  script: { B: 'ℬ', E: 'ℰ', F: 'ℱ', H: 'ℋ', I: 'ℐ', L: 'ℒ', M: 'ℳ', R: 'ℛ', e: 'ℯ', g: 'ℊ', o: 'ℴ' },
+}
+
+/** `\mathfrak{g}` and `\mathscr{L}` keep their letter, in its letterlike form where one renders. */
+function mapFont(inner: string, kind: 'fraktur' | 'script'): string {
+  return [...inner].map(c => FONT_FORMS[kind]![c] ?? c).join('')
+}
+
+/** Arrows that carry a label over (and optionally under) the shaft: `\xrightarrow{f}`. */
+const LABELLED_ARROWS: Record<string, string> = {
+  xrightarrow: '→', xleftarrow: '←', xleftrightarrow: '↔',
+  xRightarrow: '⇒', xLeftarrow: '⇐', xLeftrightarrow: '⇔',
+  xmapsto: '↦', xhookrightarrow: '↪', xtwoheadrightarrow: '↠',
 }
 
 const VULGAR_FRACTIONS: Record<string, string> = {
@@ -584,6 +619,24 @@ function readBalancedArg(input: string, from: number): { value: string; next: nu
   return { value: input[i]!, next: i + 1 }
 }
 
+/** Fences an inline environment keeps, by name: a matrix keeps its brackets, cases keep their brace. */
+const ENV_FENCES: Record<string, readonly [string, string]> = {
+  pmatrix: ['(', ')'], bmatrix: ['[', ']'], Bmatrix: ['{', '}'],
+  vmatrix: ['|', '|'], Vmatrix: ['‖', '‖'], cases: ['{', ''], dcases: ['{', ''], rcases: ['', '}'],
+}
+
+/** One environment body as inline rows: `\\` ends a row, `&` ends a cell, alignment cells join plainly. */
+function envToUnicode(env: string, body: string, depth: number): string {
+  const rows = body
+    .split(/\\\\(?:\[[^\]]*\])?/)
+    .map(row => row.split(/(?<!\\)&/).map(cell => texToUnicode(cell, depth + 1)).filter(Boolean))
+    .filter(cells => cells.length)
+  const matrix = /matrix$/.test(env) || env === 'array' || env === 'subarray' || env.endsWith('cases')
+  const text = rows.map(cells => cells.join(matrix ? ', ' : ' ')).join('; ')
+  const fence = ENV_FENCES[env]
+  return fence ? `${fence[0]}${text}${fence[1]}` : text
+}
+
 /** Convert inline TeX/LaTeX markup into crisp Unicode typography via a single linear pass. */
 export function texToUnicode(tex: string, depth = 0): string {
   const input = tex.trim()
@@ -604,7 +657,50 @@ export function texToUnicode(tex: string, depth = 0): string {
       while (end < input.length && /[A-Za-z]/.test(input[end]!)) end++
       const cmd = input.slice(i + 1, end)
       i = end
-      if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
+      if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'scriptscriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
+      // An environment inside an inline formula (`$\begin{pmatrix}…$`) reads as its rows;
+      // without this the name glues to the body (`beginpmatrix a & b`). Unknown names stay
+      // literal, and an unclosed environment keeps the plain reading while it streams.
+      if (cmd === 'begin') {
+        const name = readBalancedArg(input, i)
+        const env = name.value.trim()
+        if (MATH_ENVS.has(env)) {
+          let bodyStart = name.next
+          // Column specs and placement hints are layout, not content: `\begin{array}{cc}`, `\begin{aligned}[t]`.
+          if ((env === 'array' || env === 'subarray') && input[bodyStart] === '{') bodyStart = readBalancedArg(input, bodyStart).next
+          else if (input[bodyStart] === '[') {
+            const close = input.indexOf(']', bodyStart + 1)
+            if (close > bodyStart) bodyStart = close + 1
+          }
+          const endMark = `\\end{${env}}`
+          let scan = bodyStart
+          let nested = 1
+          let bodyEnd = -1
+          while (scan < input.length) {
+            const openAt = input.indexOf(`\\begin{${env}}`, scan)
+            const closeAt = input.indexOf(endMark, scan)
+            if (closeAt < 0) break
+            if (openAt >= 0 && openAt < closeAt) { nested++; scan = openAt + env.length + 8; continue }
+            nested--
+            if (!nested) { bodyEnd = closeAt; break }
+            scan = closeAt + endMark.length
+          }
+          if (bodyEnd >= 0) {
+            out += envToUnicode(env, input.slice(bodyStart, bodyEnd), depth)
+            i = bodyEnd + endMark.length
+            continue
+          }
+        }
+        out += cmd
+        continue
+      }
+      if (cmd === 'underbrace' || cmd === 'overbrace') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        out += /[+\-\s/]/.test(inner) ? `(${inner})` : inner
+        continue
+      }
       if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigl' || cmd === 'bigr') {
         while (i < input.length && input[i] === ' ') i++
         if (input[i] === '.') i++
@@ -640,14 +736,18 @@ export function texToUnicode(tex: string, depth = 0): string {
         out += inner.length <= 1 ? `${rootPrefix}${inner}` : `${rootPrefix}(${inner})`
         continue
       }
-      if (cmd === 'mathbb') {
+      if (cmd === 'mathbb' || cmd === 'mathfrak' || cmd === 'mathcal' || cmd === 'mathscr') {
         const arg = readBalancedArg(input, i)
         i = arg.next
         const inner = texToUnicode(arg.value, depth + 1)
-        out += [...inner].map(c => BLACKBOARD[c] ?? c).join('')
+        out += cmd === 'mathbb'
+          ? [...inner].map(c => BLACKBOARD[c] ?? c).join('')
+          : mapFont(inner, cmd === 'mathfrak' ? 'fraktur' : 'script')
         continue
       }
-      if (cmd === 'text' || cmd === 'mathrm' || cmd === 'mathbf' || cmd === 'mathit' || cmd === 'mathcal' || cmd === 'mathsf' || cmd === 'operatorname') {
+      if (cmd === 'text' || cmd === 'mathrm' || cmd === 'mathbf' || cmd === 'mathit' || cmd === 'mathsf' || cmd === 'operatorname' || cmd === 'boldsymbol' || cmd === 'bm' || cmd === 'pmb') {
+        // `\operatorname*{arg max}` keeps its limits under the name; the star is not text.
+        if (cmd === 'operatorname' && input[i] === '*') i++
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += cmd === 'text' ? arg.value : texToUnicode(arg.value, depth + 1)
@@ -662,7 +762,7 @@ export function texToUnicode(tex: string, depth = 0): string {
         const inner = texToUnicode(arg.value, depth + 1)
         // A line over or under the whole argument marks every character; a
         // point accent marks its one character, or the first of several.
-        out += cmd === 'overline' || cmd === 'underline' || cmd === 'cancel' || cmd === 'bcancel' || cmd === 'xcancel'
+        out += cmd === 'overline' || cmd === 'underline' || cmd === 'cancel' || cmd === 'bcancel' || cmd === 'xcancel' || cmd === 'overrightarrow' || cmd === 'overleftarrow' || cmd === 'overleftrightarrow'
           ? [...inner].map(c => (c === ' ' ? c : c + accent)).join('')
           : inner ? inner[0]! + accent + inner.slice(1) : inner
         continue
@@ -683,13 +783,46 @@ export function texToUnicode(tex: string, depth = 0): string {
         out += `${texToUnicode(base.value, depth + 1)}${mapped.startsWith('^') || mapped.startsWith('_') ? `(${mark})` : mapped}`
         continue
       }
+      const labelledArrow = LABELLED_ARROWS[cmd]
+      if (labelledArrow !== undefined) {
+        let below = ''
+        while (i < input.length && input[i] === ' ') i++
+        if (input[i] === '[') {
+          const close = input.indexOf(']', i + 1)
+          if (close > i) {
+            below = texToUnicode(input.slice(i + 1, close), depth + 1)
+            i = close + 1
+          }
+        }
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const above = texToUnicode(arg.value, depth + 1)
+        const script = (mark: string, table: Record<string, string>, marker: '^' | '_') => {
+          if (!mark) return ''
+          const mapped = mapScript(mark, table, marker)
+          return mapped.startsWith(marker) ? `(${mark})` : mapped
+        }
+        out += `${labelledArrow}${script(above, SUPERSCRIPTS, '^')}${script(below, SUBSCRIPTS, '_')}`
+        continue
+      }
+      if (cmd === 'substack') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        out += arg.value.split('\\\\').map(row => texToUnicode(row, depth + 1)).filter(Boolean).join('; ')
+        continue
+      }
+      if (cmd === 'phantom' || cmd === 'hphantom' || cmd === 'vphantom') {
+        // Invisible spacing: the argument holds the space, it is not read.
+        i = readBalancedArg(input, i).next
+        continue
+      }
       if (cmd === 'pmod') {
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += `(mod ${texToUnicode(arg.value, depth + 1)})`
         continue
       }
-      if (cmd === 'boxed') {
+      if (cmd === 'boxed' || cmd === 'fbox' || cmd === 'framebox') {
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += `[${texToUnicode(arg.value, depth + 1)}]`
@@ -701,7 +834,7 @@ export function texToUnicode(tex: string, depth = 0): string {
         if (cmd === 'hspace') out += ' '
         continue
       }
-      if (cmd === 'textcolor') {
+      if (cmd === 'textcolor' || cmd === 'colorbox') {
         const color = readBalancedArg(input, i)
         const arg = readBalancedArg(input, color.next)
         i = arg.next

@@ -80,6 +80,7 @@ expression: schema_for!(SessionsImportAllParams)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     }

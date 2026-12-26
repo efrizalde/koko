@@ -105,6 +105,21 @@ export function defaultIncludeUnstaged(staged: number): boolean {
   return staged === 0
 }
 
+/** A generated commit draft and the change set it describes (#109). */
+export interface GeneratedDraft {
+  message: string
+  includeUnstaged: boolean
+}
+
+/**
+ * Whether the commit form still shows a generated draft for a different
+ * change set than the one now picked. Only an untouched draft is stale: a
+ * message the person edited is theirs, whatever set it started from.
+ */
+export function draftIsStale(draft: GeneratedDraft | null, message: string, includeUnstaged: boolean): boolean {
+  return !!draft && message === draft.message && includeUnstaged !== draft.includeUnstaged
+}
+
 /** The staged files by name, capped, for the commit form summary. */
 export function stagedSummary(git: GitStatus | null, group: boolean): string | null {
   if (!git) return null
