@@ -13,6 +13,7 @@ import { ErrorText, Hint } from '../environments/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from '../settings/controls.tsx'
 import { CopyPluginSheet } from './CopyPluginSheet.tsx'
+import { pluginsSpoken } from './pluginsSpoken.ts'
 import { refreshPlugins, usePluginsView } from './store.ts'
 
 export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
@@ -25,7 +26,11 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const rows = useMemo(() => view ? pluginRows(view, query, filter) : [], [view, query, filter])
   if (!view) return <Section title="Plugins"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : loading ? <Working label="Reading plugins on your machines" /> : <Hint>Connect to a machine to see its plugins.</Hint>} /></Section>
   const jobs = view.machines.flatMap(m => m.inventory?.jobs ?? []).slice(0, 12)
+  const emptyTitle = 'No plugins match'
+  const emptyDescription = 'Try another filter or refresh after installing a plugin in your agent.'
+  const spoken = pluginsSpoken({ query, filter, count: rows.length, shown: Math.min(limit, rows.length), expanded: limit > 50, emptyText: `${emptyTitle}. ${emptyDescription}` })
   return <>
+    <div testId="plugins-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section id="plugins-machines" title="Machines" accessory={<Button testId="plugins-refresh" size="sm" variant="ghost" onClick={() => void refreshPlugins()}>Refresh</Button>}>
       {view.machines.map(machine => {
         const missing = all.filter(r => !r.different && r.cells.some(c => c.machine.id === machine.id && c.state === 'missing') && r.cells.some(c => c.state === 'same' && !c.plugin?.problem))
@@ -53,7 +58,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
         </div>
         <Button testId={`plugin-copy-${row.key}`} size="sm" variant="secondary" disabled={!row.cells.some(c => c.plugin && !c.plugin.problem && c.state !== 'unknown')} onClick={() => setReview({view, rows: [row]})}>Copy…</Button>
       </div>)}
-      {!rows.length && <Row title="No plugins match" description="Try another filter or refresh after installing a plugin in your agent." />}
+      {!rows.length && <Row title={emptyTitle} description={emptyDescription} />}
       {rows.length > limit && <Row title=""><Button testId="plugins-more" variant="ghost" onClick={() => setLimit(n => n + 50)}>Show more</Button></Row>}
     </Section>
     {jobs.length > 0 && <Section id="plugins-copies" title="Recent copies">{jobs.map(job => <Row key={job.id} title={`${job.plugin_id} → ${view.machines.find(m => m.id === job.target)?.name ?? job.target}`} description={jobText(job)} />)}</Section>}

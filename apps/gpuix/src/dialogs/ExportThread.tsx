@@ -10,6 +10,7 @@ import { saveExportFile } from '../platform/files.ts'
 import { requireThreadClient, useApp } from '../state.ts'
 import { toast } from '../shell/toasts.tsx'
 import { Label, useTheme } from '../ui.tsx'
+import { exportThreadSpoken } from './exportThreadSpoken.ts'
 
 /**
  * Export a thread as a ZIP (#289): the daemon builds the archive on the
@@ -63,8 +64,10 @@ export function ExportThread({ threadId, machineId, close }: { threadId: string;
         formatBytes(built.size_bytes),
       ].filter(Boolean).join(' · ')
     : null
+  const spoken = exportThreadSpoken(error ? { state: 'failed' } : !built || !summary ? { state: 'preparing' } : busy ? { state: 'saving', fileName: built.file_name } : { state: 'ready', fileName: built.file_name, summary })
   return (
     <Dialog onClose={dismiss} width={512} testId="export-thread">
+      <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader
         title="Export thread"
         description={`${title} as a ZIP: a readable transcript, a machine-readable thread file, and its attachments. Credential shapes are redacted.`}
