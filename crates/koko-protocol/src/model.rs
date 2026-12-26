@@ -42,9 +42,6 @@ pub enum ProviderKind {
     Cursor,
     Antigravity,
     GrokBuild,
-    // Meta's Muse Code. Daemons before it was added can't read the kind either, and one kind they can't
-    // read fails the whole message: see `ProviderKind::older_peers_read`.
-    Muse,
     // Any agent that speaks the Agent Client Protocol: one from the ACP registry or a local command.
     // Each account of this kind is one agent (`ProviderAccount::acp`). Not in `ProviderKind::ALL`:
     // daemons before 0.28 can't read it, so nothing that loops over the native harnesses (and much of
@@ -56,7 +53,7 @@ pub enum ProviderKind {
 impl ProviderKind {
     /// The native harnesses, each with its own driver and binary. [`ProviderKind::Acp`] is left out on
     /// purpose (see there); [`ProviderKind::EVERY`] has it too.
-    pub const ALL: [ProviderKind; 9] = [
+    pub const ALL: [ProviderKind; 8] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Opencode,
@@ -65,17 +62,10 @@ impl ProviderKind {
         ProviderKind::Cursor,
         ProviderKind::Antigravity,
         ProviderKind::GrokBuild,
-        ProviderKind::Muse,
     ];
 
-    /// Whether every daemon that can join a network reads this kind. A list broadcast to other machines
-    /// leaves the rest out, since an older daemon drops a whole message over one kind it can't read.
-    pub fn older_peers_read(self) -> bool {
-        !matches!(self, ProviderKind::Muse | ProviderKind::Acp)
-    }
-
     /// Every kind this daemon can run: the native harnesses and ACP agents.
-    pub const EVERY: [ProviderKind; 10] = [
+    pub const EVERY: [ProviderKind; 9] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Opencode,
@@ -84,7 +74,6 @@ impl ProviderKind {
         ProviderKind::Cursor,
         ProviderKind::Antigravity,
         ProviderKind::GrokBuild,
-        ProviderKind::Muse,
         ProviderKind::Acp,
     ];
 
@@ -106,7 +95,6 @@ impl ProviderKind {
             ProviderKind::Cursor => "cursor",
             ProviderKind::Antigravity => "antigravity",
             ProviderKind::GrokBuild => "grok-build",
-            ProviderKind::Muse => "muse",
             ProviderKind::Acp => "acp",
         }
     }
@@ -121,7 +109,6 @@ impl ProviderKind {
             ProviderKind::Cursor => "Cursor",
             ProviderKind::Antigravity => "Antigravity",
             ProviderKind::GrokBuild => "Grok Build",
-            ProviderKind::Muse => "Muse Code",
             ProviderKind::Acp => "ACP agents",
         }
     }
@@ -137,7 +124,6 @@ impl ProviderKind {
             ProviderKind::Cursor => "agent",
             ProviderKind::Antigravity => "agy",
             ProviderKind::GrokBuild => "grok",
-            ProviderKind::Muse => "muse",
             // Each ACP agent names its own program; there is none to look up.
             ProviderKind::Acp => "",
         }
@@ -860,6 +846,35 @@ impl TurnAttentionPolicy {
     }
 }
 
+/// A durable problem that keeps a thread from being read normally. The
+/// value names the failure class only, never stored content, so clients
+/// can say why the thread cannot be read without quoting its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadProblem {
+    /// A stored event this build cannot decode. The rows stay untouched;
+    /// the thread can be archived or deleted, and a later build may read
+    /// it again.
+    StoredEventUnreadable,
+}
+
+impl ThreadProblem {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThreadProblem::StoredEventUnreadable => "stored_event_unreadable",
+        }
+    }
+
+    /// A stored value this build does not know reads as no problem, never
+    /// an error that hides the thread.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("stored_event_unreadable") => Some(ThreadProblem::StoredEventUnreadable),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -872,6 +887,12 @@ pub struct Thread {
     pub effort: Option<String>,
     pub permission_mode: PermissionMode,
     pub status: ThreadStatus,
+    /// Set when startup recovery found this thread's stored events
+    /// unreadable. Only recovery writes it and a thread upsert never
+    /// touches it, so a stale copy cannot clear the problem state.
+    /// Status stays Failed, or Archived for an archived thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<ThreadProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeInfo>,
     /// Working directory the agent runs in: the worktree path or the project path.
@@ -5834,18 +5855,10 @@ mod orchestration_tests {
 
     #[test]
     fn grok_build_is_a_provider_kind_with_its_own_binary() {
+        assert_eq!(ProviderKind::ALL.last(), Some(&ProviderKind::GrokBuild));
         let kind: ProviderKind = "grok-build".parse().unwrap();
         assert_eq!((kind, kind.display_name(), kind.default_binary()), (ProviderKind::GrokBuild, "Grok Build", "grok"));
         assert_eq!(serde_json::to_value(kind).unwrap(), "grok-build");
-    }
-
-    #[test]
-    fn muse_is_native_here_and_unknown_to_older_peers() {
-        let kind: ProviderKind = "muse".parse().unwrap();
-        assert_eq!((kind, kind.display_name(), kind.default_binary()), (ProviderKind::Muse, "Muse Code", "muse"));
-        assert_eq!(serde_json::to_value(kind).unwrap(), "muse");
-        let unread: Vec<_> = ProviderKind::EVERY.into_iter().filter(|kind| !kind.older_peers_read()).collect();
-        assert_eq!(unread, [ProviderKind::Muse, ProviderKind::Acp]);
     }
 
     #[test]

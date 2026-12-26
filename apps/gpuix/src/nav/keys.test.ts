@@ -12,6 +12,7 @@ import { resetAllBindings, setCommandBinding } from './keybindings.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
 import { noteEditableFocus } from '../platform/editableFocus.ts'
+import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -409,6 +410,54 @@ describe('bindable Search shortcut', () => {
     } finally {
       noteTerminalFocus(false)
       setNav({ paletteOpen: false })
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable Snooze shortcut', () => {
+  test('the shipped chord opens snooze for the open thread, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    set({ selectedId: 'snooze-a' })
+    press('z', { cmd: true, shift: true })
+    expect(dialogOpen()).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    showDialog(null)
+    // The palette keeps its keys: the chord does not act under it.
+    setNav({ paletteOpen: true })
+    press('z', { cmd: true, shift: true })
+    expect(dialogOpen()).toBe(false)
+    setNav({ paletteOpen: false })
+    setCommandBinding('snooze-thread', 'alt+z')
+    press('z', { cmd: true, shift: true })
+    expect(dialogOpen()).toBe(false)
+    press('z', { alt: true })
+    expect(dialogOpen()).toBe(true)
+    showDialog(null)
+    setCommandBinding('snooze-thread', null)
+    press('z', { alt: true })
+    expect(dialogOpen()).toBe(false)
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded Alt chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    set({ selectedId: 'snooze-a' })
+    noteTerminalFocus(true)
+    try {
+      // Ctrl+Shift is the window's in a terminal there, as before.
+      press('z', { ctrl: true, shift: true })
+      expect(dialogOpen()).toBe(true)
+      showDialog(null)
+      const before = currentDialogInstance()
+      setCommandBinding('snooze-thread', 'alt+z')
+      press('z', { alt: true })
+      expect(dialogOpen()).toBe(true)
+      expect(currentDialogInstance()).toBeGreaterThan(before)
+      showDialog(null)
+    } finally {
+      noteTerminalFocus(false)
       resetAllBindings()
     }
   })

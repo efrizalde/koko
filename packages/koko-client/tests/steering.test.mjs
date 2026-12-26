@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { canSteer, STEERABLE } from "../src/steering.ts";
 
-test("every harness but opencode takes a steer", () => {
-  assert.deepEqual([...STEERABLE], ["claude-code", "codex", "cursor", "pi", "omp", "antigravity", "grok-build", "muse"]);
+test("claude-code, codex, cursor, pi, omp and antigravity take a steer", () => {
+  assert.deepEqual([...STEERABLE], ["claude-code", "codex", "cursor", "pi", "omp", "antigravity", "grok-build"]);
   for (const kind of STEERABLE) assert.equal(canSteer(kind), true, kind);
 });
 
