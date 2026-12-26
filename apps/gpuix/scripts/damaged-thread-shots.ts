@@ -86,6 +86,18 @@ con.close()
 `, db, damaged.id])
   const restarted = await startDaemon(data, seedPort)
   process.on('exit', () => restarted.exitCode === null && restarted.kill())
+  const verify = new KokoClient(
+    { url: `ws://127.0.0.1:${seedPort}/ws`, token },
+    { createSocket: (url, auth) => new WebSocket(url, { headers: { origin: 'tauri://localhost', Authorization: `Bearer ${auth}` } } as unknown as string[]) },
+  )
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Connection timeout')), 15_000)
+    verify.onStatus((status) => status === 'open' && (clearTimeout(timer), resolve()))
+    verify.connect()
+  })
+  const listed = await (verify.call.bind(verify) as (method: string, params: unknown) => Promise<any>)('threads.list', { include_archived: true })
+  console.log('listed threads', JSON.stringify((listed.threads ?? listed).map((t: any) => ({ title: t.title, status: t.status, problem: t.problem ?? null }))))
+  verify.close()
   return damaged.id
 }
 
