@@ -84,6 +84,9 @@ describe('partsToDraft', () => {
     ]
     const draft = partsToDraft(parts)
     expect(draft.attachments.map((a) => [a.asset_id, a.label])).toEqual([['a2', 'image2'], ['a1', 'image1'], ['a3', 'file1']])
+    // Restored from the sent prompt, so every seed is borrowed from the
+    // original thread and keeps its original file name.
+    expect(draft.attachments.map((a) => [a.name, a.borrowed])).toEqual([['two.png', true], ['one.png', true], ['log.txt', true]])
     const refs = draft.attachments.map((a) => ({ token: `@${a.label}`, part: { type: 'attachment' as const, asset_id: a.asset_id as never, name: a.name, media_type: a.media_type, size: a.size } }))
     expect(buildStructuredTextParts(draft.text, new Set(), [], [], refs, [])).toEqual(parts.slice(0, 5))
   })

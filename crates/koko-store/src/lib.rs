@@ -238,6 +238,12 @@ fn append_event_in_transaction(
                 "INSERT INTO steered_messages(id, thread_id, turn_id, payload) VALUES (?1, ?2, ?3, ?4)",
                 params![message_id.to_string(), thread_id.to_string(), turn_id.map(|id| id.to_string()), serde_json::to_string(message)?],
             )?;
+            // A queued follow-up that joined the turn leaves the queue in the same append, so a
+            // restart can never send it a second time.
+            c.execute(
+                "UPDATE queued_messages SET pending = 0 WHERE id = ?1 AND thread_id = ?2",
+                params![message_id.to_string(), thread_id.to_string()],
+            )?;
         }
         EventPayload::MessageQueueUpdated { message } => {
             c.execute(

@@ -89,3 +89,32 @@ export function issuePrompt(detail: IssueDetailResult, repoName?: string): strin
 export function threadTitle(issue: Pick<Issue, 'number' | 'title'>): string {
   return cut(`#${issue.number} ${issue.title}`, 80)
 }
+
+/**
+ * What a screen reader hears as the Issues list narrows (#37). Browsing
+ * (no search, label or assignee filter) stays silent, and a failure stays
+ * silent here because the problem state carries an alert. While a fresh
+ * search or filter is still loading, "Searching issues." stands in so a
+ * previous count never speaks for the new filter. A settled count names
+ * only the loaded issues, with more available while older pages remain.
+ */
+export function issuesSpoken(input: {
+  /** A search, label or assignee filter is narrowing the list. */
+  narrowed: boolean
+  /** The fresh result for the current filter has not landed yet. */
+  searching: boolean
+  failed: boolean
+  count: number
+  hasMore: boolean
+  /** The list holds its cap, so no further page can be shown. */
+  capped: boolean
+  /** The visible empty title, shared so spoken and visible cannot drift. */
+  emptyTitle: string
+}): string {
+  if (!input.narrowed || input.failed) return ''
+  if (input.searching) return 'Searching issues.'
+  if (input.count === 0) return input.emptyTitle
+  const noun = input.count === 1 ? 'issue' : 'issues'
+  if (input.capped) return `Showing the newest ${input.count} ${noun}.`
+  return input.hasMore ? `Showing ${input.count} ${noun}. More available.` : `${input.count} ${noun}.`
+}

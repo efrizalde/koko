@@ -35,6 +35,7 @@ import {
   useSchedulesFeed,
 } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { openScheduleAction, scheduleActionSpoken, type ScheduleAction } from './scheduleActionSpoken.ts'
 
 export function SchedulesPage({ width }: { width?: number }) {
   const t = useTheme()
@@ -121,19 +122,36 @@ export function SchedulesBar() {
   const t = useTheme()
   const schedule = useSchedules((s) => (s.openId && !s.creating ? s.schedules[s.openId] ?? null : null))
   const creating = useSchedules((s) => s.creating)
-  const [running, setRunning] = useState(false)
+  const [action, setAction] = useState<ScheduleAction>(null)
+  const busy = !!action && !action.landed
+  const ownAction = openScheduleAction(action, schedule ? listKey(schedule.holder, schedule.id) : null)
+  const ownBusy = !!ownAction && !ownAction.landed
   const repoState = schedule?.repo ? scheduleRepoState(schedule.repo) : null
   const runnable = !repoState || repoState === 'approved'
+  const toggle = async () => {
+    if (!schedule || busy) return
+    const kind = schedule.enabled ? 'pause' : 'resume'
+    const key = listKey(schedule.holder, schedule.id)
+    setAction({ kind, name: schedule.name, key })
+    const landed = await setScheduleEnabled(schedule, !schedule.enabled)
+    setAction(landed ? { kind, name: schedule.name, key, landed: true } : null)
+  }
+  const run = async () => {
+    if (!schedule || busy) return
+    setAction({ kind: 'run', name: schedule.name, key: listKey(schedule.holder, schedule.id) })
+    try { await runScheduleNow(schedule) } finally { setAction(null) }
+  }
   return (
     <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingRight: 8 }}>
+      <div testId="schedule-action-announcer" role="status" aria-live="polite" aria-label={scheduleActionSpoken(ownAction)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} size={13} lineHeight={19.5} weight={500} truncate>{creating ? 'New schedule' : schedule?.name ?? 'Schedules'}</Label>
       <div style={{ flexGrow: 1 }} />
       {creating && <Button testId="schedule-cancel" variant="ghost" onClick={() => setSchedules({ creating: null })}>Cancel</Button>}
       {schedule && !schedule.unavailable && (
         <>
           {/* A shared schedule (#300) pauses, resumes and runs only once this computer approved its current content. */}
-          {runnable && <Button testId="schedule-toggle" variant="ghost" onClick={() => void setScheduleEnabled(schedule, !schedule.enabled)}>{schedule.enabled ? 'Pause' : 'Resume'}</Button>}
-          {runnable && <Button testId="schedule-run-now" busy={running} onClick={() => { setRunning(true); void runScheduleNow(schedule).finally(() => setRunning(false)) }}>Run now</Button>}
+          {runnable && <Button testId="schedule-toggle" variant="ghost" busy={ownBusy && ownAction?.kind !== 'run'} disabled={busy && !(ownBusy && ownAction?.kind !== 'run')} onClick={() => void toggle()}>{schedule.enabled ? 'Pause' : 'Resume'}</Button>}
+          {runnable && <Button testId="schedule-run-now" busy={ownBusy && ownAction?.kind === 'run'} disabled={busy && !(ownBusy && ownAction?.kind === 'run')} onClick={() => void run()}>Run now</Button>}
           <Menu
             testId="schedule-more"
             align="end"
@@ -194,6 +212,7 @@ function DeleteSchedule() {
   }
   return (
     <AlertDialog open={!!id} onOpenChange={(open) => { if (!open) setSchedules({ deleting: null }) }} width={448} testId="delete-schedule">
+      <div testId="schedule-delete-announcer" role="status" aria-live="polite" aria-label={scheduleActionSpoken(deleting ? { kind: 'delete', name: schedule.name } : null)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <AlertDialogHeader>
         <AlertDialogTitle>{`Delete “${schedule.name}”?`}</AlertDialogTitle>
         <AlertDialogDescription>It stops running, a run in progress is stopped, and its run history is removed.</AlertDialogDescription>

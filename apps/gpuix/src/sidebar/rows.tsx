@@ -871,6 +871,36 @@ function TagChips({ thread }: { thread: Thread }) {
   )
 }
 
+/**
+ * "Compare 1 of 3" with tabular digits: GPUIX text has no font-variant-numeric, so each digit
+ * sits in a fixed cell (the Elapsed pattern) and the run number pads to the total's digit
+ * count. Every row of a set then reserves the same label width, so identical titles truncate
+ * identically; the label itself never truncates, since it tells same-title runs apart.
+ */
+function CompareLabel({ label, color, testId }: { label: string; color: string; testId: string }) {
+  const match = label.match(/^Compare (\d+) of (\d+)$/)
+  if (!match) return <div testId={testId} style={{ display: 'flex', flexShrink: 0 }}><Label color={color} size={11}>{label}</Label></div>
+  const [, index, total] = match as unknown as [string, string, string]
+  const digits = (text: string, pad: number) => (
+    <>
+      {Array.from({ length: pad }, (_, i) => <div key={`pad-${i}`} style={{ width: 7, flexShrink: 0 }} />)}
+      {[...text].map((digit, i) => (
+        <div key={i} style={{ display: 'flex', justifyContent: 'center', width: 7, flexShrink: 0 }}>
+          <Label color={color} size={11}>{digit}</Label>
+        </div>
+      ))}
+    </>
+  )
+  return (
+    <div testId={testId} style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{'Compare '}</Label>
+      {digits(index, total.length - index.length)}
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{' of '}</Label>
+      {digits(total, 0)}
+    </div>
+  )
+}
+
 export const ThreadRow = memo(function ThreadRow({
   thread,
   depth,
@@ -880,6 +910,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject,
   activityProjectName,
   settle,
+  compareLabel,
   last = false,
   rails = 0,
   selected,
@@ -898,6 +929,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject?: Project | null
   activityProjectName?: string
   settle?: 'settle' | 'reopen'
+  compareLabel?: string
   last?: boolean
   rails?: number
   selected: boolean
@@ -989,7 +1021,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
           aria-description={statusLabel ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
@@ -1079,6 +1111,9 @@ export const ThreadRow = memo(function ThreadRow({
               <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
                 {`Snoozed ${wakeLabel(thread)}`}
               </Label>
+            )}
+            {compareLabel && !renaming && !tagging && (
+              <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
             )}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
             {badge && (

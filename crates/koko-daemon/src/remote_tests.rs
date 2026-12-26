@@ -4987,7 +4987,15 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
     assert!(listed.stashes[0].message.contains("v2"), "{}", listed.stashes[0].message);
     let main_stashes = client.call::<GitStashList>(GitStashListParams { thread_id: thread.id, root_id: None }).await.unwrap();
     assert!(main_stashes.stashes.is_empty(), "the main checkout has no stash of its own");
-    let popped = client.call::<GitStashPop>(GitStashActionParams { thread_id: thread.id, root_id: Some(api_id), index: 0 }).await.unwrap();
+    let popped = client
+        .call::<GitStashPop>(GitStashActionParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            index: 0,
+            expected_id: Some(listed.stashes[0].id.clone()),
+        })
+        .await
+        .unwrap();
     assert_eq!(popped.dirty_files, 1);
     let switch = client
         .call_raw(GitSwitchBranch::NAME, json!({ "thread_id": thread.id, "root_id": api_id, "branch": "main" }))
@@ -5193,7 +5201,15 @@ async fn branch_switching_and_stashes_act_on_a_shared_git_folder_not_the_main_ch
     assert_eq!(git(&web, &["stash", "list"]), "");
     let listed = client.call::<GitStashList>(GitStashListParams { thread_id: thread.id, root_id: Some(api_id) }).await.unwrap();
     assert_eq!(listed.stashes.len(), 1);
-    client.call::<GitStashPop>(GitStashActionParams { thread_id: thread.id, root_id: Some(api_id), index: 0 }).await.unwrap();
+    client
+        .call::<GitStashPop>(GitStashActionParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            index: 0,
+            expected_id: Some(listed.stashes[0].id.clone()),
+        })
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(api.join("file.txt")).unwrap(), "two\n");
 
     // Naming a folder without its thread, or one the thread does not have, is refused.

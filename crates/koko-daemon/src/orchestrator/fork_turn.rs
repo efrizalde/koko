@@ -198,9 +198,15 @@ impl Orchestrator {
         // that may mutate without approval. Naming a mode stays the
         // explicit opt-in, like promoting the chat later.
         let target = self.thread_target(source.id)?.target;
-        let permission_mode = params
+        let mut permission_mode = params
             .permission_mode
             .unwrap_or_else(|| if params.side_chat == Some(true) { PermissionMode::Supervised } else { source.permission_mode });
+        // Muse Code never asks before an edit, so its side chat is read-only the other way: in Plan mode.
+        let mut interaction_mode = InteractionMode::default();
+        if params.side_chat == Some(true) && target.provider.kind == ProviderKind::Muse && permission_mode == PermissionMode::Supervised {
+            permission_mode = PermissionMode::AcceptEdits;
+            interaction_mode = InteractionMode::Plan;
+        }
         self.validate_mode(&target.provider, None, permission_mode)?;
         let title = params.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{} (fork)", source.title));
 
@@ -282,7 +288,7 @@ impl Orchestrator {
             members,
             forked_from: Some(lineage),
             diff_layout: None,
-            interaction_mode: Default::default(),
+            interaction_mode,
             branch: None,
             // The fork starts with a copy of the source's tags, then edits its own.
             tags: source.tags.clone(),
