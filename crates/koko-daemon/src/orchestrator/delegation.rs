@@ -115,7 +115,6 @@ pub(crate) fn harness_supports_steer(kind: ProviderKind) -> bool {
             | ProviderKind::Omp
             | ProviderKind::Antigravity
             | ProviderKind::GrokBuild
-            | ProviderKind::Muse
     )
 }
 

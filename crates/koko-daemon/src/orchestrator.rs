@@ -1727,7 +1727,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 }
 
 fn resumes_settled_turns(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity | ProviderKind::Muse)
+    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity)
 }
 
 /// Harnesses with no system channel: Koko's instructions block is the start of the first prompt.
@@ -2999,7 +2999,7 @@ impl Orchestrator {
         } else {
             Vec::new()
         };
-        let permission_mode = if session.id.starts_with("cursor-sdk:") || session.provider == ProviderKind::Muse {
+        let permission_mode = if session.id.starts_with("cursor-sdk:") {
             default_provider_permission(session.provider, settings.default_permission_mode)
         } else {
             settings.default_permission_mode
@@ -4181,7 +4181,6 @@ impl Orchestrator {
                         | ProviderKind::Cursor
                         | ProviderKind::ClaudeCode
                         | ProviderKind::GrokBuild
-                        | ProviderKind::Muse
                 )
             {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
@@ -10543,9 +10542,6 @@ fn merge_task_stats(current: &mut RuntimeTaskStats, update: RuntimeTaskStats) {
 fn default_provider_permission(provider: ProviderKind, mode: PermissionMode) -> PermissionMode {
     if provider == ProviderKind::Cursor && !matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess) {
         PermissionMode::Auto
-    } else if provider == ProviderKind::Muse && mode == PermissionMode::Supervised {
-        // Muse never asks before an edit: Allow edits still asks before each command.
-        PermissionMode::AcceptEdits
     } else {
         mode
     }
@@ -10616,7 +10612,7 @@ fn generic_runtime_task_for_provider(provider: ProviderKind, call: &ToolCall) ->
         ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Omp => None,
         // Antigravity's subagent calls stay tool cards: no guessed task rows or child threads.
         ProviderKind::Antigravity => None,
-        ProviderKind::GrokBuild | ProviderKind::Muse => None,
+        ProviderKind::GrokBuild => None,
         // The generic ACP contract has no subagents (T3 Code), so no guessed ones either.
         ProviderKind::Acp => None,
         ProviderKind::Opencode if task.kind == RuntimeTaskKind::Agent => None,
@@ -12142,8 +12138,6 @@ mod tests {
         assert_eq!(default_provider_permission(ProviderKind::Cursor, PermissionMode::AcceptEdits), PermissionMode::Auto);
         assert_eq!(default_provider_permission(ProviderKind::Cursor, PermissionMode::FullAccess), PermissionMode::FullAccess);
         assert_eq!(default_provider_permission(ProviderKind::ClaudeCode, PermissionMode::Supervised), PermissionMode::Supervised);
-        assert_eq!(default_provider_permission(ProviderKind::Muse, PermissionMode::Supervised), PermissionMode::AcceptEdits);
-        assert_eq!(default_provider_permission(ProviderKind::Muse, PermissionMode::Auto), PermissionMode::Auto);
     }
 
     #[tokio::test]
@@ -13901,6 +13895,35 @@ mod tests {
         watchdog.abort();
         assert!(live.turn.lock().await.is_none(), "the turn is unwound");
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        assert!(fixture.has_session(&thread).await, "a session that answers the interrupt stays for the next message");
+    }
+
+    #[tokio::test]
+    async fn a_silent_turn_whose_interrupt_fails_closes_the_session() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let closes = Arc::new(AtomicUsize::new(0));
+        let live =
+            fixture.active_session(&thread, TestSession { closes: closes.clone(), broken_interrupt: true, ..Default::default() }).await;
+        live.turn.lock().await.as_mut().unwrap().progress_watch = super::turn_watchdog::ProgressWatch::new(Some(Duration::from_millis(50)));
+        let watchdog = tokio::spawn(fixture.orchestrator.clone().watch_turn_progress(thread.id, live.clone(), Duration::from_millis(10)));
+        // Wait for the observable end: the failed turn, then the closed session.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            if events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. }))
+                && !fixture.has_session(&thread).await
+                && closes.load(Ordering::SeqCst) == 1
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the silent session was never closed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        watchdog.abort();
+        assert!(live.turn.lock().await.is_none(), "the turn is unwound");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        assert!(fixture.orchestrator.releasing().is_empty(), "the close barrier cleared");
     }
 
     #[tokio::test]
