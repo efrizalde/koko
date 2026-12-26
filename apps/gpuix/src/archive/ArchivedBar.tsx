@@ -1,6 +1,6 @@
 // The strip that takes the composer's place on an archived thread: the conversation reads as it was, and Unarchive puts it
 // back in its project's list. The composer returns by itself once the daemon reports the thread idle (`thread_updated`).
-import { useState } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { MachineId, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Icon } from '../icons.tsx'
@@ -11,17 +11,16 @@ import { toastProblem } from '../problems/toast.ts'
 import { requireThreadClient } from '../state.ts'
 import { muted } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
-import { archivedBarRestoreKey, archivedBarSpoken } from './archivedBarSpoken.ts'
+import { archivedBarRestoreKey, archivedBarRestoring, archivedBarSpoken, beginArchivedBarRestore, endArchivedBarRestore, subscribeArchivedBarRestoring } from './archivedBarSpoken.ts'
 
 export function ArchivedBar({ thread, machineId }: { thread: Thread; machineId?: MachineId }) {
   const t = useTheme()
-  const [restoring, setRestoring] = useState<ReadonlyMap<string, string>>(new Map())
+  const restoring = useSyncExternalStore(subscribeArchivedBarRestoring, archivedBarRestoring)
   const restoreKey = archivedBarRestoreKey(thread.id, machineId)
   const busy = restoring.has(restoreKey)
   const unarchive = async () => {
-    if (busy) return
     const title = thread.title.trim() || 'this thread'
-    setRestoring((prev) => new Map(prev).set(restoreKey, title))
+    if (!beginArchivedBarRestore(restoreKey, title)) return
     try {
       // A child that went with its parent is in the Archived count, so
       // restoring it alone takes one off; its siblings stay counted (#457).
@@ -29,12 +28,7 @@ export function ArchivedBar({ thread, machineId }: { thread: Thread; machineId?:
     } catch (e) {
       toastProblem(e, { action: 'bring the thread back', projectId: thread.project_id })
     } finally {
-      setRestoring((prev) => {
-        if (!prev.has(restoreKey)) return prev
-        const next = new Map(prev)
-        next.delete(restoreKey)
-        return next
-      })
+      endArchivedBarRestore(restoreKey)
     }
   }
   return (
