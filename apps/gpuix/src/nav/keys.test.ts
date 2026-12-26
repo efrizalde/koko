@@ -311,7 +311,7 @@ describe('bindable split right and down', () => {
     maximizePane(getFocusedPaneId())
     expect(getSplitRoot().kind).toBe('leaf')
   }
-  const direction = () => getSplitRoot().kind === 'split' ? getSplitRoot().direction : null
+  const direction = () => { const root = getSplitRoot(); return root.kind === 'split' ? root.direction : null }
   test('the shipped pair splits, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
     resetAllBindings()
