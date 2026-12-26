@@ -1210,6 +1210,7 @@ export function ComposerView(input: ComposerViewProps) {
   type HeldSecret = { match: SecretMatch; phase: 'detected' | 'name' }
   const [secretQueue, setSecretQueueState] = useState<HeldSecret[]>([])
   const secretCatchRef = useRef<HeldSecret[]>([])
+  const secretStoringRef = useRef(false)
   const setSecretQueue = (next: HeldSecret[]) => { secretCatchRef.current = next; setSecretQueueState(next) }
   const secretCatch = secretQueue[0] ?? null
   const setHeadPhase = (phase: HeldSecret['phase']) => {
@@ -1356,6 +1357,7 @@ export function ComposerView(input: ComposerViewProps) {
     [props.currentThreadId, props.projectId],
   )
   const keepSecret = (send: boolean) => {
+    if (secretStoringRef.current) return
     const queue = secretCatchRef.current
     const current = queue[0]
     if (!current) return
@@ -2739,6 +2741,8 @@ export function ComposerView(input: ComposerViewProps) {
     const action = composerEscapeAction({
       composing: selection.composing,
       secretCaught: secretCatchRef.current.length > 0,
+      secretNameOpen: secretCatchRef.current[0]?.phase === 'name',
+      secretStoring: secretStoringRef.current,
       editingQueued: !!editingQueuedRef.current,
       completionOpen: completion.menuOpen,
       stashOpen: stashOpen && stashEntries.length > 0,
@@ -2756,6 +2760,8 @@ export function ComposerView(input: ComposerViewProps) {
     e.preventDefault()
     e.stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
+    else if (action === 'cancel-secret-name') { setHeadPhase('detected'); focusEditor() }
+    // 'secret-storing': consumed above, the pending store is left alone.
     else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft') }
     else if (action === 'dismiss-completion') completion.onKey('escape', false)
     else if (action === 'close-stash') setStashOpen(false)
@@ -2777,7 +2783,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
-            : <SecretNameForm key={secretCatch.match.name} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} />)}
+            : <SecretNameForm key={secretCatch.match.name} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoringChange={storing => { secretStoringRef.current = storing }} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
@@ -2950,7 +2956,8 @@ export function ComposerView(input: ComposerViewProps) {
                     // its ordinary key notification into a completion or send.
                     if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return
                     // A caught key: ↵ goes to the name form (the message is not sent: a key must not go out by habit), ⌘↵ keeps it
-                    // as text and sends, Esc keeps it as text.
+                    // as text and sends, Esc keeps it as text from detection or cancels the name form back to detection.
+                    // While a store is pending, neither chord keeps the raw key as text.
                     const caught = secretCatchRef.current[0]
                     if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
                     if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
@@ -2958,7 +2965,14 @@ export function ComposerView(input: ComposerViewProps) {
                       if (secretWorkspace) setHeadPhase('name')
                       return
                     }
-                    if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
+                    if (caught && e.key === 'escape') {
+                      e.preventDefault()
+                      if (!secretStoringRef.current) {
+                        if (caught.phase === 'name') setHeadPhase('detected')
+                        else keepSecret(false)
+                      }
+                      return
+                    }
                     // Esc leaves a queued edit: the text stays as a normal draft.
                     if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
                     // Stash (`composer/stash.ts`): ⌘⇧S by default, rebindable in Settings › Keyboard (#35).

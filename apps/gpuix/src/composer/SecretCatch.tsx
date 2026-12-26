@@ -55,7 +55,7 @@ export function SecretDetected({ match, heldCount = 1, workspace, onStore, onKee
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** The form: name the variable, pick the file, and see what storing does. */
-export function SecretNameForm({ match, workspace, onCancel, onStored }: { match: SecretMatch; workspace: SecretWorkspace; onCancel: () => void; onStored: (stored: StoredSecret) => void }) {
+export function SecretNameForm({ match, workspace, onCancel, onStored, onStoringChange }: { match: SecretMatch; workspace: SecretWorkspace; onCancel: () => void; onStored: (stored: StoredSecret) => void; onStoringChange: (storing: boolean) => void }) {
   const t = useTheme()
   const [name, setName] = useState(match.name)
   const [file, setFile] = useState<string>(CATCH_FILES[0])
@@ -79,7 +79,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
       try {
         const results = await Promise.all(CATCH_FILES.map(async f => [f, await client.call('secrets.target', { ...workspace, env_key: name, file: f }).catch(() => null)] as const))
         if (!alive) return
-        if (!picked.current) {
+        if (!picked.current && !inFlight.current) {
           const best = results.find(([f, r]) => f === '.env' && r?.exists && r.ignored && !r.tracked) ?? results.find(([f, r]) => f === '.env.local' && r?.exists && r.ignored && !r.tracked)
           if (best) setFile(best[0])
         }
@@ -115,6 +115,8 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
   const store = async () => {
     if (inFlight.current || !valid || blocked || !check) return
     inFlight.current = true
+    picked.current = true
+    onStoringChange(true)
     setBusy(true); setStoring({ name, file }); setError('')
     try {
       // The person asked: a machine that is away says so ("SatyaMas is offline") instead of doing nothing.
@@ -126,6 +128,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
       setError(problemSentence(e, { action: 'store the key' }))
     } finally {
       inFlight.current = false
+      onStoringChange(false)
       setBusy(false)
     }
   }
