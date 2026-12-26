@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, COMPOSER_COMMANDS, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -48,7 +48,6 @@ test('built-in collisions are named, free chords are not', () => {
   // Search is bindable now, not a fixed built-in.
   expect(builtinCollision(parseChord('mod+k')!)).toBeNull()
   expect(chordOwners(parseChord('mod+k')!).commands.map((owner) => owner.command.id)).toEqual(['open-search'])
-  expect(builtinCollision(parseChord('mod+shift+s')!)).toBe('Stash draft')
   expect(builtinCollision(parseChord('mod+shift+q')!)).toBeNull()
   expect(builtinCollision(parseChord('q')!)).toBeNull()
 })
@@ -252,7 +251,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(28)
+  expect(searchCommands('')).toHaveLength(29)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -546,4 +545,19 @@ test('copy link or path ships on mod+shift+c, listed and rebindable', () => {
   expect(commandChord('copy-surface')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
+})
+
+test('stash draft ships on mod+shift+s, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'stash-draft')?.defaultChord)!
+  expect(chord).toEqual({ key: 's', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('stash-draft')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['stash-draft'])
+  expect(searchCommands('stash').map((command) => command.id)).toEqual(['stash-draft'])
+  setCommandBinding('stash-draft', 'mod+shift+d')
+  expect(commandChord('stash-draft')?.key).toBe('d')
+  setCommandBinding('stash-draft', null)
+  expect(commandChord('stash-draft')).toBeNull()
+  resetCommandBinding('stash-draft')
+  expect(commandChord('stash-draft')).toEqual(chord)
 })
