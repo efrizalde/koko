@@ -1,7 +1,7 @@
 // Installed agents: each line says only what Koko has read, and the update button appears only where an updater can run.
 import { describe, expect, test } from 'bun:test'
-import type { CursorSetupStatus, HarnessUpdate, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
-import { canCheckForUpdates, canUpdateNow, checkedPhrase, cursorSdkLine, discoveryNote, failureDetail, updateLine } from './installedAgentsModel.ts'
+import type { CursorSetupStatus, HarnessUpdate, ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import { canCheckForUpdates, canUpdateNow, checkedPhrase, cursorSdkLine, discoveryNote, failureDetail, installedAgentsSpoken, updateLine } from './installedAgentsModel.ts'
 
 const now = Date.parse('2026-11-02T12:00:00Z')
 const record = (status: HarnessUpdate['status'], message = '', checked_at: string | null = '2026-11-02T09:00:00Z'): HarnessUpdate =>
@@ -86,5 +86,51 @@ describe('discovery note', () => {
   test('nothing to say, nothing shown; technical text never is', () => {
     expect(discoveryNote(provider())).toBeNull()
     expect(discoveryNote(provider({ unavailable_reason: 'Model discovery failed: spawn /home/me/bin/pi ENOENT' }))).toBeNull()
+  })
+})
+
+describe('installed agents spoken results', () => {
+  const agent = (kind: string, name: string, patch: Partial<ProviderStatus> = {}) =>
+    ({ kind, display_name: name, available: true, ...patch }) as ProviderStatus
+  const agents = [agent('claude', 'Claude'), agent('codex', 'Codex'), agent('pi', 'Pi', { available: false })]
+  const base = { providers: agents, records: [], disabled: undefined, starting: [], failure: null }
+
+  test('empty speaks the visible row, settled speaks honest counts', () => {
+    expect(installedAgentsSpoken({ ...base, providers: [] })).toBe(
+      'No agent information available. Check the connection to this machine.',
+    )
+    expect(installedAgentsSpoken(base)).toBe('Installed agents ready. 2 available, 1 not available.')
+    expect(installedAgentsSpoken({ ...base, disabled: ['codex'] })).toBe(
+      'Installed agents ready. 1 available, 1 not available, 1 disabled.',
+    )
+  })
+
+  test('checking, waiting, updating, out, failed, and updated speak by name', () => {
+    expect(installedAgentsSpoken({ ...base, starting: ['claude'] })).toContain('Checking Claude for updates.')
+    const rec = (kind: string, status: HarnessUpdate['status'], patch: Partial<HarnessUpdate> = {}): HarnessUpdate =>
+      ({ kind: kind as HarnessUpdate['kind'], status, message: 'progress text', version: '1.0.0', checked_at: null, ...patch })
+    expect(installedAgentsSpoken({ ...base, records: [rec('claude', 'waiting')] })).toContain('Claude update is waiting.')
+    expect(installedAgentsSpoken({ ...base, records: [rec('claude', 'updating'), rec('codex', 'updating')] }))
+      .toContain('Updating Claude and Codex.')
+    expect(installedAgentsSpoken({ ...base, records: [rec('claude', 'current', { update_available: true, latest_version: '2.0.0' })] }))
+      .toContain('Claude 2.0.0 is out.')
+    expect(installedAgentsSpoken({ ...base, records: [rec('claude', 'failed')] }))
+      .toContain("The last Claude update didn't finish.")
+    expect(installedAgentsSpoken({ ...base, records: [rec('claude', 'updated')] }))
+      .toContain('Claude updated. New turns use the new version.')
+  })
+
+  test('a thrown check speaks its row text, progress and checked times never re-announce', () => {
+    expect(installedAgentsSpoken({ ...base, failure: { kind: 'claude', text: 'Could not check Claude for updates.' } }))
+      .toContain('Could not check Claude for updates.')
+    const busy = (message: string, checked_at: string): HarnessUpdate =>
+      ({ kind: 'claude' as ProviderKind, status: 'updating', message, version: '1.0.0', checked_at })
+    expect(installedAgentsSpoken({ ...base, records: [busy('halfway', '2026-11-02T09:00:00Z')] }))
+      .toBe(installedAgentsSpoken({ ...base, records: [busy('nearly done', '2026-11-02T10:00:00Z')] }))
+  })
+
+  test('a disabled or unavailable agent names no update event, matching its row', () => {
+    const rec: HarnessUpdate = { kind: 'codex' as ProviderKind, status: 'failed', message: 'x', version: '1.0.0', checked_at: null }
+    expect(installedAgentsSpoken({ ...base, disabled: ['codex'], records: [rec] })).not.toContain("didn't finish")
   })
 })

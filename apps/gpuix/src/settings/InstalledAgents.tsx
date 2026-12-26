@@ -10,7 +10,7 @@ import { problemLine } from '../problems/describe.ts'
 import { plainSentence } from '../../../../packages/koko-client/src/problems.ts'
 import { AGENT_NAMES } from '../onboarding/model.ts'
 import { loadProviders } from '../nav/live.ts'
-import { canCheckForUpdates, canUpdateNow, cursorSdkLine, discoveryNote, failureDetail, updateLine } from './installedAgentsModel.ts'
+import { canCheckForUpdates, canUpdateNow, cursorSdkLine, discoveryNote, failureDetail, installedAgentsSpoken, NO_AGENT_INFO, NO_AGENT_INFO_DETAIL, updateLine } from './installedAgentsModel.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -54,8 +54,10 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
     ? <Button testId="agents-update-all-machines" size="sm" busy={allMachines} disabled={allMachines} onClick={() => void updateOnAllMachines(nameOf, machineHub().localMachineId)}>Update on all machines</Button>
     : null
   return (
-    <Section id="installed-agents" title="Installed agents" accessory={everywhere}>
-      {!providers.length && <Row title="No agent information available" description="Check the connection to this machine." />}
+    <>
+      <div testId="installed-agents-announcer" role="status" aria-live="polite" aria-label={installedAgentsSpoken({ providers, records, disabled: disabledProviders, starting: [...(starting ? [starting] : []), ...updating], failure })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <Section id="installed-agents" title="Installed agents" accessory={everywhere}>
+      {!providers.length && <Row title={NO_AGENT_INFO} description={NO_AGENT_INFO_DETAIL} />}
       {providers.map((provider) => {
         const record = records.find((item) => item.kind === provider.kind)
         return <AgentRow key={provider.kind} provider={provider} record={record} cursor={cursor}
@@ -66,7 +68,8 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
           starting={starting === provider.kind || updating.includes(provider.kind)} anyStarting={starting !== null} onCheck={() => void check(provider.kind)}
           onUpdate={() => void updateHarnesses([provider.kind])} />
       })}
-    </Section>
+      </Section>
+    </>
   )
 }
 
