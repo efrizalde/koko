@@ -1,6 +1,6 @@
 // New group (#248 §3): a name, the Pals in it (one to six, in the order picked, which is the order they answer in) and who
 // answers a message that mentions nobody. On success the group chat opens. Also the delete confirmation for a group.
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { PAL_GROUP_MAX_MEMBERS, type Pal, type PalGroup, type PalGroupReplyMode, type PalId } from '../../../../packages/koko-client/src/types.ts'
 import { groupDraftProblems } from '../../../../packages/koko-client/src/palGroups.ts'
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
@@ -24,20 +24,23 @@ export const REPLY_MODES: { value: PalGroupReplyMode; title: string; description
 
 export function CreateGroupDialog() {
   const open = useGroupsUi((s) => s.creating)
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
   if (!open) return null
   return (
-    <Dialog onClose={closeCreateGroup} width={520} testId="create-group">
-      <CreateGroupForm />
+    <Dialog onClose={() => { if (!busy && !inFlight.current) closeCreateGroup() }} width={520} testId="create-group">
+      <CreateGroupForm busy={busy} setBusy={setBusy} inFlight={inFlight} />
     </Dialog>
   )
 }
 
 /** Pick Pals with a checkbox each; the order picked is kept. */
-export function MemberPicker({ picked, onChange, testId }: { picked: readonly PalId[]; onChange: (next: PalId[]) => void; testId: string }) {
+export function MemberPicker({ picked, onChange, testId, disabled = false }: { picked: readonly PalId[]; onChange: (next: PalId[]) => void; testId: string; disabled?: boolean }) {
   const t = useTheme()
   const pals = usePals((s) => s.pals)
   const listed = pals.filter((pal) => pal.status !== 'deleting' && pal.status !== 'archived')
   const toggle = (pal: Pal) => {
+    if (disabled) return
     if (picked.includes(pal.id)) onChange(picked.filter((id) => id !== pal.id))
     else if (picked.length < PAL_GROUP_MAX_MEMBERS) onChange([...picked, pal.id])
   }
@@ -46,7 +49,7 @@ export function MemberPicker({ picked, onChange, testId }: { picked: readonly Pa
     <div testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {listed.map((pal) => {
         const checked = picked.includes(pal.id)
-        const full = !checked && picked.length >= PAL_GROUP_MAX_MEMBERS
+        const full = disabled || (!checked && picked.length >= PAL_GROUP_MAX_MEMBERS)
         return (
           <div key={pal.id} style={{ display: 'flex', alignItems: 'center', gap: 10, height: 32, paddingLeft: 4, paddingRight: 4, opacity: full ? 0.5 : 1 }}>
             <Checkbox checked={checked} disabled={full} aria-label={pal.profile.name} testId={`${testId}-${pal.id}`} onCheckedChange={() => toggle(pal)} />
@@ -62,22 +65,23 @@ export function MemberPicker({ picked, onChange, testId }: { picked: readonly Pa
   )
 }
 
-function CreateGroupForm() {
+function CreateGroupForm({ busy, setBusy, inFlight }: { busy: boolean; setBusy: (busy: boolean) => void; inFlight: { current: boolean } }) {
   const t = useTheme()
   const exit = useDialogClose()
   const [name, setName] = useState('')
   const [palIds, setPalIds] = useState<PalId[]>([])
   const [replyMode, setReplyMode] = useState<PalGroupReplyMode>('all')
+  const [attempt, setAttempt] = useState(0)
   const [attempted, setAttempted] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [creating, setCreating] = useState<string | null>(null)
   const [error, setError] = useState('')
   const problems = useMemo(() => groupDraftProblems({ name, palIds }), [name, palIds])
-  const close = () => (exit ? exit(closeCreateGroup) : closeCreateGroup())
+  const close = () => { if (!busy && !inFlight.current) (exit ? exit(closeCreateGroup) : closeCreateGroup()) }
   const create = async () => {
+    if (inFlight.current) return
     setAttempted(true)
-    if (busy) return
-    if (Object.keys(problems).length > 0) { setError(''); return }
+    if (Object.keys(problems).length > 0) { setAttempt((n) => n + 1); setError(''); return }
+    inFlight.current = true
     setBusy(true); setCreating(name.trim()); setError('')
     try {
       const group = await createGroup({ name: name.trim(), pal_ids: palIds, reply_mode: replyMode })
@@ -86,24 +90,24 @@ function CreateGroupForm() {
     } catch (e) {
       setError(problemSentence(e, { action: 'create the group' }))
     } finally {
-      setBusy(false); setCreating(null)
+      inFlight.current = false; setBusy(false); setCreating(null)
     }
   }
   return (
     <>
-      <div testId="create-group-announcer" role="status" aria-live="polite" aria-label={createGroupSpoken({ creating, error, problems: attempted ? [problems.name, problems.members].filter((problem): problem is string => !!problem) : [] })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-      <DialogHeader title="New group" description="Talk with several Pals at once. They take turns answering." onClose={closeCreateGroup} />
+      <div key={attempt} testId="create-group-announcer" role="status" aria-live="polite" aria-label={createGroupSpoken({ creating, error, problems: attempted ? [problems.name, problems.members].filter((problem): problem is string => !!problem) : [] })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <DialogHeader title="New group" description="Talk with several Pals at once. They take turns answering." onClose={() => { if (!busy && !inFlight.current) closeCreateGroup() }} />
       <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 1, minHeight: 0, overflowY: 'scroll' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 12 }}>
           <PalField label="Name" problem={attempted ? problems.name : null} testId="create-group-name">
-            <TextField label="Name" placeholder="Launch team" value={name} invalid={attempted && !!problems.name} autoFocus testId="create-group-name-input" onChange={setName} onSubmit={() => void create()} />
+            <TextField label="Name" placeholder="Launch team" value={name} invalid={attempted && !!problems.name} disabled={busy} autoFocus testId="create-group-name-input" onChange={setName} onSubmit={() => void create()} />
           </PalField>
           <PalField label="Pals" problem={attempted ? problems.members : null} hint={`Up to ${PAL_GROUP_MAX_MEMBERS}. They answer in the order you pick them.`} testId="create-group-members">
-            <MemberPicker picked={palIds} onChange={setPalIds} testId="create-group-pal" />
+            <MemberPicker picked={palIds} onChange={setPalIds} testId="create-group-pal" disabled={busy} />
           </PalField>
           <PalField label="Who answers" testId="create-group-reply-mode">
             {REPLY_MODES.map((mode) => (
-              <RadioRow key={mode.value} checked={replyMode === mode.value} title={mode.title} description={mode.description} testId={`create-group-reply-${mode.value}`} onSelect={() => setReplyMode(mode.value)} />
+              <RadioRow key={mode.value} checked={replyMode === mode.value} title={mode.title} description={mode.description} disabled={busy} testId={`create-group-reply-${mode.value}`} onSelect={() => setReplyMode(mode.value)} />
             ))}
           </PalField>
         </div>
@@ -118,6 +122,8 @@ function CreateGroupForm() {
 }
 
 export function DeleteGroupDialog() {
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
   const id = useGroupsUi((s) => s.deleting)
   const group = useGroup(id)
   // The dialog keeps its words while it fades out.
@@ -126,20 +132,20 @@ export function DeleteGroupDialog() {
   const current = group ?? shown
   if (!current) return null
   return (
-    <AlertDialog open={!!id && !!group} onOpenChange={(open) => { if (!open) closeDeleteGroup() }} width={448} testId="delete-group">
-      <DeleteGroupBody key={current.id} group={current} />
+    <AlertDialog open={!!id && !!group} onOpenChange={(open) => { if (!open && !busy && !inFlight.current) closeDeleteGroup() }} width={448} testId="delete-group">
+      <DeleteGroupBody key={current.id} group={current} busy={busy} setBusy={setBusy} inFlight={inFlight} />
     </AlertDialog>
   )
 }
 
-function DeleteGroupBody({ group }: { group: PalGroup }) {
-  const [busy, setBusy] = useState(false)
+function DeleteGroupBody({ group, busy, setBusy, inFlight }: { group: PalGroup; busy: boolean; setBusy: (busy: boolean) => void; inFlight: { current: boolean } }) {
   const [deleting, setDeleting] = useState<string | null>(null)
   const confirm = async () => {
-    if (busy) return
+    if (inFlight.current) return
+    inFlight.current = true
     setBusy(true); setDeleting(group.name)
     const done = await deleteGroup(group)
-    setBusy(false); setDeleting(null)
+    inFlight.current = false; setBusy(false); setDeleting(null)
     if (done) closeDeleteGroup()
   }
   return (
