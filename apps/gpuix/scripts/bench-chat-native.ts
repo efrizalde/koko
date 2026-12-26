@@ -41,6 +41,8 @@ function stageRoot(): { gpu: string; root: string } {
   mkdirSync(path.join(stage, 'packages'), { recursive: true })
   mkdirSync(path.join(stage, 'scripts'), { recursive: true })
   cpSync(path.join(baselineGpu, 'src'), path.join(gpu, 'src'), { recursive: true })
+  if (existsSync(path.join(baselineGpu, 'blood'))) cpSync(path.join(baselineGpu, 'blood'), path.join(gpu, 'blood'), { recursive: true })
+  if (existsSync(path.join(baselineGpu, 'packaging'))) cpSync(path.join(baselineGpu, 'packaging'), path.join(gpu, 'packaging'), { recursive: true })
   cpSync(path.join(baselineGpu, 'package.json'), path.join(gpu, 'package.json'))
   cpSync(path.join(baselineGpu, 'tsconfig.json'), path.join(gpu, 'tsconfig.json'))
   cpSync(path.resolve(baselineGpu, '../../packages/koko-client'), path.join(stage, 'packages', 'koko-client'), { recursive: true })

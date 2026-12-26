@@ -1,0 +1,49 @@
+namespace transcript;
+
+// FNV-1a over UTF-16 code units. Preserve the existing row identity on remount.
+@export("identity")
+pub fn hash(text: [u16]) -> u32 {
+    let h = 2166136261u64
+    for i in 0..text.len() {
+        h = ((h ^ text[i].to_u64()) * 16777619) & 4294967295
+    }
+    h.to_u32()
+}
+
+// Non-overlapping matches. The query is lowercase ASCII. Return the last
+// match if the requested one is missing, or -2 to retry with Unicode rules.
+// A non-ASCII character just after the hit could be a combining mark.
+@export("find_ascii")
+pub fn search(text: [u16], query: [u16], nth: u32) -> u32 {
+    let fallback = 4294967294u32
+    if query.len() == 0 { return fallback }
+    let result = 4294967295u32 // No match.
+    let seen = 0u32
+    let i = 0u64
+    let first = query[0]
+    let alt = if first >= 97 && first <= 122 { first - 32 } else { first }
+    while i < text.len() {
+        let c = text[i]
+        if c > 127 { return fallback }
+        if (c == first || c == alt) && i + query.len() <= text.len() {
+            let j = 1u64
+            while j < query.len() {
+                let v = text[i+j]
+                if v != query[j] && !(v >= 65 && v <= 90 && v+32 == query[j]) { break }
+                j += 1
+            }
+            if j == query.len() {
+                result = i.to_u32()
+                i += j
+                if seen == nth {
+                    if i == text.len() || text[i] < 128 { return result }
+                    return fallback
+                }
+                seen += 1
+                continue
+            }
+        }
+        i += 1
+    }
+    result
+}

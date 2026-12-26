@@ -304,8 +304,26 @@ export function splitStreamingSettledTail(text: string): { settled: string; tail
   const mayHaveDetails = /<details\b/i.test(text)
   if (!mayHaveFence && !mayHaveMath && !mayHaveDetails) return null
 
-  const lines = text.split('\n')
-  const clean = lines.map(stripCr)
+  // A streaming code block can contain thousands of ordinary lines. Only
+  // fence candidates can change its state. Keep their original end offsets
+  // so the split preserves CRLF and skips exactly one separating newline.
+  const clean: string[] = []
+  const ends: number[] = []
+  if (!mayHaveMath && !mayHaveDetails) {
+    const candidates = /(?:^|\n) {0,3}(?:`{3}|~{3})[^\n]*/g
+    for (let match; (match = candidates.exec(text));) {
+      const line = match[0]
+      clean.push(stripCr(line.startsWith('\n') ? line.slice(1) : line))
+      ends.push(candidates.lastIndex)
+    }
+  } else {
+    let start = 0
+    for (const line of text.split('\n')) {
+      clean.push(stripCr(line))
+      ends.push(start + line.length)
+      start += line.length + 1
+    }
+  }
   let lastSettledEnd = -1
 
   for (let i = 0; i < clean.length; i++) {
@@ -366,7 +384,6 @@ export function splitStreamingSettledTail(text: string): { settled: string; tail
   }
 
   if (lastSettledEnd <= 0) return null
-  const settled = lines.slice(0, lastSettledEnd).join('\n')
-  const tail = lines.slice(lastSettledEnd).join('\n')
-  return { settled, tail }
+  const end = ends[lastSettledEnd - 1]!
+  return { settled: text.slice(0, end), tail: text.slice(end + 1) }
 }
