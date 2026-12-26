@@ -166,6 +166,7 @@ import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute,
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
+import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
 import { usePalForThread } from './pals/store.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
@@ -278,6 +279,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const pane = usePaneAccess()
   const threadId = thread.id
   const pal = usePalForThread(threadId)
+  const palNeedsModel = !!pal && !hasExplicitPalModel(pal.profile.capabilities.model)
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
   // An accepted send counts too: its turn is still connecting and the thread
@@ -352,12 +354,15 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
     <ComposerView
       draftKey={`thread:${threadId}`}
       chatOnly={!!pal}
+      readOnly={palNeedsModel}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
       currentThreadId={threadId}
       thread={thread}
       placeholder={
-        approval
+        palNeedsModel
+          ? `Select a model above to wake ${pal?.profile.name || 'your Pal'} up…`
+          : approval
             ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
             : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
             : isSummonedCard(approval) ? 'Choose above to continue'

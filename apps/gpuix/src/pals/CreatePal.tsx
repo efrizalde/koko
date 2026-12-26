@@ -29,7 +29,7 @@ import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { PalField } from './Field.tsx'
 import { DescribePal } from './learning/DescribePal.tsx'
 import { PalAvatarView, readPresetPortrait } from './PalAvatar.tsx'
-import { PalModelControl } from './PalModelControl.tsx'
+import { hasExplicitPalModel, PalModelControl } from './PalModelControl.tsx'
 import { closeCreatePal, createPal, usePals, usePalsUi } from './store.ts'
 import { useSelectedComputer } from './transfer/remote.ts'
 import { openPalOn } from './transfer/store.ts'
@@ -76,6 +76,7 @@ export function CreatePalForm() {
   // A seed for the colored initial before the Pal has an id.
   const [seed] = useState(() => `new-${Date.now()}`)
   const problems = useMemo(() => palDraftProblems(draft), [draft])
+  const modelMissing = !hasExplicitPalModel(model)
   const edit = <K extends PalDraftField>(field: K, value: PalDraft[K]) => {
     setDraft((current) => ({ ...current, [field]: value }))
     setTouched((current) => (current.has(field) ? current : new Set([...current, field])))
@@ -96,7 +97,7 @@ export function CreatePalForm() {
   const close = () => (exit ? exit(closeCreatePal) : closeCreatePal())
   const create = async () => {
     setAttempted(true)
-    if (Object.keys(problems).length > 0 || busy) return
+    if (Object.keys(problems).length > 0 || modelMissing || busy) return
     setBusy(true); setError('')
     try {
       const baseParams = palCreateParamsWithDraft(draft, generated)
@@ -138,7 +139,7 @@ export function CreatePalForm() {
     <>
       <DialogHeader
         title={computer ? `New Pal on ${computer.name}` : 'New Pal'}
-        description="Start from a preset or describe your own."
+        description="Start from a preset or describe your own, then choose a model."
         onClose={closeCreatePal}
       />
       <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 1, minHeight: 0, overflowY: 'scroll' }}>
@@ -270,11 +271,13 @@ export function CreatePalForm() {
             </div>
           )}
 
-          <PalField label="Model" testId="create-pal-model">
+          <PalField label="Model" problem={attempted && modelMissing ? 'Choose a model for this Pal before creating it.' : null} testId="create-pal-model">
             <PalModelControl
               model={model}
               onChange={setModel}
               priority={7}
+              label="Choose a model"
+              hint="Pals always run on a model you explicitly pick"
               testId="create-pal-model-picker"
             />
           </PalField>

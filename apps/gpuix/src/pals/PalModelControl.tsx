@@ -1,5 +1,5 @@
 // Shared explicit Agent / Model / Effort selector card for Koko Pals.
-// A Pal with no chosen model runs on the computer's default agent and model, so picking one is optional.
+// Pals never silently fall back to the app's default agent — the user always chooses an explicit agent and model.
 import { useEffect, useMemo, useState } from 'react'
 import type { PalModel, ProviderInstance } from '../../../../packages/koko-client/src/types.ts'
 import { findModel, modelQualifier, selectorEffort, triggerTraits } from '../../../../packages/koko-client/src/models.ts'
@@ -8,6 +8,7 @@ import { accountLead, ModelPicker, ModelTriggerLabel } from '../composer/ModelPi
 import { ensureLoaded, loadProviders, useComposer } from '../composer/store.ts'
 import { Icon } from '../icons.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
+import { withAlpha } from '../kit/Switch.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { N } from '../nav/glyphs.ts'
 import { raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
@@ -15,12 +16,12 @@ import { agentLabel, modelAfterAgentPick } from '../schedules/templates.ts'
 import { useApp } from '../state.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 
-function hasExplicitPalModel(model: PalModel | undefined | null): boolean {
+export function hasExplicitPalModel(model: PalModel | undefined | null): boolean {
   return !!model?.provider?.kind && !!model?.model
 }
 
 export function palModelLabel(model: PalModel | undefined | null): string {
-  if (!hasExplicitPalModel(model)) return 'Default model'
+  if (!hasExplicitPalModel(model)) return 'No model'
   const kind = model!.provider!.kind
   const modelText = model!.model || agentLabel(kind, PROVIDER_LABEL[kind], kind)
   return model!.effort ? `${modelText} · ${formatEffort(model!.effort)}` : modelText
@@ -30,12 +31,16 @@ export function PalModelControl({
   model,
   onChange,
   priority,
+  label,
+  hint,
   side = 'bottom',
   testId = 'pal-model-control',
 }: {
   model: PalModel
   onChange: (next: PalModel) => void
   priority?: number
+  label?: string
+  hint?: string
   side?: 'top' | 'bottom'
   testId?: string
 }) {
@@ -62,7 +67,7 @@ export function PalModelControl({
     ? accounts.find((a) => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null
     : null
   const agentName = agentLabel(provider.kind, PROVIDER_LABEL[provider.kind], provider.kind)
-  const modelName = model.model ? agentLabel(model.model, current?.display_name, agentName) : 'Default model'
+  const modelName = model.model ? agentLabel(model.model, current?.display_name, agentName) : 'Choose a model'
   const chosen = hasExplicitPalModel(model)
 
   const qualifier = current ? modelQualifier(models, current) : null
@@ -77,8 +82,12 @@ export function PalModelControl({
       ].filter((part): part is string => !!part)
     : []
 
-  const solidFill = t.v('--app-settings-card-surface')
-  const solidHover = ink(t, dark ? 0.07 : 0.04)
+  const solidFill = chosen
+    ? t.v('--app-settings-card-surface')
+    : withAlpha(t.link, dark ? 0.08 : 0.045)
+  const solidHover = chosen
+    ? ink(t, dark ? 0.07 : 0.04)
+    : withAlpha(t.link, dark ? 0.13 : 0.08)
 
   return (
     <div testId={testId} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
@@ -95,7 +104,7 @@ export function PalModelControl({
         accounts={accounts}
         accountInstance={provider.instance}
         onAccountChange={async (instance) => {
-          onChange({ ...model, provider: { ...provider, instance: instance ?? 'default' }, model: model.model ?? current?.id ?? models[0]?.id ?? null })
+          onChange({ ...model, provider: { ...provider, instance: instance ?? 'default' } })
           return true
         }}
         onModelChange={async (next, effort) => {
@@ -103,13 +112,12 @@ export function PalModelControl({
           return true
         }}
         onEffortChange={async (effort) => {
-          onChange({ provider, model: model.model ?? current?.id ?? models.find((m) => m.is_default)?.id ?? null, effort })
+          onChange({ ...model, provider, effort })
           return true
         }}
         onProviderChange={async (next: ProviderInstance, choice) => {
-          const nextStatus = available.find((p) => p.kind === next.kind)
-          const nextDefault = nextStatus?.models?.find((m) => m.is_default)?.id ?? nextStatus?.models?.[0]?.id ?? null
-          const picked = modelAfterAgentPick(provider.kind, next.kind, model.model ?? null, choice?.model) ?? nextDefault
+          // Picking an agent alone never picks a model for the person.
+          const picked = modelAfterAgentPick(provider.kind, next.kind, model.model ?? null, choice?.model)
           onChange({ provider: next, model: picked, effort: picked ? (choice?.effort ?? model.effort ?? null) : null })
           return true
         }}
@@ -143,8 +151,14 @@ export function PalModelControl({
               paddingBottom: 10,
               borderRadius: 12,
               borderWidth: 1,
-              borderColor: open ? t.link : raisedRim(g, hover ? ink(t, 0.16) : t.glass.settingsCardBorder),
-              backgroundColor: g.on ? raisedFill(g, solidFill, hover || open) : hover || open ? solidHover : solidFill,
+              borderColor: open
+                ? t.link
+                : chosen
+                  ? raisedRim(g, hover ? ink(t, 0.16) : t.glass.settingsCardBorder)
+                  : withAlpha(t.link, hover ? 0.55 : dark ? 0.36 : 0.32),
+              backgroundColor: g.on
+                ? (chosen ? raisedFill(g, solidFill, hover || open) : withAlpha(t.link, hover || open ? 0.16 : 0.1))
+                : (hover || open ? solidHover : solidFill),
               cursor: 'pointer',
               overflow: 'hidden',
             }}
@@ -159,21 +173,21 @@ export function PalModelControl({
                 height: 32,
                 borderRadius: 9,
                 flexShrink: 0,
-                backgroundColor: ink(t, dark ? 0.07 : 0.05),
+                backgroundColor: chosen ? ink(t, dark ? 0.07 : 0.05) : withAlpha(t.link, dark ? 0.16 : 0.12),
               }}
             >
               {chosen
                 ? <ProviderMark kind={provider.kind} size={17} />
-                : <Icon source={N.agentSettings} size={16} color={t.textSecondary} style={{ pointerEvents: 'none' }} />}
+                : <Icon source={N.agentSettings} size={16} color={t.link} style={{ pointerEvents: 'none' }} />}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
               <Label color={t.text} size={13} lineHeight={17} weight={600} truncate>
-                {chosen ? modelName : 'Default model'}
+                {chosen ? modelName : (label ?? 'Choose a model')}
               </Label>
               <Label color={t.textSecondary} size={11.5} lineHeight={15} truncate>
                 {chosen
                   ? metaParts.join(' · ')
-                  : "Follows this computer's default"}
+                  : (hint ?? (loading ? 'Loading available agents…' : 'Pick an agent & model'))}
               </Label>
             </div>
             <div
@@ -186,13 +200,13 @@ export function PalModelControl({
                 paddingRight: 8,
                 height: 26,
                 borderRadius: 999,
-                backgroundColor: ink(t, hover || open ? 0.09 : 0.05),
+                backgroundColor: chosen ? ink(t, hover || open ? 0.09 : 0.05) : withAlpha(t.link, dark ? 0.2 : 0.12),
               }}
             >
-              <Label color={t.textSecondary} size={11.5} lineHeight={15} weight={600}>
-                Change
+              <Label color={chosen ? t.textSecondary : t.link} size={11.5} lineHeight={15} weight={600}>
+                {chosen ? 'Change' : 'Select'}
               </Label>
-              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.22} size={11} color={t.textSecondary} />
+              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.22} size={11} color={chosen ? t.textSecondary : t.link} />
             </div>
           </div>
         )}

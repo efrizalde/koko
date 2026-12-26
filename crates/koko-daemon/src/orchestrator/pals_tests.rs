@@ -3,25 +3,12 @@
 fn codex_pal(fixture: &Fixture, name: &str) -> koko_protocol::Pal {
     let mut capabilities = koko_protocol::PalCapabilities::default();
     capabilities.model.provider = Some(ProviderInstance::default_for(ProviderKind::Codex));
+    capabilities.model.model = Some("gpt-5.4".into());
     fixture
         .orchestrator
         .pals()
         .create(koko_protocol::PalsCreateParams { name: name.into(), capabilities: Some(capabilities), ..Default::default() })
         .unwrap()
-}
-
-#[tokio::test]
-async fn a_pal_with_no_chosen_model_opens_on_the_computers_default() {
-    let fixture = Fixture::new();
-    // What a phone's New Pal sends: a name and nothing about the model.
-    let pal = fixture.orchestrator.pals().create(koko_protocol::PalsCreateParams { name: "Mira".into(), ..Default::default() }).unwrap();
-    let opened = fixture.orchestrator.pal_open(pal.id).await.unwrap();
-    let thread = fixture.store.thread_get(opened.thread_id).unwrap().unwrap();
-    let default_provider = fixture.orchestrator.inner.settings.get().default_provider;
-    assert_eq!(thread.provider, ProviderInstance::default_for(default_provider));
-    assert_eq!(opened.pal.attention, None);
-    assert_eq!(opened.pal.profile.capabilities.model, koko_protocol::PalModel::default(), "no model is written for the user");
-    fixture.orchestrator.shutdown().await;
 }
 
 #[tokio::test]
@@ -490,4 +477,103 @@ async fn a_join_the_harness_never_answers_frees_the_turn_and_pauses_the_row() {
     assert_eq!(queued.iter().map(|item| (item.id, item.paused)).collect::<Vec<_>>(), vec![(row.id, true)]);
     assert_eq!(pal.steered(), Vec::<MessageId>::new());
     assert!(pal.live.turn.try_lock().is_ok(), "Stop can take the turn again");
+}
+
+// A Pal never runs on a default: it needs the model the person chose.
+
+fn unchosen_pal(fixture: &Fixture, name: &str) -> koko_protocol::Pal {
+    // What an old client's New Pal sends: a name and nothing about the model.
+    fixture.orchestrator.pals().create(koko_protocol::PalsCreateParams { name: name.into(), ..Default::default() }).unwrap()
+}
+
+fn choose_model(fixture: &Fixture, pal_id: koko_protocol::PalId, model: &str) {
+    let pal = fixture.orchestrator.pals().get(pal_id).unwrap();
+    let mut capabilities = pal.profile.capabilities.clone();
+    capabilities.model = koko_protocol::PalModel {
+        provider: Some(ProviderInstance::default_for(ProviderKind::ClaudeCode)),
+        model: Some(model.into()),
+        effort: None,
+    };
+    let update = koko_protocol::PalsUpdateParams {
+        pal_id,
+        expected_version: pal.version,
+        capabilities: Some(capabilities),
+        ..Default::default()
+    };
+    fixture.orchestrator.pals().update(update).unwrap();
+    fixture.orchestrator.pal_model_changed();
+}
+
+#[tokio::test]
+async fn a_pal_with_no_chosen_model_starts_no_turn_and_keeps_its_queue() {
+    let fixture = Fixture::new();
+    let pal = unchosen_pal(&fixture, "Mira");
+    let thread_id = fixture.orchestrator.pal_open(pal.id).await.unwrap().thread_id;
+
+    let refused = fixture.orchestrator.send(thread_id, UserMessage::text("hello")).await.unwrap_err();
+    assert!(refused.to_string().contains("Choose a model for Mira"), "{refused}");
+
+    // What a schedule, another thread or a delegated result leaves behind.
+    let row = methods::QueuedMessage { id: Uuid::now_v7(), thread_id, message: UserMessage::text("later"), paused: false };
+    fixture.orchestrator.enqueue(row.clone()).unwrap();
+    let _ = tokio::time::timeout(Duration::from_millis(1), fixture.orchestrator.queue_changed()).await;
+    assert!(!fixture.orchestrator.drain_queues().await.unwrap(), "a held row does not poll");
+    assert!(tokio::time::timeout(Duration::from_millis(50), fixture.orchestrator.queue_changed()).await.is_err(), "the worker would spin");
+    assert_eq!(fixture.store.queue_list(Some(thread_id)).unwrap().len(), 1, "the message is kept");
+    assert!(fixture.store.events_for_thread(thread_id).unwrap().iter().all(|event| !matches!(event.payload, EventPayload::TurnStarted { .. })));
+
+    // A group chat makes no conversation for it either.
+    let group = fixture
+        .orchestrator
+        .pals()
+        .group_create(koko_protocol::PalGroupsCreateParams {
+            name: "Crew".into(),
+            pal_ids: vec![pal.id],
+            ..Default::default()
+        })
+        .unwrap();
+    let row = fixture.orchestrator.pals().group_row(group.id).unwrap();
+    let refused = fixture.orchestrator.pal_group_lane(&row, &row.members[0]).await.unwrap_err();
+    assert!(refused.to_string().contains("Choose a model for Mira"), "{refused}");
+    fixture.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_existing_pal_chat_takes_the_chosen_model_from_its_next_turn() {
+    let fixture = Fixture::new();
+    let pal = unchosen_pal(&fixture, "Mira");
+    let thread_id = fixture.orchestrator.pal_open(pal.id).await.unwrap().thread_id;
+    assert_eq!(fixture.store.thread_get(thread_id).unwrap().unwrap().model, None, "opened before a model was chosen");
+
+    for model in ["claude-haiku-4-5", "claude-sonnet-4-5"] {
+        choose_model(&fixture, pal.id, model);
+        let shown = fixture.orchestrator.thread_target(thread_id).unwrap().target;
+        assert_eq!(shown.model.as_deref(), Some(model));
+        // No driver is registered, so the turn fails after it is admitted.
+        fixture.orchestrator.send(thread_id, UserMessage::text("hello")).await.unwrap();
+        until(async || fixture.store.thread_get(thread_id).unwrap().unwrap().status == ThreadStatus::Failed).await;
+        assert_eq!(fixture.store.thread_get(thread_id).unwrap().unwrap().model.as_deref(), Some(model));
+    }
+    fixture.orchestrator.shutdown().await;
+}
+
+#[test]
+fn a_group_pick_never_stands_in_for_a_pal_with_no_model() {
+    use super::pals::chosen_target;
+    let claude = ProviderInstance::default_for(ProviderKind::ClaudeCode);
+    let codex = ProviderInstance::default_for(ProviderKind::Codex);
+    let model = |provider: Option<&ProviderInstance>, model: Option<&str>| koko_protocol::PalModel {
+        provider: provider.cloned(),
+        model: model.map(Into::into),
+        effort: None,
+    };
+    let pick = model(Some(&codex), Some("gpt-5.4"));
+    assert!(chosen_target(&model(None, None), Some(&pick)).is_none());
+    assert!(chosen_target(&model(Some(&claude), None), None).is_none());
+    assert!(chosen_target(&model(None, Some("haiku")), None).is_none());
+    let own = model(Some(&claude), Some("haiku"));
+    assert_eq!(chosen_target(&own, Some(&pick)).unwrap().model.as_deref(), Some("gpt-5.4"));
+    // Only an agent picked for the group would run that agent's default: the Pal's own model stays.
+    let agent_only = chosen_target(&own, Some(&model(Some(&codex), None))).unwrap();
+    assert_eq!((agent_only.provider, agent_only.model.as_deref()), (claude, Some("haiku")));
 }

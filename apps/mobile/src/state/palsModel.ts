@@ -17,6 +17,7 @@ import {
   type MemoryType,
   type Pal,
   type PalAvatar,
+  type PalModel,
   type PalPreset,
   type PalsUpdateParams,
   type Thread,
@@ -147,10 +148,12 @@ export interface PalDraft {
   soul: string;
   /** From a preset; the person has no hue control. */
   hue: number | null;
+  /** Only the person fills this: no preset and no default. */
+  model: PalModel;
 }
 export type PalDraftField = "name" | "description" | "emoji" | "soul";
 
-export const EMPTY_PAL_DRAFT: PalDraft = { name: "", description: "", emoji: "", soul: "", hue: null };
+export const EMPTY_PAL_DRAFT: PalDraft = { name: "", description: "", emoji: "", soul: "", hue: null, model: {} };
 
 /** A preset fills only the fields the person has not touched. */
 export function applyPreset(draft: PalDraft, touched: ReadonlySet<PalDraftField>, preset: PalPreset): PalDraft {
@@ -170,7 +173,13 @@ const over = (text: string, max: number) => Array.from(text).length - max;
 /** Why Create can't run yet, naming what is missing or too long; null when it can. */
 export function createProblem(draft: PalDraft): string | null {
   if (!draft.name.trim()) return "Add a name to create this Pal.";
-  return limitProblem({ name: draft.name, description: draft.description, soul: draft.soul });
+  return limitProblem({ name: draft.name, description: draft.description, soul: draft.soul })
+    ?? (modelChosen(draft.model) ? null : "Choose a model to create this Pal.");
+}
+
+/** A Pal runs only with both an agent and a model picked; the computer enforces the same. */
+export function modelChosen(model: PalModel | null | undefined): boolean {
+  return !!model?.provider && !!model.model?.trim();
 }
 
 function limitProblem(values: { name?: string; description?: string; soul?: string; user_context?: string }): string | null {
@@ -200,6 +209,7 @@ export function createParams(draft: PalDraft) {
     ...(draft.emoji.trim() ? { avatar: { kind: "emoji" as const, emoji: draft.emoji.trim() } } : {}),
     ...(draft.hue != null ? { hue: draft.hue } : {}),
     soul: draft.soul,
+    capabilities: { memory: true, tasks: true, automations: true, own_skills: true, model: draft.model },
   };
 }
 

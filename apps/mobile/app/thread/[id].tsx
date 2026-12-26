@@ -60,7 +60,7 @@ import {
   warmPressedThread,
 } from "../../src/state/runtime";
 import { usePalForThread } from "../../src/state/pals";
-import { palPlaceholder } from "../../src/state/palsModel";
+import { modelChosen, palPlaceholder } from "../../src/state/palsModel";
 import { PalAvatar } from "../../src/features/Pals";
 import type { ProblemModel } from "../../src/state/problems";
 import { ProblemState } from "../../src/ui/Problem";
@@ -93,6 +93,7 @@ import {
   Empty,
   ErrorBanner,
   Icon,
+  Button,
   IconButton,
   T,
   Tap,
@@ -809,8 +810,11 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // The spoken blocked reason stays separate from the visual placeholder:
   // a working subagent placeholder invites a message, so it must not ride
   // the input name as if it explained a block.
-  const composerBlockedReason =
-    thread?.read_only && !thread?.subagent
+  // The computer refuses a Pal with no model; say so and open its setting. The composer's picker stays hidden.
+  const palNeedsModel = !!pal && !modelChosen(pal.profile.capabilities?.model);
+  const composerBlockedReason = palNeedsModel
+    ? "Choose a model first"
+    : thread?.read_only && !thread?.subagent
       ? "This thread is read-only. It can no longer be continued."
       : thread?.inbound
         ? "This thread only records tool calls from another machine"
@@ -1429,6 +1433,11 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   ))}
                 </QuestionSheet>
               )}
+              {palNeedsModel && pal && (
+                <Button role="prominent" onPress={() => router.push({ pathname: "/pal-model", params: { palId: pal.id } })}>
+                  {`Choose a model for ${pal.profile.name}`}
+                </Button>
+              )}
               <ChildThreadBar thread={thread} />
               <SideChatBar thread={thread} />
               <CompareBar thread={thread} />
@@ -1471,6 +1480,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   !!thread?.moved ||
                   !!thread?.inbound ||
                   !!thread?.read_only ||
+                  palNeedsModel ||
                   (subagent && !subagentWorking)
                 }
                 placeholder={composerPlaceholder}

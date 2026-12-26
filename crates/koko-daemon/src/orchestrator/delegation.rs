@@ -937,6 +937,9 @@ impl Orchestrator {
             .or_else(|| default_model.clone())
             .or_else(|| same_kind.then(|| parent.model.clone()).flatten())
             .or(configured_model);
+        if model.is_none() && self.pal_target(parent.id).is_some() {
+            return Err(anyhow!("A Pal does not start work on a default model. Name a model, or omit provider to use your own."));
+        }
         // A default effort goes with its model; the parent's goes with the parent's.
         let default_effort =
             default_here.and_then(|default| default.effort.clone()).filter(|_| asked_model.is_none() || asked_model == default_model);

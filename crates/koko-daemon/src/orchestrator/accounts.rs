@@ -579,9 +579,13 @@ impl Orchestrator {
     pub fn thread_target(&self, thread_id: ThreadId) -> Result<methods::ThreadTargetState> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         let stored = self.stored_target(&thread)?;
-        let has_stored = stored.is_some();
+        // A Pal's chosen model decides what its conversations run next.
+        let pal = self.pal_target(thread.id).and_then(Result::ok);
+        let has_stored = stored.is_some() || pal.is_some();
+        // The account the Pal names, when it names one.
+        let pal_account = pal.as_ref().map(|pal| pal.provider.instance.clone()).filter(|instance| instance != "default");
         let override_id = self.inner.store.meta_get(&format!("account_override:{}", thread.id))?.filter(|s| !s.is_empty());
-        let mut target = stored.unwrap_or(SessionTarget {
+        let mut target = pal.or(stored).unwrap_or(SessionTarget {
             provider: thread.provider.clone(),
             model: thread.model.clone(),
             effort: thread.effort.clone(),
@@ -589,7 +593,7 @@ impl Orchestrator {
         let settings = self.inner.settings.get();
         let provider = settings.providers.get(&target.provider.kind).cloned().unwrap_or_default();
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found."))?;
-        let chosen = override_id.clone().or_else(|| Self::account_it_ran_on(&thread, &target.provider, &provider));
+        let chosen = pal_account.or_else(|| override_id.clone()).or_else(|| Self::account_it_ran_on(&thread, &target.provider, &provider));
         target.provider.instance = crate::provider_accounts::resolve(&provider, Some(&project.path), chosen.as_deref());
         // A stored pick that differs from what the thread runs is the pending
         // next-turn choice (#496). An account that only follows defaults, or a

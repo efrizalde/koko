@@ -84,12 +84,18 @@ test("a preset fills only untouched fields, and Create names what is missing", (
   const preset = { id: "p", name: "Mira", description: "A planner", avatar: { kind: "emoji", emoji: "🗺️" }, hue: 200, soul: "Calm and exact." };
   const draft = { ...model.EMPTY_PAL_DRAFT, name: "Ada" };
   const filled = model.applyPreset(draft, new Set(["name"]), preset);
-  assert.deepEqual(filled, { name: "Ada", description: "A planner", emoji: "🗺️", soul: "Calm and exact.", hue: 200 });
+  assert.deepEqual(filled, { name: "Ada", description: "A planner", emoji: "🗺️", soul: "Calm and exact.", hue: 200, model: {} });
   assert.equal(model.applyPreset(filled, new Set(["name", "emoji"]), { ...preset, avatar: { kind: "emoji", emoji: "🐙" }, hue: 5 }).emoji, "🗺️");
   assert.equal(model.createProblem(model.EMPTY_PAL_DRAFT), "Add a name to create this Pal.");
   assert.equal(model.createProblem({ ...filled, soul: "x".repeat(12002) }), "The personality is 2 characters too long.");
-  assert.equal(model.createProblem(filled), null);
-  assert.deepEqual(model.createParams({ ...filled, name: " Ada " }), { name: "Ada", description: "A planner", avatar: { kind: "emoji", emoji: "🗺️" }, hue: 200, soul: "Calm and exact." });
+  assert.equal(model.createProblem(filled), "Choose a model to create this Pal.");
+  assert.equal(model.createProblem({ ...filled, model: { provider: { kind: "codex", instance: "default" } } }), "Choose a model to create this Pal.");
+  const chosen = { provider: { kind: "codex", instance: "default" }, model: "gpt-5.4" };
+  const ready = { ...filled, model: chosen };
+  assert.equal(model.createProblem(ready), null);
+  const params = model.createParams({ ...ready, name: " Ada " });
+  assert.deepEqual(params.capabilities.model, chosen);
+  assert.equal(params.name, "Ada");
   assert.equal(model.charCount("héllo", 12000), "5 / 12000");
 });
 

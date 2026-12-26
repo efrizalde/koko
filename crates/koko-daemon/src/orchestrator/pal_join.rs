@@ -74,6 +74,7 @@ impl Orchestrator {
             || command
             || !self.is_pal_chat(thread.id)
             || self.pal_paused(thread.id)
+            || self.ensure_pal_model(thread.id).is_err()
             || !delegation::harness_supports_steer(thread.provider.kind)
             || self.is_schedule_message(queued.id)?
             || !self.inner.store.approvals_pending(Some(thread.id))?.is_empty()

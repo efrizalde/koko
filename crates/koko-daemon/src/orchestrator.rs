@@ -3845,7 +3845,12 @@ impl Orchestrator {
             if let Some(moved) = &current.moved {
                 return Err(anyhow!(move_thread::moved_message(moved)));
             }
-            let selected_target = if queued {
+            self.ensure_pal_model(thread_id)?;
+            // A Pal runs its own chosen model: a target saved with the
+            // message, or one the chat was opened with, never overrides it.
+            let selected_target = if self.pal_target(thread_id).is_some() {
+                self.thread_target(thread_id)?.target
+            } else if queued {
                 self.inner
                     .store
                     .meta_get(&format!("queue_target:{message_id}"))?
@@ -5305,6 +5310,10 @@ impl Orchestrator {
             }
             if self.is_rotating(thread.id) {
                 waiting = true;
+                continue;
+            }
+            // Held like a paused row, so nothing polls: choosing the model wakes this worker.
+            if self.ensure_pal_model(thread.id).is_err() {
                 continue;
             }
             if matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed) {
