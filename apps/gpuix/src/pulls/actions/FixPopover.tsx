@@ -2,7 +2,7 @@
 // conversation on the run's branch or a new one, see what will be sent, and send. The prompt names the job, the failed step,
 // the run's link and a bounded excerpt of the log (`fixPrompt`); a new conversation gets a worktree from the run's branch.
 import { problemSentence } from '../../problems/sentence.ts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { failedStep, fixPrompt, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
 import type { WorkflowJob, WorkflowRun } from '../../../../../packages/koko-client/src/types.ts'
 import { Button } from '../../kit/Button.tsx'
@@ -15,7 +15,7 @@ import { refreshLists, useApp } from '../../state.ts'
 import { Label, useTheme } from '../../ui.tsx'
 import { column, row } from '../../usage/controls.tsx'
 import { prCall, prClient } from '../client.ts'
-import { fixPopoverSpoken } from './fixPopoverSpoken.ts'
+import { beginFixPopoverSend, claimFixPopoverErrorSpeaker, claimFixPopoverSend, clearFixPopoverError, failFixPopoverSend, fixPopoverSpoken, getFixPopoverSend, mountFixPopoverSend, settleFixPopoverSend, subscribeFixPopoverSend, unmountFixPopoverSend } from './fixPopoverSpoken.ts'
 
 /** Send the failure to `threadId`, or to a new conversation on the run's branch; resolves to the conversation's id. */
 export async function sendFailure(target: ActionsRepo, run: WorkflowRun, job: WorkflowJob, threadId: string | undefined): Promise<string> {
@@ -52,36 +52,38 @@ export function FixPopover({ target, run, job, close, onBusyChange }: { target: 
   useEffect(() => { ensureLoaded() }, [])
   const choices = threads.filter(th => th.project_id === target.projectId && !th.subagent && !th.delegation)
   const onBranch = choices.find(th => th.worktree?.branch === run.head_branch)
-  const [choice, setChoice] = useState<string | 'new'>(onBranch?.id ?? 'new')
-  const linked = choice === 'new' ? undefined : choices.find(th => th.id === choice)
-  const [busy, setBusy] = useState(false)
-  const [sending, setSending] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const inFlight = useRef(false)
   const identity = `${target.projectId}:${run.id}:${job.id}`
-  const identityNow = useRef(identity)
-  identityNow.current = identity
+  const instance = useId()
+  const sendState = useSyncExternalStore(subscribeFixPopoverSend, () => getFixPopoverSend(identity))
+  const [choice, setChoice] = useState<string | 'new'>(sendState.choice ?? onBranch?.id ?? 'new')
+  const linked = choice === 'new' ? undefined : choices.find(th => th.id === choice)
+  const busy = sendState.busy
+  const error = sendState.error
+  useEffect(() => {
+    mountFixPopoverSend(identity, instance)
+    return () => unmountFixPopoverSend(identity, instance)
+  }, [identity, instance])
+  useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
+  useEffect(() => {
+    const threadId = claimFixPopoverSend(identity, instance)
+    if (threadId) { close(); openThread(threadId) }
+  }, [identity, instance, sendState.completedThreadId, sendState.applyTo, close])
+  useEffect(() => { claimFixPopoverErrorSpeaker(identity, instance) }, [identity, instance, sendState.error, sendState.errorSpeaker])
   const blocked = linked?.status === 'running' || linked?.status === 'awaiting-approval'
   const step = failedStep(job)
-  const dismiss = () => { if (!inFlight.current) close() }
-  const pick = (next: string | 'new') => { if (!inFlight.current) { setChoice(next); setError(null) } }
+  const dismiss = () => { if (!getFixPopoverSend(identity).busy) close() }
+  const pick = (next: string | 'new') => { if (!getFixPopoverSend(identity).busy) { setChoice(next); clearFixPopoverError(identity) } }
   const send = () => {
-    if (inFlight.current || !settings || blocked) return
-    inFlight.current = true
-    const started = identity
-    setBusy(true); setError(null)
-    setSending(`Sending the ${job.name} failure to ${linked ? linked.title : 'a new conversation'}.`)
-    onBusyChange?.(true)
+    if (!settings || blocked) return
+    const sending = `Sending the ${job.name} failure to ${linked ? linked.title : 'a new conversation'}.`
+    if (!beginFixPopoverSend(identity, instance, sending, choice)) return
     void sendFailure(target, run, job, linked?.id).then(
-      id => { if (identityNow.current === started) { close(); openThread(id) } },
-      e => { if (identityNow.current === started) setError(problemSentence(e, { action: 'send the failure to an agent' })) },
-    ).finally(() => {
-      inFlight.current = false
-      setBusy(false); setSending(null); onBusyChange?.(false)
-    })
+      id => settleFixPopoverSend(identity, id),
+      e => failFixPopoverSend(identity, problemSentence(e, { action: 'send the failure to an agent' })),
+    )
   }
   return <PopupLayer still={getNav().keyboardNav} testId="actions-fix-popover" side="bottom" align="end" sideOffset={6} tabIndex={0} onKeyDown={e => { if (e.key === 'escape') dismiss() }} onMouseDownOutside={dismiss} style={{ ...popoverStyle(t), ...column, width: 384, padding: 16, gap: 12 }}>
-    <div role="status" aria-live="polite" aria-label={fixPopoverSpoken({ sending, error, blocked })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <div role="status" aria-live="polite" aria-label={fixPopoverSpoken({ sending: sendState.owner === instance ? sendState.sending : null, error: sendState.errorSpeaker === instance ? error : null, blocked: blocked && !busy && !error })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Label color={t.text} size={13} weight={500}>Fix with agent</Label>
     <Label color={t.textSecondary} size={12} lineHeight={17}>The agent reads the failure, fixes it on the branch and runs the checks locally. You push and rerun CI.</Label>
     <div style={{ ...row, justifyContent: 'space-between' }}>
