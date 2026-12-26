@@ -17,6 +17,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { StatusDot } from '../sidebar/MachineFilter.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { pairedDevicesSpoken, PAIRED_EMPTY_BODY, PAIRED_EMPTY_TITLE, PAIRED_OFFLINE_BODY, PAIRED_OFFLINE_TITLE } from './pairedDevicesSpoken.ts'
 
 type Client = NonNullable<ReturnType<typeof getClient>>
 
@@ -32,7 +33,7 @@ export function PairedDevices() {
     <PairCard client={client} />
     {client
       ? <DeviceList client={client} />
-      : <Section title="Your devices"><Row testId="paired-devices-offline" title="Not connected" description="Connect to this machine to see and manage the devices paired with it." /></Section>}
+      : <><div testId="paired-devices-announcer" role="status" aria-live="polite" aria-label={pairedDevicesSpoken({ offline: true, loaded: false, failed: false, active: 0, revoked: 0 })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} /><Section title="Your devices"><Row testId="paired-devices-offline" title={PAIRED_OFFLINE_TITLE} description={PAIRED_OFFLINE_BODY} /></Section></>}
   </>
 }
 
@@ -129,16 +130,17 @@ function DeviceList({ client }: { client: Client }) {
   const revoked = paired.filter(d => d.revoked)
   const caption = (device: TokenInfo) => [device.role ? ROLE_LABELS[device.role] ?? device.role : null, device.last_used_at ? `used ${relativeTime(device.last_used_at)}${relativeTime(device.last_used_at) === 'now' ? '' : ' ago'}` : 'never used', device.expires_at ? `expires ${new Date(device.expires_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : null].filter(Boolean).join(' · ')
   const accessory = active.length > 1 ? <Button variant="ghost" size="sm" danger testId="revoke-all" onClick={revokeAll}>Revoke all</Button> : undefined
-  return <Section title={active.length ? `Your devices · ${active.length}` : 'Your devices'} accessory={accessory}>
+  const spoken = pairedDevicesSpoken({ offline: false, loaded: !!devices, failed: !!error, active: active.length, revoked: revoked.length })
+  return <><div testId="paired-devices-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} /><Section title={active.length ? `Your devices · ${active.length}` : 'Your devices'} accessory={accessory}>
     {active.length
       ? active.map(device => <Row key={device.id} testId={`paired-device-${device.id}`} lead={<IconTile icon={PHONE} />} title={device.label} description={caption(device)}>
           <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} onClick={() => revoke(device)}>Revoke</Button>
         </Row>)
-      : <Row key="empty" testId="paired-devices-empty" lead={<IconTile icon={PHONE} />} title={devices ? 'No devices yet' : ''} description={devices ? 'Devices you pair show up here.' : <Working size={14} label="Loading devices" />} />}
+      : <Row key="empty" testId="paired-devices-empty" lead={<IconTile icon={PHONE} />} title={devices ? PAIRED_EMPTY_TITLE : ''} description={devices ? PAIRED_EMPTY_BODY : <Working size={14} label="Loading devices" />} />}
     {revoked.length > 0 && <Block key="revoked" gap={6}>
       <Disclosure testId="paired-devices-revoked" label={`${revoked.length} revoked`} open={showRevoked} toggle={() => setShowRevoked(!showRevoked)} />
       {showRevoked && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16 }}>{revoked.map(device => <Label key={device.id} color={t.textTertiary} size={13} lineHeight={19}>{`${device.label}${device.role ? ` · ${ROLE_LABELS[device.role] ?? device.role}` : ''}`}</Label>)}</div>}
     </Block>}
     {!!error && <Block key="error"><ProblemLine error={error.error} action={error.action} testId="paired-devices-error" /></Block>}
-  </Section>
+  </Section></>
 }

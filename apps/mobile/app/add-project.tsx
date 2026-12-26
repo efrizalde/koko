@@ -10,7 +10,11 @@ import {
   orderMemberPaths,
   selectedCountLabel,
 } from "../../../packages/koko-client/src/groups";
+import { supportsProjectRoots } from "../../../packages/koko-client/src/projectRoots";
+import { PROJECT_ROOTS_MAX } from "../../../packages/koko-client/src/types";
+import { FolderBrowser } from "../src/features/FolderBrowser";
 import { setDraft } from "../src/state/draft";
+import { folderName, newProjectPickLabel, restFolders, toggleFolder } from "../src/state/folderSelection";
 import { candidateDetail, toggleCandidate } from "../src/state/groups";
 import type { ProjectsBrowseResult, ProjectsScanReposResult } from "../src/state/protocol";
 import { errorText, machineHub, refresh, rpc, supportsGroupProjects } from "../src/state/runtime";
@@ -18,9 +22,9 @@ import { choiceMenu, choiceTarget, useMachineChoice } from "../src/state/machine
 import { machineClient } from "../src/state/machineRequests";
 import type { MachineId } from "../src/state/protocol";
 import { CheckRow } from "../src/ui/CheckRow";
-import { homeOf, shortPath } from "../src/state/projectList";
+import { homeOf } from "../src/state/projectList";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
-import { Button, Empty, ErrorBanner, Field, Icon, Page, T, Tap, styles } from "../src/ui/primitives";
+import { Button, ErrorBanner, Field, Icon, IconButton, Page, T, Tap, styles } from "../src/ui/primitives";
 import { Segmented } from "../src/ui/Segmented";
 import { MONO, inputSelection, radius, space, useTheme, useType } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
@@ -57,39 +61,6 @@ function useBrowse(target: MachineId | undefined) {
     }
   }
   return { browse, busy, error, open, close: () => setBrowse(undefined) };
-}
-
-function FolderList({
-  browse,
-  root,
-  onOpen,
-  choose,
-  target,
-}: {
-  browse: ProjectsBrowseResult;
-  /** The machine the folders are on; undefined is the computer the phone is at. */
-  target?: MachineId;
-  /** Browsing stays inside this folder ("Add folder…"). */
-  root?: string;
-  onOpen: (path: string) => void;
-  choose?: { title: string; disabled?: boolean; onPress: () => void };
-}) {
-  const atRoot = !!root && browse.path === root;
-  const home = homeOf(machineClient(target)?.info?.data_dir);
-  return (
-    <View style={{ marginTop: space.sm }}>
-      <SectionHeader title={`Folders in ${shortPath(browse.path, home)}`} inset first />
-      <InsetGroup>
-        {choose && !choose.disabled ? <ListRow title={choose.title} leading="checkmark.circle" onPress={choose.onPress} /> : null}
-        {browse.parent && !atRoot ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => onOpen(browse.parent!)} /> : null}
-        {browse.directories.map((d) => (
-          <ListRow key={d.path} title={d.name} leading="folder" chevron onPress={() => onOpen(d.path)} />
-        ))}
-        {!browse.directories.length ? <Empty variant="inline" title="No subfolders here." /> : null}
-      </InsetGroup>
-      {browse.has_more ? <SectionFooter inset>{"Enter a folder path above to find more folders."}</SectionFooter> : null}
-    </View>
-  );
 }
 
 export default function AddProject() {
@@ -150,7 +121,13 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Several folders picked at once (#997): ticked while browsing, kept across
+  // directories, then reviewed with a chosen Main before anything is created.
+  const [selected, setSelected] = useState<string[]>([]);
+  const [main, setMain] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const folders = useBrowse(target);
+  const bulk = supportsProjectRoots(machineClient(target)?.info?.features);
   async function directories(next?: string) {
     const result = await folders.open(next);
     if (result) setPath(result.path);
@@ -163,17 +140,79 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
     setError("");
     try {
       const project = await rpc("projects.add", {
-        path: path.trim(),
+        path: (reviewing && main ? main : path).trim(),
         name: name.trim() || undefined,
       }, target);
       await refresh(target);
       setDraft({ projectId: project.id, baseBranch: "" });
-      router.dismissTo("/new-thread");
+      if (reviewing && main) {
+        // The rest land in the Folders editor draft for review. Only Save
+        // there grants them; backing out keeps just the main folder.
+        router.replace({
+          pathname: "/project-folders",
+          params: { projectId: project.id, initialPaths: JSON.stringify(restFolders(selected, main)) },
+        });
+      } else {
+        router.dismissTo("/new-thread");
+      }
     } catch (e) {
       setError(errorText(e, "add the project"));
     } finally {
       setBusy(false);
     }
+  }
+  function removePicked(picked: string) {
+    const next = selected.filter((p) => p !== picked);
+    setSelected(next);
+    if (main === picked) setMain(null);
+    if (next.length < 2) setReviewing(false);
+  }
+  if (reviewing) {
+    return (
+      <Page>
+        {header}
+        <Animated.View entering={swap}>
+          <T tone="secondary" style={{ marginTop: header ? 14 : 0, marginBottom: 8 }}>
+            {`${selected.length} folders picked. Choose the main folder.`}
+          </T>
+          <SectionHeader title="Main folder" inset />
+          <View accessibilityRole="radiogroup" accessibilityLabel="Main folder">
+            <InsetGroup>
+              {selected.map((picked) => (
+                <ListRow
+                  key={picked}
+                  title={folderName(picked)}
+                  subtitle={picked}
+                  subtitleLines={2}
+                  subtitleEllipsize="middle"
+                  leading={main === picked ? "circle.inset.filled" : "circle"}
+                  selected={main === picked}
+                  radio
+                  label={`${folderName(picked)}, ${picked}`}
+                  trailingControl={
+                    <IconButton name="minus.circle" label={`Remove ${folderName(picked)}, ${picked}`} onPress={() => removePicked(picked)} />
+                  }
+                  onPress={() => setMain(picked)}
+                />
+              ))}
+            </InsetGroup>
+          </View>
+          <SectionFooter inset>
+            {"The main folder names the project and is where chats start. The others join as extra folders, reviewed before saving."}
+          </SectionFooter>
+          <View style={{ gap: 16, marginTop: 24 }}>
+            <Field label="Project name (optional)" value={name} onChangeText={setName} placeholder="Use folder name" />
+            <ErrorBanner error={error} />
+            <Button role="prominent" busy={busy} disabled={!main} onPress={() => void add()}>
+              Create
+            </Button>
+            <Button role="plain" disabled={busy} onPress={() => setReviewing(false)}>
+              Cancel
+            </Button>
+          </View>
+        </Animated.View>
+      </Page>
+    );
   }
   return (
     <Page>
@@ -196,13 +235,43 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
           </Button>
           <Field label="Project name (optional)" value={name} onChangeText={setName} placeholder="Use folder name" />
           <ErrorBanner error={error || folders.error} />
-          <Button role="prominent" busy={busy} disabled={!path.trim()} onPress={() => void add()}>
-            Add project
-          </Button>
+          {selected.length ? (
+            <Button
+              role="prominent"
+              disabled={busy}
+              onPress={() => {
+                if (selected.length === 1) {
+                  setPath(selected[0]);
+                  setSelected([]);
+                } else {
+                  setReviewing(true);
+                }
+              }}
+            >
+              {newProjectPickLabel(selected.length)}
+            </Button>
+          ) : (
+            <Button role="prominent" busy={busy} disabled={!path.trim()} onPress={() => void add()}>
+              Add project
+            </Button>
+          )}
         </View>
         {folders.browse && (
           <View style={{ marginTop: 16 }}>
-            <FolderList browse={folders.browse} target={target} onOpen={(next) => void directories(next)} />
+            <FolderBrowser
+              browse={folders.browse}
+              home={homeOf(machineClient(target)?.info?.data_dir)}
+              hasMoreHint="Enter a folder path above to find more folders."
+              onOpen={(next) => void directories(next)}
+              selection={
+                bulk
+                  ? { selected, full: selected.length > PROJECT_ROOTS_MAX, onToggle: (picked) => setSelected((current) => toggleFolder(current, picked)) }
+                  : undefined
+              }
+            />
+            {bulk ? (
+              <SectionFooter inset>{"Tick folders to add several at once. Tap a folder to look inside it."}</SectionFooter>
+            ) : null}
           </View>
         )}
       </Animated.View>
@@ -381,8 +450,8 @@ function GroupForm({
                 </Tap>
               </View>
               {browsing === "folder" && folders.browse && (
-                <FolderList
-                  target={target}
+                <FolderBrowser
+                  home={homeOf(machineClient(target)?.info?.data_dir)}
                   browse={folders.browse}
                   onOpen={(path) => void folders.open(path)}
                   choose={{ title: "Use this folder", onPress: () => chooseFolder(folders.browse!.path) }}
@@ -477,8 +546,8 @@ function GroupForm({
                 </T>
               </Tap>
               {browsing === "add" && folders.browse && (
-                <FolderList
-                  target={target}
+                <FolderBrowser
+                  home={homeOf(machineClient(target)?.info?.data_dir)}
                   browse={folders.browse}
                   root={scan.path}
                   onOpen={(path) => void folders.open(path)}

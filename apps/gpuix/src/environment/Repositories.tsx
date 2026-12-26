@@ -12,27 +12,33 @@ import { load, save } from '../shell/persist.ts'
 import { callThread, ownProjectId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { DetailRow, EmptyDetail } from './detailParts.tsx'
+import { branchChoicesSpoken } from './branchChoicesSpoken.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
 
 export function BranchChoices({ thread, machineId, rootId, onSwitch, writable, unsupported }: Omit<Props, 'runGit'> & { rootId?: string; onSwitch: (branch: string, create: boolean) => void; unsupported?: boolean }) {
   const [branches, setBranches] = useState<BranchInfo[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [name, setName] = useState('')
   useEffect(() => {
     let closed = false
     void callThread(thread.id, 'git.branches', { project_id: ownProjectId(thread), ...(rootId ? { thread_id: thread.id, root_id: rootId } : {}), include_remote: true }, machineId).then(result => {
-      if (!closed) setBranches(result.branches.filter(b => !b.is_current))
-    }, e => { if (!closed) toastProblem(e, { action: 'list branches' }) })
+      if (!closed) { setBranches(result.branches.filter(b => !b.is_current)); setLoaded(true) }
+    }, e => { if (!closed) { setFailed(true); toastProblem(e, { action: 'list branches' }) } })
     return () => { closed = true }
   }, [thread.id, thread.project_id, machineId, rootId])
   const query = name.trim()
   const matches = branches.filter(branch => branch.name.toLowerCase().includes(query.toLowerCase()))
+  const canCreate = !!query && !query.startsWith('-') && !branches.some(b => b.name === query)
+  const spoken = branchChoicesSpoken({ query, matches: matches.length, loaded, failed, canCreate })
   return <>
     <MenuSeparator />
     <MenuLabel>{writable ? 'Switch branch in this checkout' : unsupported ? 'Branches · update Koko here to switch' : 'Branches · finish work and commit first'}</MenuLabel>
     <TextField label="Find or create a branch" size="sm" value={name} onChange={setName} placeholder="Find or create a branch" testId="environment-branch-search" disabled={!writable} />
-    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => onSwitch(query, true)} />}
+    <div testId="environment-branch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    {canCreate && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => onSwitch(query, true)} />}
     {matches.map(b => <MenuItem key={b.name} id={`switch:${b.name}`} icon={N.branch} label={b.name} disabled={!writable || b.name.startsWith('-')}
       onSelect={() => onSwitch(b.name, false)} />)}
   </>
