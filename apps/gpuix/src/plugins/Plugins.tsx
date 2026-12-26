@@ -28,7 +28,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const jobs = view.machines.flatMap(m => m.inventory?.jobs ?? []).slice(0, 12)
   const emptyTitle = 'No plugins match'
   const emptyDescription = 'Try another filter or refresh after installing a plugin in your agent.'
-  const spoken = pluginsSpoken({ query, filter, count: rows.length, shown: Math.min(limit, rows.length), emptyText: `${emptyTitle}. ${emptyDescription}` })
+  const spoken = pluginsSpoken({ query, filter, count: rows.length, shown: Math.min(limit, rows.length), expanded: limit > 50, emptyText: `${emptyTitle}. ${emptyDescription}` })
   return <>
     <div testId="plugins-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section id="plugins-machines" title="Machines" accessory={<Button testId="plugins-refresh" size="sm" variant="ghost" onClick={() => void refreshPlugins()}>Refresh</Button>}>
