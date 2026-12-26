@@ -29,8 +29,9 @@ export function quotaSpoken({ loading, action, error, result, health }: {
 }): string {
   if (error) return sentence(error)
   if (action) return action.kind === 'saving' ? `Saving quota source ${action.name}.` : `Removing quota source ${action.name}.`
-  if (health) return sentence(health)
+  if (result && health) return `${sentence(result)} ${sentence(health)}`
   if (result) return sentence(result)
+  if (health) return sentence(health)
   if (loading) return 'Loading quota sources.'
   return ''
 }

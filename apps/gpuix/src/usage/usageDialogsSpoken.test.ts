@@ -22,7 +22,7 @@ describe('usageDialogsSpoken', () => {
     expect(quotaSpoken({ loading: false, action: null, error: null, result: null, health: null })).toBe('')
     expect(quotaSpoken({ loading: false, action: { kind: 'saving', name: 'Team' }, error: null, result: null, health: null })).toBe('Saving quota source Team.')
     expect(quotaSpoken({ loading: false, action: { kind: 'removing', name: 'Team' }, error: null, result: null, health: null })).toBe('Removing quota source Team.')
-    expect(quotaSpoken({ loading: false, action: null, error: null, result: 'Quota source Team saved.', health: 'Team: Could not read this source.' })).toBe('Team: Could not read this source.')
+    expect(quotaSpoken({ loading: false, action: null, error: null, result: 'Quota source Team saved.', health: 'Team: Could not read this source.' })).toBe('Quota source Team saved. Team: Could not read this source.')
     expect(quotaSpoken({ loading: false, action: null, error: null, result: 'Quota source Team saved.', health: null })).toBe('Quota source Team saved.')
     expect(quotaSpoken({ loading: false, action: { kind: 'saving', name: 'Team' }, error: 'A quota source needs a name and a URL.', result: null, health: null })).toBe('A quota source needs a name and a URL.')
   })
