@@ -3,7 +3,7 @@
 // the run's link and a bounded excerpt of the log (`fixPrompt`); a new conversation gets a worktree from the run's branch.
 import { problemSentence } from '../../problems/sentence.ts'
 import { useEffect, useId, useState, useSyncExternalStore } from 'react'
-import { failedStep, fixPrompt, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
+import { failedStep, fixPrompt, repoKey, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
 import type { WorkflowJob, WorkflowRun } from '../../../../../packages/koko-client/src/types.ts'
 import { Button } from '../../kit/Button.tsx'
 import { ensureLoaded, getData, useComposer } from '../../composer/store.ts'
@@ -15,7 +15,7 @@ import { refreshLists, useApp } from '../../state.ts'
 import { Label, useTheme } from '../../ui.tsx'
 import { column, row } from '../../usage/controls.tsx'
 import { prCall, prClient } from '../client.ts'
-import { beginFixPopoverSend, claimFixPopoverErrorSpeaker, claimFixPopoverSend, clearFixPopoverError, failFixPopoverSend, fixPopoverSpoken, getFixPopoverSend, mountFixPopoverSend, settleFixPopoverSend, subscribeFixPopoverSend, unmountFixPopoverSend } from './fixPopoverSpoken.ts'
+import { beginFixPopoverSend, claimFixPopoverErrorSpeaker, claimFixPopoverSend, clearFixPopoverError, failFixPopoverSend, fixPopoverSendIdentity, fixPopoverSpoken, getFixPopoverSend, mountFixPopoverSend, settleFixPopoverSend, subscribeFixPopoverSend, unmountFixPopoverSend } from './fixPopoverSpoken.ts'
 
 /** Send the failure to `threadId`, or to a new conversation on the run's branch; resolves to the conversation's id. */
 export async function sendFailure(target: ActionsRepo, run: WorkflowRun, job: WorkflowJob, threadId: string | undefined): Promise<string> {
@@ -52,7 +52,7 @@ export function FixPopover({ target, run, job, close, onBusyChange }: { target: 
   useEffect(() => { ensureLoaded() }, [])
   const choices = threads.filter(th => th.project_id === target.projectId && !th.subagent && !th.delegation)
   const onBranch = choices.find(th => th.worktree?.branch === run.head_branch)
-  const identity = `${target.projectId}:${run.id}:${job.id}`
+  const identity = fixPopoverSendIdentity(repoKey(target), run.id, job.id)
   const instance = useId()
   const sendState = useSyncExternalStore(subscribeFixPopoverSend, () => getFixPopoverSend(identity))
   const [choice, setChoice] = useState<string | 'new'>(sendState.choice ?? onBranch?.id ?? 'new')

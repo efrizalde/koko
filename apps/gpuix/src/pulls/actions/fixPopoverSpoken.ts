@@ -16,10 +16,16 @@ export function fixPopoverSpoken(state: {
 
 // A send outlives the popover that started it: switching job, run, or
 // project unmounts the popover, and switching back mounts a fresh one.
-// The in-flight state therefore lives here, keyed by project, run, and
-// job, so a remount stays busy and cannot send twice, a success that
-// settles while nobody is looking does not yank navigation, and a
-// failure that settles while away is still there on return.
+// The in-flight state therefore lives here, keyed by the canonical
+// repository key, run, and job, so member repositories with the same
+// run and job ids stay independent, a remount stays busy and cannot
+// send twice, a success that settles while nobody is looking does not
+// yank navigation, and a failure that settles while away is still
+// there on return.
+export function fixPopoverSendIdentity(repo: string, runId: number, jobId: number): string {
+  return JSON.stringify([repo, runId, jobId])
+}
+
 export type FixPopoverSendState = {
   busy: boolean
   sending: string | null
@@ -73,11 +79,17 @@ export function unmountFixPopoverSend(identity: string, instance: string) {
   if (!state || !state.mounted.has(instance)) return
   const mounted = new Set(state.mounted)
   mounted.delete(instance)
+  const remaining = [...mounted][0] ?? null
+  // Ownership follows a popover that is still mounted. Otherwise the
+  // remaining popover could show a failure it can never speak, or a
+  // success it can never claim, and a later return could not take over.
+  const applyTo = state.applyTo === instance ? remaining : state.applyTo
+  const errorSpeaker = state.errorSpeaker === instance ? remaining : state.errorSpeaker
   // A pending send survives with nobody mounted. A settled failure or
   // an unclaimed success is dropped once the last popover that could
   // show it goes away, so returning later starts clean and a stale
   // success can never claim navigation then.
-  put(identity, mounted.size === 0 && !state.busy ? null : { ...state, mounted })
+  put(identity, mounted.size === 0 && !state.busy ? null : { ...state, mounted, applyTo, errorSpeaker })
 }
 
 export function beginFixPopoverSend(identity: string, instance: string, sending: string, choice: string | 'new'): boolean {
@@ -128,7 +140,8 @@ export function claimFixPopoverSend(identity: string, instance: string): string 
 // announcer transitions to the line instead of mounting with it.
 export function claimFixPopoverErrorSpeaker(identity: string, instance: string) {
   const state = sends.get(identity)
-  if (!state?.error || state.errorSpeaker || !state.mounted.has(instance)) return
+  if (!state?.error || !state.mounted.has(instance)) return
+  if (state.errorSpeaker && state.mounted.has(state.errorSpeaker)) return
   put(identity, { ...state, errorSpeaker: instance })
 }
 

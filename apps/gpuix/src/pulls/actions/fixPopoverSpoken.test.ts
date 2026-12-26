@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { beginFixPopoverSend, claimFixPopoverErrorSpeaker, claimFixPopoverSend, failFixPopoverSend, fixPopoverSpoken, getFixPopoverSend, mountFixPopoverSend, settleFixPopoverSend, unmountFixPopoverSend } from './fixPopoverSpoken.ts'
+import { beginFixPopoverSend, claimFixPopoverErrorSpeaker, claimFixPopoverSend, failFixPopoverSend, fixPopoverSendIdentity, fixPopoverSpoken, getFixPopoverSend, mountFixPopoverSend, settleFixPopoverSend, unmountFixPopoverSend } from './fixPopoverSpoken.ts'
 
 describe('fixPopoverSpoken', () => {
   test('idle stays silent and blocked speaks the visible line', () => {
@@ -60,6 +60,59 @@ describe('fix popover send store', () => {
     mountFixPopoverSend(identity, 'third')
     expect(getFixPopoverSend(identity).error).toBeNull()
     unmountFixPopoverSend(identity, 'third')
+  })
+
+  test('member repositories with the same run and job ids stay independent', () => {
+    const repoA = fixPopoverSendIdentity('project/member-a', 42, 1)
+    const repoB = fixPopoverSendIdentity('project/member-b', 42, 1)
+    mountFixPopoverSend(repoA, 'repo-a')
+    expect(beginFixPopoverSend(repoA, 'repo-a', 'Sending.', 'thread-a')).toBe(true)
+    failFixPopoverSend(repoA, 'Could not send the failure.')
+    mountFixPopoverSend(repoB, 'repo-b')
+    expect(getFixPopoverSend(repoB).busy).toBe(false)
+    expect(getFixPopoverSend(repoB).error).toBeNull()
+    expect(getFixPopoverSend(repoB).choice).toBeNull()
+    expect(getFixPopoverSend(repoB).errorSpeaker).toBeNull()
+    expect(beginFixPopoverSend(repoB, 'repo-b', 'Sending.', 'new')).toBe(true)
+    settleFixPopoverSend(repoB, 'thread-b')
+    expect(claimFixPopoverSend(repoB, 'repo-b')).toBe('thread-b')
+    expect(getFixPopoverSend(repoA).error).toBe('Could not send the failure.')
+    unmountFixPopoverSend(repoA, 'repo-a')
+    unmountFixPopoverSend(repoB, 'repo-b')
+  })
+
+  test('failure speaker transfers when its owner unmounts beside another popover', () => {
+    const identity = fixPopoverSendIdentity('project/member-a', 43, 1)
+    mountFixPopoverSend(identity, 'owner')
+    mountFixPopoverSend(identity, 'remaining')
+    expect(beginFixPopoverSend(identity, 'owner', 'Sending.', 'new')).toBe(true)
+    failFixPopoverSend(identity, 'Could not send the failure.')
+    expect(getFixPopoverSend(identity).errorSpeaker).toBe('owner')
+    unmountFixPopoverSend(identity, 'owner')
+    expect(getFixPopoverSend(identity).errorSpeaker).toBe('remaining')
+    mountFixPopoverSend(identity, 'returning')
+    claimFixPopoverErrorSpeaker(identity, 'returning')
+    expect(getFixPopoverSend(identity).errorSpeaker).toBe('remaining')
+    unmountFixPopoverSend(identity, 'remaining')
+    expect(getFixPopoverSend(identity).errorSpeaker).toBe('returning')
+    unmountFixPopoverSend(identity, 'returning')
+  })
+
+  test('success claim transfers when its owner unmounts beside another popover', () => {
+    const identity = fixPopoverSendIdentity('project/member-a', 44, 1)
+    mountFixPopoverSend(identity, 'owner')
+    mountFixPopoverSend(identity, 'remaining')
+    expect(beginFixPopoverSend(identity, 'owner', 'Sending.', 'new')).toBe(true)
+    settleFixPopoverSend(identity, 'thread-5')
+    expect(getFixPopoverSend(identity).applyTo).toBe('owner')
+    unmountFixPopoverSend(identity, 'owner')
+    expect(getFixPopoverSend(identity).applyTo).toBe('remaining')
+    mountFixPopoverSend(identity, 'returning')
+    expect(claimFixPopoverSend(identity, 'returning')).toBeNull()
+    expect(claimFixPopoverSend(identity, 'remaining')).toBe('thread-5')
+    expect(claimFixPopoverSend(identity, 'remaining')).toBeNull()
+    unmountFixPopoverSend(identity, 'remaining')
+    unmountFixPopoverSend(identity, 'returning')
   })
 
   test('another job identity is unaffected by a pending send', () => {
