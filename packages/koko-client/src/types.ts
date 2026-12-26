@@ -2791,6 +2791,8 @@ export interface ThreadsListResult {
   omitted?: ProjectThreadCount[];
   /** Archived top-level threads per project, on reads that leave archived threads out. Absent from daemons that cannot unarchive. */
   archived?: ProjectThreadCount[];
+  /** True only when `threads` holds every thread on the machine, unrestricted and unbounded. Absent means absence proves nothing. */
+  complete?: boolean;
 }
 
 export interface ProjectThreadCount {

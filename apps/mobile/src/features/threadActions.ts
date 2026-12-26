@@ -11,7 +11,7 @@ import { offersMachineMoves, threadMachineModel } from "../state/threadMachineMo
 import type { Thread } from "../state/protocol";
 import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
 import { optimisticThreadWrite } from "../state/optimisticThread";
-import { errorText, listedThread, mutate, refresh, rpc } from "../state/runtime";
+import { errorText, listedThread, mutate, noteArchiveReceipt, refresh, rpc } from "../state/runtime";
 import { noteUnseenActivity } from "../state/listState";
 import { isArchiveNewActivity } from "../../../../packages/koko-client/src/problems";
 import { Alert } from "../ui/Alert";
@@ -46,10 +46,13 @@ export async function archiveThread(threadId: string, updatedAt?: string, seenLa
   try {
     // The row leaves the live lists at once; a refused archive puts it back (#711).
     result = await optimisticThreadWrite(listed, { status: "archived" }, () =>
-      mutate("threads.archive", { thread_id: threadId, ...(seen !== undefined ? { seen_last_seq: seen } : {}) }, undefined, (receipt) =>
-        // Confirmed: out of the startup cache now (#909), children included.
-        machineHub().confirmArchive(threadId, receipt?.archived_child_thread_ids ?? []),
-      ),
+      mutate("threads.archive", { thread_id: threadId, ...(seen !== undefined ? { seen_last_seq: seen } : {}) }, undefined, (receipt) => {
+        // Confirmed: out of the startup cache now (#909), children included,
+        // and their saved transcript copies leave this phone at once.
+        const childIds = receipt?.archived_child_thread_ids ?? [];
+        const owner = machineHub().machineOfThread(threadId);
+        void noteArchiveReceipt(threadId, childIds, owner);
+      }),
     );
   } catch (e) {
     if (!isArchiveNewActivity(e)) throw e;

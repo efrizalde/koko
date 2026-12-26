@@ -6,7 +6,7 @@ import { createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS, PREFE
 import { isSnoozed } from "../../../../packages/koko-client/src/snooze";
 import { queueHoldMayChange } from "../../../../packages/koko-client/src/queueHold";
 import { createProviderFollowUp, followProviderRefresh } from "../../../../packages/koko-client/src/providerFollowUp";
-import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
+import { reconcileArchivedSavedCopies, type TranscriptCache, type TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
 import {
   createTranscriptDisk,
   defaultTranscriptStore,
@@ -298,11 +298,72 @@ function scheduleSave(id: string) {
   cache.schedule(machineId, id, () => {
     if (cacheMachine(id) !== machineId) return;
     const current = snapshots.get(id);
-    if (!current?.loaded || !current.thread || snapshots.isStale(id) || hydrating.has(id) || restored.has(id) || newChats.uncreated(id)) return undefined;
+    if (!current?.loaded || !current.thread || current.thread.status === "archived" || snapshots.isStale(id) || hydrating.has(id) || restored.has(id) || newChats.uncreated(id)) return undefined;
     diskSeqs.set(cacheKey(machineId, id), current.lastSeq);
     return { lastSeq: current.lastSeq, data: savedThread(current) };
   });
 }
+/**
+ * An archived thread: its saved copy leaves this phone now, whichever machine
+ * owns it and whichever device archived it. Keyed by owning machine plus
+ * thread id, so a same id thread on another machine keeps its copy. The
+ * removal orders after any write already in flight, and `scheduleSave`
+ * refuses archived snapshots, so a pending save cannot rewrite it after.
+ */
+export function forgetSavedTranscript(threadId: string, machineId?: MachineId): Promise<void> {
+  const owner = machineId ?? cacheMachine(threadId);
+  if (!owner) return Promise.resolve();
+  diskSeqs.delete(cacheKey(owner, threadId));
+  return changeTranscriptDisk(async () => { await transcriptDisk()?.forget(owner, threadId); });
+}
+/**
+ * The archive receipt from the owning machine: the startup cache drops the
+ * thread and children archived with it, and their saved transcript copies
+ * leave this phone at once, keyed by the owning machine.
+ */
+export function noteArchiveReceipt(threadId: string, childIds: readonly string[] = [], owner?: MachineId): Promise<void> {
+  hub?.confirmArchive(threadId, childIds);
+  return Promise.all([threadId, ...childIds].map((id) => forgetSavedTranscript(id, owner))).then(() => {});
+}
+/** An archive event from a machine: its saved copy leaves this phone, keyed by that machine. */
+export function noteArchiveEvent(machineId: MachineId | undefined, event: ThreadEvent): Promise<void> {
+  if (event.kind === "thread_archived") return forgetSavedTranscript(event.thread_id, machineId);
+  if ((event.kind === "thread_created" || event.kind === "thread_updated") && event.thread.status === "archived")
+    return forgetSavedTranscript(event.thread.id, machineId);
+  return Promise.resolve();
+}
+/**
+ * Closed-client reconciliation for one machine: a fresh subscription is
+ * live-only, so a thread archived while this app was closed is never
+ * replayed. Read that machine's rows (archived, subagent, and inbound rows
+ * included, unbounded) and forget copies they name archived, plus copies
+ * absent from a read the daemon marks complete, a thread deleted while
+ * closed. Absence from any other list proves nothing. The saved-key check and the forgetting
+ * order with other disk changes; the list read itself runs outside that
+ * queue so it never blocks a save or a removal. A failed read forgets
+ * nothing and answers false, so the next launch or reconnect retries.
+ */
+export async function reconcileArchivedSavedTranscripts(
+  owner: Pick<KokoClient, "call">,
+  machineId: MachineId,
+): Promise<boolean> {
+  try {
+    const cache = await changeTranscriptDisk(async () => transcriptDisk());
+    if (!cache) return true;
+    const ordered = {
+      recent: () => changeTranscriptDisk(() => cache.recent()),
+      forget: (machine: string, thread: string) => changeTranscriptDisk(() => cache.forget(machine, thread)),
+    };
+    const gone = await reconcileArchivedSavedCopies(ordered, machineId, () =>
+      owner.call("threads.list", { include_archived: true, include_subagents: true, include_inbound: true }));
+    for (const id of gone) diskSeqs.delete(cacheKey(machineId, id));
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Primary connections already reconciled, by generation and machine. */
+const reconciledPrimary = new Set<string>();
 /**
  * Show a thread's disk copy at once when memory has none: marked stale, so live events wait
  * for the catch-up (`resumeThread`) instead of landing after a gap. Works offline too.
@@ -1469,6 +1530,7 @@ export function connect(id: string | null) {
     (event) => {
       if (generation !== thisGeneration) return;
       notePrimaryLiveEvent(event);
+      void noteArchiveEvent(hub?.primaryMachineId, event);
       hydrating.get(event.thread_id)?.push(event);
       historyLoads.get(event.thread_id)?.events.push(event);
       const snapshot = snapshots.get(event.thread_id);
@@ -1721,6 +1783,20 @@ export async function refresh(machineId?: unknown): Promise<void> {
       publish(next);
       markListShown(next.threads.length, "daemon");
       if (client) hub?.primaryListsReady(client);
+      // Once per primary connection, in the background: copies of threads
+      // archived while the app was closed leave now. The bounded first list
+      // cannot prove an archive, so reconciliation reads archived rows.
+      const primaryId = hub?.primaryMachineId;
+      const primaryClient = client;
+      if (primaryId && primaryClient) {
+        const key = `${epoch}\u0000${primaryId}`;
+        if (!reconciledPrimary.has(key)) {
+          reconciledPrimary.add(key);
+          void reconcileArchivedSavedTranscripts(primaryClient, primaryId).then((done) => {
+            if (!done) reconciledPrimary.delete(key);
+          });
+        }
+      }
     }
   })().finally(() => {
     if (epoch === generation) {
@@ -1796,6 +1872,23 @@ export async function refreshAll() {
 
 /** Event subscriptions to machines other than the primary: one per live machine (#242). */
 const remoteEvents = new Map<MachineId, { unsubscribe(): void }>();
+/** Remote machines reconciled against archived rows while followed; a failure retries on the next sync. */
+const reconciledRemote = new Set<MachineId>();
+const reconcilingRemote = new Set<MachineId>();
+function reconcileRemote(machineId: MachineId) {
+  if (!hub || reconciledRemote.has(machineId) || reconcilingRemote.has(machineId)) return;
+  let owner: KokoClient;
+  try {
+    owner = hub.clientFor(machineId);
+  } catch {
+    return; // away: the next sync retries
+  }
+  reconcilingRemote.add(machineId);
+  void reconcileArchivedSavedTranscripts(owner, machineId).then((done) => {
+    reconcilingRemote.delete(machineId);
+    if (done && remoteEvents.has(machineId)) reconciledRemote.add(machineId);
+  });
+}
 /** One pending activity re-read per machine, debounced like the desktop handler. */
 const remoteRefreshTimers = new Map<MachineId, ReturnType<typeof setTimeout>>();
 const REMOTE_REFRESH_DEBOUNCE_MS = 600;
@@ -1805,6 +1898,8 @@ function resetRemoteEvents() {
     clearLiveMachine(machineId);
   });
   remoteEvents.clear();
+  reconciledRemote.clear();
+  reconcilingRemote.clear();
   remoteRefreshTimers.forEach((timer) => clearTimeout(timer));
   remoteRefreshTimers.clear();
   remoteApprovals.clear();
@@ -1841,6 +1936,8 @@ function syncRemoteEvents() {
   for (const id of unsubscribe) {
     remoteEvents.get(id)?.unsubscribe();
     remoteEvents.delete(id);
+    reconciledRemote.delete(id);
+    reconcilingRemote.delete(id);
     clearLiveMachine(id);
     const timer = remoteRefreshTimers.get(id);
     if (timer !== undefined) {
@@ -1849,6 +1946,7 @@ function syncRemoteEvents() {
     }
   }
   for (const id of subscribe) ensureRemoteEvents(id);
+  for (const id of live) reconcileRemote(id);
 }
 
 // ---- approvals waiting on other machines (#245) ----
@@ -1950,6 +2048,7 @@ function ensureRemoteEvents(machineId: MachineId) {
       (event) => {
         if (generation !== thisGeneration) return;
         noteLiveEvent(machineId, event);
+        void noteArchiveEvent(machineId, event);
         remoteEventHooks.forEach((tap) => tap(event));
         hydrating.get(event.thread_id)?.push(event);
         historyLoads.get(event.thread_id)?.events.push(event);
@@ -1987,6 +2086,10 @@ function ensureRemoteEvents(machineId: MachineId) {
   );
   // Catch up the rows and activity this machine may have changed while unsubscribed (#242).
   scheduleRemoteRefresh(machineId);
+  // A fresh subscription is live-only: reconcile saved copies against this
+  // machine's archived rows, so an archive made while the app was closed
+  // still removes its copy here. Leaving and returning follows it again.
+  reconcileRemote(machineId);
 }
 
 export async function loadThread(id: string, options: { prefetch?: boolean } = {}) {

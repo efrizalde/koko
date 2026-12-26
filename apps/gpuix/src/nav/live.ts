@@ -36,7 +36,7 @@ import {
   type ThreadsUnreadChangedNotification,
   type UsageLimitsResult,
 } from '../../../../packages/koko-client/src/types.ts'
-import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteConfirmedArchive, noteConfirmedThread, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
+import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteConfirmedArchive, noteConfirmedThread, noteOriginChild, onThreadActivity, reconcileArchivedTranscripts, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
 import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './store.ts'
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
@@ -522,6 +522,11 @@ export function startLive() {
     setUnread: (automaticUnread) => setNav({ automaticUnread }),
     publish: publishActivity,
     onProgress: resortThreads,
+    forgetTranscript: (machineId, threadId) => forgetThreadTranscript(threadId, machineId),
+    reconcileArchived: (machineId) => {
+      try { return reconcileArchivedTranscripts(machineHub().clientFor(machineId), machineId).then(() => true, () => false) }
+      catch { return false /* away: a later activity read retries */ }
+    },
   })
   remote.start()
   stops.push(() => { remote?.stop(); remote = undefined; localActivity = {}; localPending = {} })
