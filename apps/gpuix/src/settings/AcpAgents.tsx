@@ -39,6 +39,7 @@ import { PageBlock, Row, Section, SectionHeading } from './controls.tsx'
 import { useAcpIcons } from './acpIcons.ts'
 import { useResource } from './resource.ts'
 import { agentFacts, agentStatus, installFacts, installSteps, publisherName, registryOrder, shortDescription, splitArguments } from './acpAgentsModel.ts'
+import { registryInstallSpoken } from './registryInstallSpoken.ts'
 import { setProviderEnabled, useSettings } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -322,7 +323,9 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   const [own, setOwn] = useState<AcpRegistryAgent | null>(null)
   const [ownProgram, setOwnProgram] = useState('')
   const [adding, setAdding] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
+  // The name and verb are pinned at press, so a list refresh landing
+  // mid-flight cannot flip Installing to Adding or name another agent.
+  const [busy, setBusy] = useState<{ id: string; name: string; own: boolean } | null>(null)
   const added = new Set(installed.map((agent) => agent.agent.registry_id).filter(Boolean))
   const searching = !!query.trim()
   // Agents already added stay out of the list until a search asks for them (then they show as Added).
@@ -332,7 +335,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   const shown = grid ? ordered.slice(0, FIRST_PAGE) : ordered
   const icons = useAcpIcons(shown.map((agent) => agent.id))
   const install = async (agent: AcpRegistryAgent, program?: string) => {
-    setBusy(agent.id)
+    setBusy({ id: agent.id, name: agent.name, own: !!program })
     try { const result = await requireClient().call('acp.agents.install', { registry_id: agent.id, ...(program ? { program } : {}) }); toast.success(`${result.name} added`); setOwn(null); setOwnProgram(''); onInstalled() }
     catch (error) { toastProblem(error, { action: `add ${agent.name}` }) } finally { setBusy(null) }
   }
@@ -343,7 +346,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   const action = (agent: AcpRegistryAgent) => added.has(agent.id)
     ? <Label color={t.textSecondary} size={13}>Added</Label>
     : agent.install
-      ? <Button testId={`acp-install-${agent.id}`} variant="primary" size="sm" busy={busy === agent.id} disabled={!!busy} onClick={() => setPending({ agent })}>Install</Button>
+      ? <Button testId={`acp-install-${agent.id}`} variant="primary" size="sm" busy={busy?.id === agent.id} disabled={!!busy} onClick={() => setPending({ agent })}>Install</Button>
       : agent.allows_override && own?.id !== agent.id ? <Button testId={`acp-own-${agent.id}`} size="sm" onClick={() => { setOwn(agent); setOwnProgram('') }}>Use my copy</Button> : null
   const ownForm = (agent: AcpRegistryAgent) => own?.id === agent.id && <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
     <TextField testId={`acp-own-program-${agent.id}`} label={`${agent.name} program`} mono autoFocus placeholder="/usr/local/bin/agent" value={ownProgram} onChange={setOwnProgram} width="100%" />
@@ -351,6 +354,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
     <Button variant="ghost" size="sm" onClick={() => setOwn(null)}>Cancel</Button>
   </div>
   const confirm = shownPending && <InstallConfirm key="confirm" open={!!pending} pending={shownPending} icon={icons[shownPending.agent.id]} onClose={() => setPending(null)} onInstall={(agent, program) => void install(agent, program)} />
+  const announcer = <div testId="acp-registry-announcer" role="status" aria-live="polite" aria-label={registryInstallSpoken(busy)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   const ownRow = <div key="own" style={{ display: 'flex', flexDirection: 'column' }}>
     <Row title="Not in the list?" description="Add an agent you already have on this computer.">
       {!adding && <Button testId="acp-add-local" size="sm" onClick={() => setAdding(true)}>Add your own</Button>}
@@ -359,7 +363,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   </div>
 
   if (!grid || !registry.data || view) {
-    return <Section id="acp-agents" title={heading} accessory={search}>
+    return <>{announcer}<Section id="acp-agents" title={heading} accessory={search}>
       {view && <div key="problem" style={{ padding: 18 }}><ProblemRow tone="warning" title={view.title} body={view.body} detail={view.detail} primary={{ label: 'Try again', onClick: () => registry.refresh() }} testId="acp-registry-problem" /></div>}
       {!registry.data && !view && <Row key="loading" title="" description={<Working size={14} label="Loading agents" />} />}
       {registry.data && ordered.length === 0 && <Row key="none" title={searching ? `No agents match “${query.trim()}”` : 'No agents run on this computer yet'} />}
@@ -372,13 +376,14 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
       </div>)}
       {all && !searching && <Row key="fewer" title=""><Button testId="acp-registry-fewer" variant="ghost" size="sm" onClick={() => setAll(false)}>Show popular agents</Button></Row>}
       {ownRow}
-    </Section>
+    </Section></>
   }
 
   const rows: AcpRegistryAgent[][] = []
   for (let i = 0; i < shown.length; i += GRID_COLUMNS) rows.push(shown.slice(i, i + GRID_COLUMNS))
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
   return <>
+    {announcer}
     <SectionHeading id="acp-agents" title={heading} accessory={search} />
     {ordered.length === 0 && <PageBlock key="none"><div style={{ ...card, padding: 18, marginBottom: 30 }}><Label color={t.textSecondary} size={14}>No agents run on this computer yet</Label></div></PageBlock>}
     {rows.map((row, r) => <PageBlock key={`row-${r}`}><div style={{ display: 'flex', gap: 10, paddingBottom: 10 }}>
