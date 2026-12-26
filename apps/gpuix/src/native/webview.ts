@@ -182,7 +182,7 @@ export function webDocument(url: string, kind: 'file' | 'server' | 'visual', pla
   window.kokoPanel=value=>{panel=!!value;if(!panel)leaveFullscreen()};
   document.addEventListener('fullscreenchange',()=>{if(!panel)leaveFullscreen()});
   document.addEventListener('webkitfullscreenchange',()=>{if(!panel)leaveFullscreen()});
-  window.kokoVisible=value=>{visible=value;post()};window.kokoTheme=value=>{theme=value;document.documentElement.style.background=value.variables?.['--background']||'transparent';document.documentElement.style.colorScheme=value.appearance==='light'?'light':'dark';post()};
+  window.kokoVisible=value=>{visible=value;post()};window.kokoTheme=value=>{theme=value;document.documentElement.style.background=${kind === 'visual' ? "'transparent'" : "value.variables?.['--background']||'transparent'"};document.documentElement.style.colorScheme=value.appearance==='light'?'light':'dark';post()};
   window.kokoLayout=(w,h,scale,left,top)=>{Object.assign(frame.style,{width:w+'px',height:h+'px',transform:'translate('+left+'px,'+top+'px) scale('+scale+')'})};
   window.kokoSend=data=>frame.contentWindow?.postMessage(data,'*');
   window.kokoCommand=action=>{if(action==='reload')frame.src=frame.src;else if(action==='back'||action==='forward')frame.contentWindow.postMessage({type:'go',delta:action==='back'?-1:1},'*')};
