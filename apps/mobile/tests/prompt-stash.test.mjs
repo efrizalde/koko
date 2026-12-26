@@ -5,6 +5,7 @@ import {
   parsePromptStash,
   PROMPT_STASH_LIMIT,
   removeStashEntry,
+  restoreStashEntry,
   serializePromptStash,
   stashAttachmentAction,
   stashNewestFirst,
@@ -80,6 +81,27 @@ test("entries list newest first and delete by id", () => {
     ["a", "c"],
   );
   assert.deepEqual(removeStashEntry(entries, "gone"), entries);
+});
+
+test("undoing a discard restores the exact prior place", () => {
+  const entries = [entry("a"), entry("b"), entry("c")];
+  const held = removeStashEntry(entries, "b");
+  assert.deepEqual(
+    restoreStashEntry(held, entry("b"), 1).map((item) => item.id),
+    ["a", "b", "c"],
+  );
+  // A place past the end clamps, and an id already held never duplicates.
+  assert.deepEqual(
+    restoreStashEntry(held, entry("b"), 99).map((item) => item.id),
+    ["a", "c", "b"],
+  );
+  assert.deepEqual(
+    restoreStashEntry(entries, entry("b"), 0).map((item) => item.id),
+    ["a", "b", "c"],
+  );
+  // A stash that filled while the toast was up refuses, dropping nothing.
+  const full = Array.from({ length: PROMPT_STASH_LIMIT }, (_, i) => entry(`e${i}`));
+  assert.equal(restoreStashEntry(full, entry("b"), 0), null);
 });
 
 test("a full stash refuses instead of dropping the oldest", () => {

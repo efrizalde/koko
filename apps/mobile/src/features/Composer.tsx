@@ -85,8 +85,10 @@ import {
 } from "../state/machineRequests";
 import {
   addPromptStash,
+  discardPromptStash,
   PROMPT_STASH_LIMIT,
   removePromptStash,
+  restorePromptStash,
   stashAttachmentAction,
   stashPreview,
   usePromptStash,
@@ -2298,8 +2300,23 @@ export const Composer = memo(function Composer({
                       label={`Delete stashed prompt: ${stashPreview(entry)}`}
                       disabled={stashBusy}
                       onPress={() => {
-                        if (!removePromptStash(entry.id))
+                        const discarded = discardPromptStash(entry.id);
+                        if (!discarded) {
                           setError("That stashed prompt could not be deleted.");
+                          return;
+                        }
+                        showToast(
+                          "Draft discarded",
+                          {
+                            title: "Undo",
+                            icon: "arrow.uturn.backward",
+                            onPress: () => {
+                              if (!restorePromptStash(discarded.entry, discarded.index))
+                                setError("That draft could not be put back. The stash may be full.");
+                            },
+                          },
+                          5000,
+                        );
                       }}
                     />
                   </View>
