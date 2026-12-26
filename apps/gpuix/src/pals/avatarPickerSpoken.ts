@@ -1,5 +1,5 @@
 // What a screen reader hears while the avatar picker reads an image.
-// The upload button only gains a spinner, success only swaps the preview,
+// The upload button spinner is silent, success only swaps the preview,
 // and failure appears as plain text, so each result speaks here once.
 // Idle stays quiet.
 export function avatarPickerSpoken(state: { busy: boolean; error: string; pickedName: string | null }): string {

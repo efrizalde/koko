@@ -142,7 +142,7 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
               if (emoji && /\p{Extended_Pictographic}/u.test(emoji)) pickEmoji(emoji)
             }}
           />
-          <Button size="sm" busy={busy} testId={`${testId}-upload`} onClick={() => void choose()}>{avatar?.kind === 'image' ? 'Replace image' : 'Upload image'}</Button>
+          <Button size="sm" busy={busy} busyLabel={null} testId={`${testId}-upload`} onClick={() => void choose()}>{avatar?.kind === 'image' ? 'Replace image' : 'Upload image'}</Button>
         </div>
         {error
           ? <Label color={t.red} size={12}>{error}</Label>
