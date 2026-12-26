@@ -2,7 +2,7 @@ import { closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, sp
 import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
-// ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
+// ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward (rebindable in Settings), ⌘↑ a subagent's
 // parent (rebindable in Settings), ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
@@ -43,7 +43,7 @@ import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attenti
 import { toggleThreadSettled } from './actions.ts'
 import { chordMatches, commandChord, isCustomized } from './keybindings.ts'
 import { getNav, setNav } from './store.ts'
-import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
+import { isAltOnly, isFocusGroupModifier, isMacKeys, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { cycleFocusRegion } from './focusRegions.ts'
@@ -102,11 +102,21 @@ function tabShortcut(event: EventPayload): boolean {
   return false
 }
 
-/** Back and forward: ⌘[ ⌘] on macOS, Alt+← Alt+→ elsewhere. */
+/** Back and forward (#35): mod+[ and mod+] by default on macOS, Alt+left
+ *  and Alt+right elsewhere, rebindable in Settings. They act exactly where
+ *  the fixed chords did (the palette keeps its keys, Back closes Settings,
+ *  Forward stands down there), surface handlers still run first, and a bare
+ *  hand-edited chord does not steal typing. */
 function historyShortcut(event: EventPayload): boolean {
   const nav = getNav()
-  if (isBackKey(event)) { if (nav.paletteOpen) return false; goBack(); return true }
-  if (isForwardKey(event)) { if (nav.paletteOpen) return false; goForward(); return true }
+  for (const [id, move] of [['go-back', goBack], ['go-forward', goForward]] as const) {
+    const chord = commandChord(id)
+    if (!chord || !chordMatches(chord, event)) continue
+    if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    if (nav.paletteOpen) return false
+    move()
+    return true
+  }
   return false
 }
 
@@ -197,6 +207,10 @@ function terminalOwns(event: EventPayload): boolean {
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const snooze = commandChord('snooze-thread')
   if (snooze && isCustomized('snooze-thread') && chordMatches(snooze, event)) return false
+  for (const id of ['go-back', 'go-forward']) {
+    const chord = commandChord(id)
+    if (chord && isCustomized(id) && chordMatches(chord, event)) return false
+  }
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
   const find = commandChord('find-in-thread')
@@ -460,13 +474,12 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
   if (tabCycleDirection(event)) return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
-  if (isBackKey(event) || isForwardKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
   return isPrimaryChord(m, { shift: 'any' }) && !m?.shift

@@ -9,9 +9,9 @@ import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
 import { getNav, setNav } from './store.ts'
 import { resetAllBindings, setCommandBinding } from './keybindings.ts'
+import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
-import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
@@ -1041,5 +1041,69 @@ describe('bindable open parent thread', () => {
       noteTerminalFocus(false)
       resetAllBindings()
     }
+  })
+})
+
+describe('bindable back and forward', () => {
+  test('the shipped pair acts, recorded chords move it, unassign stops it, reset restores it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ settingsOpen: true, paletteOpen: false, keyboardNav: false })
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
+    expect(getNav().keyboardNav).toBe(true)
+    // Forward stands down in Settings, exactly where the fixed chord did.
+    setNav({ settingsOpen: true, keyboardNav: false })
+    press(']', { cmd: true })
+    expect(getNav().settingsOpen).toBe(true)
+    setCommandBinding('go-back', 'mod+shift+y')
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(true)
+    // The palette keeps its keys.
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().settingsOpen).toBe(true)
+    setNav({ paletteOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().settingsOpen).toBe(false)
+    setNav({ settingsOpen: true })
+    setCommandBinding('go-back', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().settingsOpen).toBe(true)
+    resetAllBindings()
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
+  })
+  test('off macOS a focused terminal keeps the shipped Alt arrows; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ settingsOpen: true, paletteOpen: false })
+    noteTerminalFocus(true)
+    try {
+      press('left', { alt: true })
+      expect(getNav().settingsOpen).toBe(true)
+      setCommandBinding('go-back', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getNav().settingsOpen).toBe(false)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('go-back', 'y')
+    setNav({ settingsOpen: true, paletteOpen: false })
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(getNav().settingsOpen).toBe(true)
+    } finally {
+      noteEditableFocus(false)
+      resetAllBindings()
+    }
+    press('[', { cmd: true })
+    expect(getNav().settingsOpen).toBe(false)
   })
 })

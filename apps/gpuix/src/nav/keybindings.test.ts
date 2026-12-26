@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(34)
+  expect(searchCommands('')).toHaveLength(36)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -644,4 +644,44 @@ test('send oldest queued ships on mod+shift+enter, rebinds, and unassigns', () =
   expect(commandChord('send-oldest-queued')).toBeNull()
   resetCommandBinding('send-oldest-queued')
   expect(commandChord('send-oldest-queued')).toEqual(chord)
+})
+
+test('back and forward ship per platform, listed and rebindable', () => {
+  resetAllBindings()
+  const restoreMac = setKeyPlatform('darwin')
+  try {
+    expect(formatChord(commandChord('go-back')!)).toBe('mod+[')
+    expect(formatChord(commandChord('go-forward')!)).toBe('mod+]')
+    expect(chordCaps(commandChord('go-back')!)).toEqual(['⌘', '['])
+    expect(chordCaps(commandChord('go-forward')!)).toEqual(['⌘', ']'])
+    expect(builtinCollision(parseChord('mod+[')!)).toBeNull()
+    expect(builtinCollision(parseChord('mod+]')!)).toBeNull()
+    expect(chordOwners(parseChord('mod+[')!).commands.map(owner => owner.command.id)).toEqual(['go-back'])
+    expect(chordOwners(parseChord('mod+]')!).commands.map(owner => owner.command.id)).toEqual(['go-forward'])
+    expect(searchCommands('go back').map(command => command.id)).toEqual(['go-back'])
+    expect(searchCommands('forward').map(command => command.id)).toEqual(['go-forward'])
+    expect(searchCommands('cmd+[').map(command => command.id)).toEqual(['go-back'])
+    expect(searchCommands('⌘]').map(command => command.id)).toEqual(['go-forward'])
+  } finally { restoreMac() }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    expect(formatChord(commandChord('go-back')!)).toBe('alt+left')
+    expect(formatChord(commandChord('go-forward')!)).toBe('alt+right')
+    expect(chordCaps(commandChord('go-back')!)).toEqual(['⌥', '←'])
+    expect(chordCaps(commandChord('go-forward')!)).toEqual(['⌥', '→'])
+    expect(builtinCollision(parseChord('alt+left')!)).toBeNull()
+    expect(chordOwners(parseChord('alt+left')!).commands.map(owner => owner.command.id)).toEqual(['go-back'])
+    expect(chordOwners(parseChord('alt+right')!).commands.map(owner => owner.command.id)).toEqual(['go-forward'])
+    expect(searchCommands('alt+left').map(command => command.id)).toEqual(['go-back'])
+    expect(searchCommands('⌥→').map(command => command.id)).toEqual(['go-forward'])
+    setCommandBinding('go-back', 'mod+shift+y')
+    expect(formatChord(commandChord('go-back')!)).toBe('mod+shift+y')
+    setCommandBinding('go-back', null)
+    expect(commandChord('go-back')).toBeNull()
+    resetAllBindings()
+    expect(formatChord(commandChord('go-back')!)).toBe('alt+left')
+  } finally {
+    restoreWin()
+    resetAllBindings()
+  }
 })

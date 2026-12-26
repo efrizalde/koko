@@ -319,13 +319,13 @@ function PaletteDialog() {
         ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: commandChord('close-pane') ? kbd(chordCaps(commandChord('close-pane')!)) : undefined, run: () => void closeFocusedPane() }]
         : []),
       ...(settingsOpen || canMoveNavHistory(history, -1, isNavEntryValid)
-        ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.back)), run: () => void goBack() }]
+        ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: commandChord('go-back') ? kbd(chordCaps(commandChord('go-back')!)) : undefined, run: () => void goBack() }]
         : []),
       ...(page === 'home' && switcherList().entries.length > 1
         ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={A.recentThread} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
         : []),
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
-        ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
+        ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: commandChord('go-forward') ? kbd(chordCaps(commandChord('go-forward')!)) : undefined, run: () => void goForward() }]
         : []),
       ...(selectedThread && page === 'home' && !selectedThread.coordinator_project_id && selectedThread.status !== 'running' && selectedThread.status !== 'awaiting-approval' && selectedThread.status !== 'archived'
         ? [{

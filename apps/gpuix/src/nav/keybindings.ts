@@ -31,6 +31,7 @@ export interface BindableCommand {
   /** The shipped chord, or null when the command is unbound until the person binds it. */
   defaultChord: string | null
   /** The shipped chord off macOS, when it differs there (open parent: Alt+Up). */
+  /** The shipped chord off macOS, when it differs there. */
   defaultChordOffMac?: string
   /** Where the command acts, shown beside it in Settings › Keyboard. */
   context: string
@@ -101,6 +102,12 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // unassign it. Off macOS a focused terminal keeps the shipped Alt+Up for
   // its shell; an explicit binding is the override (`nav/keys.ts`).
   { id: 'open-parent-thread', label: 'Open parent thread', defaultChord: 'mod+up', defaultChordOffMac: 'alt+up', context: 'Thread' },
+  // History (#35): mod+[ and mod+] ship on macOS; Alt+left and Alt+right
+  // ship elsewhere, where Ctrl+[ is Escape in a terminal. A focused
+  // terminal off macOS keeps the shipped Alt chords for its shell; an
+  // explicit binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'go-back', label: 'Go back', defaultChord: 'mod+[', defaultChordOffMac: 'alt+left', context: 'Everywhere' },
+  { id: 'go-forward', label: 'Go forward', defaultChord: 'mod+]', defaultChordOffMac: 'alt+right', context: 'Everywhere' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -279,13 +286,11 @@ export function chordCaps(chord: Chord): string[] {
  * chords, find, zoom). A binding that lands on one wins while its command's
  * surface is showing and yields everywhere else; the recorder (#35) uses
  * this to warn before saving. Chords whose spelling differs per platform
- * (back and forward, focus-group arrows) stay out until a row can name
- * both spellings, so no platform gets a warning for a chord it does not use.
+ * (focus-group arrows) stay out until a row can name both spellings, so no
+ * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
-  { chord: 'mod+[', label: 'Back' },
-  { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
