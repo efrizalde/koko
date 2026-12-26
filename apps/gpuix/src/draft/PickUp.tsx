@@ -11,6 +11,7 @@ import { Tip } from '../nav/overlay.tsx'
 import { PriorityGlyph } from '../tasks/Glyphs.tsx'
 import { PRIORITY_LABEL } from '@/state/tasksModel'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { continueMeta, movePickup } from './model.ts'
 
 /** Rows in either group, and where a keyboard walk starts. */
@@ -175,13 +176,14 @@ function Row({ label, nodeRef, onClick, onKeyDown, fill, title, children, frozen
 
 function ContinueRow({ thread, nodeRef, onClick, onKeyDown, frozen }: { thread: Thread; nodeRef: (node: PublicInstance | null) => void; onClick: () => void; onKeyDown: (e: { key?: string }) => void; frozen: boolean }) {
   const t = useTheme()
+  const palAvatar = useThreadPalAvatar()
   const meta = continueMeta(thread)
   const title = thread.title || 'New thread'
   return (
     <Row label={`Open thread ${title}, ${meta.text}`} title={title} nodeRef={nodeRef} onClick={onClick} onKeyDown={onKeyDown} frozen={frozen}>
       {(hover) => (
         <>
-          <ProviderMark kind={thread.provider.kind} size={14} />
+          {palAvatar(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} />}
           <Label color={t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1 }}>{title}</Label>
           <Label color={hover ? t.textSecondary : meta.tone === 'working' ? t.taskRun : meta.tone === 'waiting' ? t.taskUrgent : t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' } as never}>
             {hover ? 'Open ›' : meta.text}

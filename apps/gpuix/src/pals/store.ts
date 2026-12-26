@@ -293,13 +293,13 @@ export const togglePalTechnicalSteps = () => setPalsUi({ showTechnicalSteps: !ui
 const avatarFiles = new Map<string, Promise<string | null>>()
 const MAX_AVATARS = 200
 
-function avatarFile(palId: PalId, revision: number): Promise<string | null> {
-  const key = `${palId}:${revision}`
+function avatarFile(palId: PalId, revision: number, machineId?: string): Promise<string | null> {
+  const key = `${machineId ?? ''}:${palId}:${revision}`
   let pending = avatarFiles.get(key)
   if (!pending) {
-    const client = getClient()
-    if (!client) return Promise.resolve(null)
-    pending = client.call('pals.avatar.get', { pal_id: palId })
+    if (!machineId && !getClient()) return Promise.resolve(null)
+    // `clientOfComputer` throws while that computer is away: inside the chain, so it reads as no picture yet.
+    pending = Promise.resolve().then(() => clientOfComputer(machineId ?? null).call('pals.avatar.get', { pal_id: palId }))
       .then((image) => storeImageBytes(new Uint8Array(Buffer.from(image.data_base64, 'base64')), image.mime))
       .catch(() => { avatarFiles.delete(key); return null })
     avatarFiles.set(key, pending)
@@ -309,14 +309,14 @@ function avatarFile(palId: PalId, revision: number): Promise<string | null> {
 }
 
 /** The picture of a Pal whose avatar is an uploaded image, or null while it loads and for other avatars. */
-export function usePalAvatarFile(pal: Pal | null | undefined): string | null {
+export function usePalAvatarFile(pal: Pal | null | undefined, machineId?: string): string | null {
   const avatar = pal?.profile.avatar
-  const key = pal && avatar?.kind === 'image' ? `${pal.id}:${avatar.revision}` : ''
+  const key = pal && avatar?.kind === 'image' ? `${machineId ?? ''}:${pal.id}:${avatar.revision}` : ''
   const [shown, setShown] = useState<{ key: string; file: string | null } | null>(null)
   useEffect(() => {
     if (!key || !pal || avatar?.kind !== 'image') return
     let alive = true
-    void avatarFile(pal.id, avatar.revision).then((file) => { if (alive) setShown({ key, file }) })
+    void avatarFile(pal.id, avatar.revision, machineId).then((file) => { if (alive) setShown({ key, file }) })
     return () => { alive = false }
   }, [key])
   return shown?.key === key ? shown.file : null

@@ -3,6 +3,7 @@ import { splitFocusedPane, splitPane, closePane, maximizePane, canSplitPane, use
 import { toastProblem } from '../problems/toast.ts'
 import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
 import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { openTab } from '../tabs/open.ts'
 import { openFind } from '../find/store.ts'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
@@ -461,6 +462,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: 'header-rename', elementId: () => renameInput.current?.id ?? null, focus: () => { if (renameInput.current) renderer?.focusElement?.(renameInput.current.id) } })
   // A Pal's conversation shows the Pal (`pals/PalHeader.tsx`) in place of the thread title.
   const pal = usePalForThread(thread?.id)
+  const palAvatar = useThreadPalAvatar()
   const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
   const openGroupRecord = usePalGroup(openGroupId)
   if (openGroupRecord && !inSplit) {
@@ -502,7 +504,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                 <Tip label="Back to the main thread" side="bottom">
                   <div style={{ display: 'flex', minWidth: 0, flexShrink: 1, pointerEvents: 'auto' }}>
                     <HeaderChip testId="main-thread" onClick={() => openThread(mainThread.id)}>
-                      <ProviderMark kind={mainThread.provider.kind} size={12} />
+                      {palAvatar(mainThread.id, 12) ?? <ProviderMark kind={mainThread.provider.kind} size={12} />}
                       <Label color={t.textSecondary} truncate>
                         {mainThread.title || 'Main thread'}
                       </Label>
@@ -514,7 +516,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             )}
             {renaming ? (
               <>
-                <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                {/* The rename field stands in for the chat tab, so it keeps that tab's glyph. */}
+                {palAvatar(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} tone="header" />}
                 <div onAuxClick={renameEditMenu.onAuxClick} style={{ display: 'flex' }}>
                 <input
                   autoFocus
@@ -539,7 +542,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : rename.begin} />
             ) : (
               <>
-                <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                {palAvatar(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} tone="header" />}
                 <div testId="header-title" style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
                   <TitleSwap threadId={thread.id} title={thread.title || 'Untitled'}>
                     <Label color={t.text} truncate>{thread.title || 'Untitled'}</Label>
@@ -712,13 +715,14 @@ function HeaderChip({ children, onClick, testId }: { children: ReactNode; onClic
 /** A subagent's location: its ancestors, then its title (`SubagentBreadcrumb`). */
 function Breadcrumb({ thread, ancestors }: { thread: Thread; ancestors: Thread[] }) {
   const t = useTheme()
+  const palAvatar = useThreadPalAvatar()
   const visible = ancestors.length >= 3 ? [ancestors[0]!, ancestors.at(-1)!] : ancestors
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
       {visible.map((ancestor, index) => (
         <div key={ancestor.id} style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
           <HeaderChip onClick={() => openThread(ancestor.id)}>
-            {index === 0 && <ProviderMark kind={ancestor.provider.kind} size={12} />}
+            {index === 0 && (palAvatar(ancestor.id, 12) ?? <ProviderMark kind={ancestor.provider.kind} size={12} />)}
             <Label color={t.textSecondary} truncate>
               {ancestor.title || 'Untitled'}
             </Label>

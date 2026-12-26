@@ -33,10 +33,10 @@ import {
   usePalDragState,
 } from './palReorder.tsx'
 import { leftSource } from '../drag/leave.ts'
-import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
+import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, usePals } from './store.ts'
 import { ComputerFilter, PalsEmptyLine, PalTransferItems, RemotePalsList, useImportPal } from './transfer/ComputerPals.tsx'
 import { computerChoices, newPalLabel, selectedChoice, showComputerFilter } from './transfer/logic.ts'
-import { remotePalThreadIds, useComputerPals, useLocalComputerName, useRemotePals, useRemotePalsFeed } from './transfer/remote.ts'
+import { useComputerPals, useLocalComputerName, useRemotePals } from './transfer/remote.ts'
 
 const HIDE = glyph('eye-off')
 const SHOW = glyph('eye')
@@ -92,12 +92,9 @@ export function PalsSection() {
   const [showHidden, setShowHidden] = useState(false)
   const [expanded, setExpanded] = useState(false)
   // Other computers' Pals: one computer at a time, behind a filter shown only while another computer publishes Pals.
-  useRemotePalsFeed()
   const remotes = useComputerPals()
   const localName = useLocalComputerName()
   const selected = useRemotePals((s) => s.selected)
-  const byMachine = useRemotePals((s) => s.byMachine)
-  useEffect(() => { setRemotePalThreadIds(remotePalThreadIds()) }, [byMachine])
   const choices = computerChoices({ name: localName, pals }, remotes, selected)
   const choice = selectedChoice(choices, selected)
   const importPal = useImportPal(choice.machineId)
