@@ -53,7 +53,7 @@ export interface CardModel {
 }
 
 /** The harness's name in card copy ("Decline and tell Claude …"), not the product name. */
-export const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', omp: 'Pi', cursor: 'Cursor', 'grok-build': 'Grok' }
+export const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', omp: 'Pi', cursor: 'Cursor', 'grok-build': 'Grok', muse: 'Muse' }
 export const agentName = (provider: string | undefined): string => AGENT_NAMES[provider ?? ''] ?? 'the agent'
 
 const text = (value: string): Part => ({ text: value })
@@ -165,6 +165,8 @@ export function sessionLabel(approval: ApprovalRequest, provider: string | undef
     case 'opencode': return lead(opencodeScope(approval))
     case 'codex': return [text(`Allow ${codexNoun(noun)} for this session`)]
     case 'pi': case 'omp': return approval.tool_call_id ? [text(`Allow ${piNoun(noun)} for this session`)] : null
+    // Koko remembers the exact request; Muse's own "always" would allow more than the card shows.
+    case 'muse': return [text(`Allow ${piNoun(noun)} for this session`)]
     case 'cursor': return cursorAlways(approval)
     default: return [text(`Allow ${subject || 'this'} for this session`)]
   }

@@ -75,6 +75,8 @@ pub mod features {
     pub const APP_UPDATE_V1: &str = "update.app.v1";
     /// `peer.harness_updates.run`: another member can ask this machine to update its harnesses.
     pub const HARNESS_UPDATE_V1: &str = "harness.update.v1";
+    /// This machine reads the `muse` harness kind ([`crate::ProviderKind::older_peers_read`]).
+    pub const MUSE_V1: &str = "muse.v1";
     /// A group project's thread (several repositories) can be forked, moved or delegated to this machine:
     /// `group` in `peer.fork`, `peer.move.prepare` and `peer.delegate`, `group_repos` in `peer.git.import`.
     pub const GROUP_V1: &str = "group.v1";
@@ -261,7 +263,7 @@ pub mod features {
     pub const SCHEDULES_LIST_V1: &str = "schedules.list.v1";
 
     /// Every feature the network design names, in design order.
-    pub const ALL: [&str; 41] = [
+    pub const ALL: [&str; 42] = [
         NETWORK_V1,
         SPACES_SYNC_V1,
         RELAY_V1,
@@ -288,6 +290,7 @@ pub mod features {
         UPDATE_PROGRESS_V1,
         APP_UPDATE_V1,
         HARNESS_UPDATE_V1,
+        MUSE_V1,
         GROUP_V1,
         PROVISION_V1,
         GROUPS_SYNC_V1,

@@ -118,6 +118,7 @@ export const PROVIDER_LABEL: Record<ProviderKind, string> = {
   cursor: "Cursor",
   antigravity: "Antigravity",
   "grok-build": "Grok Build",
+  muse: "Muse Code",
   acp: "ACP agent",
 }
 
