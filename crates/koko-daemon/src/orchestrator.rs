@@ -8600,6 +8600,33 @@ impl Orchestrator {
         Some(format!("{guide}\n\n{line}"))
     }
 
+    /// Whether another live or retained session still owns this task id.
+    /// That session is the one to report on it, so a reused native id in
+    /// this session must alias apart instead of adopting its task.
+    async fn runtime_task_owned_elsewhere(&self, thread_id: ThreadId, live: &Arc<LiveSession>, task_id: &str) -> bool {
+        let mut owners = Vec::new();
+        if let Some(current) = self.inner.sessions.lock().await.get(&thread_id).cloned()
+            && !Arc::ptr_eq(&current, live)
+        {
+            owners.push(current);
+        }
+        owners.extend(
+            self.inner
+                .retained_sessions
+                .lock()
+                .await
+                .iter()
+                .filter(|((owner, _), (_, session))| *owner == thread_id && !Arc::ptr_eq(session, live))
+                .map(|(_, (_, session))| session.clone()),
+        );
+        for owner in owners {
+            if owner.tasks.lock().await.contains_key(task_id) {
+                return true;
+            }
+        }
+        false
+    }
+
     async fn persist_runtime_task_start(
         &self,
         thread_id: ThreadId,
@@ -8612,10 +8639,22 @@ impl Orchestrator {
         if let Some(alias) = alias {
             incoming.id = alias;
         } else if !live.tasks.lock().await.contains_key(&raw_id)
-            && self.inner.store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.id == raw_id)
+            && let Some(stored) = self.inner.store.runtime_tasks_for_thread(thread_id)?.into_iter().find(|task| task.id == raw_id)
         {
-            incoming.id = format!("native:{}:{raw_id}", live.session_instance_id);
-            live.task_aliases.lock().await.insert(raw_id, incoming.id.clone());
+            if self.runtime_task_owned_elsewhere(thread_id, live, &raw_id).await
+                || (!stored.status.is_active() && incoming.status.is_active())
+            {
+                // A finished task whose id starts again is new work reusing
+                // the native id, not a re-announce of the finished child.
+                incoming.id = format!("native:{}:{raw_id}", live.session_instance_id);
+                live.task_aliases.lock().await.insert(raw_id, incoming.id.clone());
+            } else {
+                // A replacement session re-announcing a child start is the
+                // same child the session before it started. Reconcile the
+                // stored task so the start merges onto its original turn
+                // instead of aliasing to a second task under the newest turn.
+                live.tasks.lock().await.entry(stored.id.clone()).or_insert(stored);
+            }
         }
         if let Some(parent) = incoming.parent_id.as_mut() {
             let existing = live.task_aliases.lock().await.get(parent).cloned();
@@ -8623,9 +8662,12 @@ impl Orchestrator {
                 *parent = alias;
             } else if !live.tasks.lock().await.contains_key(parent)
                 && self.inner.store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.id == *parent)
+                && self.runtime_task_owned_elsewhere(thread_id, live, parent).await
             {
                 // Native child rosters can precede their parent's start frame.
                 // Reserve the owning parent's alias before linking the child.
+                // A parent no other session owns is the stored task itself,
+                // so the child links to it directly.
                 let alias = format!("native:{}:{parent}", live.session_instance_id);
                 live.task_aliases.lock().await.insert(parent.clone(), alias.clone());
                 *parent = alias;
@@ -8744,26 +8786,7 @@ impl Orchestrator {
             // on its original turn instead of vanishing. A task another live
             // session still owns is that session's to report on, so a reused
             // native id never adopts the retained owner's task.
-            let mut owners = Vec::new();
-            if let Some(current) = self.inner.sessions.lock().await.get(&thread_id).cloned()
-                && !Arc::ptr_eq(&current, live)
-            {
-                owners.push(current);
-            }
-            owners.extend(
-                self.inner
-                    .retained_sessions
-                    .lock()
-                    .await
-                    .iter()
-                    .filter(|((owner, _), (_, session))| *owner == thread_id && !Arc::ptr_eq(session, live))
-                    .map(|(_, (_, session))| session.clone()),
-            );
-            let mut owned_elsewhere = false;
-            for owner in owners {
-                owned_elsewhere |= owner.tasks.lock().await.contains_key(&update.id);
-            }
-            if !owned_elsewhere
+            if !self.runtime_task_owned_elsewhere(thread_id, live, &update.id).await
                 && let Some(stored) = self.inner.store.runtime_tasks_for_thread(thread_id)?.into_iter().find(|task| task.id == update.id)
             {
                 live.tasks.lock().await.entry(stored.id.clone()).or_insert(stored);
