@@ -26,4 +26,9 @@ describe('integrationsSpoken', () => {
   test('no results speaks the visible empty line word for word', () => {
     expect(integrationsSpoken({ query: 'zzz', noun: 'plugin', loading: false, count: 0, shown: 0, emptyText: empty })).toBe(empty)
   })
+
+  test('a failed load with no rows stays silent, stale rows keep their count', () => {
+    expect(integrationsSpoken({ query: 'zzz', noun: 'plugin', loading: false, failed: true, count: 0, shown: 0, emptyText: empty })).toBe('')
+    expect(integrationsSpoken({ query: 'pdf', noun: 'plugin', loading: false, failed: true, count: 3, shown: 3, emptyText: empty })).toBe('3 plugins.')
+  })
 })

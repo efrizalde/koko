@@ -59,7 +59,8 @@ export function Integrations() {
       .finally(() => { if (alive) setLoadedKey(requestKey) })
     return () => { alive = false }
   }, [projectId, provider, refresh, connected, requestKey])
-  const matches = (loading ? [] : catalog.items).filter((item) => item.kind === category && `${item.name} ${item.id} ${item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))
+  const trimmedQuery = query.trim()
+  const matches = (loading ? [] : catalog.items).filter((item) => item.kind === category && `${item.name} ${item.id} ${item.description ?? ''}`.toLowerCase().includes(trimmedQuery.toLowerCase()))
   const change = async (item: Integration, action: IntegrationAction) => {
     setBusy(item.id); setError(null); setNotice('')
     try {
@@ -97,9 +98,9 @@ export function Integrations() {
   const openConnectors = () => void openExternal(CONNECTORS_URL).catch((e) => setError(failure('open the connector page', e)))
   const noun = category === 'plugin' ? 'plugin' : 'connector'
   const canSignIn = provider === 'claude-code' && category === 'connector'
-  const emptyTitle = !projectId ? 'Select a project' : !connected ? 'Not connected' : query ? 'No matches' : `No ${noun}s yet`
-  const emptyBody = !projectId ? 'Choose a project to manage its plugins and connectors.' : !connected ? 'Connect your computer to load integrations.' : query ? `Nothing matches “${query}”. Try a different search.` : category === 'plugin' ? 'Install a plugin skill in your agent, then refresh to see it here.' : 'Connect an app in your agent, then refresh to see it here.'
-  const spoken = integrationsSpoken({ query, noun, loading, count: matches.length, shown: Math.min(count, matches.length), emptyText: `${emptyTitle}. ${emptyBody}` })
+  const emptyTitle = !projectId ? 'Select a project' : !connected ? 'Not connected' : trimmedQuery ? 'No matches' : `No ${noun}s yet`
+  const emptyBody = !projectId ? 'Choose a project to manage its plugins and connectors.' : !connected ? 'Connect your computer to load integrations.' : trimmedQuery ? `Nothing matches “${trimmedQuery}”. Try a different search.` : category === 'plugin' ? 'Install a plugin skill in your agent, then refresh to see it here.' : 'Connect an app in your agent, then refresh to see it here.'
+  const spoken = integrationsSpoken({ query: trimmedQuery, failed: !!error, noun, loading, count: matches.length, shown: Math.min(count, matches.length), emptyText: `${emptyTitle}. ${emptyBody}` })
   return <PageBlock><div testId="integrations" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
     <div testId="integrations-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -122,7 +123,7 @@ export function Integrations() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 12, backgroundColor: t.buttonSecondary }}><Icon source={category === 'plugin' ? S.plugin : S.mcp} size={18} color={t.textSecondary} /></div>
         <Label color={t.text} size={13} lineHeight={20.8} weight={500}>{emptyTitle}</Label>
         <Label color={t.textSecondary} size={13} lineHeight={20.8} style={{ maxWidth: 380 }}>{emptyBody}</Label>
-        {query ? <Button variant="secondary" onClick={() => setQuery('')}>Clear search</Button> : canSignIn ? <Button variant="secondary" onClick={openConnectors}>Add a Claude connector</Button> : null}
+        {trimmedQuery ? <Button variant="secondary" onClick={() => setQuery('')}>Clear search</Button> : canSignIn ? <Button variant="secondary" onClick={openConnectors}>Add a Claude connector</Button> : null}
       </div>
       : <div testId="integrations-list" style={{ display: 'flex', flexDirection: 'column', ...settingsCardStyle(t, g), overflow: 'hidden' }}><GlassEdge radius={12} color={g.highlight} />
         {matches.slice(0, count).map((item, index) => {
