@@ -4,7 +4,7 @@
 //
 // Callers keep writing labels in macOS glyphs (`⌘⇧S`, `['⌘', 'N']`); `Kbd`, `Tip`, `MenuItem` and the kit `Button`
 // convert them, so off macOS they read `Ctrl+Shift+S` and `Ctrl` `N`. Where the shortcut itself differs off macOS
-// (back and forward, open parent, spaces, the terminal's copy and paste), `SHORTCUT` holds the right one per platform.
+// (back and forward, spaces, the terminal's copy and paste), `SHORTCUT` holds the right one per platform.
 
 export type KeyMods = { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } | null | undefined
 
@@ -67,8 +67,6 @@ type KeyEvent = { key?: string; modifiers?: KeyMods }
 export const isBackKey = (e: KeyEvent) => isMacKeys() ? isPrimaryChord(e.modifiers) && e.key === '[' : isAltOnly(e.modifiers) && e.key === 'left'
 /** Forward: ⌘] on macOS; Alt+→ elsewhere. */
 export const isForwardKey = (e: KeyEvent) => isMacKeys() ? isPrimaryChord(e.modifiers) && e.key === ']' : isAltOnly(e.modifiers) && e.key === 'right'
-/** A subagent's parent: ⌘↑ on macOS; Alt+↑ elsewhere (Explorer's "up one level"; Ctrl+↑ moves the caret or scrolls). */
-export const isOpenParentKey = (e: KeyEvent) => isMacKeys() ? isPrimaryChord(e.modifiers) && e.key === 'up' : isAltOnly(e.modifiers) && e.key === 'up'
 /**
  * The focus-group modifiers, before an arrow: ⌘⌥ on macOS; Alt+Shift elsewhere. Ctrl+Alt+arrows switch workspaces on
  * GNOME and rotate the screen with Intel's graphics hotkeys on Windows, and Windows sends AltGr as Ctrl+Alt; Alt+Shift
@@ -82,7 +80,6 @@ export const isSpaceModifier = (m: KeyMods) => isMacKeys() ? !!m?.ctrl && !m.cmd
 export const SHORTCUT = {
   get back() { return isMacKeys() ? '⌘[' : '⌥←' },
   get forward() { return isMacKeys() ? '⌘]' : '⌥→' },
-  get openParent() { return isMacKeys() ? '⌘↑' : '⌥↑' },
   /** Focus the group toward an arrow; the arrow follows. */
   get focusGroup() { return isMacKeys() ? '⌘⌥' : '⌥⇧' },
   /** The space modifier glyph; the digit follows. */

@@ -902,3 +902,69 @@ describe('bindable copy link or path', () => {
     }
   })
 })
+
+describe('bindable open parent thread', () => {
+  const child = (id: string) => ({ id, title: id, status: 'idle', last_seq: 1, parent_thread_id: 'parent-a', subagent: { status: 'completed' } }) as never
+  const parent = { id: 'parent-a', title: 'Parent', status: 'idle', last_seq: 1 } as never
+  const openChild = () => set({ threads: [parent, child('child-a')], selectedId: 'child-a' })
+  test('the shipped chord opens, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    openChild()
+    press('up', { cmd: true })
+    expect(getState().selectedId).toBe('parent-a')
+    expect(getNav().keyboardNav).toBe(true)
+    openChild()
+    setCommandBinding('open-parent-thread', 'mod+shift+y')
+    press('up', { cmd: true })
+    expect(getState().selectedId).toBe('child-a')
+    setNav({ settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('child-a')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('parent-a')
+    openChild()
+    setCommandBinding('open-parent-thread', null)
+    press('y', { cmd: true, shift: true })
+    expect(getState().selectedId).toBe('child-a')
+    resetAllBindings()
+    press('up', { cmd: true })
+    expect(getState().selectedId).toBe('parent-a')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('open-parent-thread', 'y')
+    openChild()
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(getState().selectedId).toBe('child-a')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('y', {})
+    expect(getState().selectedId).toBe('parent-a')
+    resetAllBindings()
+  })
+  test('off macOS Alt+Up ships, a terminal keeps it, and a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    openChild()
+    press('up', { alt: true })
+    expect(getState().selectedId).toBe('parent-a')
+    openChild()
+    noteTerminalFocus(true)
+    try {
+      press('up', { alt: true })
+      expect(getState().selectedId).toBe('child-a')
+      setCommandBinding('open-parent-thread', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getState().selectedId).toBe('parent-a')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})

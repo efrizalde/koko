@@ -251,7 +251,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(29)
+  expect(searchCommands('')).toHaveLength(30)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -560,4 +560,32 @@ test('stash draft ships on mod+shift+s, rebinds, and unassigns', () => {
   expect(commandChord('stash-draft')).toBeNull()
   resetCommandBinding('stash-draft')
   expect(commandChord('stash-draft')).toEqual(chord)
+})
+
+test('open parent thread ships per platform and rebinds like the rest', () => {
+  resetAllBindings()
+  const parent = NAV_COMMANDS.find(command => command.id === 'open-parent-thread')!
+  expect(parent.label).toBe('Open parent thread')
+  expect(parent.context).toBe('Thread')
+  let restore = setKeyPlatform('darwin')
+  try {
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('mod+up')
+    expect(chordCaps(commandChord('open-parent-thread')!)).toEqual(['⌘', '↑'])
+    expect(builtinCollision(parseChord('mod+up')!)).toBeNull()
+    expect(chordOwners(parseChord('mod+up')!).commands.map((owner) => owner.command.id)).toEqual(['open-parent-thread'])
+    expect(searchCommands('open parent').map(command => command.id)).toEqual(['open-parent-thread'])
+    expect(searchCommands('mod+up').map(command => command.id)).toEqual(['open-parent-thread'])
+  } finally { restore() }
+  restore = setKeyPlatform('linux')
+  try {
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
+    expect(chordCaps(commandChord('open-parent-thread')!)).toEqual(['⌥', '↑'])
+    expect(searchCommands('alt+up').map(command => command.id)).toEqual(['open-parent-thread'])
+    setCommandBinding('open-parent-thread', 'mod+shift+y')
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('mod+shift+y')
+    setCommandBinding('open-parent-thread', null)
+    expect(commandChord('open-parent-thread')).toBeNull()
+    resetAllBindings()
+    expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
+  } finally { restore(); resetAllBindings() }
 })
