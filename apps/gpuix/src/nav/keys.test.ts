@@ -11,6 +11,7 @@ import { getNav, setNav } from './store.ts'
 import { resetAllBindings, setCommandBinding } from './keybindings.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
+import { noteEditableFocus } from '../platform/editableFocus.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -178,6 +179,77 @@ describe('recent-thread switcher keys', () => {
     expect(getSwitcherSession()).toBeNull()
     expect(getState().selectedId).toBe('keys-a')
     noteTerminalFocus(false)
+  })
+})
+
+describe('bindable mark thread unread', () => {
+  // The mark itself is the daemon's; lifting a dismissal is the local signal
+  // that the action ran, so each press starts from a dismissed thread.
+  const dismissed = (id: string) => setNav({ automaticUnread: {}, manualUnread: [], attentionDismissals: { [id]: 1 }, unread: {} })
+  test('the shipped chord marks, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    set({ threads: [{ id: 'mark-a', title: 'A', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-a' })
+    dismissed('mark-a')
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+    expect(getNav().keyboardNav).toBe(true)
+    dismissed('mark-a')
+    setCommandBinding('mark-thread-unread', 'mod+shift+y')
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    // The palette and Settings keep their keys: the chord does not act under either.
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+    dismissed('mark-a')
+    setCommandBinding('mark-thread-unread', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBe(1)
+    resetAllBindings()
+    press('u', { cmd: true, shift: true })
+    expect(getNav().attentionDismissals['mark-a']).toBeUndefined()
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('mark-thread-unread', 'u')
+    set({ threads: [{ id: 'mark-b', title: 'B', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-b' })
+    dismissed('mark-b')
+    noteEditableFocus(true)
+    try {
+      press('u', {})
+      expect(getNav().attentionDismissals['mark-b']).toBe(1)
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('u', {})
+    expect(getNav().attentionDismissals['mark-b']).toBeUndefined()
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    set({ threads: [{ id: 'mark-c', title: 'C', status: 'idle', last_seq: 1 } as never], selectedId: 'mark-c' })
+    dismissed('mark-c')
+    noteTerminalFocus(true)
+    try {
+      press('u', { ctrl: true, shift: true })
+      expect(getNav().attentionDismissals['mark-c']).toBeUndefined()
+      dismissed('mark-c')
+      setCommandBinding('mark-thread-unread', 'ctrl+u')
+      press('u', { ctrl: true })
+      expect(getNav().attentionDismissals['mark-c']).toBeUndefined()
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
   })
 })
 

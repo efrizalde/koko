@@ -94,10 +94,11 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
 ]
 
-/** Thread commands (#50, #1): toggling the open thread between read and
- *  unread, and settling or reopening it, ship unbound, so neither collides
- *  with a built-in chord (mark-unread, edit queued follow-up); the person's
- *  own binding is the only one. */
+/** Thread commands (#35, #50, #1): mark thread unread ships on
+ *  mod+shift+u, so a person whose terminal or window manager owns it can
+ *  move or unassign it. Toggling the open thread between read and unread,
+ *  and settling or reopening it, ship unbound, so neither collides with a
+ *  built-in chord; the person's own binding is the only one. */
 /** Sidebar undo (#35): mod+z ships as the default, so a person whose
  *  terminal or window manager owns it can move or unassign it. Outside text
  *  editing it runs the newest sidebar action inside its five-second window
@@ -106,6 +107,7 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
 export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'undo-sidebar-action', label: 'Undo sidebar action', defaultChord: 'mod+z', context: 'Sidebar' },
   { id: 'rename-thread', label: 'Rename', defaultChord: 'f2', context: 'Thread list' },
+  { id: 'mark-thread-unread', label: 'Mark thread unread', defaultChord: 'mod+shift+u', context: 'Thread' },
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
   { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
 ]
@@ -213,7 +215,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+t', label: 'Reopen tab' },
-  { chord: 'mod+shift+u', label: 'Mark unread' },
   { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
