@@ -152,8 +152,10 @@ impl Orchestrator {
         if thread.status != ThreadStatus::Idle || (!manual && thread.updated_at > now - Duration::minutes(10)) {
             return skip(s, "Chat busy or recently active");
         }
-        if let Some(msg) = s.snoozed.take() {
+        if let Some(mut msg) = s.snoozed.take() {
             if msg.thread_id == tid {
+                // A turn during the snooze did not reply to this delivery.
+                msg.at = now;
                 s.view.message = Some(msg);
             }
             return skip(s, "Snooze ended");
@@ -295,15 +297,15 @@ fn apply_reflection(s: &mut State, out: &str, done: DateTime<Utc>, tid: koko_pro
                 _ => {}
             }
         }
-        if let Some(item) = due {
-            if s.view.message.is_some() {
-                s.view.intentions.retain(|i| i.id != item.id);
-            } else if let Some(i) = s.view.intentions.iter_mut().find(|i| i.id == item.id) {
-                i.due = done + Duration::hours(12);
-            }
-        }
     } else {
-        reason = "Unusable reflection"
+        reason = "Unusable reflection";
+    }
+    if let Some(item) = due {
+        if s.view.message.is_some() {
+            s.view.intentions.retain(|i| i.id != item.id);
+        } else if let Some(i) = s.view.intentions.iter_mut().find(|i| i.id == item.id) {
+            i.due = done + Duration::hours(12);
+        }
     }
 
     reason
@@ -367,7 +369,10 @@ mod tests {
         apply_reflection(&mut s, r#"{"action":"remember","text":"Test offline mode","next":1}"#, now, tid, "test");
         assert_eq!(s.view.intentions.len(), 1);
         assert_eq!(s.view.next_at, Some(now + Duration::minutes(60)));
-        let later = now + Duration::hours(13);
+        let due = now + Duration::hours(12);
+        assert_eq!(apply_reflection(&mut s, "broken", due, tid, "test"), "Unusable reflection");
+        assert_eq!(s.view.intentions[0].due, due + Duration::hours(12));
+        let later = due + Duration::hours(13);
         let reply = r#"```json
 {"action":"message","text":"Try a restart with Wi-Fi off","next":999}
 ```"#;

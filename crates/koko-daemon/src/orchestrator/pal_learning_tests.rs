@@ -164,7 +164,23 @@ async fn heartbeat_retires_a_suggestion_only_after_a_person_replies() {
     });
     assert!(pals.heartbeat_save(pal.id, &mut state).unwrap());
     o.heartbeat_tick().await;
-    assert!(pals.get(pal.id).unwrap().heartbeat.unwrap().message.is_some());
+    let h = pals.get(pal.id).unwrap().heartbeat.unwrap();
+    let id = h.message.unwrap().id;
+    let snoozed =
+        pals.heartbeat_action(PalsHeartbeatParams { pal_id: pal.id, revision: h.revision, action: HeartbeatAction::Later { id } }).unwrap();
+    human_turns(&fixture, tid, 1);
+    // Bring the snooze forward without waiting two hours.
+    pals.heartbeat_action(PalsHeartbeatParams {
+        pal_id: pal.id,
+        revision: snoozed.heartbeat.unwrap().revision,
+        action: HeartbeatAction::Run,
+    })
+    .unwrap();
+    o.heartbeat_tick().await;
+    o.heartbeat_tick().await;
+    let restored = pals.get(pal.id).unwrap().heartbeat.unwrap().message.unwrap();
+    assert_eq!(restored.id, id);
+    assert!(restored.at >= now);
     human_turns(&fixture, tid, 1);
     o.heartbeat_tick().await;
     let h = pals.get(pal.id).unwrap().heartbeat.unwrap();
