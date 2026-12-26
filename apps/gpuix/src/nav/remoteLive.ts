@@ -62,6 +62,8 @@ export interface RemoteLiveDeps {
   publish: () => void
   /** A run anchor moved or cleared (#745): `live.ts` re-sorts the lists. */
   onProgress?: () => void
+  /** An archived thread of another machine: drop its saved transcript copy here. */
+  forgetTranscript?: (machineId: MachineId, threadId: ThreadId) => void
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
 }
@@ -122,9 +124,11 @@ export class RemoteLive {
       case 'thread_created':
       case 'thread_updated':
         if (isChildThread(event.thread) && event.thread.parent_thread_id) this.deps.children.put(machineId, [event.thread])
+        if (event.thread.status === 'archived') this.deps.forgetTranscript?.(machineId, event.thread.id)
         set.patchThread(machineId, event.thread)
         return
       case 'thread_archived': {
+        this.deps.forgetTranscript?.(machineId, event.thread_id)
         this.deps.children.remove(machineId, event.thread_id)
         set.removeThread(machineId, event.thread_id)
         // Its busy and needs-attention state clears at once; the machine's

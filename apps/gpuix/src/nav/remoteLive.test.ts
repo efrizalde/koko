@@ -76,6 +76,7 @@ async function setup(options: { remote?: boolean; selected?: { id: string; machi
   await settle()
   let unread: Record<string, true> = {}
   let published = 0
+  const forgotten: [string, string][] = []
   const children = new RemoteChildStore()
   const live = new RemoteLive({
     hub,
@@ -87,13 +88,14 @@ async function setup(options: { remote?: boolean; selected?: { id: string; machi
     unread: () => unread,
     setUnread: (next) => { unread = next },
     publish: () => { published++ },
+    forgetTranscript: (machineId, threadId) => { forgotten.push([machineId, threadId]) },
     setTimer: (fn) => { timers.push(fn); return timers.length },
     clearTimer: (handle) => { timers[(handle as number) - 1] = () => {} },
   })
   lives.push(live)
   live.start()
   const statusOf = (id: string) => hub.view().threads.byKey.get(scopedKey('vps-1', id))?.thread.status
-  return { mac, vps, hub, live, children, statusOf, unread: () => unread, published: () => published, runTimers: () => timers.splice(0).forEach((fn) => fn()) }
+  return { mac, vps, hub, live, children, statusOf, forgotten, unread: () => unread, published: () => published, runTimers: () => timers.splice(0).forEach((fn) => fn()) }
 }
 
 test('a remote thread that finished its turn stops showing as working', async () => {
@@ -110,6 +112,15 @@ test('an older update does not bring back a finished status, and an archived thr
   expect(statusOf('r1')).toBe('idle')
   vps.emit({ kind: 'thread_archived', seq: 10, thread_id: 'r1' })
   expect(hub.view().threads.byKey.has(scopedKey('vps-1', 'r1'))).toBe(false)
+})
+
+test('archiving a thread on another machine drops its saved copy here, keyed by that machine', async () => {
+  const { vps, forgotten } = await setup()
+  vps.emit({ kind: 'thread_archived', seq: 10, thread_id: 'shared' })
+  // The local thread of the same id is a different copy: only the remote key goes.
+  expect(forgotten).toEqual([['vps-1', 'shared']])
+  vps.emit({ kind: 'thread_updated', seq: 11, thread: thread('r1', 'archived', 11) })
+  expect(forgotten).toEqual([['vps-1', 'shared'], ['vps-1', 'r1']])
 })
 
 test('a new thread of the other machine is listed when it is created', async () => {

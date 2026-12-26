@@ -9,7 +9,7 @@ import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
-import { getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
+import { forgetThreadTranscript, getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { archivedBatchCount } from './archiveSearch.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -151,14 +151,18 @@ export async function archiveThread(threadId: ThreadId, options?: { title?: stri
   const attempt = newChats.get(threadId)
   const owner = rpc({ thread: threadId })
   const listed = getState().threads.find((t) => t.id === threadId) as StateThread | undefined
+  const childRow = listed ? undefined : (getNav().children[threadId] as (Thread & { machineId?: MachineId }) | undefined)
+  const ownerMachineId = listed?.machineId ?? childRow?.machineId
   let archivedChildren = 0
+  let archivedChildIds: ThreadId[] = []
   try {
     // Finished children archived with it (#457): the Undo toast names them.
     // The archive names the listed row's `last_seq`, so activity that landed
     // after a stale sidebar row was drawn refuses it instead of being buried
     // unseen (#1085). An older daemon ignores the sequence.
     const result = await owner.call('threads.archive', { thread_id: threadId, ...(listed ? { seen_last_seq: listed.last_seq } : {}) })
-    archivedChildren = result.archived_child_thread_ids?.length ?? 0
+    archivedChildIds = result.archived_child_thread_ids ?? []
+    archivedChildren = archivedChildIds.length
   } catch (error) {
     // The row stays, the lists refresh to what actually landed, and one
     // short notice says why; this is not a failure to report again.
@@ -178,18 +182,22 @@ export async function archiveThread(threadId: ThreadId, options?: { title?: stri
       if (getPane(paneId)?.selectedId === threadId) void selectPaneThread(paneId, null)
     }
     for (const send of pendingFor(threadId)) removePending(threadId, send.id)
+    forgetThreadTranscript(threadId, ownerMachineId)
     newChats.forget(threadId)
     return true
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
+  // The saved copies go now, not when the archive event lands: parent and
+  // children archived with it, keyed by the machine that owns them.
+  for (const id of [threadId, ...archivedChildIds]) forgetThreadTranscript(id, ownerMachineId)
   if (listed?.machineId) machineHub().set.removeThread(listed.machineId, threadId)
   else noteConfirmedArchive(threadId)
   // The Archived count moves by the whole batch (#457): a child thread lives
   // only in the children map, and archiving one counts its finished children
   // even though the child itself is not counted. Another machine's threads
   // are not in this machine's count. Undo takes the same number back off.
-  const child = listed ? undefined : (getNav().children[threadId] as (Thread & { machineId?: MachineId }) | undefined)
+  const child = childRow
   const counted = listed && !listed.machineId ? archivedBatchCount(listed, archivedChildren) : child && !child.machineId ? archivedBatchCount(child, archivedChildren) : 0
   const countedProjectId = listed?.project_id ?? child?.project_id
   if (counted && countedProjectId) countArchived(countedProjectId, counted)

@@ -519,6 +519,7 @@ export function startLive() {
     setUnread: (automaticUnread) => setNav({ automaticUnread }),
     publish: publishActivity,
     onProgress: resortThreads,
+    forgetTranscript: (machineId, threadId) => forgetThreadTranscript(threadId, machineId),
   })
   remote.start()
   stops.push(() => { remote?.stop(); remote = undefined; localActivity = {}; localPending = {} })

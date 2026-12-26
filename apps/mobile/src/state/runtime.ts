@@ -297,10 +297,23 @@ function scheduleSave(id: string) {
   cache.schedule(machineId, id, () => {
     if (cacheMachine(id) !== machineId) return;
     const current = snapshots.get(id);
-    if (!current?.loaded || !current.thread || snapshots.isStale(id) || hydrating.has(id) || restored.has(id) || newChats.uncreated(id)) return undefined;
+    if (!current?.loaded || !current.thread || current.thread.status === "archived" || snapshots.isStale(id) || hydrating.has(id) || restored.has(id) || newChats.uncreated(id)) return undefined;
     diskSeqs.set(cacheKey(machineId, id), current.lastSeq);
     return { lastSeq: current.lastSeq, data: savedThread(current) };
   });
+}
+/**
+ * An archived thread: its saved copy leaves this phone now, whichever machine
+ * owns it and whichever device archived it. Keyed by owning machine plus
+ * thread id, so a same id thread on another machine keeps its copy. The
+ * removal orders after any write already in flight, and `scheduleSave`
+ * refuses archived snapshots, so a pending save cannot rewrite it after.
+ */
+export function forgetSavedTranscript(threadId: string, machineId?: MachineId): Promise<void> {
+  const owner = machineId ?? cacheMachine(threadId);
+  if (!owner) return Promise.resolve();
+  diskSeqs.delete(cacheKey(owner, threadId));
+  return changeTranscriptDisk(async () => { await transcriptDisk()?.forget(owner, threadId); });
 }
 /**
  * Show a thread's disk copy at once when memory has none: marked stale, so live events wait
@@ -1462,6 +1475,9 @@ export function connect(id: string | null) {
     (event) => {
       if (generation !== thisGeneration) return;
       notePrimaryLiveEvent(event);
+      if (event.kind === "thread_archived") void forgetSavedTranscript(event.thread_id, hub?.primaryMachineId);
+      else if ((event.kind === "thread_created" || event.kind === "thread_updated") && event.thread.status === "archived")
+        void forgetSavedTranscript(event.thread.id, hub?.primaryMachineId);
       hydrating.get(event.thread_id)?.push(event);
       historyLoads.get(event.thread_id)?.events.push(event);
       const snapshot = snapshots.get(event.thread_id);
@@ -1943,6 +1959,9 @@ function ensureRemoteEvents(machineId: MachineId) {
       (event) => {
         if (generation !== thisGeneration) return;
         noteLiveEvent(machineId, event);
+        if (event.kind === "thread_archived") void forgetSavedTranscript(event.thread_id, machineId);
+        else if ((event.kind === "thread_created" || event.kind === "thread_updated") && event.thread.status === "archived")
+          void forgetSavedTranscript(event.thread.id, machineId);
         remoteEventHooks.forEach((tap) => tap(event));
         hydrating.get(event.thread_id)?.push(event);
         historyLoads.get(event.thread_id)?.events.push(event);

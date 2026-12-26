@@ -219,6 +219,22 @@ test("machine removal preserves other cached transcripts; disable clears files, 
   assert.ok(suffixes.every((suffix) => !existsSync(file(encrypted + suffix))));
 });
 
+test("archiving from the phone removes the saved copies, keyed by owning machine", async (t) => {
+  const { file } = setup(t);
+  await disk.loadTranscriptCachePrivacy();
+  const original = openCache(Date.now());
+  try {
+    // A same id thread on another machine, and another thread, keep their copies.
+    for (const [machine, thread] of [["remove", "shared"], ["remove", "child"], ["keep", "shared"], ["keep", "other"]])
+      original.cache.schedule(machine, thread, () => payload(marker));
+    await original.cache.flush();
+  } finally { await original.close(); }
+  const runtime = await startRuntime();
+  // The archive receipt path: parent and children archived with it.
+  for (const id of ["shared", "child"]) await runtime.forgetSavedTranscript(id, "remove");
+  assert.deepEqual(cachedRows(file), [["keep", "other"], ["keep", "shared"]]);
+});
+
 test("unavailable preferences, keys, or SQLite never cause a plaintext fallback", async (t) => {
   const { fixture, file } = setup(t);
   writeFileSync(file(legacy + "-wal"), marker);

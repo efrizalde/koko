@@ -451,10 +451,10 @@ export async function cachedThreadBlocks(id: ThreadId, machineId?: MachineId) {
   if (!warm) return null
   return { blocks: warm.data.blocks, complete: warm.data.nextBeforeSeq == null }
 }
-/** An archived thread of the machine the user is at: its cached copy is never drawn again. */
-export function forgetThreadTranscript(id: ThreadId) {
-  forgetWarm(sessionKey(id))
-  void cache().forget(cacheMachine(), id)
+/** An archived thread: its saved copy is never drawn again, whichever machine owns it. */
+export function forgetThreadTranscript(id: ThreadId, machineId?: MachineId) {
+  forgetWarm(sessionKey(id, machineId))
+  void cache().forget(cacheMachine(machineId), id)
 }
 /** Forget what is cached for a machine that was removed or forgotten. */
 export function wipeMachineTranscripts(machineId: MachineId) {
