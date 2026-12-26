@@ -53,6 +53,7 @@ import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machin
 import { draftFor, draftZone, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
+import { scheduleEditorSpoken, type ScheduleEditorAction } from './scheduleEditorSpoken.ts'
 import { savedProvider, selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
@@ -155,6 +156,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const [preset, setPreset] = useState<Preset>(() => presetOf(draft.timing))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [action, setAction] = useState<ScheduleEditorAction>(null)
+  const actionName = () => draft.name.trim() || schedule?.name || firstLine(draft.prompt) || 'the schedule'
   const saved = schedule ? draftOf(schedule) : null
   const dirty = !saved || JSON.stringify(saved) !== JSON.stringify(draft)
   // A schedule saved elsewhere (paused, resumed, or moved on by a run) replaces the form when it still shows the copy it was
@@ -180,6 +183,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const patch = (next: Partial<ScheduleDraft>) => {
     if (locked) return
     setError('')
+    setAction((current) => current?.landed ? null : current)
     setDraft((d) => ({ ...d, ...next }))
   }
   const choose = (next: Preset) => {
@@ -226,16 +230,21 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
 
   const save = async () => {
     if (saving) return
-    if (!draft.prompt.trim()) return setError('Write what the agent should do each time.')
-    if (!draft.project_id) return setError('Choose a project for this schedule.')
+    if (!draft.prompt.trim()) { setAction(null); return setError('Write what the agent should do each time.') }
+    if (!draft.project_id) { setAction(null); return setError('Choose a project for this schedule.') }
+    const name = actionName()
     setSaving(true)
     setError('')
+    setAction({ kind: schedule ? 'save' : 'create', name })
     try {
       const body = { ...draft, permission_mode: permission }
       if (schedule) await saveTo(schedule, body)
       else if (target) await createThreadSchedule(draft, target)
       else await createSchedule(body)
+      // Creating opens the new schedule in a fresh editor. Saving in place keeps this one, so its landed line can speak.
+      setAction(schedule ? { kind: 'save', name, landed: true } : null)
     } catch (e) {
+      setAction(null)
       setError(problemLine(e, { action: schedule ? 'save the schedule' : 'create the schedule' }))
     } finally {
       setSaving(false)
@@ -264,9 +273,13 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const move = async () => {
     if (!schedule || !offer || moving) return
     setMoving(true)
+    setError('')
+    setAction({ kind: 'move', name: actionName(), detail: offerName })
     try {
       await moveSchedule(schedule, offer)
+      setAction(null)
     } catch (e) {
+      setAction(null)
       setError(problemLine(e, { action: 'move the schedule' }))
     } finally {
       setMoving(false)
@@ -287,9 +300,15 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const [repointing, setRepointing] = useState(false)
   const repoint = async (target: { thread_id: string; machine_id?: string } | null) => {
     if (!schedule || repointing) return
+    const next: ScheduleEditorAction = target
+      ? { kind: 'repoint-moved', name: actionName(), detail: movedName }
+      : { kind: 'repoint-new', name: actionName() }
     setRepointing(true)
+    setError('')
+    setAction(next)
     try {
-      await repointSchedule(schedule, target)
+      const landed = await repointSchedule(schedule, target)
+      setAction(landed && next ? { ...next, landed: true } : null)
     } finally {
       setRepointing(false)
     }
@@ -305,9 +324,12 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     const hash = schedule?.repo?.content_hash ?? schedule?.proposal?.content_hash
     if (!schedule || !hash || approving || dirty) return
     setApproving(true)
+    setError('')
+    setAction({ kind: 'approve', name: actionName() })
     try {
       await approveSchedule(schedule, hash)
     } finally {
+      setAction(null)
       setApproving(false)
     }
   }
@@ -318,6 +340,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div role="status" aria-live="polite" aria-label={scheduleEditorSpoken(action, error)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div onAuxClick={nameEditMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
       <textarea
         ref={(el) => { nameField.current = el; ownerRef(el) }} testId="schedule-name"
@@ -554,7 +577,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {!schedule && parts && <div testId="schedule-summary" style={{ paddingTop: 18 }}><Summary parts={parts} tone="on" /></div>}
       {(!schedule || dirty) && !locked && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: schedule ? 'flex-start' : 'flex-end', gap: 10, paddingTop: 14 }}>
-          {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
+          {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setAction(null); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
           <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.plus} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
             {schedule ? 'Save changes' : 'Create schedule'}
           </Button>
