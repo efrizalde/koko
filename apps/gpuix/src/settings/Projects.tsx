@@ -13,6 +13,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Row, Section, Select } from './controls.tsx'
 import { formatBytes } from './Storage.tsx'
 import { useResource } from './resource.ts'
+import { worktreeCleanSpoken } from './worktreeCleanSpoken.ts'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
 
 const TABULAR = { fontVariantNumeric: 'tabular-nums' } as never
@@ -134,7 +135,8 @@ function WorktreeRow({ worktree }: { worktree: CleanupWorktree }) {
   const keptLines = skipped.slice(0, 3).map((skip) => `Kept ${skip.path}: ${skipWhy(skip)}.`)
   if (skipped.length > 3) keptLines.push(`Kept ${skipped.length - 3} more folders.`)
   const freedLine = result ? (result.freed_bytes > 0 ? `Freed ${formatBytes(result.freed_bytes)}.` : result.removed.length ? 'Removed, but the disk gained no space: other links still hold the files.' : 'Nothing to remove.') : null
-  return <Row title={title} description={<div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, width: '100%' }}>
+  const spoken = worktreeCleanSpoken({ title, busy, freedLine, keptLines, snapshotNote: !!(result?.snapshots_may_hold && result.freed_bytes > 0) })
+  return <><div testId={`worktree-clean-announcer-${folderName(worktree.path)}`} role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} /><Row title={title} description={<div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, width: '100%' }}>
     <Label color={t.textSecondary} size={13} lineHeight={20} truncate>{branch}</Label>
     {freedLine && <Label color={t.text} size={13} lineHeight={20} style={TABULAR}>{freedLine}</Label>}
     {keptLines.map((line) => <Label key={line} color={t.textTertiary} size={12} lineHeight={18} truncate>{line}</Label>)}
@@ -145,7 +147,7 @@ function WorktreeRow({ worktree }: { worktree: CleanupWorktree }) {
       {usage && usage.build_output_bytes > 0 && <Label color={t.textTertiary} size={12} lineHeight={18} style={TABULAR}>{`${formatBytes(usage.build_output_bytes)} build output`}</Label>}
     </div>
     <Button size="sm" testId={`worktree-clean-${folderName(worktree.path)}`} busy={busy} disabled={!usage || usage.build_output_bytes === 0} onClick={() => void clean()}>Clean build output</Button>
-  </Row>
+  </Row></>
 }
 
 /** Why a folder stayed, to follow "Kept <folder>: ". */
