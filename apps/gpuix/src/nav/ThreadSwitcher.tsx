@@ -14,6 +14,7 @@ import { popoverStyle } from '../composer/Menu.tsx'
 import { useMachines } from '../machines/index.ts'
 import { ownProjectId, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { rowHighlightStyle } from '../kit/highlightRing.ts'
 import { recentThreadStatus } from './recentThreads.ts'
 import { useNav } from './store.ts'
@@ -21,6 +22,7 @@ import { commitSwitcherAt, highlightSwitcher, resolveRecentThread, useSwitcherSe
 
 export function ThreadSwitcher() {
   const session = useSwitcherSession()
+  const palAvatar = useThreadPalAvatar()
   const t = useTheme()
   const { width, height } = useWindowSize()
   const projects = useApp((s) => s.projects)
@@ -72,7 +74,7 @@ export function ThreadSwitcher() {
                 ...rowHighlightStyle(t, { highlighted: active, current: index === 0 && session.hasCurrent }),
               }}
             >
-              <ProviderMark kind={thread.provider.kind} size={14} />
+              {palAvatar(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} />}
               <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
                 <Label color={t.text} size={13} lineHeight={18} weight={active ? 600 : 500} truncate>{thread.title || 'Untitled'}</Label>
                 <Label color={t.textSecondary} size={12} lineHeight={16} truncate>{meta}</Label>

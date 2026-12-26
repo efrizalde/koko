@@ -35,10 +35,7 @@ import { terminalTooltip } from '../../../../packages/koko-client/src/machineUti
 import { beginTabsDrag, endTabsPress, releaseStrip, stripRegistry, trackTabsPress, unregisterTab, useTabsDrop } from './drag.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
-import { palForThread } from '../../../../packages/koko-client/src/pals.ts'
-import { PalAvatar } from '../pals/PalAvatar.tsx'
-import { usePals } from '../pals/store.ts'
-import { useRemotePals } from '../pals/transfer/remote.ts'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 
 const ICONS = { browser: glyph('browser'), diagram: glyph('flowchart'), image: glyph('image-01') }
 const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
@@ -51,22 +48,10 @@ export function useThreadRecord(threadId: string | null): Thread | null {
   return listed ?? child ?? open ?? null
 }
 
-/** The avatar that stands for a thread when a Pal owns it, here or on another computer; undefined for any other thread. */
-export function usePalMark(): (threadId: string | null) => ReactNode | undefined {
-  const pals = usePals((s) => s.pals)
-  const remote = useRemotePals((s) => s.byMachine)
-  return useMemo(() => (threadId) => {
-    let pal = palForThread(pals, threadId)
-    let machineId: string | undefined
-    if (!pal) for (const [id, list] of remote) if ((pal = palForThread(list ?? [], threadId))) { machineId = id; break }
-    return pal ? <PalAvatar pal={pal} {...(machineId ? { machineId } : {})} size={14} testId="tab-pal-avatar" /> : undefined
-  }, [pals, remote])
-}
-
 /** Label, glyph and tooltip of every tab. Titles come from the live stores (a renamed note renames its tab). */
 export function useTabItems(threadId: string | null, tabs: Tab[], preview: string | null): TabsItem[] {
   const thread = useThreadRecord(threadId)
-  const palMark = usePalMark()
+  const palAvatar = useThreadPalAvatar()
   const children = useNav((s) => s.children)
   const threads = useApp((s) => s.threads)
   const notes = useNotes((s) => s.notes)
@@ -87,7 +72,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
     const key = tabKey(tab)
     const common = { key, preview: preview === key, testId: `tab-${key}` }
     // A Pal's conversation wears the Pal's avatar in place of the harness logo.
-    const agentMark = (id: string | null, kind: string | undefined) => { const pal = palMark(id); return pal ? { iconNode: pal } : { mark: kind } }
+    const agentMark = (id: string | null, kind: string | undefined) => { const pal = palAvatar(id); return pal ? { iconNode: pal } : { mark: kind } }
     switch (tab.kind) {
       // A dot on the chat while an approval waits there (it is hidden behind a document tab).
       case 'chat': return { ...common, pinned: true, label: thread?.title || 'Untitled', ...agentMark(threadId, thread?.provider.kind), testId: 'tab-chat', extra: remoteMachine ? <MachinePill machineId={remoteMachine} testId="header-machine" /> : undefined, dirty: tabs.length > 1 && thread?.status === 'awaiting-approval', tooltip: thread?.status === 'awaiting-approval' ? `${thread.title || 'Untitled'} · waiting for approval` : undefined }
@@ -119,7 +104,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         return { ...common, label: child?.title || tab.title || 'Agent', ...agentMark(tab.id, child?.provider.kind), ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
       }
     }
-  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, activity, threadId, recording, attentionVersion, palMark])
+  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, activity, threadId, recording, attentionVersion, palAvatar])
 }
 
 /**
