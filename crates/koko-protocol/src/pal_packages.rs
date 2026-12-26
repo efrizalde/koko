@@ -352,6 +352,9 @@ pub struct PeerPalsAdoptParams {
     /// The Pal on the sending computer and the version that was packaged. A move of an older
     /// version than one this computer already took is refused.
     pub source_pal_id: PalId,
+    /// User preferences and open ideas only. The new home needs its own consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat: Option<crate::PalHeartbeat>,
     pub source_version: u32,
     /// The sending computer's version history, newest first, for the record.
     #[serde(default)]

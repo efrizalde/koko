@@ -9150,6 +9150,7 @@ method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), Pa
 // ---- pals: learning ----
 
 method!(PalsDraftsCreate, "pals.drafts.create", Some(Scope::OrchestrationOperate), PalsDraftsCreateParams, PalDraft);
+method!(PalsHeartbeat, "pals.heartbeat", Some(Scope::OrchestrationOperate), PalsHeartbeatParams, Pal);
 method!(PalsLearningGet, "pals.learning.get", Some(Scope::OrchestrationRead), PalIdParams, PalLearningState);
 method!(PalsLearningSet, "pals.learning.set", Some(Scope::OrchestrationOperate), PalsLearningSetParams, PalLearningState);
 method!(PalsLearningRun, "pals.learning.run", Some(Scope::OrchestrationOperate), PalIdParams, PalLearningState);
@@ -9676,6 +9677,7 @@ registry!(
     PalGroupsContinue,
     PalGroupsStop,
     PalsDraftsCreate,
+    PalsHeartbeat,
     PalsLearningGet,
     PalsLearningSet,
     PalsLearningRun,

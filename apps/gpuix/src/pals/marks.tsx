@@ -43,7 +43,7 @@ export function usePalMark(pal: Pal): PalMark {
     attention: pal.attention,
     waiting: (threadState & 2) !== 0 || (navState & 4) !== 0,
     working: (threadState & 1) !== 0 || (navState & 2) !== 0,
-    unread: (navState & 1) !== 0,
+    unread: (pal.status === "active" && !!pal.heartbeat?.message) || (navState & 1) !== 0,
   })
 }
 

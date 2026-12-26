@@ -570,6 +570,7 @@ fn main() {
     method::<PalGroupsContinue>(&mut methods);
     method::<PalGroupsStop>(&mut methods);
     method::<PalsDraftsCreate>(&mut methods);
+    method::<PalsHeartbeat>(&mut methods);
     method::<PalsLearningGet>(&mut methods);
     method::<PalsLearningSet>(&mut methods);
     method::<PalsLearningRun>(&mut methods);

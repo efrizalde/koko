@@ -63,7 +63,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// A person's turn: not a message from another thread or Pal, nor a batch of agent results.
-fn person_turn(payload: &EventPayload) -> bool {
+pub(super) fn person_turn(payload: &EventPayload) -> bool {
     match payload {
         EventPayload::TurnStarted { message, .. } => !matches!(
             message.parts.first(),

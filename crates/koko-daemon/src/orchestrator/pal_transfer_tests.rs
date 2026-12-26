@@ -183,6 +183,7 @@ mod pal_transfer_tests {
         let adopt = |transfer_id: Uuid, source_version: u32| PeerPalsAdoptParams {
             transfer_id,
             source_pal_id: pal.id,
+            heartbeat: None,
             source_version,
             versions: Vec::new(),
             package: package.clone(),

@@ -79,7 +79,7 @@ export function palMark(pal: Pal, threads: ReadonlyMap<string, Thread>, signals:
   });
   if (kinds.includes("blocked")) return "waiting";
   if (pal.status === "error" || pal.attention) return "error";
-  if (kinds.includes("done")) return "unread";
+  if ((pal.status === "active" && pal.heartbeat?.message) || kinds.includes("done")) return "unread";
   if (pal.status === "paused") return "paused";
   return null;
 }

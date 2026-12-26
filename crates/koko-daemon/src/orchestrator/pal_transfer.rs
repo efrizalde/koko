@@ -336,6 +336,13 @@ impl Orchestrator {
         let params = PeerPalsAdoptParams {
             transfer_id: uuid::Uuid::now_v7(),
             source_pal_id: pal.id,
+            heartbeat: packaged.heartbeat.as_ref().map(|h| koko_protocol::PalHeartbeat {
+                interval_minutes: h.interval_minutes,
+                quiet_start: h.quiet_start,
+                quiet_end: h.quiet_end,
+                intentions: h.intentions.clone(),
+                ..Default::default()
+            }),
             source_version: packaged.version,
             versions: self.inner.pals.versions(pal.id)?,
             package: built,
@@ -419,6 +426,13 @@ impl Orchestrator {
         let installed = pals.install_parsed(&parsed, PackageUse::Transfer, params.package_origin).map_err(|error| rpc(error.into()))?;
         let pal_id = installed.pal.id;
         let mut gaps = installed.gaps;
+        if let Some(h) = params.heartbeat {
+            let message = match pals.import_heartbeat(pal_id, h) {
+                Ok(()) => "Review the saved ideas and enable heartbeat on this computer.".to_owned(),
+                Err(error) => format!("Could not import heartbeat preferences: {error}."),
+            };
+            gaps.push(gap(PalGapKind::Routine, "Heartbeat", message));
+        }
         let thread_id = match self.pal_open(pal_id).await {
             Ok(opened) => {
                 if let Some(text) = params.carry_over.filter(|text| text.len() <= PAL_TRANSFER_CARRY_OVER_BYTES + 1024)

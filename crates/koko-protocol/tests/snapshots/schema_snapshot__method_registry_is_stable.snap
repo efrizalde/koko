@@ -483,6 +483,7 @@ expression: names
 - pals.groups.continue
 - pals.groups.stop
 - pals.drafts.create
+- pals.heartbeat
 - pals.learning.get
 - pals.learning.set
 - pals.learning.run

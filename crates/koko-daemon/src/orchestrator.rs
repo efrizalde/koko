@@ -82,6 +82,7 @@ mod oversized;
 mod pal_channels;
 mod pal_group_plans;
 mod pal_groups;
+mod pal_heartbeat;
 mod pal_learning;
 mod pal_transfer;
 mod pals;

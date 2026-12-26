@@ -18,6 +18,7 @@ import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { NativeSubagentComposer } from './subagents/Composer.tsx'
 import { SubagentBar } from './subagents/Page.tsx'
 import { PalFloatingHeader } from './pals/PalChatHero.tsx'
+import { HeartbeatCard } from './pals/Heartbeat.tsx'
 import { PalDeskStrip } from './pals/PalDeskStrip.tsx'
 import { usePalForThread } from './pals/store.ts'
 import { GUTTER, Transcript, useTranscriptBottomSpace } from './Transcript.tsx'
@@ -69,6 +70,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
               <SettledWork thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} />
             </ErrorBoundary>
           )}
+          {pal && !blocking && thread?.status === 'idle' && <HeartbeatCard pal={pal} threadId={selectedId} />}
           {pal && !blocking && <PalDeskStrip pal={pal} />}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
