@@ -1,6 +1,7 @@
 // The machine chip of a new chat's composer (design §6.1): where the chat runs. Rows in machine order: machines with a checkout
-// of the project (an away one says "Offline · sends when it returns"), then the ones without, which offer project setup. It only
-// exists while there is a choice (`useMachineTarget().show`), so one machine looks as the composer always did.
+// of the project (an away one says "Offline · sends when it returns"), then the ones without, which offer project setup. The chip
+// only exists while there is a choice (`useMachineTarget().show`), so one machine looks as the composer always did. The component
+// itself always mounts in the new chat composer and hides its chip, so its failure announcer below is live before a failure lands.
 import { problemLine } from '../problems/describe.ts'
 import { glyphOfMachine } from '../machines/index.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
@@ -27,7 +28,8 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
   const [error, setError] = useState('')
   const picking = useRef(false)
   // Every machine that can be picked has its agents read once the chip shows, so choosing one paints its chips at once.
-  const online = target.choices.filter((choice) => choice.selectable && choice.state === 'online' && !choice.isLocal).map((choice) => choice.machineId).join(',')
+  // Hidden, the mount is only the announcer: no list reads a shown chip would not have made.
+  const online = target.show ? target.choices.filter((choice) => choice.selectable && choice.state === 'online' && !choice.isLocal).map((choice) => choice.machineId).join(',') : ''
   useEffect(() => { for (const id of online ? online.split(',') : []) void loadMachineLists(id) }, [online])
   const chosen = target.chosen
   // As the mode chip: the label leaves in a narrow footer or a split pane, the glyph stays.
@@ -35,6 +37,7 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
   const errorLine = error || target.groupPathsError || ''
   // Mounted across shown and hidden states, so a failure that lands while
   // the picker is away still speaks instead of remounting with its text.
+  // Absolute and 1 by 1, so the hidden mount adds no footer width or gap.
   const announcer = <div testId="machine-picker-announcer" role="status" aria-live="polite" aria-label={machinePickerSpoken(errorLine)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   if (!target.show || !chosen) return announcer
   return (
