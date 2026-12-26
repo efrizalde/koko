@@ -74,6 +74,8 @@ export type InstalledAgentsState = {
   starting: readonly string[]
   /** A check that threw, shown on that agent's row instead of its update line. */
   failure: { kind: string; text: string } | null
+  /** While on, a finished update already speaks through its toast. */
+  auto_update_harnesses: boolean
 }
 
 const names = (list: string[]): string =>
@@ -85,10 +87,13 @@ const names = (list: string[]): string =>
  * their single spoken source: pressing check or update speaks by name,
  * and the result landing speaks again. Checked times and progress
  * messages stay out, so the busy poll cannot re-announce them. The
- * all-machines run and an automatic update finishing keep their toasts
- * as their spoken source and are not named here.
+ * all-machines summary keeps its toast, while this machine's waiting
+ * and updating states still speak by name beside it. A finished update
+ * speaks by name here only while automatic updates are off. While they
+ * are on, its toast is the single spoken source, so the updated clause
+ * is skipped here.
  */
-export function installedAgentsSpoken({ providers, records, disabled, starting, failure }: InstalledAgentsState): string {
+export function installedAgentsSpoken({ providers, records, disabled, starting, failure, auto_update_harnesses }: InstalledAgentsState): string {
   if (!providers.length) return `${NO_AGENT_INFO}. ${NO_AGENT_INFO_DETAIL}`
   let available = 0
   let notAvailable = 0
@@ -112,7 +117,7 @@ export function installedAgentsSpoken({ providers, records, disabled, starting, 
     if (record?.status === 'updating') { updating.push(name); continue }
     if (record?.update_available && record.latest_version) { events.push(`${name} ${record.latest_version} is out.`); continue }
     if (record?.status === 'failed') { failed.push(name); continue }
-    if (record?.status === 'updated') updated.push(name)
+    if (record?.status === 'updated' && !auto_update_harnesses) updated.push(name)
   }
   const counts = [`${available} available`]
   if (notAvailable) counts.push(`${notAvailable} not available`)

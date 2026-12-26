@@ -26,7 +26,8 @@ import { setProviderEnabled, useSettings } from './store.ts'
 const BUSY_POLL_MS = 2000
 
 export function InstalledAgents({ providers, customBinary, cursor }: { providers: ProviderStatus[]; customBinary: (kind: ProviderKind) => boolean; cursor: CursorSetup }) {
-  const disabledProviders = useSettings().settings?.disabled_providers
+  const settings = useSettings().settings
+  const disabledProviders = settings?.disabled_providers
   const records = useHarnessUpdates((s) => s.records)
   const updating = useHarnessUpdates((s) => s.starting)
   const allMachines = useHarnessUpdates((s) => s.allMachines)
@@ -55,7 +56,7 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
     : null
   return (
     <>
-      <div testId="installed-agents-announcer" role="status" aria-live="polite" aria-label={installedAgentsSpoken({ providers, records, disabled: disabledProviders, starting: [...(starting ? [starting] : []), ...updating], failure })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <div testId="installed-agents-announcer" role="status" aria-live="polite" aria-label={installedAgentsSpoken({ providers, records, disabled: disabledProviders, starting: [...(starting ? [starting] : []), ...updating], failure, auto_update_harnesses: settings?.auto_update_harnesses ?? false })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Section id="installed-agents" title="Installed agents" accessory={everywhere}>
       {!providers.length && <Row title={NO_AGENT_INFO} description={NO_AGENT_INFO_DETAIL} />}
       {providers.map((provider) => {

@@ -93,7 +93,7 @@ describe('installed agents spoken results', () => {
   const agent = (kind: string, name: string, patch: Partial<ProviderStatus> = {}) =>
     ({ kind, display_name: name, available: true, ...patch }) as ProviderStatus
   const agents = [agent('claude', 'Claude'), agent('codex', 'Codex'), agent('pi', 'Pi', { available: false })]
-  const base = { providers: agents, records: [], disabled: undefined, starting: [], failure: null }
+  const base = { providers: agents, records: [], disabled: undefined, starting: [], failure: null, auto_update_harnesses: false }
 
   test('empty speaks the visible row, settled speaks honest counts', () => {
     expect(installedAgentsSpoken({ ...base, providers: [] })).toBe(
@@ -118,6 +118,19 @@ describe('installed agents spoken results', () => {
       .toContain("The last Claude update didn't finish.")
     expect(installedAgentsSpoken({ ...base, records: [rec('claude', 'updated')] }))
       .toContain('Claude updated. New turns use the new version.')
+  })
+
+  test('automatic updates keep the finished toast as the single spoken source', () => {
+    const rec = (status: HarnessUpdate['status']): HarnessUpdate =>
+      ({ kind: 'claude' as ProviderKind, status, message: '', version: '1.0.0', checked_at: null })
+    expect(installedAgentsSpoken({ ...base, records: [rec('updated')] }))
+      .toContain('Claude updated. New turns use the new version.')
+    expect(installedAgentsSpoken({ ...base, auto_update_harnesses: true, records: [rec('updated')] }))
+      .toBe('Installed agents ready. 2 available, 1 not available.')
+    expect(installedAgentsSpoken({ ...base, auto_update_harnesses: true, records: [rec('waiting')] }))
+      .toContain('Claude update is waiting.')
+    expect(installedAgentsSpoken({ ...base, auto_update_harnesses: true, records: [rec('updating')] }))
+      .toContain('Updating Claude.')
   })
 
   test('a thrown check speaks its row text, progress and checked times never re-announce', () => {
