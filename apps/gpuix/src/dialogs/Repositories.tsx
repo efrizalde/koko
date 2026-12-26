@@ -43,6 +43,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { openQuietly, osLabels, revealQuietly } from '../platform/os.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { addRepositoriesSpoken, repositoriesSpoken, type RepositoriesAction } from './repositoriesSpoken.ts'
 
 const UNDO_MS = 8000
 
@@ -168,9 +169,21 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   const copy = project.worktree_copy ?? []
   const choices = copyChoices(status?.copy_candidates ?? [], copy, paths)
   const saveCopy = (next: string[]) => updateGroup(project.id, { worktree_copy: next }).catch((e) => setError(problemLine(e, { action: 'save the copied files' })))
+  const pendingName = (path: string) => pending.find((m) => m.path === path)?.name ?? path
+  const action: RepositoriesAction | null = retrying
+    ? { kind: 'retrying' }
+    : cancelling
+      ? { kind: 'cancelling', name: pendingName(cancelling) }
+      : dismissing
+        ? { kind: 'dismissing', name: pendingName(dismissing) }
+        : creating
+          ? { kind: 'creating' }
+          : null
+  const brokenLine = broken && !error ? (broken.status === 'missing' ? memberMissingError(broken.name, folder) : memberNotGitError(broken.name)) : ''
 
   return (
     <>
+      <div role="status" aria-live="polite" aria-label={repositoriesSpoken({ error, action, removedLine: removed ? GROUP_COPY.removed(removed.name) : '', brokenLine })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader title={GROUP_COPY.repositories} description={`${project.name} · ${folder}`} onClose={close} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: 4 }}>
         <div testId="repositories-list" style={{ display: 'flex', flexDirection: 'column', borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, overflow: 'hidden' }}>
@@ -218,7 +231,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
             </div>
           </Rise>
         )}
-        {broken && !error && <Label color={t.red} size={12} lineHeight={17}>{broken.status === 'missing' ? memberMissingError(broken.name, folder) : memberNotGitError(broken.name)}</Label>}
+        {brokenLine && <Label color={t.red} size={12} lineHeight={17}>{brokenLine}</Label>}
         {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
         <Label color={t.textTertiary} size={12} lineHeight={17}>{GROUP_COPY.membersNote}</Label>
 
@@ -371,6 +384,7 @@ function AddRepositories({ project, onDone }: { project: Project; onDone: () => 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(0)
   const folder = local ? tildify(project.path, homedir()) : project.path
   const group = folderName(project.path)
 
@@ -409,12 +423,17 @@ function AddRepositories({ project, onDone }: { project: Project; onDone: () => 
     const next = orderMemberPaths([...members, ...selected])
     const invalid = memberSelectionError(next)
     if (invalid) return setError(invalid)
-    setBusy(true); setError('')
-    try { await updateGroup(project.id, { members: next }); onDone() } catch (e) { setError(problemLine(e, { action: 'save the repositories' })) } finally { setBusy(false) }
+    setBusy(true); setAdding(selected.length); setError('')
+    try { await updateGroup(project.id, { members: next }); onDone() } catch (e) { setError(problemLine(e, { action: 'save the repositories' })) } finally { setBusy(false); setAdding(0) }
   }
+
+  const settledLine = candidates.length
+    ? `${candidates.length} ${candidates.length === 1 ? 'repository' : 'repositories'} found`
+    : `${GROUP_COPY.nothingFoundTitle(group)}. ${GROUP_COPY.nothingFoundBody}`
 
   return (
     <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers)) void submit() }} style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 16 }}>
+      <div role="status" aria-live="polite" aria-label={addRepositoriesSpoken({ error, action: adding ? { kind: 'adding', count: adding } : null, loading, settledLine })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <Label color={t.text} size={17} lineHeight={22} weight={600}>{GROUP_COPY.addRepositoriesTitle(project.name)}</Label>
         <Label color={t.textSecondary} size={13} lineHeight={19}>{GROUP_COPY.addRepositoriesBody(folder)}</Label>
