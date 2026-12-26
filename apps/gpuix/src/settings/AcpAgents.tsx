@@ -39,6 +39,7 @@ import { PageBlock, Row, Section, SectionHeading } from './controls.tsx'
 import { useAcpIcons } from './acpIcons.ts'
 import { useResource } from './resource.ts'
 import { agentFacts, agentStatus, installFacts, installSteps, publisherName, registryOrder, shortDescription, splitArguments } from './acpAgentsModel.ts'
+import { agentsSpoken } from './agentsSpoken.ts'
 import { setProviderEnabled, useSettings } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -340,6 +341,12 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   const view = problem || registry.error ? describe(registry.error ?? { data: { problem } }, { action: 'load the agents you can add' }) : null
   const heading = searching ? `Results (${ordered.length})` : registry.data ? `Agents you can add (${ordered.length})` : 'Agents you can add'
   const search = <SearchField testId="acp-registry-search" label="Search agents" placeholder="Search agents" value={query} onChange={setQuery} width={200} />
+  // One shared empty line, so the spoken form cannot drift from the visible one.
+  const emptyText = searching ? `No agents match “${query.trim()}”` : 'No agents run on this computer yet'
+  const spoken = agentsSpoken({ query, count: ordered.length, emptyText, ready: !!registry.data && !view })
+  // The announcer stays mounted across the grid and list branches, so the
+  // first keystroke that swaps them still speaks its count.
+  const announcer = <div testId="acp-registry-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   const action = (agent: AcpRegistryAgent) => added.has(agent.id)
     ? <Label color={t.textSecondary} size={13}>Added</Label>
     : agent.install
@@ -359,10 +366,10 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   </div>
 
   if (!grid || !registry.data || view) {
-    return <Section id="acp-agents" title={heading} accessory={search}>
+    return <>{announcer}<Section id="acp-agents" title={heading} accessory={search}>
       {view && <div key="problem" style={{ padding: 18 }}><ProblemRow tone="warning" title={view.title} body={view.body} detail={view.detail} primary={{ label: 'Try again', onClick: () => registry.refresh() }} testId="acp-registry-problem" /></div>}
       {!registry.data && !view && <Row key="loading" title="" description={<Working size={14} label="Loading agents" />} />}
-      {registry.data && ordered.length === 0 && <Row key="none" title={searching ? `No agents match “${query.trim()}”` : 'No agents run on this computer yet'} />}
+      {registry.data && ordered.length === 0 && <Row key="none" title={emptyText} />}
       {shown.map((agent) => <div key={agent.id} testId={`acp-registry-${agent.id}`} style={{ display: 'flex', flexDirection: 'column' }}>
         <Row title={agent.name} lead={<div style={{ display: 'flex', paddingRight: 4 }}><AgentTile name={agent.name} svg={icons[agent.id]} size={36} testId={`acp-registry-logo-${agent.id}`} /></div>} description={<RegistryLines agent={agent} />}>
           {action(agent)}
@@ -372,15 +379,15 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
       </div>)}
       {all && !searching && <Row key="fewer" title=""><Button testId="acp-registry-fewer" variant="ghost" size="sm" onClick={() => setAll(false)}>Show popular agents</Button></Row>}
       {ownRow}
-    </Section>
+    </Section></>
   }
 
   const rows: AcpRegistryAgent[][] = []
   for (let i = 0; i < shown.length; i += GRID_COLUMNS) rows.push(shown.slice(i, i + GRID_COLUMNS))
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
-  return <>
+  return <>{announcer}
     <SectionHeading id="acp-agents" title={heading} accessory={search} />
-    {ordered.length === 0 && <PageBlock key="none"><div style={{ ...card, padding: 18, marginBottom: 30 }}><Label color={t.textSecondary} size={14}>No agents run on this computer yet</Label></div></PageBlock>}
+    {ordered.length === 0 && <PageBlock key="none"><div style={{ ...card, padding: 18, marginBottom: 30 }}><Label color={t.textSecondary} size={14}>{emptyText}</Label></div></PageBlock>}
     {rows.map((row, r) => <PageBlock key={`row-${r}`}><div style={{ display: 'flex', gap: 10, paddingBottom: 10 }}>
       {row.map((agent) => <div key={agent.id} testId={`acp-registry-${agent.id}`} style={{ ...card, display: 'flex', flexDirection: 'column', gap: 0, flexGrow: 1, flexBasis: 0, minWidth: 0, padding: 13 }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
