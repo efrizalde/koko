@@ -20,6 +20,7 @@ import { Button } from '../kit/Button.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { openExternal } from './external.ts'
+import { integrationsSpoken } from './integrationsSpoken.ts'
 import { S } from './glyphs.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -98,7 +99,9 @@ export function Integrations() {
   const canSignIn = provider === 'claude-code' && category === 'connector'
   const emptyTitle = !projectId ? 'Select a project' : !connected ? 'Not connected' : query ? 'No matches' : `No ${noun}s yet`
   const emptyBody = !projectId ? 'Choose a project to manage its plugins and connectors.' : !connected ? 'Connect your computer to load integrations.' : query ? `Nothing matches “${query}”. Try a different search.` : category === 'plugin' ? 'Install a plugin skill in your agent, then refresh to see it here.' : 'Connect an app in your agent, then refresh to see it here.'
+  const spoken = integrationsSpoken({ query, noun, loading, count: matches.length, shown: Math.min(count, matches.length), emptyText: `${emptyTitle}. ${emptyBody}` })
   return <PageBlock><div testId="integrations" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div testId="integrations-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <Select compact testId="integrations-agent" label="Agent" value={provider} disabled={!!busy} onChange={(value) => { setProvider(value as ProviderKind); setNotice('') }} options={[{ value: 'claude-code', label: 'Claude Code', mark: 'claude-code' }, { value: 'codex', label: 'Codex', mark: 'codex' }]} />
       <Select compact testId="integrations-project" label="Project" value={projectId} disabled={!!busy} onChange={setProjectId} options={projects.length ? projects.map((p) => ({ value: p.id, label: p.name })) : [{ value: '', label: 'Select project' }]} />
