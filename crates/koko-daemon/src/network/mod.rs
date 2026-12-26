@@ -468,6 +468,7 @@ impl Network {
             features::UPDATE_PROGRESS_V1.to_string(),
             features::APP_UPDATE_V1.to_string(),
             features::HARNESS_UPDATE_V1.to_string(),
+            features::MUSE_V1.to_string(),
             features::FILES_PUSH_V1.to_string(),
             features::ASSETS_PUSH_V1.to_string(),
             features::PORTS_V1.to_string(),

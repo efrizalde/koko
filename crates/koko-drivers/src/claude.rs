@@ -1187,6 +1187,8 @@ struct TurnState {
     /// Our uuid for the current turn's user message.
     current_user_uuid: Option<String>,
     steered: bool,
+    /// Uuids of steers written to stdin, which Claude may not have read yet.
+    steered_ids: Vec<String>,
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
@@ -2819,7 +2821,7 @@ impl ClaudeSession {
             let notification = subtype == "success" && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
             let steer_boundary = st.steered
                 && subtype == "error_during_execution"
-                && !matches!(v.get("terminal_reason").and_then(Value::as_str), Some("aborted" | "aborted_streaming"))
+                && !matches!(v.get("terminal_reason").and_then(Value::as_str), Some("aborted" | "aborted_streaming" | "aborted_tools"))
                 && matches!(v.get("errors").and_then(Value::as_array).map(Vec::as_slice), Some([error])
                     if error.as_str().is_some_and(|error| error.starts_with("[ede_diagnostic] result_type=user") && error.contains("stop_reason=tool_use")));
             if steer_boundary || (notification && (st.current_user_uuid.is_some() || st.steered)) {
@@ -2879,16 +2881,18 @@ impl ClaudeSession {
             _ => text.to_string(),
         };
         let ev = match subtype {
-            _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
-                ProviderKind::ClaudeCode,
-                failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
-                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
-            ),
+            _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted" | "aborted_tools") => {
+                DriverEvent::turn_failed_with_accounting(
+                    ProviderKind::ClaudeCode,
+                    failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
+                    crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
+                )
+            }
             "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors, partial },
             "error_max_turns" => {
                 DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors, partial: true }
             }
-            _ if terminal == "aborted_streaming" || terminal == "aborted" => {
+            _ if matches!(terminal, "aborted_streaming" | "aborted" | "aborted_tools") => {
                 DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors, partial: true }
             }
             _ => DriverEvent::turn_failed_with_accounting(
@@ -3379,11 +3383,35 @@ impl AgentSession for SessionHandle {
             let mut state = self.0.state.lock().await;
             state.current_user_uuid = Some(message_id.to_string());
             state.steered = true;
+            if state.steered_ids.len() >= 32 {
+                state.steered_ids.remove(0);
+            }
+            state.steered_ids.push(message_id.to_string());
         }
         self.write_user_message(message_id, message).await
     }
 
     async fn interrupt(&self) -> Result<()> {
+        // Claude keeps unread input through an interrupt and runs it as a new turn, so take it back
+        // first. `cancelled: false` means it was already read. A CLI without the request answers an error.
+        let steered = std::mem::take(&mut self.0.state.lock().await.steered_ids);
+        for id in steered {
+            let cancel = self.0.send_control("cancel_async_message", json!({ "message_uuid": id }));
+            match tokio::time::timeout(std::time::Duration::from_secs(2), cancel).await {
+                Ok(Ok(answer)) if answer.get("cancelled").and_then(Value::as_bool) == Some(true) => {
+                    self.0.emit(DriverEvent::SteerSettled { steer_id: id, outcome: crate::SteerOutcome::RevertToFollowup }).await;
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not take back an unread message before interrupting Claude");
+                    break;
+                }
+                Err(_) => {
+                    tracing::warn!("Claude did not answer about an unread message; interrupting anyway");
+                    break;
+                }
+            }
+        }
         self.0.send_control("interrupt", json!({})).await.map(|_| ())
     }
 
@@ -5530,6 +5558,58 @@ pub(crate) mod harness_gap_tests {
     #[cfg(unix)]
     async fn next_event(rx: &mut mpsc::Receiver<DriverEvent>) -> DriverEvent {
         tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.expect("an event").expect("the stream is open")
+    }
+
+    #[tokio::test]
+    async fn stopping_a_tool_after_a_steer_ends_the_turn() {
+        let (session, child, mut rx) = echo_session();
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("prompt", &UserMessage::text("test")).await.unwrap();
+        handle.steer("one", &UserMessage::text("more")).await.unwrap();
+        session
+            .handle_frame(json!({"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_tools","duration_ms":10,
+                "errors":["[ede_diagnostic] result_type=user stop_reason=tool_use"]}))
+            .await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. })));
+        child.kill().await;
+    }
+
+    /// Claude keeps unread input through an interrupt and would run it as a new turn.
+    #[tokio::test]
+    async fn an_interrupt_first_takes_back_the_steers_claude_has_not_read() {
+        let (session, child, mut rx) = echo_session();
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("prompt", &UserMessage::text("test")).await.unwrap();
+        handle.steer("read", &UserMessage::text("one")).await.unwrap();
+        handle.steer("unread", &UserMessage::text("two")).await.unwrap();
+        // Answer each control request as Claude does.
+        let answers = session.clone();
+        let answering = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for cancelled in [Some(false), Some(true), None] {
+                let tx = loop {
+                    let id = answers.pending_control.lock().await.keys().next().cloned();
+                    if let Some(tx) = match id {
+                        Some(id) => answers.pending_control.lock().await.remove(&id),
+                        None => None,
+                    } {
+                        break tx;
+                    }
+                    tokio::task::yield_now().await;
+                };
+                asked.push(cancelled);
+                let _ = tx.send(Ok(cancelled.map_or(json!({}), |cancelled| json!({ "cancelled": cancelled }))));
+            }
+            asked.len()
+        });
+        handle.interrupt().await.unwrap();
+        assert_eq!(answering.await.unwrap(), 3);
+        assert!(
+            matches!(rx.try_recv(), Ok(DriverEvent::SteerSettled { steer_id, outcome: crate::SteerOutcome::RevertToFollowup }) if steer_id == "unread")
+        );
+        assert!(rx.try_recv().is_err(), "a message Claude already read is not taken back");
+        assert!(session.state.lock().await.steered_ids.is_empty());
+        child.kill().await;
     }
 
     #[tokio::test]

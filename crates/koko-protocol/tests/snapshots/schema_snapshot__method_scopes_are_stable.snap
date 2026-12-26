@@ -520,6 +520,10 @@ expression: scopes
   - "orchestration:read"
 - - threads.worktree.remove
   - "orchestration:operate"
+- - threads.worktree.merge_preview
+  - "orchestration:read"
+- - threads.worktree.merge
+  - "orchestration:operate"
 - - files.search
   - "orchestration:read"
 - - files.search_content

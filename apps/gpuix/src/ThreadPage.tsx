@@ -17,8 +17,9 @@ import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { NativeSubagentComposer } from './subagents/Composer.tsx'
 import { SubagentBar } from './subagents/Page.tsx'
-import { PalFloatingHeader } from './pals/PalChatHero.tsx'
+import { PalFloatingHeader, PalModelCard } from './pals/PalChatHero.tsx'
 import { HeartbeatCard } from './pals/Heartbeat.tsx'
+import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
 import { PalDeskStrip } from './pals/PalDeskStrip.tsx'
 import { usePalForThread } from './pals/store.ts'
 import { GUTTER, Transcript, useTranscriptBottomSpace } from './Transcript.tsx'
@@ -72,6 +73,8 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
           )}
           {pal && !blocking && thread?.status === 'idle' && <HeartbeatCard pal={pal} threadId={selectedId} />}
           {pal && !blocking && <PalDeskStrip pal={pal} />}
+          {/* An empty chat asks in its hero; one with history asks here, above the closed composer. */}
+          {pal && !blocking && hasMessages && !hasExplicitPalModel(pal.profile.capabilities.model) && <PalModelCard key={pal.id} pal={pal} side="top" />}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
               {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : shown?.read_only ? <ReadOnlyBar /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}

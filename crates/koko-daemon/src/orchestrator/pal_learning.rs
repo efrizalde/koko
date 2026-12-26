@@ -219,6 +219,10 @@ impl Orchestrator {
             Err(error) => return tracing::warn!(%error, "could not list Pals for their learning review"),
         };
         for pal in pals {
+            // No model, no review, and no failed run every night.
+            if self.ensure_pal_has_model(pal.id).is_err() {
+                continue;
+            }
             let Ok(mut row) = self.pals().learning_row(pal.id) else { continue };
             learning::settle_stale(&mut row.last_review, self.pals().learning_runtime().is_running(pal.id));
             let candidate =
@@ -370,6 +374,7 @@ impl Orchestrator {
         {
             return Ok(lane);
         }
+        self.ensure_pal_has_model(pal_id)?;
         let pal = self.pals().get(pal_id)?;
         let model = pal.profile.capabilities.model.clone();
         let settings = self.inner.settings.get();
