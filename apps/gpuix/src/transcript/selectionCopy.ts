@@ -1,3 +1,5 @@
+import { inlineCodeSpans } from './inlineCodeSelection.ts'
+
 /**
  * A selection that ends at a block boundary (a triple-clicked paragraph) can carry the start of
  * the following block from the native selection text: its heading marker, callout marker, or an
@@ -93,11 +95,12 @@ export function quotedSelectionCopy(selection: string, source: string): string |
 }
 
 /**
- * The language of the fenced code block a selection lies wholly inside, so
- * "Save to note" can mark the excerpt as code (#312). An empty string means
- * code with no language named; null means not plainly code: prose, a
- * selection spanning out of the block, or the same lines in blocks of two
- * languages. The first and last picked lines may start or end mid-line.
+ * The language of the code a selection lies wholly inside, so "Save to note"
+ * can mark the excerpt as code (#312): a fenced block names its language,
+ * and an inline snippet is code with no language named. An empty string
+ * means code with no language named; null means not plainly code: prose, a
+ * selection spanning out of the code, or the same text in more than one
+ * place. The first and last picked lines may start or end mid-line.
  */
 export function codeSelectionLanguage(selection: string, source: string): string | null {
   const picked = selection.split('\n')
@@ -141,5 +144,13 @@ export function codeSelectionLanguage(selection: string, source: string): string
       if (matched) languages.add(block.language)
     }
   }
-  return languages.size === 1 ? [...languages][0]! : null
+  if (languages.size) return languages.size === 1 ? [...languages][0]! : null
+  // Inline code: a one-line selection inside a snippet is code with no
+  // language named, but only when the picked text occurs once in the whole
+  // message, so the same words in prose or a second snippet stay plain.
+  if (picked.length !== 1) return null
+  const needle = picked[0]!.trim()
+  if (!inlineCodeSpans(source).some((span) => span.includes(needle))) return null
+  const at = source.indexOf(needle)
+  return at >= 0 && source.indexOf(needle, at + 1) < 0 ? '' : null
 }
