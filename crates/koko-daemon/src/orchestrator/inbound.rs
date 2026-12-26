@@ -16,7 +16,7 @@
 //! where any client can answer them. Each call is recorded as `ToolCallStarted` / `ToolCallCompleted`
 //! with the origin in the input, and the thread's `origin` is stamped from the session and never changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1041,59 +1041,68 @@ impl Orchestrator {
     /// Restart recovery for record threads: close any turn left open across the restart, decline
     /// its waiting cards, and archive record threads whose only recorded call is a machines
     /// listing (they hold no audit of a forwarded action; archiving is reversible).
-    pub(super) async fn inbound_recover_after_restart(&self) -> Result<()> {
+    /// A record thread whose log cannot be decoded is isolated and marked
+    /// Failed, never a reason to stop the daemon or skip other threads.
+    pub(super) async fn inbound_recover_after_restart(&self, damaged: &mut HashSet<ThreadId>) -> Result<()> {
         let threads = self.inner.store.threads_list(None, true)?;
-        for mut thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
-            let events = self.inner.store.events_for_thread(thread.id)?;
-            let removed = super::rewind_guard::removed_turn_ids(&events);
-            let open_turn = events.iter().rev().find_map(|event| match &event.payload {
-                EventPayload::TurnStarted { .. } => event.turn_id.filter(|turn_id| !removed.contains(turn_id)),
+        for thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
+            if let Err(error) = self.recover_inbound_thread(thread.clone()).await {
+                self.isolate_recovery_failure(damaged, &thread, &error, true);
+            }
+        }
+        Ok(())
+    }
+
+    async fn recover_inbound_thread(&self, mut thread: Thread) -> Result<()> {
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        let removed = super::rewind_guard::removed_turn_ids(&events);
+        let open_turn = events.iter().rev().find_map(|event| match &event.payload {
+            EventPayload::TurnStarted { .. } => event.turn_id.filter(|turn_id| !removed.contains(turn_id)),
+            _ => None,
+        });
+        let open_turn = open_turn.filter(|turn_id| {
+            !events.iter().any(|event| {
+                event.turn_id == Some(*turn_id)
+                    && matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. })
+            })
+        });
+        if let Some(turn_id) = open_turn {
+            for approval in self.inner.store.approvals_pending(Some(thread.id))? {
+                let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
+                if self.inner.store.approval_resolve(approval.id, &decision)? {
+                    self.emit(
+                        thread.id,
+                        Some(approval.turn_id),
+                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                    )?;
+                }
+            }
+            self.emit(
+                thread.id,
+                Some(turn_id),
+                EventPayload::TurnCompleted {
+                    stop_reason: StopReason::Interrupted,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    duration_ms: 0,
+                    terminal_message_id: None,
+                    quiet: false,
+                },
+            )?;
+            if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                thread.status = ThreadStatus::Idle;
+                self.update_thread(thread.clone())?;
+            }
+        }
+        let calls: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match &event.payload {
+                EventPayload::ToolCallStarted { call, .. } => Some(call.name.as_str()),
                 _ => None,
-            });
-            let open_turn = open_turn.filter(|turn_id| {
-                !events.iter().any(|event| {
-                    event.turn_id == Some(*turn_id)
-                        && matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. })
-                })
-            });
-            if let Some(turn_id) = open_turn {
-                for approval in self.inner.store.approvals_pending(Some(thread.id))? {
-                    let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
-                    if self.inner.store.approval_resolve(approval.id, &decision)? {
-                        self.emit(
-                            thread.id,
-                            Some(approval.turn_id),
-                            EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
-                        )?;
-                    }
-                }
-                self.emit(
-                    thread.id,
-                    Some(turn_id),
-                    EventPayload::TurnCompleted {
-                        stop_reason: StopReason::Interrupted,
-                        usage: Usage::default(),
-                        cost_usd: None,
-                        duration_ms: 0,
-                        terminal_message_id: None,
-                        quiet: false,
-                    },
-                )?;
-                if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
-                    thread.status = ThreadStatus::Idle;
-                    self.update_thread(thread.clone())?;
-                }
-            }
-            let calls: Vec<&str> = events
-                .iter()
-                .filter_map(|event| match &event.payload {
-                    EventPayload::ToolCallStarted { call, .. } => Some(call.name.as_str()),
-                    _ => None,
-                })
-                .collect();
-            if !calls.is_empty() && calls.iter().all(|name| *name == MACHINES_TOOL) {
-                self.archive_single(thread.id).await?;
-            }
+            })
+            .collect();
+        if !calls.is_empty() && calls.iter().all(|name| *name == MACHINES_TOOL) {
+            self.archive_single(thread.id).await?;
         }
         Ok(())
     }
