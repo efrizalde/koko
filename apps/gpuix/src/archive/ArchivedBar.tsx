@@ -11,12 +11,15 @@ import { toastProblem } from '../problems/toast.ts'
 import { requireThreadClient } from '../state.ts'
 import { muted } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
+import { archivedBarSpoken } from './archivedBarSpoken.ts'
 
 export function ArchivedBar({ thread, machineId }: { thread: Thread; machineId?: MachineId }) {
   const t = useTheme()
-  const [busy, setBusy] = useState(false)
+  const [restoringTitle, setRestoringTitle] = useState<string | null>(null)
+  const busy = restoringTitle !== null
   const unarchive = async () => {
-    setBusy(true)
+    if (busy) return
+    setRestoringTitle(thread.title.trim() || 'this thread')
     try {
       // A child that went with its parent is in the Archived count, so
       // restoring it alone takes one off; its siblings stay counted (#457).
@@ -24,11 +27,12 @@ export function ArchivedBar({ thread, machineId }: { thread: Thread; machineId?:
     } catch (e) {
       toastProblem(e, { action: 'bring the thread back', projectId: thread.project_id })
     } finally {
-      setBusy(false)
+      setRestoringTitle(null)
     }
   }
   return (
     <div testId="archived-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 48, padding: 8, paddingLeft: 16, borderRadius: 19.2, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
+      <div testId="archived-bar-announcer" role="status" aria-live="polite" aria-label={archivedBarSpoken(restoringTitle)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Icon source={N.archive} size={14} color={muted(t)} />
       <Label color={t.text} size={13} truncate>This thread is archived</Label>
       <div style={{ flexGrow: 1 }} />
