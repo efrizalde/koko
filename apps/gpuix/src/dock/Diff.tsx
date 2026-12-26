@@ -5,6 +5,7 @@ import { PROJECT_ROOTS_GIT_HISTORY_FEATURE, type BranchInfo, type Checkpoint, ty
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { branchSpoken } from '../kit/branchSpoken.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
@@ -136,6 +137,8 @@ export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: Branch
     return exact.concat(folded)
   }, [candidates, index, query])
   const start = Math.min(page, Math.max(0, Math.ceil(matches.length / BASE_PAGE_SIZE) - 1)) * BASE_PAGE_SIZE
+  const emptyText = `No branches match “${query.trim()}”`
+  const spoken = branchSpoken({ query, matches: matches.length, start, shown: Math.min(BASE_PAGE_SIZE, matches.length - start), emptyText })
   return <Menu align="end" minWidth={260} testId="diff-base-menu" open={open}
     onOpenChange={(next) => { setOpen(next); setPage(0); setQuery('') }}
     trigger={() => <Button size="sm" variant="ghost">{`Base: ${base ?? automatic ?? 'automatic'}`}</Button>}>
@@ -144,8 +147,9 @@ export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: Branch
       <SearchField testId="diff-base-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={(value) => { setPage(0); setQuery(value) }}
         onSubmit={() => { const first = matches[start]; if (first) { setOpen(false); onPick(first.name) } }} />
     </div>}
+    <div testId="diff-base-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     {matches.length === 0 && searchable
-      ? <MenuItem id="base-nomatch" label={`No branches match “${query.trim()}”`} disabled onSelect={() => {}} />
+      ? <MenuItem id="base-nomatch" label={emptyText} disabled onSelect={() => {}} />
       : <div key={start} style={{ display: 'flex', flexDirection: 'column', maxHeight: BASE_LIST_HEIGHT, overflowY: 'scroll' }}>
         {matches.slice(start, start + BASE_PAGE_SIZE).map((branch) => <MenuItem key={branch.name} id={`base-${branch.name}`} testId={`diff-base-item-${branch.name}`} label={branch.name} checked={base === branch.name} onSelect={() => onPick(branch.name)} />)}
       </div>}
