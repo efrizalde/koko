@@ -10,6 +10,7 @@ import { muted } from '../nav/overlay.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { avatarPickerSpoken } from './avatarPickerSpoken.ts'
 import { PalAvatarView } from './PalAvatar.tsx'
 import { squarePng } from './squarePng.ts'
 
@@ -68,24 +69,38 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
   const [custom, setCustom] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pickedName, setPickedName] = useState<string | null>(null)
+  const read = async (path: string) => {
+    if (busy) return
+    setBusy(true); setError(''); setPickedName(null)
+    try {
+      const picked = await readAvatarImage(path)
+      onImage(picked)
+      setPickedName(path.split(/[\\/]/).pop() || 'image')
+    } catch (failure) { setError(avatarProblem(failure)) } finally { setBusy(false) }
+  }
   const choose = async () => {
     if (busy) return
     const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Choose' })
     const path = paths?.[0]
-    if (!path) return
-    setBusy(true); setError('')
-    try { onImage(await readAvatarImage(path)) } catch (failure) { setError(avatarProblem(failure)) } finally { setBusy(false) }
+    if (path) await read(path)
+  }
+  const pickEmoji = (emoji: string) => {
+    if (busy) return
+    setError(''); setPickedName(null); onEmoji(emoji)
   }
   const current = avatar?.kind === 'emoji' ? avatar.emoji : null
   return (
     <div testId={testId} style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+      <div role="status" aria-live="polite" aria-label={avatarPickerSpoken({ busy, error, pickedName })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div
         role="button"
-        tabIndex={0}
+        tabIndex={busy ? -1 : 0}
         aria-label="Upload an image"
+        aria-disabled={busy || undefined}
         onClick={() => void choose()}
         onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void choose() }}
-        onFileDrop={(e) => { const path = e.paths?.[0]; if (path) { setBusy(true); setError(''); void readAvatarImage(path).then(onImage, (failure) => setError(avatarProblem(failure))).finally(() => setBusy(false)) } }}
+        onFileDrop={(e) => { const path = e.paths?.[0]; if (path) void read(path) }}
         style={{ display: 'flex', flexShrink: 0, borderRadius: 30, cursor: 'pointer' }}
       >
         <PalAvatarView avatar={avatar} name={name || 'Pal'} seed={seed} hue={hue} image={image} presetId={presetId} size={56} testId={`${testId}-preview`} />
@@ -97,11 +112,12 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
               key={emoji}
               testId={`${testId}-emoji-${emoji}`}
               role="radio"
-              tabIndex={0}
+              tabIndex={busy ? -1 : 0}
               aria-checked={current === emoji}
               aria-label={emoji}
-              onClick={() => onEmoji(emoji)}
-              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onEmoji(emoji) }}
+              aria-disabled={busy || undefined}
+              onClick={() => pickEmoji(emoji)}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') pickEmoji(emoji) }}
               style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, cursor: 'pointer',
                 backgroundColor: current === emoji ? ink(t, 0.12) : undefined, hover: { backgroundColor: ink(t, 0.08) },
@@ -118,11 +134,12 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
             value={custom}
             width={150}
             size="sm"
+            disabled={busy}
             testId={`${testId}-custom`}
             onChange={(value) => {
               setCustom(value)
               const emoji = firstGrapheme(value.trim())
-              if (emoji && /\p{Extended_Pictographic}/u.test(emoji)) onEmoji(emoji)
+              if (emoji && /\p{Extended_Pictographic}/u.test(emoji)) pickEmoji(emoji)
             }}
           />
           <Button size="sm" busy={busy} testId={`${testId}-upload`} onClick={() => void choose()}>{avatar?.kind === 'image' ? 'Replace image' : 'Upload image'}</Button>
