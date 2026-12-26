@@ -12,9 +12,11 @@
 // not archived, and the same thread can show in two panes, so local
 // state would lose a pending restore and allow a duplicate press.
 // Busy matches every pane showing that thread, but only the pane
-// that started the restore speaks, once at press. A remounted or
-// second pane stays busy and quiet. Another archived thread stays
-// usable while a restore runs elsewhere.
+// that started the restore speaks, once at press. ThreadPage keys
+// the bar by thread and machine, so archived A to B and back remounts
+// it with a new origin instead of reusing the announcer and speaking
+// again. A remounted or second pane stays busy and quiet. Another
+// archived thread stays usable while a restore runs elsewhere.
 export interface ArchivedBarRestore {
   title: string
   originId: string
@@ -23,6 +25,9 @@ export interface ArchivedBarRestore {
 export function archivedBarRestoreKey(threadId: string, machineId?: string): string {
   return `${machineId ?? ''}\0${threadId}`
 }
+
+/** React key for the bar instance. A shown identity change remounts it. */
+export const archivedBarInstanceKey = archivedBarRestoreKey
 
 export function archivedBarSpoken(restoring: ReadonlyMap<string, ArchivedBarRestore>, key: string, originId: string): string {
   const restore = restoring.get(key)

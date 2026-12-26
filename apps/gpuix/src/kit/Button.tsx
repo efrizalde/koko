@@ -46,8 +46,8 @@ export interface ButtonProps {
   /** A shortcut hint after the label, in the label's colour at 55% (`⌘↵`; `Ctrl+Enter` off macOS). The primary owns ⌘↵. */
   kbd?: string
   busy?: boolean
-  /** The busy spinner is visual only when the surface announcer carries the busy line. */
-  busySpinnerDecorative?: boolean
+  /** Busy spinner status label. Null when the surface announcer owns the busy line. */
+  busyLabel?: string | null
   disabled?: boolean
   onClick?: () => void
   /** Called on Enter/Space before `onClick` (keyboard-navigation flags such as `keyboardAnswer`). */
@@ -71,7 +71,7 @@ export interface ButtonProps {
   ref?: Ref<PublicInstance>
 }
 
-export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, busySpinnerDecorative = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style, autoFocus, ref }: ButtonProps) {
+export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, busyLabel, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style, autoFocus, ref }: ButtonProps) {
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const c = useControls()
@@ -129,7 +129,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...style,
       }}
     >
-      {busy ? <Spinner size={12} decorative={busySpinnerDecorative} /> : icon ? <Icon set={iconSet} source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform?.(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
+      {busy ? <Spinner size={12} label={busyLabel} /> : icon ? <Icon set={iconSet} source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform?.(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
       {labelNode}
       {kbd && <Label color={fg} size={g.font - 1} lineHeight={g.line} weight={500} style={{ opacity: 0.55, marginLeft: 2, pointerEvents: 'none' }}>{shortcutLabel(kbd)}</Label>}
       {trailing}

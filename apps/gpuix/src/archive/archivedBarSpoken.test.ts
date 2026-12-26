@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { archivedBarRestoreKey, archivedBarRestoring, archivedBarSpoken, beginArchivedBarRestore, endArchivedBarRestore, subscribeArchivedBarRestoring } from './archivedBarSpoken.ts'
+import { archivedBarInstanceKey, archivedBarRestoreKey, archivedBarRestoring, archivedBarSpoken, beginArchivedBarRestore, endArchivedBarRestore, subscribeArchivedBarRestoring } from './archivedBarSpoken.ts'
 
 test('archived bar speaks restoring by pinned title and stays quiet idle', () => {
   const key = archivedBarRestoreKey('thread-a')
@@ -41,5 +41,24 @@ test('pending restore survives unmount and blocks duplicates across panes', () =
     endArchivedBarRestore(key)
     endArchivedBarRestore(other)
     unsubscribe()
+  }
+})
+
+test('archived A to B and back remounts instead of speaking twice', () => {
+  const keyA = archivedBarRestoreKey('thread-a', 'machine-1')
+  const keyB = archivedBarRestoreKey('thread-b', 'machine-1')
+  try {
+    expect(beginArchivedBarRestore(keyA, 'Fix the login redirect', 'pane-a-first')).toBe(true)
+    expect(archivedBarSpoken(archivedBarRestoring(), keyA, 'pane-a-first')).toBe('Bringing Fix the login redirect back.')
+    // ThreadPage keys the bar by shown identity, so each switch remounts
+    // it with a fresh origin. Returning to A stays busy and quiet.
+    expect(archivedBarInstanceKey('thread-a', 'machine-1')).not.toBe(archivedBarInstanceKey('thread-b', 'machine-1'))
+    expect(archivedBarSpoken(archivedBarRestoring(), keyB, 'pane-b')).toBe('')
+    expect(archivedBarInstanceKey('thread-b', 'machine-1')).not.toBe(archivedBarInstanceKey('thread-a', 'machine-1'))
+    expect(archivedBarRestoring().has(keyA)).toBe(true)
+    expect(archivedBarSpoken(archivedBarRestoring(), keyA, 'pane-a-returned')).toBe('')
+    expect(beginArchivedBarRestore(keyA, 'Fix the login redirect', 'pane-a-returned')).toBe(false)
+  } finally {
+    endArchivedBarRestore(keyA)
   }
 })

@@ -38,7 +38,7 @@ export function ArchivedBar({ thread, machineId }: { thread: Thread; machineId?:
       <Icon source={N.archive} size={14} color={muted(t)} />
       <Label color={t.text} size={13} truncate>This thread is archived</Label>
       <div style={{ flexGrow: 1 }} />
-      <Button size="sm" testId="archived-bar-unarchive" busy={busy} busySpinnerDecorative onClick={() => void unarchive()}>Unarchive</Button>
+      <Button size="sm" testId="archived-bar-unarchive" busy={busy} busyLabel={null} onClick={() => void unarchive()}>Unarchive</Button>
     </div>
   )
 }
