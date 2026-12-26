@@ -10,7 +10,7 @@ import { muted } from '../nav/overlay.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { avatarPickerCurrentResult, avatarPickerSpoken, type AvatarPickerResult } from './avatarPickerSpoken.ts'
+import { advanceAvatarPickerIdentity, avatarPickerCurrentResult, avatarPickerIdentityKey, avatarPickerSpoken, type AvatarPickerIdentity, type AvatarPickerResult } from './avatarPickerSpoken.ts'
 import { PalAvatarView } from './PalAvatar.tsx'
 import { squarePng } from './squarePng.ts'
 
@@ -72,9 +72,12 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
   const [locked, setLocked] = useState(false)
   const inFlight = useRef(false)
   const identity = JSON.stringify([seed, avatar, presetId ?? null])
-  const identityRef = useRef(identity)
-  identityRef.current = identity
-  const { error, pickedName } = avatarPickerCurrentResult(result, identity, image)
+  const identityStateRef = useRef<AvatarPickerIdentity>({ value: identity, epoch: 0 })
+  identityStateRef.current = advanceAvatarPickerIdentity(identityStateRef.current, identity)
+  const identityKey = avatarPickerIdentityKey(identityStateRef.current)
+  const identityRef = useRef(identityKey)
+  identityRef.current = identityKey
+  const { error, pickedName } = avatarPickerCurrentResult(result, identityKey, image)
   const busy = busyFor !== null
   const begin = () => {
     if (inFlight.current) return false
@@ -117,7 +120,7 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
   const current = avatar?.kind === 'emoji' ? avatar.emoji : null
   return (
     <div testId={testId} style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-      <div role="status" aria-live="polite" aria-label={avatarPickerSpoken({ busy: busyFor === identity, error, pickedName })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <div role="status" aria-live="polite" aria-label={avatarPickerSpoken({ busy: busyFor === identityKey, error, pickedName })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div
         role="button"
         tabIndex={locked ? -1 : 0}
