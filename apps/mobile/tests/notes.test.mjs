@@ -444,6 +444,18 @@ test("a saved message quotes the text and anchors the From link to its seq", () 
   );
 });
 
+test("an excerpt comment sits between the quote and the link", () => {
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, { comment: "  this fixed the cold start  " }),
+    "> warm the cache\n\nthis fixed the cold start\n\n[From Thread](koko://thread/thread-1?seq=7)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, { comment: "   " }),
+    "> warm the cache\n\n[From Thread](koko://thread/thread-1?seq=7)",
+    "a blank comment writes nothing",
+  );
+});
+
 test("a note names its author: you, the Coordinator, its thread, or an agent", () => {
   const threads = [
     { id: "lead", title: "Lead", coordinator_project_id: "p1" },

@@ -43,12 +43,25 @@ export function checklistBadge(note: Pick<NoteSummary, "checklist">) {
   return total > 0 ? `${done}/${total}` : "";
 }
 
+/** A selection excerpt, as opposed to a whole message (#312). */
+export interface SavedExcerpt {
+  /** The saver's own words, kept between the quote and the link. */
+  comment?: string;
+}
+
 /**
  * What "Save to note" writes for a message: the text as a quote, then a
  * "From <thread>" link naming the source message by seq, so opening it can
- * jump back to that message. Same shape desktop writes.
+ * jump back to that message. Same shape desktop writes. An optional
+ * comment on an excerpt sits between the quote and the link.
  */
-export function savedMessageMarkdown(text: string, threadTitle: string, threadId: string, seq?: number): string {
+export function savedMessageMarkdown(
+  text: string,
+  threadTitle: string,
+  threadId: string,
+  seq?: number,
+  excerpt?: SavedExcerpt,
+): string {
   const quote = text
     .trim()
     .split("\n")
@@ -56,7 +69,8 @@ export function savedMessageMarkdown(text: string, threadTitle: string, threadId
     .join("\n");
   const label = threadTitle.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&").trim() || "Untitled thread";
   const anchor = seq && Number.isSafeInteger(seq) && seq > 0 ? `?seq=${seq}` : "";
-  return `${quote}\n\n[From ${label}](koko://thread/${threadId}${anchor})`;
+  const said = excerpt?.comment?.trim() ? `\n\n${excerpt.comment.trim()}` : "";
+  return `${quote}${said}\n\n[From ${label}](koko://thread/${threadId}${anchor})`;
 }
 
 /** Pinned first, then most recently edited. */
