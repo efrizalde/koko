@@ -16,7 +16,8 @@ import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { resolveAction } from '../problems/actions.ts'
 import { getState } from '../state.ts'
 import { formatBytes, formatDuration } from './recordTimeline.ts'
-import { dismissRecording, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
+import { dismissRecording, recordState, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
+import { claimRecordSpoken, recordSpoken } from './recordSpoken.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 const recordIcon = glyph('record')
@@ -83,19 +84,30 @@ export function RecordStrip({ threadId }: { threadId: string }) {
   const t = useTheme(), s = useRecording(threadId)
   const elapsed = useElapsed(s.startedAt, s.phase === 'recording')
   const { renderer } = useGpuix()
-  const [saved, setSaved] = useState<string | null>(null)
-  if (s.phase === 'idle') return null
+  const [savedCopy, setSavedCopy] = useState<{ threadId: string, resultPath: string, target: string } | null>(null)
+  const saved = savedCopy?.threadId === threadId && savedCopy.resultPath === s.result?.path ? savedCopy.target : null
+  const [spoken, setSpoken] = useState<{ threadId: string, line: string }>({ threadId, line: '' })
+  const line = recordSpoken(s, saved)
+  const signature = `${s.revision}:${saved ?? ''}`
+  useEffect(() => {
+    if (claimRecordSpoken(threadId, signature)) setSpoken({ threadId, line })
+    else setSpoken(current => current.threadId === threadId ? { threadId, line: '' } : current)
+  }, [threadId, signature, line])
+  const announcer = <div testId="preview-record-announcer" role="status" aria-live="polite" aria-label={spoken.threadId === threadId ? spoken.line : ''} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  if (s.phase === 'idle') return announcer
   const saveCopy = async () => {
+    const resultPath = s.result?.path
+    if (!resultPath) return
     const folders = await renderer?.promptForPaths?.({ directories: true, files: false, prompt: 'Save recording' })
     const folder = folders?.[0]
-    if (!folder) return
+    if (!folder || recordState(threadId).result?.path !== resultPath) return
     const target = saveRecordingCopy(threadId, folder)
-    if (target) setSaved(target)
+    if (target) setSavedCopy({ threadId, resultPath, target })
   }
   const owner = browserOwner(threadId)
   const projectId = getState().threads.find(thread => thread.id === owner)?.project_id ?? ''
   const install = s.needsFfmpeg ? resolveAction({ id: 'install_tool', label: 'Install ffmpeg', params: { tool: 'ffmpeg' } }, { projectId, retry: () => void retryExport(threadId) }, 'preview-record-install') : null
-  return <div testId="preview-record-strip" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.surfaceDivider, backgroundColor: t.buttonSecondary }}>
+  return <>{announcer}<div testId="preview-record-strip" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.surfaceDivider, backgroundColor: t.buttonSecondary }}>
     {s.phase === 'recording' && <>
       <RecordDot />
       <Label color={ink(t, 0.9)} size={12} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`Recording ${formatDuration(elapsed)}`}</Label>
@@ -127,5 +139,5 @@ export function RecordStrip({ threadId }: { threadId: string }) {
       {s.needsFfmpeg && <Button size="sm" variant="ghost" testId="preview-record-retry" onClick={() => void retryExport(threadId)}>Finish export</Button>}
       <IconButton icon={A.dismissRecording} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
     </>}
-  </div>
+  </div></>
 }

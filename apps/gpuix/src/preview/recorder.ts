@@ -43,6 +43,8 @@ export interface RecordResult {
 
 export interface RecordState {
   phase: RecordPhase
+  /** Advances only when the strip's spoken result changes, not per frame. */
+  revision: number
   startedAt: number
   frames: number
   events: number
@@ -56,7 +58,7 @@ export interface RecordState {
   settings: RecordSettings
 }
 
-const idle = (settings: RecordSettings): RecordState => ({ phase: 'idle', startedAt: 0, frames: 0, events: 0, maskedKeys: 0, settings })
+const idle = (settings: RecordSettings): RecordState => ({ phase: 'idle', revision: 0, startedAt: 0, frames: 0, events: 0, maskedKeys: 0, settings })
 const states = new Map<string, RecordState>()
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach(listener => listener())
@@ -68,7 +70,12 @@ export const subscribeRecordings = (listener: () => void) => { listeners.add(lis
 export const recordingThreads = () => [...states].filter(([, s]) => s.phase === 'recording').map(([id]) => id)
 
 function patch(threadId: string, next: Partial<RecordState>) {
-  states.set(threadId, { ...recordState(threadId), ...next })
+  const current = recordState(threadId)
+  const spokenChanged = (next.phase !== undefined && next.phase !== current.phase)
+    || (next.error !== undefined && next.error !== current.error)
+    || (next.result !== undefined && next.result !== current.result)
+    || (next.needsFfmpeg !== undefined && next.needsFfmpeg !== current.needsFfmpeg)
+  states.set(threadId, { ...current, ...next, revision: current.revision + (spokenChanged ? 1 : 0) })
   emit()
 }
 
