@@ -57,6 +57,7 @@ pub async fn identity(kind: ProviderKind, context: &ProbeContext) -> (AccountSta
         ProviderKind::Pi => pi_identity(context),
         ProviderKind::Antigravity => antigravity_identity(context).await,
         ProviderKind::GrokBuild => grok_identity(context).await,
+        ProviderKind::Muse => crate::muse::account::identity(context, home_dir(context).as_deref()).await,
         // An ACP agent says nothing about who is signed in; a failed start says it needs a sign-in.
         ProviderKind::Acp => (AccountStatus::Unknown, None),
     }
@@ -421,7 +422,9 @@ pub fn login_args(kind: ProviderKind, mode: AccountLoginMode, upstream: Option<&
         (ProviderKind::Opencode, AccountLoginMode::Terminal) => Ok(strings(&["auth", "login"])),
         // Prints the sign-in page and waits; the page can be opened on any machine.
         (ProviderKind::GrokBuild, AccountLoginMode::Browser) => Ok(strings(&["login", "--device-auth"])),
-        (ProviderKind::GrokBuild, AccountLoginMode::Terminal) => Ok(strings(&["login"])),
+        (ProviderKind::GrokBuild | ProviderKind::Muse, AccountLoginMode::Terminal) => Ok(strings(&["login"])),
+        // Prints a page and the code to confirm there, and waits.
+        (ProviderKind::Muse, AccountLoginMode::Browser) => Ok(strings(&["login"])),
         // Interactive native /login selects the upstream provider; the caller types it.
         (ProviderKind::Pi, AccountLoginMode::Terminal) => Ok(Vec::new()),
         // Bare `agy` opens its interface and starts Google's browser sign-in when signed out.
@@ -434,7 +437,7 @@ pub fn login_args(kind: ProviderKind, mode: AccountLoginMode, upstream: Option<&
 pub fn sign_out_args(kind: ProviderKind, upstream: Option<&str>) -> Option<Vec<String>> {
     match kind {
         ProviderKind::ClaudeCode => Some(vec!["auth".into(), "logout".into()]),
-        ProviderKind::Codex | ProviderKind::GrokBuild => Some(vec!["logout".into()]),
+        ProviderKind::Codex | ProviderKind::GrokBuild | ProviderKind::Muse => Some(vec!["logout".into()]),
         ProviderKind::Omp => upstream.map(|upstream| vec!["logout".into(), upstream.into()]),
         _ => None,
     }

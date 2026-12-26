@@ -1727,7 +1727,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 }
 
 fn resumes_settled_turns(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity)
+    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity | ProviderKind::Muse)
 }
 
 /// Harnesses with no system channel: Koko's instructions block is the start of the first prompt.
@@ -2999,7 +2999,7 @@ impl Orchestrator {
         } else {
             Vec::new()
         };
-        let permission_mode = if session.id.starts_with("cursor-sdk:") {
+        let permission_mode = if session.id.starts_with("cursor-sdk:") || session.provider == ProviderKind::Muse {
             default_provider_permission(session.provider, settings.default_permission_mode)
         } else {
             settings.default_permission_mode
@@ -4181,6 +4181,7 @@ impl Orchestrator {
                         | ProviderKind::Cursor
                         | ProviderKind::ClaudeCode
                         | ProviderKind::GrokBuild
+                        | ProviderKind::Muse
                 )
             {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
@@ -10542,6 +10543,9 @@ fn merge_task_stats(current: &mut RuntimeTaskStats, update: RuntimeTaskStats) {
 fn default_provider_permission(provider: ProviderKind, mode: PermissionMode) -> PermissionMode {
     if provider == ProviderKind::Cursor && !matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess) {
         PermissionMode::Auto
+    } else if provider == ProviderKind::Muse && mode == PermissionMode::Supervised {
+        // Muse never asks before an edit: Allow edits still asks before each command.
+        PermissionMode::AcceptEdits
     } else {
         mode
     }
@@ -10612,7 +10616,7 @@ fn generic_runtime_task_for_provider(provider: ProviderKind, call: &ToolCall) ->
         ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Omp => None,
         // Antigravity's subagent calls stay tool cards: no guessed task rows or child threads.
         ProviderKind::Antigravity => None,
-        ProviderKind::GrokBuild => None,
+        ProviderKind::GrokBuild | ProviderKind::Muse => None,
         // The generic ACP contract has no subagents (T3 Code), so no guessed ones either.
         ProviderKind::Acp => None,
         ProviderKind::Opencode if task.kind == RuntimeTaskKind::Agent => None,
@@ -12138,6 +12142,8 @@ mod tests {
         assert_eq!(default_provider_permission(ProviderKind::Cursor, PermissionMode::AcceptEdits), PermissionMode::Auto);
         assert_eq!(default_provider_permission(ProviderKind::Cursor, PermissionMode::FullAccess), PermissionMode::FullAccess);
         assert_eq!(default_provider_permission(ProviderKind::ClaudeCode, PermissionMode::Supervised), PermissionMode::Supervised);
+        assert_eq!(default_provider_permission(ProviderKind::Muse, PermissionMode::Supervised), PermissionMode::AcceptEdits);
+        assert_eq!(default_provider_permission(ProviderKind::Muse, PermissionMode::Auto), PermissionMode::Auto);
     }
 
     #[tokio::test]

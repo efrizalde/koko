@@ -160,7 +160,7 @@ describe('searchSettings', () => {
   // raise the pin in the same change with the reason it stays unindexed.
   // Lower the pin when a row gains a searchId.
   const UNINDEXED_ROWS: Record<string, number> = {
-    'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 3, 'Appearance.tsx': 10,
+    'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 2, 'ApiKeyRow.tsx': 1, 'Appearance.tsx': 10,
     'Compaction.tsx': 2, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
     'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
     'InstalledAgents.tsx': 1, 'Keyboard.tsx': 7, 'Machines.tsx': 20, 'Memory.tsx': 1,

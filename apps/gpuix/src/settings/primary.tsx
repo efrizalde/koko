@@ -2,6 +2,7 @@ import type { AgentPage } from './agentPages.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { AntigravitySetup } from './Antigravity.tsx'
+import { MuseSetup } from './Muse.tsx'
 import { CompactionSection } from './Compaction.tsx'
 import { HelperHealthNotice } from './HelperHealth.tsx'
 import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
@@ -209,6 +210,7 @@ function ProviderList() {
     <AcpAgents />
     <CursorAccountSection setup={cursor} />
     <AntigravitySetup />
+    <MuseSetup />
   </>
 }
 

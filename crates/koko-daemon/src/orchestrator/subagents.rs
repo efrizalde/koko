@@ -135,6 +135,11 @@ fn forwards_transcript(provider: ProviderKind, task: &RuntimeTask) -> bool {
         ProviderKind::Cursor => task.id.starts_with("cursor-sdk:"),
         ProviderKind::Antigravity => task.id.starts_with("agy:"),
         ProviderKind::GrokBuild => task.id.starts_with(koko_drivers::grok::TASK_PREFIX),
+        // Muse's workflows report progress and results, not their agents' conversations.
+        ProviderKind::Muse => {
+            task.id.starts_with(koko_drivers::muse::TASK_PREFIX)
+                && !matches!(task.provider_type.as_deref(), Some("workflow" | "workflow agent"))
+        }
         ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Acp => false,
     }
 }
