@@ -561,6 +561,12 @@ export interface Space {
 export type ThreadStatus =
   "idle" | "running" | "awaiting-approval" | "failed" | "archived";
 
+/**
+ * A durable problem that keeps a thread from being read normally. Names
+ * the failure class only, never stored content.
+ */
+export type ThreadProblem = "stored_event_unreadable";
+
 export interface WorktreeInfo {
   path: string;
   branch: string;
@@ -578,6 +584,12 @@ export interface Thread {
   effort?: string | null;
   permission_mode: PermissionMode;
   status: ThreadStatus;
+  /**
+   * Set when startup recovery found this thread's stored events unreadable.
+   * Only recovery writes it; status stays `failed`, or `archived` for an
+   * archived thread. Wording lives in `threadProblem.ts`.
+   */
+  problem?: ThreadProblem | null;
   worktree?: WorktreeInfo | null;
   cwd: string;
   provider_session_id?: string | null;

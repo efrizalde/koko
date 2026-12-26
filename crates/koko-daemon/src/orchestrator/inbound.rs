@@ -767,6 +767,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -1047,7 +1048,7 @@ impl Orchestrator {
         let threads = self.inner.store.threads_list(None, true)?;
         for thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
             if let Err(error) = self.recover_inbound_thread(thread.clone()).await {
-                self.isolate_recovery_failure(damaged, &thread, &error, true);
+                self.isolate_recovery_failure(damaged, &thread, &error);
             }
         }
         Ok(())

@@ -2462,9 +2462,9 @@ impl Orchestrator {
     ///
     ///
     /// One thread whose stored events cannot be decoded must not stop the
-    /// daemon: its recovery is isolated, it is marked Failed by thread row
-    /// only, and every other thread recovers as usual. The stored events
-    /// stay untouched.
+    /// daemon: its recovery is isolated, it is marked with a named problem
+    /// state by thread row only, and every other thread recovers as usual.
+    /// The stored events stay untouched.
     pub async fn recover_after_restart(&self) -> Result<()> {
         self.forget_retired_resend_markers();
         self.fail_all_subagent_messages("Not delivered — native session ended before delivery could be confirmed.")?;
@@ -2477,7 +2477,7 @@ impl Orchestrator {
                 continue;
             }
             if let Err(error) = self.recover_running_thread(t.clone()) {
-                self.isolate_recovery_failure(&mut damaged, &t, &error, true);
+                self.isolate_recovery_failure(&mut damaged, &t, &error);
             }
         }
         self.inbound_recover_after_restart(&mut damaged).await?;
@@ -2537,34 +2537,33 @@ impl Orchestrator {
     }
 
     /// Record one thread's recovery failure without stopping the pass.
-    /// Decode damage marks the thread Failed when `mark_failed` is set;
-    /// other failures keep the status so the next launch retries.
-    fn isolate_recovery_failure(&self, damaged: &mut HashSet<ThreadId>, thread: &Thread, error: &anyhow::Error, mark_failed: bool) {
+    /// Decode damage marks the named problem state from every pass,
+    /// including the whole-store scan, so an idle damaged thread is
+    /// marked too. Other failures keep the status so the next launch
+    /// retries.
+    fn isolate_recovery_failure(&self, damaged: &mut HashSet<ThreadId>, thread: &Thread, error: &anyhow::Error) {
         tracing::warn!(
             thread_id = %thread.id,
             failure = %recovery_failure(error),
             "could not recover a thread after the restart; other threads continue"
         );
         damaged.insert(thread.id);
-        if mark_failed && is_decode_failure(error) {
-            self.mark_thread_failed(thread);
+        if is_decode_failure(error) {
+            self.mark_thread_damaged(thread);
         }
     }
 
-    /// Mark a decode-damaged thread Failed by thread row only. No event is
-    /// appended, so the damaged log stays byte-identical. Best effort: a
-    /// failed write warns and leaves the thread for the next launch.
-    fn mark_thread_failed(&self, thread: &Thread) {
-        if matches!(thread.status, ThreadStatus::Archived | ThreadStatus::Failed) {
-            return;
-        }
-        let mut failed = thread.clone();
-        failed.status = ThreadStatus::Failed;
-        if let Err(error) = self.inner.store.thread_upsert(&failed) {
+    /// Mark a decode-damaged thread by thread row only: the problem marker
+    /// names why it cannot be read, status becomes Failed, and an archived
+    /// thread stays archived. No event is appended, so the damaged log
+    /// stays byte-identical. Best effort: a failed write warns and leaves
+    /// the thread for the next launch.
+    fn mark_thread_damaged(&self, thread: &Thread) {
+        if let Err(error) = self.inner.store.thread_mark_problem(thread.id, ThreadProblem::StoredEventUnreadable) {
             tracing::warn!(
                 thread_id = %thread.id,
                 failure = %recovery_failure(&error),
-                "could not mark a damaged thread failed; it retries on the next start"
+                "could not mark a damaged thread; it retries on the next start"
             );
         }
     }
@@ -3081,6 +3080,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -3443,6 +3443,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: params.interaction_mode.unwrap_or_default(),
@@ -12204,6 +12205,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -12685,6 +12687,7 @@ mod tests {
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
                 last_turn_attention: None,
+                problem: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
@@ -18438,14 +18441,18 @@ for line in sys.stdin:
         assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
         let healthy_kinds: Vec<_> = fixture.store.events_for_thread(healthy.id).unwrap().iter().map(|event| event.payload.kind()).collect();
         assert!(healthy_kinds.contains(&"turn_completed") && healthy_kinds.contains(&"provider_notice"), "{healthy_kinds:?}");
-        assert_eq!(fixture.store.thread_get(damaged.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        let marked = fixture.store.thread_get(damaged.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
         assert_eq!(raw_events(&fixture, damaged.id), before, "damaged rows stay byte-identical");
         assert!(fixture.store.events_for_thread(damaged.id).is_err(), "nothing was silently dropped or rewritten");
 
         // A second start appends nothing to the damaged log either.
         fixture.orchestrator.recover_after_restart().await.unwrap();
         assert_eq!(raw_events(&fixture, damaged.id), before);
-        assert_eq!(fixture.store.thread_get(damaged.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        let marked = fixture.store.thread_get(damaged.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
     }
 
     #[tokio::test]
@@ -18465,8 +18472,34 @@ for line in sys.stdin:
         fixture.orchestrator.recover_after_restart().await.unwrap();
 
         assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
-        assert_eq!(fixture.store.thread_get(record.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        let marked = fixture.store.thread_get(record.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
         assert_eq!(raw_events(&fixture, record.id), before);
+    }
+
+    #[tokio::test]
+    async fn damaged_idle_and_archived_threads_are_marked_by_the_whole_store_scan() {
+        let fixture = Fixture::on_disk();
+        let healthy = healthy_running_thread(&fixture);
+        let idle = fixture.thread(ThreadStatus::Idle);
+        seed_raw_event(&fixture, idle.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let idle_before = raw_events(&fixture, idle.id);
+        let archived = fixture.thread(ThreadStatus::Archived);
+        seed_raw_event(&fixture, archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let archived_before = raw_events(&fixture, archived.id);
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        let marked_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
+        assert_eq!(marked_idle.status, ThreadStatus::Failed);
+        assert_eq!(marked_idle.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, idle.id), idle_before);
+        let marked_archived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(marked_archived.status, ThreadStatus::Archived, "archived stays archived");
+        assert_eq!(marked_archived.problem, Some(ThreadProblem::StoredEventUnreadable));
+        assert_eq!(raw_events(&fixture, archived.id), archived_before);
     }
 
     #[tokio::test]
@@ -18485,7 +18518,9 @@ for line in sys.stdin:
         fixture.orchestrator.recover_after_restart().await.unwrap();
 
         assert_eq!(fixture.store.thread_get(healthy.id).unwrap().unwrap().status, ThreadStatus::Idle);
-        assert_eq!(fixture.store.thread_get(damaged.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        let marked = fixture.store.thread_get(damaged.id).unwrap().unwrap();
+        assert_eq!(marked.status, ThreadStatus::Failed);
+        assert_eq!(marked.problem, Some(ThreadProblem::StoredEventUnreadable));
         assert_eq!(raw_events(&fixture, damaged.id), before);
     }
 

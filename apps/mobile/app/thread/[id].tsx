@@ -34,6 +34,8 @@ import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { SideChatBar } from "../../src/features/SideChatBar";
 import { CompareBar } from "../../src/features/CompareBar";
+import { DamagedBanner } from "../../src/features/DamagedBanner";
+import { THREAD_PROBLEM_TITLE, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
@@ -804,8 +806,9 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // The spoken blocked reason stays separate from the visual placeholder:
   // a working subagent placeholder invites a message, so it must not ride
   // the input name as if it explained a block.
-  const composerBlockedReason =
-    thread?.read_only && !thread?.subagent
+  const composerBlockedReason = threadHasProblem(thread)
+    ? THREAD_PROBLEM_TITLE
+    : thread?.read_only && !thread?.subagent
       ? "This thread is read-only. It can no longer be continued."
       : thread?.inbound
         ? "This thread only records tool calls from another machine"
@@ -1415,6 +1418,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
+              <DamagedBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {capsule && (
@@ -1447,6 +1451,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   !connection.open ||
                   !snapshot.loaded ||
                   thread?.status === "archived" ||
+                  threadHasProblem(thread) ||
                   !!thread?.moved ||
                   !!thread?.inbound ||
                   !!thread?.read_only ||

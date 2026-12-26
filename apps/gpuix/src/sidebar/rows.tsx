@@ -32,6 +32,7 @@ import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
 import { dropFilesOnRow } from './fileDrop.ts'
 import { nameIsTruncated } from './projectNameTooltip.ts'
+import { threadHasProblem } from '../../../../packages/koko-client/src/threadProblem.ts'
 import { threadStatusLabel } from './statusLabel.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
@@ -234,9 +235,9 @@ type GlyphState = 'pending' | 'working' | 'failed' | 'monitoring' | 'unread' | '
  * the way `IconSwap` does (the old glyph shrinks and blurs out while the new one grows in, 250 ms), and a failed or unread dot that
  * appears after the row first rendered also pops, like "Pending". The box keeps its size, so the swap never moves the row.
  */
-export function StatusGlyph({ status, activity, unread, pinned = false, badge, tipOpen }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean; badge?: string | null; tipOpen?: boolean }) {
+export function StatusGlyph({ status, activity, unread, pinned = false, badge, problem = false, tipOpen }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean; badge?: string | null; problem?: boolean; tipOpen?: boolean }) {
   const t = useTheme()
-  const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
+  const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : problem || status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
   // Every state owns a silhouette, not a dot told apart by colour alone:
   // hourglass waits, octagon failed, radar watches, envelope is unread.
   const glyph =
@@ -247,7 +248,7 @@ export function StatusGlyph({ status, activity, unread, pinned = false, badge, t
     : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : state === 'pinned' ? <Icon source={N.pinFilled} size={12} color={muted(t, 0.34)} />
     : null
-  const label = threadStatusLabel(status, activity, unread, pinned, badge)
+  const label = threadStatusLabel(status, activity, unread, pinned, badge, problem)
   const box = (
     <SwapOnChange kind="icon" active={state} style={{ width: 15, height: 15 }}>
       {glyph}
@@ -956,8 +957,9 @@ export const ThreadRow = memo(function ThreadRow({
   // apart from the unread dot; it stays until the mention is seen or dismissed.
   const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
-  const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge)
-  const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
+  const problem = threadHasProblem(thread)
+  const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
+  const hasGlyph = thread.status !== 'idle' || problem || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
   const dim = settle === 'reopen' && !selected && !hover && !rowFocus.focused && !renaming
   const secondary = dim ? settledInk(t) : t.textSecondary
@@ -1124,7 +1126,7 @@ export const ThreadRow = memo(function ThreadRow({
         {!reveal && (
           <div style={{ position: 'absolute', top: 0, bottom: activityView ? 18 : 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
             <FadeBack play={wasRevealed} style={{ width: 15 }}>
-              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} tipOpen={rowFocus.focused ? true : undefined} />
+              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} problem={problem} tipOpen={rowFocus.focused ? true : undefined} />
             </FadeBack>
           </div>
         )}

@@ -176,6 +176,12 @@ impl Orchestrator {
         if self.inner.store.meta_get(&checkpoint_key(thread.id))?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(None);
         }
+        // Running and record threads get a full log read in their own
+        // recovery pass. Every other thread is checked here, so an idle
+        // or archived damaged log is marked instead of warning forever.
+        if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) && thread.inbound.is_none() {
+            self.inner.store.thread_events_readable(thread.id)?;
+        }
         let open = self.inner.store.open_work(thread.id)?;
         // A subagent thread's log also carries its own children's launch
         // rows; those settle here too, without syncing a child twice.
@@ -194,12 +200,13 @@ impl Orchestrator {
     pub(super) async fn reconcile_open_work_after_restart(&self, damaged: &mut HashSet<ThreadId>) -> Result<()> {
         let mut scans = Vec::new();
         for thread in self.inner.store.threads_list(None, true)? {
-            // The scan only skips a damaged thread and records it; the
-            // running and record passes own the status decision.
+            // The scan marks decode damage itself: an idle damaged thread
+            // is in no later pass, and marking is idempotent for the
+            // running and record threads those passes revisit.
             match self.scan_open_work(thread.clone()) {
                 Ok(Some(scan)) => scans.push(scan),
                 Ok(None) => {}
-                Err(error) => self.isolate_recovery_failure(damaged, &thread, &error, false),
+                Err(error) => self.isolate_recovery_failure(damaged, &thread, &error),
             }
         }
 

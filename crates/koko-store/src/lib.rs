@@ -1025,6 +1025,21 @@ impl Store {
         self.with(|c| write_thread(c, t))
     }
 
+    /// Mark a thread with a durable problem state. Status becomes Failed,
+    /// except an archived thread stays archived with the marker beside it.
+    /// No event is appended, so a damaged log stays byte-identical.
+    pub fn thread_mark_problem(&self, id: ThreadId, problem: ThreadProblem) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET problem = ?2,
+                    status = CASE WHEN status = 'archived' THEN status ELSE 'failed' END
+                 WHERE id = ?1",
+                params![id.to_string(), problem.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The project's Coordinator thread. Archiving it clears the marker, so a
     /// project's slot is free again once its Coordinator is archived.
     pub fn project_coordinator_thread(&self, project_id: ProjectId) -> Result<Option<Thread>> {
@@ -2193,6 +2208,24 @@ impl Store {
 
     pub fn events_for_thread(&self, thread_id: ThreadId) -> Result<Vec<ThreadEvent>> {
         self.events_for_thread_through(thread_id, i64::MAX)
+    }
+
+    /// Decode every stored event of one thread and discard it, row by row,
+    /// so startup recovery can tell a damaged idle log from a healthy one
+    /// without holding the transcript in memory. Unknown kinds from a
+    /// newer build skip as they do on every whole-log read.
+    pub fn thread_events_readable(&self, thread_id: ThreadId) -> Result<()> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT payload FROM events WHERE thread_id = ?1 ORDER BY seq")?;
+            let mut rows = st.query([thread_id.to_string()])?;
+            let mut skipped = SkippedUnknownKinds::default();
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(0)?;
+                decode_stored_payload(&payload, &mut skipped).map_err(other)?;
+            }
+            skipped.log("checking a thread log at startup");
+            Ok(())
+        })
     }
 
     /// Every turn this thread's rewinds removed, oldest rewind first. Only
@@ -3499,7 +3532,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention, problem FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3657,6 +3690,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         snoozed_indefinitely: r.get(33)?,
         snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
         last_turn_attention: TurnAttentionPolicy::from_stored(r.get::<_, Option<String>>(39)?.as_deref()),
+        problem: ThreadProblem::from_stored(r.get::<_, Option<String>>(40)?.as_deref()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
@@ -4560,6 +4594,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4649,6 +4684,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4802,6 +4838,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4960,6 +4997,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -5863,6 +5901,7 @@ mod orchestration_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -6778,6 +6817,7 @@ mod coordinator_upgrade_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
