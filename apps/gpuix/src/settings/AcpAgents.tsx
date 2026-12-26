@@ -41,6 +41,7 @@ import { useResource } from './resource.ts'
 import { agentFacts, agentStatus, installFacts, installSteps, publisherName, registryOrder, shortDescription, splitArguments } from './acpAgentsModel.ts'
 import { agentsSpoken } from './agentsSpoken.ts'
 import { setProviderEnabled, useSettings } from './store.ts'
+import { agentPanelSpoken, type AgentPanelAction } from './agentPanelSpoken.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** How many agents "Agents you can add" shows before "Show all". */
@@ -170,6 +171,11 @@ function Inset({ children, gap = 10 }: { children: React.ReactNode; gap?: number
   return <div style={{ display: 'flex', flexDirection: 'column', gap, paddingLeft: 58, paddingRight: 18, paddingBottom: 16 }}>{children}</div>
 }
 
+/** Invisible polite live region for a panel action (`agentPanelSpoken.ts`), mounted across idle and busy. */
+function PanelAnnouncer({ action }: { action: AgentPanelAction | null }) {
+  return <div role="status" aria-live="polite" aria-label={agentPanelSpoken(action)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+}
+
 /** One key, pasted and saved ("Add key" on a row that needs one). */
 function KeyPanel({ agent, variable, onDone }: { agent: AcpAgentSummary; variable: AcpAuthEnvVar; onDone: (saved: boolean) => void }) {
   const [value, setValue] = useState('')
@@ -181,6 +187,7 @@ function KeyPanel({ agent, variable, onDone }: { agent: AcpAgentSummary; variabl
     catch (error) { toastProblem(error, { action: `save ${agent.name}’s key` }) } finally { setBusy(false) }
   }
   return <Inset>
+    <PanelAnnouncer action={busy ? { kind: 'key', agent: agent.name } : null} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <TextField testId={`acp-key-${variable.name}`} label={`${agent.name} API key`} secure={variable.secret !== false} autoFocus placeholder={`Paste your ${agent.name} API key`} value={value} onChange={setValue} onSubmit={() => void save()} width="100%" />
       <Button testId={`acp-key-save-${variable.name}`} variant="primary" size="sm" busy={busy} disabled={busy || !value.trim()} onClick={() => void save()}>Save</Button>
@@ -204,10 +211,10 @@ function KeysPanel({ agent, changed, onClose }: { agent: AcpAgentSummary; change
   const keys = [...advertised, ...extra]
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busy, setBusy] = useState<{ name: string; removing: boolean } | null>(null)
   const valid = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name.trim())
   const write = async (variable: string, next: string) => {
-    setBusy(variable)
+    setBusy({ name: variable, removing: !next })
     try {
       await requireClient().call('acp.agents.set_secret', { instance: agent.instance, name: variable, value: next })
       toast.success(next ? `${variable} saved` : `${variable} removed`)
@@ -216,16 +223,17 @@ function KeysPanel({ agent, changed, onClose }: { agent: AcpAgentSummary; change
     } catch (error) { toastProblem(error, { action: `save ${variable}` }) } finally { setBusy(null) }
   }
   return <Inset gap={8}>
+    <PanelAnnouncer action={busy ? { kind: 'variable', name: busy.name, removing: busy.removing } : null} />
     {keys.length === 0 && <Label color={t.textSecondary} size={13} lineHeight={19.5}>{`${agent.name} doesn’t name a key it reads. If its documentation names one, save it below.`}</Label>}
     {keys.map((variable) => <div key={variable.name} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28 }}>
       <Label color={t.text} size={13} lineHeight={18} font={FONT_MONO}>{variable.name}</Label>
       <Label color={t.textSecondary} size={12} lineHeight={16} style={{ flexGrow: 1 }}>{variable.set ? 'Saved' : 'Not set'}</Label>
-      {variable.set && <Button testId={`acp-key-remove-${variable.name}`} variant="ghost" size="sm" danger busy={busy === variable.name} disabled={!!busy} onClick={() => void write(variable.name, '')}>Remove</Button>}
+      {variable.set && <Button testId={`acp-key-remove-${variable.name}`} variant="ghost" size="sm" danger busy={busy?.name === variable.name} disabled={!!busy} onClick={() => void write(variable.name, '')}>Remove</Button>}
     </div>)}
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <TextField testId={`acp-add-key-name-${agent.instance}`} label="Variable" mono placeholder="API_KEY" value={name} onChange={setName} width={150} invalid={!!name.trim() && !valid} />
       <TextField testId={`acp-add-key-value-${agent.instance}`} label="Key" secure placeholder="Key" value={value} onChange={setValue} onSubmit={() => { if (valid && value.trim() && !busy) void write(name.trim(), value.trim()) }} width="100%" />
-      <Button testId={`acp-add-key-save-${agent.instance}`} variant="primary" size="sm" busy={busy === name.trim()} disabled={!!busy || !valid || !value.trim()} onClick={() => void write(name.trim(), value.trim())}>Save</Button>
+      <Button testId={`acp-add-key-save-${agent.instance}`} variant="primary" size="sm" busy={busy?.name === name.trim()} disabled={!!busy || !valid || !value.trim()} onClick={() => void write(name.trim(), value.trim())}>Save</Button>
       <Button testId={`acp-keys-close-${agent.instance}`} variant="ghost" size="sm" onClick={onClose}>Done</Button>
     </div>
   </Inset>
@@ -245,6 +253,7 @@ function CommandPanel({ agent, onDone }: { agent: AcpAgentSummary; onDone: (save
     catch (error) { toastProblem(error, { action: `save ${agent.name}’s command` }) } finally { setBusy(false) }
   }
   return <Inset>
+    <PanelAnnouncer action={busy ? { kind: 'command', agent: agent.name } : null} />
     <FieldLabel>Program</FieldLabel>
     <TextField testId={`acp-command-program-${agent.instance}`} label="Program" mono placeholder="/usr/local/bin/my-agent" value={program} onChange={setProgram} width="100%" />
     {local && <FieldLabel>Arguments, one per line</FieldLabel>}
@@ -267,10 +276,12 @@ function TerminalPanel({ agent, onClose }: { agent: AcpAgentSummary; onClose: ()
     catch (error) { toastProblem(error, { action: `sign in to ${agent.name}` }) } finally { setBusy(false) }
   }
   if (terminal) return <Inset>
+    <PanelAnnouncer action={null} />
     <div style={{ height: 260, display: 'flex' }}><TerminalScreen key={terminal.id} info={terminal} width={560} /></div>
     <div style={{ display: 'flex', justifyContent: 'flex-end' }}><Button testId="acp-terminal-done" size="sm" onClick={onClose}>Done</Button></div>
   </Inset>
   return <Inset>
+    <PanelAnnouncer action={busy ? { kind: 'terminal', agent: agent.name } : null} />
     <Label color={t.textSecondary} size={13} lineHeight={19.5}>{`Runs ${agent.name}’s own sign-in in a terminal. Its next thread starts with the new login.`}</Label>
     <div style={{ display: 'flex', gap: 8 }}>
       <Button testId={`acp-terminal-${agent.instance}`} variant="primary" size="sm" busy={busy} disabled={busy} onClick={() => void open()}>Open terminal</Button>
@@ -286,13 +297,15 @@ function LocalCommand({ onDone }: { onDone: (added: boolean) => void }) {
   const [program, setProgram] = useState('')
   const [args, setArgs] = useState('')
   const [busy, setBusy] = useState(false)
+  const [busyName, setBusyName] = useState('')
   const add = async () => {
-    setBusy(true)
+    setBusy(true); setBusyName(name.trim())
     try { const agent = await requireClient().call('acp.agents.add_local', { name: name.trim(), program: program.trim(), args: splitArguments(args) }); toast.success(`${agent.name} added`); onDone(true) }
     catch (error) { toastProblem(error, { action: 'add the agent' }) } finally { setBusy(false) }
   }
   const ready = !!name.trim() && !!program.trim() && !busy
   return <div testId="acp-local-form" style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 18, paddingRight: 18, paddingBottom: 16 }}>
+    <PanelAnnouncer action={busy ? { kind: 'local', name: busyName } : null} />
     <FieldLabel>Name</FieldLabel>
     <TextField testId="acp-local-name" label="Name" placeholder="My agent" value={name} onChange={setName} width="100%" />
     <FieldLabel>Program</FieldLabel>
