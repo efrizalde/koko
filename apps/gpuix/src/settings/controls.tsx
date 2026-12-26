@@ -23,6 +23,7 @@ import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { SharedMark } from './Mixed.tsx'
 import { SelectTrigger } from '../kit/SelectTrigger.tsx'
 import { Button } from '../kit/Button.tsx'
+import { selectSpoken } from './selectSpoken.ts'
 import { EASE } from '../motion/tokens.ts'
 import { land, landControl, revealHeader, SettingsList, useControlLanding, useLanding, type SettingsSectionId } from './anchor.ts'
 import { useGpuix } from '@gpuix/react'
@@ -57,6 +58,7 @@ export function Select({ value, onChange, options, label, disabled, testId, comp
   const current = options.find((o) => o.value === value)
   return <PickerMenu open={open} testId={testId} disabled={disabled} side="bottom" align="end" minWidth={190} onOpenChange={(next) => { setOpen(next); setQuery('') }} trigger={() => <SelectTrigger label={label} mark={current?.mark} open={open} disabled={disabled} minWidth={compact ? 96 : 144} maxWidth={248}>{current?.label ?? value}</SelectTrigger>}>
     {options.length > 10 && <SearchField label={`Search ${label}`} value={query} onChange={setQuery} width={230} />}
+    {options.length > 10 && <div role="status" aria-live="polite" aria-label={selectSpoken(query, filtered.length)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />}
     <virtual-list style={{ width: 250, height: Math.max(28, Math.min(filtered.length, 9) * 28) }}>
       {filtered.map((option) => <PickerItem key={option.value} id={option.value} testId={testId ? `${testId}-${option.value}` : undefined} disabled={option.disabled} onSelect={() => onChange(option.value)} style={{ height: 28 }}>{option.mark && <ProviderMark kind={option.mark} size={12} />}<HighlightedLabel text={option.label} ranges={rangesByValue.get(option.value)} color={t.text} size={12} style={{ flexGrow: 1 }} /><CheckMark color={t.text} visible={option.value === value} /></PickerItem>)}
     </virtual-list>
