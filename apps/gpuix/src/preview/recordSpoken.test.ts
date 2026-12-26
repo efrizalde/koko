@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { claimRecordSpoken, nextSavedCopyAttempt, recordSpoken, runSavedCopy, savedCopySignature } from './recordSpoken.ts'
+import { currentRecordAnnouncement, finishRecordAnnouncement, nextSavedCopyAttempt, offerRecordSpoken, recordSpoken, runSavedCopy, savedCopySignature } from './recordSpoken.ts'
+
+function drainRecordAnnouncements() {
+  for (let current = currentRecordAnnouncement(); current; current = currentRecordAnnouncement()) {
+    expect(finishRecordAnnouncement(current.id)).toBe(true)
+  }
+}
 
 describe('recordSpoken', () => {
   test('speaks each strip phase without elapsed time', () => {
@@ -13,23 +19,47 @@ describe('recordSpoken', () => {
     expect(recordSpoken({ phase: 'failed', error: 'Nothing was captured' }, null)).toBe('Recording not attached. Nothing was captured.')
   })
 
-  test('claims a transition once across panes and remounts', () => {
-    expect(claimRecordSpoken('thread-a', '1:')).toBe(true)
-    expect(claimRecordSpoken('thread-a', '1:')).toBe(false)
-    expect(claimRecordSpoken('thread-b', '1:')).toBe(true)
-    expect(claimRecordSpoken('thread-a', '2:')).toBe(true)
-    expect(claimRecordSpoken('thread-a', '2:/tmp/copy.mp4')).toBe(true)
+  test('queues a transition once across panes and remounts', () => {
+    expect(offerRecordSpoken('thread-a', '1:', 'Recording this tab.')).toBe(true)
+    expect(offerRecordSpoken('thread-a', '1:', 'Recording this tab.')).toBe(false)
+    expect(offerRecordSpoken('thread-b', '1:', 'Recording this tab.')).toBe(true)
+    expect(offerRecordSpoken('thread-a', '2:', 'Making the video.')).toBe(true)
+    expect(currentRecordAnnouncement()?.line).toBe('Recording this tab.')
+    drainRecordAnnouncements()
+    expect(offerRecordSpoken('thread-a', '2:', 'Making the video.')).toBe(false)
+    expect(currentRecordAnnouncement()).toBeNull()
   })
 
-  test('repeat saved copy to the same target claims again, including from a second pane', () => {
+  test('repeat saved copy to the same target queues again, including from a second pane', () => {
     const thread = 'thread-saved-copy-repeat'
     const firstPane = savedCopySignature(7, '/tmp/copy.mp4', nextSavedCopyAttempt())
     const secondPane = savedCopySignature(7, '/tmp/copy.mp4', nextSavedCopyAttempt())
     const repeat = savedCopySignature(7, '/tmp/copy.mp4', nextSavedCopyAttempt())
-    expect(claimRecordSpoken(thread, firstPane)).toBe(true)
-    expect(claimRecordSpoken(thread, firstPane)).toBe(false)
-    expect(claimRecordSpoken(thread, secondPane)).toBe(true)
-    expect(claimRecordSpoken(thread, repeat)).toBe(true)
+    expect(offerRecordSpoken(thread, firstPane, 'Saved to /tmp/copy.mp4.')).toBe(true)
+    expect(offerRecordSpoken(thread, firstPane, 'Saved to /tmp/copy.mp4.')).toBe(false)
+    drainRecordAnnouncements()
+    expect(offerRecordSpoken(thread, secondPane, 'Saved to /tmp/copy.mp4.')).toBe(true)
+    drainRecordAnnouncements()
+    expect(offerRecordSpoken(thread, repeat, 'Saved to /tmp/copy.mp4.')).toBe(true)
+    drainRecordAnnouncements()
+  })
+
+  test('undelivered line survives the offering pane unmounting beside another pane', () => {
+    const thread = 'thread-owner-unmount'
+    const signature = savedCopySignature(9, '/tmp/copy.mp4', nextSavedCopyAttempt())
+    // Pane A offers the saved-copy line, then unmounts before the shell
+    // announcer sets it. Pane B offers the same signature and cannot claim
+    // it again, but the queued line is still there for delivery.
+    expect(offerRecordSpoken(thread, signature, 'Saved to /tmp/copy.mp4.')).toBe(true)
+    expect(offerRecordSpoken(thread, signature, 'Saved to /tmp/copy.mp4.')).toBe(false)
+    expect(currentRecordAnnouncement()).toMatchObject({ threadId: thread, signature, line: 'Saved to /tmp/copy.mp4.' })
+    const queued = currentRecordAnnouncement()!
+    expect(finishRecordAnnouncement(queued.id + 1)).toBe(false)
+    expect(currentRecordAnnouncement()?.id).toBe(queued.id)
+    expect(finishRecordAnnouncement(queued.id)).toBe(true)
+    // Returning after delivery does not repeat it.
+    expect(offerRecordSpoken(thread, signature, 'Saved to /tmp/copy.mp4.')).toBe(false)
+    expect(currentRecordAnnouncement()).toBeNull()
   })
 
   test('saved-copy failure routes once per attempt and repeats', async () => {

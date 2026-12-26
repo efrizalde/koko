@@ -17,7 +17,7 @@ import { resolveAction } from '../problems/actions.ts'
 import { getState } from '../state.ts'
 import { formatBytes, formatDuration } from './recordTimeline.ts'
 import { dismissRecording, recordState, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
-import { claimRecordSpoken, nextSavedCopyAttempt, recordSpoken, runSavedCopy, savedCopySignature } from './recordSpoken.ts'
+import { nextSavedCopyAttempt, offerRecordSpoken, recordSpoken, runSavedCopy, savedCopySignature } from './recordSpoken.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -87,21 +87,12 @@ export function RecordStrip({ threadId }: { threadId: string }) {
   const { renderer } = useGpuix()
   const [savedCopy, setSavedCopy] = useState<{ threadId: string, resultPath: string, target: string, attempt: number } | null>(null)
   const saved = savedCopy?.threadId === threadId && savedCopy.resultPath === s.result?.path ? savedCopy.target : null
-  const [spoken, setSpoken] = useState<{ threadId: string, line: string }>({ threadId, line: '' })
   const line = recordSpoken(s, saved)
   const signature = saved && savedCopy ? savedCopySignature(s.revision, saved, savedCopy.attempt) : `${s.revision}:`
   useEffect(() => {
-    if (!claimRecordSpoken(threadId, signature)) {
-      setSpoken(current => current.threadId === threadId ? { threadId, line: '' } : current)
-      return
-    }
-    // Clear first, so a repeated identical line is a live-region change.
-    setSpoken({ threadId, line: '' })
-    const timer = setTimeout(() => setSpoken({ threadId, line }), 50)
-    return () => clearTimeout(timer)
+    offerRecordSpoken(threadId, signature, line)
   }, [threadId, signature, line])
-  const announcer = <div testId="preview-record-announcer" role="status" aria-live="polite" aria-label={spoken.threadId === threadId ? spoken.line : ''} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-  if (s.phase === 'idle') return announcer
+  if (s.phase === 'idle') return null
   const owner = browserOwner(threadId)
   const projectId = getState().threads.find(thread => thread.id === owner)?.project_id ?? ''
   const saveCopy = () => runSavedCopy(async () => {
@@ -116,7 +107,7 @@ export function RecordStrip({ threadId }: { threadId: string }) {
     setSavedCopy({ threadId, resultPath, target, attempt: nextSavedCopyAttempt() })
   }, error => toastProblem(error, { action: 'save a copy of the recording', projectId, retry: () => void saveCopy() }))
   const install = s.needsFfmpeg ? resolveAction({ id: 'install_tool', label: 'Install ffmpeg', params: { tool: 'ffmpeg' } }, { projectId, retry: () => void retryExport(threadId) }, 'preview-record-install') : null
-  return <>{announcer}<div testId="preview-record-strip" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.surfaceDivider, backgroundColor: t.buttonSecondary }}>
+  return <div testId="preview-record-strip" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.surfaceDivider, backgroundColor: t.buttonSecondary }}>
     {s.phase === 'recording' && <>
       <RecordDot />
       <Label color={ink(t, 0.9)} size={12} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`Recording ${formatDuration(elapsed)}`}</Label>
@@ -148,5 +139,5 @@ export function RecordStrip({ threadId }: { threadId: string }) {
       {s.needsFfmpeg && <Button size="sm" variant="ghost" testId="preview-record-retry" onClick={() => void retryExport(threadId)}>Finish export</Button>}
       <IconButton icon={A.dismissRecording} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
     </>}
-  </div></>
+  </div>
 }

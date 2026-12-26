@@ -35,13 +35,48 @@ export async function runSavedCopy<T>(copy: () => Promise<T>, onFailure: (error:
   }
 }
 
-const claimed = new Map<string, string>()
+export interface RecordAnnouncement {
+  id: number
+  threadId: string
+  signature: string
+  line: string
+}
 
-/** One pane speaks each recording transition. The claim lives outside the
- * strip, so switching away and back does not repeat a line, while a
- * transition that settled away is still spoken on return. */
-export function claimRecordSpoken(threadId: string, signature: string): boolean {
-  if (claimed.get(threadId) === signature) return false
+const claimed = new Map<string, string>()
+const queue: RecordAnnouncement[] = []
+const listeners = new Set<() => void>()
+let nextAnnouncement = 1
+
+function notify() {
+  for (const listener of [...listeners]) listener()
+}
+
+/** Offer one recording transition to the shell announcer. The queue lives
+ * outside the strip, so two panes cannot speak the same transition twice
+ * and the pane that offered it can unmount before delivery without losing
+ * the line. A transition that settled away is offered on return. */
+export function offerRecordSpoken(threadId: string, signature: string, line: string): boolean {
+  if (!line || claimed.get(threadId) === signature) return false
   claimed.set(threadId, signature)
+  queue.push({ id: nextAnnouncement++, threadId, signature, line })
+  notify()
+  return true
+}
+
+export function subscribeRecordAnnouncements(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+export function currentRecordAnnouncement(): RecordAnnouncement | null {
+  return queue[0] ?? null
+}
+
+/** Remove the delivered head of the queue. A stale finish for an older
+ * announcement cannot drop a newer one. */
+export function finishRecordAnnouncement(id: number): boolean {
+  if (queue[0]?.id !== id) return false
+  queue.shift()
+  notify()
   return true
 }
