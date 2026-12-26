@@ -4,6 +4,42 @@
 
 Synthetic input only: no OS keyboard events, clipboard, or live provider. Timing is automation RPC to painted confirmation, not physical key-to-photon latency. Native submissions are CPU scene submissions, not display FPS.
 
+## Windows AOT comparison
+
+On Windows x64, use the same patched addon, WebView DLL, daemon and CLI for
+all three builds. From `apps/gpuix`, with the normal Windows packaging inputs:
+
+```powershell
+# Use the release workflow's Bun for the control and all benchmark runs.
+bun scripts/package-windows.ts --no-installer --out dist/windows-control
+& C:\path\to\bun-1.5\bun.exe scripts/package-windows.ts --trim --no-installer
+& C:\path\to\bun-1.5\bun.exe scripts/package-windows.ts --aot --no-installer
+bun perf/typing/bench.ts --entry=dist/windows-control/payload/Koko.exe --out=dist/control.json
+bun perf/typing/bench.ts --entry=dist/windows-trim/payload/Koko.exe --out=dist/trim.json
+bun perf/typing/bench.ts --entry=dist/windows-aot/payload/Koko.exe --out=dist/aot.json
+```
+
+Both Bun 1.5 builds trim the runtime. Only `--aot` enables ahead-of-time
+compilation and embeds the patched native addon. Keep each payload together
+and compare whole payload sizes because the JIT builds ship the addon separately.
+Repeat in reverse order and check that all keys painted and stream deliveries
+succeeded before comparing timings. Neither flag allows installer creation.
+
+Before timing, run the packaged smoke check from PowerShell. It loads the
+native addon and asks both workers to render an SVG, without starting a daemon.
+
+```powershell
+$env:KOKO_GPUIX_SMOKE = '1'
+try {
+  foreach ($variant in 'control', 'trim', 'aot') {
+    $app = Start-Process -FilePath "dist/windows-$variant/payload/Koko.exe" -WindowStyle Hidden -Wait -PassThru
+    if ($app.ExitCode -ne 0) { throw "Smoke check failed for $variant" }
+  }
+} finally {
+  Remove-Item Env:KOKO_GPUIX_SMOKE
+}
+```
+
 ## Scenarios
 
 | Scenario | Composer context | Workers | Live stream |
