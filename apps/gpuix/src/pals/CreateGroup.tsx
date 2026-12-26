@@ -12,6 +12,7 @@ import { Dialog, DialogHeader, muted, useDialogClose } from '../nav/overlay.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { PalField } from './Field.tsx'
+import { createGroupSpoken, deleteGroupSpoken } from './groupDialogsSpoken.ts'
 import { closeCreateGroup, closeDeleteGroup, createGroup, deleteGroup, openGroup, useGroup, useGroupsUi } from './groups.ts'
 import { PalAvatar } from './PalAvatar.tsx'
 import { usePals } from './store.ts'
@@ -69,13 +70,15 @@ function CreateGroupForm() {
   const [replyMode, setReplyMode] = useState<PalGroupReplyMode>('all')
   const [attempted, setAttempted] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [creating, setCreating] = useState<string | null>(null)
   const [error, setError] = useState('')
   const problems = useMemo(() => groupDraftProblems({ name, palIds }), [name, palIds])
   const close = () => (exit ? exit(closeCreateGroup) : closeCreateGroup())
   const create = async () => {
     setAttempted(true)
-    if (Object.keys(problems).length > 0 || busy) return
-    setBusy(true); setError('')
+    if (busy) return
+    if (Object.keys(problems).length > 0) { setError(''); return }
+    setBusy(true); setCreating(name.trim()); setError('')
     try {
       const group = await createGroup({ name: name.trim(), pal_ids: palIds, reply_mode: replyMode })
       closeCreateGroup()
@@ -83,11 +86,12 @@ function CreateGroupForm() {
     } catch (e) {
       setError(problemSentence(e, { action: 'create the group' }))
     } finally {
-      setBusy(false)
+      setBusy(false); setCreating(null)
     }
   }
   return (
     <>
+      <div testId="create-group-announcer" role="status" aria-live="polite" aria-label={createGroupSpoken({ creating, error, problems: attempted ? [problems.name, problems.members].filter((problem): problem is string => !!problem) : [] })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader title="New group" description="Talk with several Pals at once. They take turns answering." onClose={closeCreateGroup} />
       <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 1, minHeight: 0, overflowY: 'scroll' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 12 }}>
@@ -106,7 +110,7 @@ function CreateGroupForm() {
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 16 }}>
         {error ? <Label color={t.red} size={12} truncate style={{ flexGrow: 1 }}>{error}</Label> : <div style={{ flexGrow: 1 }} />}
-        <Button variant="secondary" testId="create-group-cancel" onClick={close}>Cancel</Button>
+        <Button variant="secondary" testId="create-group-cancel" disabled={busy} onClick={close}>Cancel</Button>
         <Button variant="primary" busy={busy} testId="create-group-create" onClick={() => void create()}>Create group</Button>
       </div>
     </>
@@ -130,20 +134,23 @@ export function DeleteGroupDialog() {
 
 function DeleteGroupBody({ group }: { group: PalGroup }) {
   const [busy, setBusy] = useState(false)
+  const [deleting, setDeleting] = useState<string | null>(null)
   const confirm = async () => {
-    setBusy(true)
+    if (busy) return
+    setBusy(true); setDeleting(group.name)
     const done = await deleteGroup(group)
-    setBusy(false)
+    setBusy(false); setDeleting(null)
     if (done) closeDeleteGroup()
   }
   return (
     <>
+      <div testId="delete-group-announcer" role="status" aria-live="polite" aria-label={deleteGroupSpoken({ deleting })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <AlertDialogHeader>
         <AlertDialogTitle>{`Delete “${group.name}”?`}</AlertDialogTitle>
         <AlertDialogDescription>The group chat and each Pal’s conversation for it are removed. The Pals stay. This can’t be undone.</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        <Button variant="secondary" size="lg" autoFocus testId="delete-group-cancel" onClick={closeDeleteGroup}>Cancel</Button>
+        <Button variant="secondary" size="lg" autoFocus testId="delete-group-cancel" disabled={busy} onClick={closeDeleteGroup}>Cancel</Button>
         <Button variant="destructive" size="lg" busy={busy} testId="delete-group-confirm" onClick={() => void confirm()}>Delete group</Button>
       </AlertDialogFooter>
     </>
