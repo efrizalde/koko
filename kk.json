@@ -1,6 +1,0 @@
-{
-  "scripts": [
-    { "name": "Check local changes", "command": "node scripts/dev-verify.mjs --run" },
-    { "name": "Typecheck desktop", "command": "pnpm --dir apps/gpuix typecheck" }
-  ]
-}

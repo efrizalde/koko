@@ -1,6 +1,0 @@
-# Benchmark drivers, audit scripts, and fixture tooling are test harness code,
-# not product source. Keep them out of GitHub's language statistics.
-apps/gpuix/perf/** linguist-detectable=false
-apps/gpuix/scripts/** linguist-detectable=false
-apps/gpuix/visual/** linguist-detectable=false
-apps/gpuix/native/** linguist-detectable=false
