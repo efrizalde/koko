@@ -12,7 +12,7 @@ import { problemLine } from '../problems/describe.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { SecretsTargetResult } from '../../../../packages/koko-client/src/types.ts'
 import { toEnvName, type SecretMatch } from './secretCatcher.ts'
-import { secretCatchSpoken } from './secretCatchSpoken.ts'
+import { secretCatchCheckKey, secretCatchSpoken } from './secretCatchSpoken.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
@@ -64,6 +64,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
   const [storing, setStoring] = useState({ name: '', file: '' })
   const [error, setError] = useState('')
   const picked = useRef(false)
+  const inFlight = useRef(false)
   const checked = useRef(false)
   const valid = NAME_RULE.test(name)
   const threadLive = useThreadLive(workspace.thread_id), projectLive = useProjectLive(workspace.thread_id ? null : workspace.project_id)
@@ -93,7 +94,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
   useEffect(() => {
     const client = workspaceClientOrNull(workspace)
     if (!client || !valid) { setCheckState(null); return }
-    const key = `${name}\n${file}`
+    const key = secretCatchCheckKey(workspace, name, file)
     let alive = true
     // The first look is at once (the form opens already knowing what it will do); edits of the name wait for a pause.
     const delay = checked.current ? 200 : 0
@@ -106,13 +107,14 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
     return () => { alive = false; clearTimeout(timer) }
   }, [name, file, valid, workspace.thread_id, workspace.project_id, live])
 
-  const check = checkState?.key === `${name}\n${file}` ? checkState.check : null
+  const check = checkState?.key === secretCatchCheckKey(workspace, name, file) ? checkState.check : null
   const result = check && !('error' in check) ? check : null
   const blocked = !!(check && 'error' in check) || !!result?.tracked
   const replaces = !!result?.replaces
   const addIgnore = !!result && !result.ignored && !result.tracked
   const store = async () => {
-    if (busy || !valid || blocked) return
+    if (inFlight.current || !valid || blocked || !check) return
+    inFlight.current = true
     setBusy(true); setStoring({ name, file }); setError('')
     try {
       // The person asked: a machine that is away says so ("SatyaMas is offline") instead of doing nothing.
@@ -121,8 +123,10 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
       const stored = await client.call('secrets.store', { ...workspace, env_key: name, value: match.value, file, add_to_gitignore: addIgnore })
       onStored({ name: stored.env_key, file: stored.file, gitignoreUpdated: stored.gitignore_updated })
     } catch (e) {
-      setBusy(false)
       setError(problemSentence(e, { action: 'store the key' }))
+    } finally {
+      inFlight.current = false
+      setBusy(false)
     }
   }
   // Until the first look comes back the line stays empty rather than promising what Store does.
@@ -147,19 +151,19 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <TextField
-            label="Variable name" testId="secret-name-input" mono autoFocus value={name} invalid={!valid}
-            onChange={value => { setName(value.toUpperCase()); setError('') }}
+            label="Variable name" testId="secret-name-input" mono autoFocus value={name} invalid={!valid} disabled={busy}
+            onChange={value => { if (!inFlight.current) { setName(value.toUpperCase()); setError('') } }}
             leading={<Label color={t.textTertiary} size={12.5} font={FONT_MONO}>$</Label>}
             style={{ fontSize: 12.5 }} shell={{ flexGrow: 1, height: 28, borderRadius: 9 }}
             interceptKeys={['enter', 'escape']}
             onKeyDown={e => {
-              if (e.key === 'escape') { e.preventDefault(); if (!busy) onCancel() }
+              if (e.key === 'escape') { e.preventDefault(); if (!inFlight.current) onCancel() }
               else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); void store() }
             }}
           />
-          <PickerMenu testId="secret-file" side="top" align="end" trigger={open => <PickerChip size="sm" open={open} icon={G.file} motion="envFile" label={`Env file ${file}`}><Label color={t.text} size={12.5} lineHeight={16} weight={500} font={FONT_MONO}>{file}</Label></PickerChip>}>
+          <PickerMenu testId="secret-file" side="top" align="end" disabled={busy} trigger={open => <PickerChip size="sm" open={open} disabled={busy} icon={G.file} motion="envFile" label={`Env file ${file}`}><Label color={t.text} size={12.5} lineHeight={16} weight={500} font={FONT_MONO}>{file}</Label></PickerChip>}>
             {CATCH_FILES.map(f => (
-              <PickerItem key={f} id={f} testId={`secret-file-${f}`} onSelect={() => { picked.current = true; setFile(f); setError('') }}>
+              <PickerItem key={f} id={f} testId={`secret-file-${f}`} onSelect={() => { if (!inFlight.current) { picked.current = true; setFile(f); setError('') } }}>
                 <Label color={t.text} font={FONT_MONO} size={12.5}>{f}</Label>
               </PickerItem>
             ))}
@@ -171,8 +175,8 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
           <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
             {messageLine && <Label color={failing ? t.red : t.textTertiary} size={12} lineHeight={17}>{messageLine}</Label>}
           </div>
-          <Button variant="ghost" size="sm" kbd="esc" testId="secret-cancel" disabled={busy} onClick={onCancel}>Cancel</Button>
-          <Button variant="primary" size="sm" kbd="↵" testId="secret-confirm" busy={busy} disabled={!valid || blocked || !check} onClick={() => void store()}>{replaces ? 'Replace' : 'Store'}</Button>
+          <Button variant="ghost" size="sm" kbd="esc" testId="secret-cancel" disabled={busy} onClick={() => { if (!inFlight.current) onCancel() }}>Cancel</Button>
+          <Button variant="primary" size="sm" kbd="↵" testId="secret-confirm" busy={busy} busyLabel={null} disabled={!valid || blocked || !check} onClick={() => void store()}>{replaces ? 'Replace' : 'Store'}</Button>
         </div>
       </div>
     </TrayFrame>
