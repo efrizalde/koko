@@ -14,6 +14,7 @@ import { writeClipboardText } from '../platform/os.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { ProblemLine } from '../problems/Line.tsx'
 import { cliActionPhrase, cliRefusedCopy } from './cliProblem.ts'
+import { appUpdateSpoken } from './appUpdateSpoken.ts'
 import { terminalCommandSpoken } from './terminalCommandSpoken.ts'
 import { Button } from '../kit/Button.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -50,10 +51,13 @@ function AppUpdateRow() {
     : update.phase === 'current' && update.unpublished ? `Koko ${update.unpublished} is out. This preview updates once its build is published.`
     : update.phase === 'current' && update.checkedAt ? `Up to date · checked ${new Date(update.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
     : null
-  return <DetailRow title="Koko" testId="about-app" lines={[{ text: update.appVersion ?? '…' }, ...(status ? [{ text: status, tone: update.phase === 'error' ? 'error' as const : 'muted' as const }] : [])]}>
-    {update.phase === 'available' && update.manual?.command && <CopyUpdateCommand command={update.manual.command} testId="about-update-copy" />}
-    {canCheckForUpdates() && <Button testId="about-update" disabled={busy} onClick={() => void (update.phase === 'available' ? installAppUpdate() : checkForAppUpdate({ manual: true }))}>{label}</Button>}
-  </DetailRow>
+  return <>
+    <div testId="app-update-announcer" role="status" aria-live="polite" aria-label={appUpdateSpoken({ phase: update.phase, waiting: !!update.waitingForIdle, downloading: update.downloading, status })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <DetailRow title="Koko" testId="about-app" lines={[{ text: update.appVersion ?? '…' }, ...(status ? [{ text: status, tone: update.phase === 'error' ? 'error' as const : 'muted' as const }] : [])]}>
+      {update.phase === 'available' && update.manual?.command && <CopyUpdateCommand command={update.manual.command} testId="about-update-copy" />}
+      {canCheckForUpdates() && <Button testId="about-update" disabled={busy} onClick={() => void (update.phase === 'available' ? installAppUpdate() : checkForAppUpdate({ manual: true }))}>{label}</Button>}
+    </DetailRow>
+  </>
 }
 
 const TRACK_OPTIONS = [{ value: 'stable', label: 'Stable' }, { value: 'dev', label: 'Dev' }] as const

@@ -100,7 +100,6 @@ impl SkillHome {
                 ProviderKind::Omp,
                 ProviderKind::Antigravity,
                 ProviderKind::GrokBuild,
-                ProviderKind::Muse,
             ],
             SkillHome::Claude => &[ProviderKind::ClaudeCode, ProviderKind::Cursor, ProviderKind::Opencode],
             SkillHome::Codex => &[ProviderKind::Codex, ProviderKind::Cursor],
