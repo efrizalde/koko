@@ -20,7 +20,7 @@ import { environmentKey } from './shell/environment.ts'
 import { gpuixConfigDir } from './platform/os.ts'
 import { backgroundTimers, cacheableState, transcriptCache } from './transcript/diskCache.ts'
 import { openThreadStream, type OpenStream } from './transcript/openFlow.ts'
-import { clearStartupIndex, disposeSyncing, forgetWarm, isCapable, learnCapable, noteCachedSeq, registerStartupIndex, settleStartupIndex, startSyncing, startupIndexFor, stopSyncing, takePrefetched } from './transcript/warm.ts'
+import { clearStartupIndex, disposeSyncing, forgetWarm, isCapable, learnCapable, measurePayloads, noteCachedSeq, prefetchedStates, registerStartupIndex, settleStartupIndex, startSyncing, startupIndexFor, stopSyncing, takePrefetched } from './transcript/warm.ts'
 import { createThreadPrefetch, keepsRunningInBackground, sessionsToDrop } from './transcript/warmPolicy.ts'
 import { createLinger } from '../../../packages/koko-client/src/threadWarmth.ts'
 import { applyThreadList, hasListCursor, moreParams, refreshParams, FIRST_LIST_SETTLED_LIMIT, type ThreadListState } from '../../../packages/koko-client/src/threadListCursor.ts'
@@ -34,6 +34,7 @@ import {
   compactThreadState,
   emptyThreadState,
   seedFromGet,
+  type Block,
   type ThreadState,
 } from '../../../packages/koko-client/src/transcript.ts'
 import { isChildThread, isInboundThread } from '../../../packages/koko-client/src/subagents.ts'
@@ -112,8 +113,6 @@ export const getFocusedPaneId = () => focusedPaneId
 export const getPane = (id: string) => panes.get(id)
 export const getPaneIds = () => [...panes.keys()]
 type CachedPaneState = {
-  global: typeof state
-  hasPane: boolean
   snapshot: Record<string, unknown> | null
   result: AppState
 }
@@ -133,16 +132,14 @@ function sameShallowProps(a: Record<string, unknown>, b: object): boolean {
 export function getPaneState(id: string): AppState {
   const pane = panes.get(id)
   const cached = paneStateCache.get(id)
-  if (cached && cached.global === state) {
-    if (!pane && !cached.hasPane) return cached.result
-    if (pane && cached.hasPane && cached.snapshot && sameShallowProps(cached.snapshot, pane)) return cached.result
+  if (cached) {
+    if (!pane && !cached.snapshot) return cached.result
+    if (pane && cached.snapshot && sameShallowProps(cached.snapshot, pane)) return cached.result
   }
   const result: AppState = pane
     ? { ...state, ...pane, selectedMachineId: pane.machineId }
     : { ...state, selectedId: null, selectedMachineId: undefined, open: emptyThreadState(), draft: {} }
   paneStateCache.set(id, {
-    global: state,
-    hasPane: !!pane,
     snapshot: pane ? { ...pane } : null,
     result,
   })
@@ -163,6 +160,9 @@ function emit() { publication.now() }
 /** Run once on the next native frame (the open timeline's `thread-content-frame`). */
 const afterFrame = (run: () => void) => { const stop = onFrame(() => { stop(); run() }) }
 function mirrorFocus() {
+  // All derived snapshots become stale when the global state changes. A closed or
+  // hidden pane may never read again, so waiting for its next read pins the old transcript.
+  if (paneStateCache.size) paneStateCache.clear()
   const pane = panes.get(focusedPaneId)!
   state = { ...state, selectedId: pane.selectedId, selectedMachineId: pane.machineId, open: pane.open, draft: pane.draft }
 }
@@ -515,6 +515,23 @@ addMemoryContext('panes', () => [...panes].map(([id, pane]) => ({
   moreHistory: pane.open.nextBeforeSeq != null, textKChars: Math.round(textChars(pane.open.blocks) / 1000),
 })))
 addMemoryContext('sessions', () => sessions.size)
+/**
+ * Transcript rows held in memory, split by whether a pane still shows them, so a large footprint points at its
+ * holder. Totals only. A copy two groups share counts in the first, so later groups are what they alone hold.
+ */
+export function retainedPayloads() {
+  const seen = new Set<Block[]>()
+  const hidden = [...sessions].filter(([key]) => !isShown(key)).map(([, session]) => session.open)
+  return {
+    shown: measurePayloads([...panes.values()].filter(p => p.selectedId).map(p => p.open), seen),
+    hiddenRunning: measurePayloads(hidden.filter(isRunning), seen),
+    hiddenIdle: measurePayloads(hidden.filter(open => !isRunning(open)), seen),
+    prefetched: measurePayloads(prefetchedStates(), seen),
+    // Detect stale snapshots even when no subscriber reads the pane again.
+    closedPanes: measurePayloads([...paneStateCache].filter(([id]) => !panes.has(id)).map(([, c]) => c.result.open), seen),
+  }
+}
+addMemoryContext('retained', retainedPayloads)
 export function getThreadOpen(id: string) { return sessionOf(id)?.open ?? [...panes.values()].find(p => p.selectedId === id)?.open }
 export function setThreadOpen(id: string, open: ThreadState, paced = false, machineId?: MachineId) {
   setSessionOpen(id, machineId ?? machineOfThreadId(id), open, paced)

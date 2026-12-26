@@ -42,6 +42,15 @@ const page = (from: number, to: number, nextBefore: number | null): ThreadsGetRe
   thread: { id: 'thread', last_seq: 200 } as never, transcript: entries(from, to), pending_approvals: [], next_before_seq: nextBefore ?? undefined,
 } as unknown as ThreadsGetResult)
 
+test('ASCII hits preserve offsets, case rules and non-overlapping matches', () => {
+  expect(findRanges('aAaaa\r\nAA', 'AA', false)).toEqual([[0, 2], [2, 4], [7, 9]])
+  expect(findRanges('aAaaa\r\nAA', 'AA', true)).toEqual([[7, 9]])
+  expect(findRanges('a\r\nb', '\r', false)).toEqual([])
+  expect(findRanges('abc', '', true)).toEqual([])
+  // Even an ASCII haystack can match a Unicode query after normalization.
+  expect(findRanges('K', 'K', true)).toEqual([[0, 1]])
+})
+
 describe('composed and decomposed spellings', () => {
   test('either spelling of the query finds both spellings in the text, whole', () => {
     const text = 'café cafe\u0301 CAFÉ'
