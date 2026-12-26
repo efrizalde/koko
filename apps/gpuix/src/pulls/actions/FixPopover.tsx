@@ -2,7 +2,7 @@
 // conversation on the run's branch or a new one, see what will be sent, and send. The prompt names the job, the failed step,
 // the run's link and a bounded excerpt of the log (`fixPrompt`); a new conversation gets a worktree from the run's branch.
 import { problemSentence } from '../../problems/sentence.ts'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { failedStep, fixPrompt, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
 import type { WorkflowJob, WorkflowRun } from '../../../../../packages/koko-client/src/types.ts'
 import { Button } from '../../kit/Button.tsx'
@@ -15,6 +15,7 @@ import { refreshLists, useApp } from '../../state.ts'
 import { Label, useTheme } from '../../ui.tsx'
 import { column, row } from '../../usage/controls.tsx'
 import { prCall, prClient } from '../client.ts'
+import { fixPopoverSpoken } from './fixPopoverSpoken.ts'
 
 /** Send the failure to `threadId`, or to a new conversation on the run's branch; resolves to the conversation's id. */
 export async function sendFailure(target: ActionsRepo, run: WorkflowRun, job: WorkflowJob, threadId: string | undefined): Promise<string> {
@@ -44,7 +45,7 @@ export async function sendFailure(target: ActionsRepo, run: WorkflowRun, job: Wo
   return thread
 }
 
-export function FixPopover({ target, run, job, close }: { target: ActionsRepo; run: WorkflowRun; job: WorkflowJob; close: () => void }) {
+export function FixPopover({ target, run, job, close, onBusyChange }: { target: ActionsRepo; run: WorkflowRun; job: WorkflowJob; close: () => void; onBusyChange?: (busy: boolean) => void }) {
   const t = useTheme()
   const threads = useApp(s => s.threads)
   const settings = useComposer(s => s.settings)
@@ -54,21 +55,40 @@ export function FixPopover({ target, run, job, close }: { target: ActionsRepo; r
   const [choice, setChoice] = useState<string | 'new'>(onBranch?.id ?? 'new')
   const linked = choice === 'new' ? undefined : choices.find(th => th.id === choice)
   const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const inFlight = useRef(false)
+  const identity = `${target.projectId}:${run.id}:${job.id}`
+  const identityNow = useRef(identity)
+  identityNow.current = identity
   const blocked = linked?.status === 'running' || linked?.status === 'awaiting-approval'
   const step = failedStep(job)
+  const dismiss = () => { if (!inFlight.current) close() }
+  const pick = (next: string | 'new') => { if (!inFlight.current) { setChoice(next); setError(null) } }
   const send = () => {
+    if (inFlight.current || !settings || blocked) return
+    inFlight.current = true
+    const started = identity
     setBusy(true); setError(null)
-    void sendFailure(target, run, job, linked?.id).then(id => { close(); openThread(id) }, e => { setError(problemSentence(e, { action: 'send the failure to an agent' })); setBusy(false) })
+    setSending(`Sending the ${job.name} failure to ${linked ? linked.title : 'a new conversation'}.`)
+    onBusyChange?.(true)
+    void sendFailure(target, run, job, linked?.id).then(
+      id => { if (identityNow.current === started) { close(); openThread(id) } },
+      e => { if (identityNow.current === started) setError(problemSentence(e, { action: 'send the failure to an agent' })) },
+    ).finally(() => {
+      inFlight.current = false
+      setBusy(false); setSending(null); onBusyChange?.(false)
+    })
   }
-  return <PopupLayer still={getNav().keyboardNav} testId="actions-fix-popover" side="bottom" align="end" sideOffset={6} tabIndex={0} onKeyDown={e => { if (e.key === 'escape') close() }} onMouseDownOutside={close} style={{ ...popoverStyle(t), ...column, width: 384, padding: 16, gap: 12 }}>
+  return <PopupLayer still={getNav().keyboardNav} testId="actions-fix-popover" side="bottom" align="end" sideOffset={6} tabIndex={0} onKeyDown={e => { if (e.key === 'escape') dismiss() }} onMouseDownOutside={dismiss} style={{ ...popoverStyle(t), ...column, width: 384, padding: 16, gap: 12 }}>
+    <div role="status" aria-live="polite" aria-label={fixPopoverSpoken({ sending, error, blocked })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Label color={t.text} size={13} weight={500}>Fix with agent</Label>
     <Label color={t.textSecondary} size={12} lineHeight={17}>The agent reads the failure, fixes it on the branch and runs the checks locally. You push and rerun CI.</Label>
     <div style={{ ...row, justifyContent: 'space-between' }}>
       <Label color={t.textSecondary} size={12}>Conversation</Label>
-      <Menu align="end" width={280} trigger={() => <Button chevron size="sm" testId="actions-fix-thread">{linked?.title ?? 'New conversation'}</Button>}>
-        <MenuItem id="new" label="New conversation" onSelect={() => setChoice('new')} />
-        {choices.slice(0, 30).map(th => <MenuItem key={th.id} id={th.id} label={th.title} {...(th.worktree?.branch === run.head_branch ? { detail: 'This branch' } : {})} onSelect={() => setChoice(th.id)} />)}
+      <Menu align="end" width={280} trigger={() => <Button chevron size="sm" testId="actions-fix-thread" disabled={busy}>{linked?.title ?? 'New conversation'}</Button>}>
+        <MenuItem id="new" label="New conversation" onSelect={() => pick('new')} />
+        {choices.slice(0, 30).map(th => <MenuItem key={th.id} id={th.id} label={th.title} {...(th.worktree?.branch === run.head_branch ? { detail: 'This branch' } : {})} onSelect={() => pick(th.id)} />)}
       </Menu>
     </div>
     <div style={{ ...column, gap: 2 }}>
@@ -79,7 +99,7 @@ export function FixPopover({ target, run, job, close }: { target: ActionsRepo; r
     {blocked && <Label color={t.textSecondary} size={12}>That conversation is busy. Choose another or wait for it to finish.</Label>}
     {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
     <div style={{ ...row, justifyContent: 'flex-end' }}>
-      <Button testId="actions-fix-send" variant="primary" busy={busy} disabled={busy || !settings || blocked} onClick={send}>{busy ? 'Sending…' : 'Send failure'}</Button>
+      <Button testId="actions-fix-send" variant="primary" busy={busy} busyLabel={null} disabled={busy || !settings || blocked} onClick={send}>{busy ? 'Sending…' : 'Send failure'}</Button>
     </div>
   </PopupLayer>
 }
