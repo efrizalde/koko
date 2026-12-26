@@ -55,7 +55,7 @@ import { isPreviewOpenTool, previewToolLabel } from '../../../../packages/koko-c
 import { record, computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import { shouldRevealLiveText, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { findSubagentFor, subagentCounts, subagentGroupDefaultOpen, subagentGroupTitle, subagentStatusSegments, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } from '../../../../packages/koko-client/src/delegations.ts'
+import { findDelegationChild, launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } from '../../../../packages/koko-client/src/delegations.ts'
 import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, RuntimeTask, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
@@ -106,14 +106,8 @@ export function launchThread(block: Block, ctx: RowContext): Thread | undefined 
   if (block.kind === 'runtime_task') return findSubagentFor(ctx.children, { toolCallId: block.task.tool_call_id, taskId: block.task.id })
   if (block.kind !== 'tool') return undefined
   if (isDelegationLaunchBlock(block)) {
-    const parsed = parseDelegateResult(block.output)
-    if (parsed?.threadId) return ctx.children.find((thread) => thread.id === parsed.threadId)
-    // A child on another machine, added there first, has no thread id in the result: its task id finds it, so the row follows it
-    // to Done instead of staying on "Working".
-    const byTask = parsed?.taskId ? ctx.children.find((thread) => thread.delegation?.task_id === parsed.taskId) : undefined
-    if (byTask) return byTask
     const operationId = block.isError ? null : parseDelegateInput(block.call.input).operationId
-    return operationId ? ctx.children.find((thread) => thread.delegation?.operation_id === operationId) : undefined
+    return findDelegationChild(ctx.children, parseDelegateResult(block.output), operationId)
   }
   return findSubagentFor(ctx.children, { toolCallId: block.call.id, taskId: ctx.tasksByToolCall.get(block.call.id)?.id })
 }
@@ -996,7 +990,7 @@ const LaunchGroupRow = memo(function LaunchGroupRow({ kind, blocks, ctx }: { kin
         const title = thread?.title || task?.title || (call ? toolLine(call.call, call.complete).detail : '') || (kind === 'subagents' ? 'Subagent' : 'Delegated agent')
         let phase: SubagentPhase = nativeLaunchState(thread, task?.status, call).phase
         if (kind === 'delegations' && call) {
-          const state = launchState(thread, call)
+          const state = launchState(thread, call, undefined, parseDelegateResult(call.output)?.status)
           phase = state.phase === 'working' || state.phase === 'waiting' ? 'working' : state.phase === 'failed' ? 'failed' : state.phase === 'stopped' ? 'stopped' : 'done'
         }
         // The harness a delegation runs on, resolved as its member row does: the child thread, else the call's result, else its input.
