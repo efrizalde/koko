@@ -196,6 +196,7 @@ import {
   ensureLoaded,
   assetBytes,
   assetExists,
+  pinBorrowedAssets,
   onComposerEditQueued,
   onComposerEditFromHere,
   type EditFromHereDraft,
@@ -1330,6 +1331,21 @@ export function ComposerView(input: ComposerViewProps) {
     }
     drafts.keep(props.draftKey, text, attachments, quotes, editingQueued ?? undefined)
   }, [text, attachments, quotes, props.draftKey, !!secretCatch, editingQueued])
+
+  // Borrowed attachments pin their original upload on its machine (#1877),
+  // renewed whenever the draft holding them loads or changes. Removing one
+  // or clearing the draft only drops the reference; the pin lease expiring
+  // is what lets reclaim collect a file nothing else uses.
+  const pinnedBorrowed = useRef('')
+  useEffect(() => {
+    const borrowed = attachments.filter((a) => a.borrowed)
+    const key = borrowed.map((a) => `${a.machine ?? ''}:${a.asset ?? a.id}`).sort().join(',')
+    if (!key || key === pinnedBorrowed.current) return
+    pinnedBorrowed.current = key
+    const byMachine = new Map<string, string[]>()
+    for (const a of borrowed) byMachine.set(a.machine ?? '', [...(byMachine.get(a.machine ?? '') ?? []), a.asset ?? a.id])
+    for (const [machine, ids] of byMachine) void pinBorrowedAssets(ids, props.currentThreadId, machine || undefined)
+  }, [attachments, props.currentThreadId])
 
   // The pasted file left (removed, or the message sent): its notice goes with it.
   useEffect(() => {

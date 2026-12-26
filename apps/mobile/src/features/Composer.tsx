@@ -78,6 +78,7 @@ import {
 import type { ErrorValue } from "../ui/Problem";
 import {
   assetExists,
+  pinBorrowedAssets,
   resolvedOwnerMachine,
   transferAsset,
   uploadAsset,
@@ -894,6 +895,23 @@ export const Composer = memo(function Composer({
   // clears only its own snapshot, never a newer draft typed meanwhile.
   const draftRef = useRef({ text, attachments, foldedPastes, selectedParts });
   draftRef.current = { text, attachments, foldedPastes, selectedParts };
+  // Borrowed attachments pin their original upload (#1877), renewed whenever
+  // the draft holding them loads or changes. Removing one or clearing the
+  // draft only drops the reference; the pin lease expiring is what lets
+  // reclaim collect a file nothing else uses.
+  const pinnedBorrowed = useRef("");
+  useEffect(() => {
+    const ids = attachments
+      .filter((entry) => entry.borrowed && entry.part.type === "attachment")
+      .map((entry) => (entry.part as { asset_id: string }).asset_id)
+      .sort();
+    const key = ids.join(",");
+    if (!key || key === pinnedBorrowed.current) return;
+    pinnedBorrowed.current = key;
+    void pinBorrowedAssets(ids, uploadOwner);
+    // uploadOwner is rebuilt each render; the borrowed set is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachments]);
   // The prompt stash (#40): entries from the composer menu, restored into
   // this composer. A restored attachment whose upload expired (or could not
   // move machines) is flagged by asset id until it is re-attached or removed.
