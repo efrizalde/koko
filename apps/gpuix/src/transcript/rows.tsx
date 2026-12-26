@@ -74,8 +74,8 @@ import { markTreeOpen, TICK_GAP, TreeBox, TreeGroup, TreeItem, TreeLines, useTre
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
 import { copyText, hydrateToolOutput, useSavedDisclosure, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
-import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
-import { narrationVisible, useTranscriptDensity } from './density.ts'
+import { useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
+import { matchesWork, useTranscriptDensity, visibleChunks, visibleMembers } from './density.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -95,9 +95,22 @@ export interface RowContext {
   signIn?: ReadonlyMap<string, LoginRecipe>
 }
 
-export function matchesWork(block: Block, seq: number, ctx: RowContext): boolean {
-  return block.seq === seq || (block.kind === 'tool' &&
-    !!ctx.childrenByParent.get(block.call.id)?.some(child => child.seq === seq))
+export function useFindInWork(blocks: readonly Block[] | null, ctx: RowContext) {
+  return useFind(session => {
+    const target = session?.target
+    return target && blocks?.some(block => matchesWork(block, target.seq, ctx.childrenByParent)) ? target.generation : 0
+  })
+}
+
+export function useToolChildren(block: ToolBlock, ctx: RowContext) {
+  const children = ctx.childrenByParent.get(block.call.id)
+  const nestedTarget = useFindInWork(children ?? null, ctx)
+  const density = useTranscriptDensity()
+  const nested = useMemo(() => {
+    if (!children) return []
+    return nestedTarget || density === 'all' ? children : visibleMembers(children, density, null, ctx.childrenByParent)
+  }, [children, nestedTarget, density, ctx.childrenByParent])
+  return { children: nested, nestedTarget }
 }
 
 /** The child thread a launch started: a subagent by its task or call
@@ -242,7 +255,7 @@ export const WorkRows = memo(function WorkRows({
   // rows skip the render (only the run that grew, or whose call settled, recounts its summary).
   const saved = useSavedDisclosure()
   const previous = useRef(new Map<string, WorkChunk>())
-  const chunks = useMemo<WorkChunk[]>(() => {
+  const allChunks = useMemo<WorkChunk[]>(() => {
     if (!compact) return blocks.map((block) => ({ kind: 'single', block }))
     const next = chunkRuns(blocks, ctx.tasksByToolCall).map((chunk) => {
       if (chunk.kind === 'single') return chunk
@@ -252,9 +265,17 @@ export const WorkRows = memo(function WorkRows({
     previous.current = new Map(next.flatMap((chunk) => (chunk.kind === 'single' ? [] : [[chunkKey(chunk), chunk] as const])))
     return next
   }, [blocks, ctx.tasksByToolCall, compact])
+  const density = useTranscriptDensity()
+  const targetSeq = useFind(session => session?.target?.seq)
+  const chunks = useMemo(() => visibleChunks(allChunks, density, liveThinkingId, targetSeq, ctx.childrenByParent), [allChunks, density, liveThinkingId, targetSeq, ctx.childrenByParent])
   // Inside a disclosure (`TreeGroup`) every row hangs from the parent's stem; outside one `TreeItem` adds nothing.
   const places = useMemo(() => {
-    const list = chunks.map(treePlace)
+    const list = chunks.map((chunk, i) => {
+      // A combined thought and message already has a branch for its reasoning in the preceding run.
+      const prior = chunks[i - 1]
+      const textOnly = chunk.kind === 'single' && prior?.kind === 'run' && prior.blocks.at(-1) === chunk.block
+      return { ...treePlace(chunk, textOnly), textOnly }
+    })
     let lastNode = list.length - 1
     while (lastNode >= 0 && list[lastNode]!.joint === 'pass') lastNode--
     return list.map((place, i) => ({ ...place, last: i >= lastNode }))
@@ -263,7 +284,7 @@ export const WorkRows = memo(function WorkRows({
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2 }}>
       <WorkWindow count={chunks.length} gap={2} pageSize={4} rowKey={i => chunkKey(chunks[i]!)} matches={(i, seq) => {
         const chunk = chunks[i]!
-        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx) : chunk.blocks.some(b => matchesWork(b, seq, ctx))
+        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx.childrenByParent) : chunk.blocks.some(b => matchesWork(b, seq, ctx.childrenByParent))
       }} estimate={i => {
         const chunk = chunks[i]!
         if (chunk.kind !== 'run' && chunk.kind !== 'tools') return 26
@@ -275,17 +296,14 @@ export const WorkRows = memo(function WorkRows({
           return (
             <TreeItem key={chunk.kind === 'single' ? chunk.block.id : chunkKey(chunk)} index={i} count={chunks.length} {...places[i]!}>
               {chunk.kind === 'single' ? (
-                <NarrationGate block={chunk.block}>
-                  <WorkRow
-                    block={chunk.block}
-                    ctx={ctx}
-                    tone={tone}
-                    live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
-                    thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
-                    // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
-                    textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
-                  />
-                </NarrationGate>
+                <WorkRow
+                  block={chunk.block}
+                  ctx={ctx}
+                  tone={tone}
+                  live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
+                  thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
+                  textOnly={places[i]!.textOnly}
+                />
               ) : chunk.kind === 'run' || chunk.kind === 'tools' ? (
                 // Streaming reasoning is always a run's last member: only that run hears about it.
                 <WorkRunRow blocks={chunk.blocks} ctx={ctx} liveThinkingId={chunk.blocks.at(-1)?.id === liveThinkingId ? liveThinkingId : null} waiting={waiting && i === chunks.length - 1} />
@@ -303,14 +321,14 @@ export const WorkRows = memo(function WorkRows({
 /** Where a work row meets its group's stem: the y of its icon's centre and the x its tick stops at (3px short of the
  *  icon). Prose, images and mid-turn messages are not steps, so the stem runs past them (`pass`); a reasoning block
  *  is a step through its "Thought" row. */
-function treePlace(chunk: WorkChunk): { joint: Joint; anchor: number; tickEnd?: number } {
+function treePlace(chunk: WorkChunk, textOnly: boolean): { joint: Joint; anchor: number; tickEnd?: number } {
   if (chunk.kind === 'run' || chunk.kind === 'tools') return { joint: 'node', anchor: RUN_ANCHOR, tickEnd: RUN_TICK_END }
   // `LaunchGroupRow`: 6px padding, then a 36px header around its 24px badge (its 4px margins sit outside the box).
   if (chunk.kind !== 'single') return { joint: 'node', anchor: 24, tickEnd: -TICK_GAP }
   const block = chunk.block
   switch (block.kind) {
     case 'assistant':
-      return block.thinking.trim() ? { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP } : { joint: 'pass', anchor: 16 }
+      return !textOnly && block.thinking.trim() ? { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP } : { joint: 'pass', anchor: 16 }
     case 'image':
     case 'user':
       return { joint: 'pass', anchor: 16 }
@@ -423,14 +441,6 @@ function RowLine({
       ) : null}
     </div>
   )
-}
-
-/** Minimal density drops intermediate narration (the prompt and the final reply carry the turn); Find reveals it. */
-function NarrationGate({ block, children }: { block: Block; children: React.ReactNode }) {
-  const density = useTranscriptDensity()
-  const findInside = useFindInside(block.kind === 'assistant' ? [block] : null)
-  if (block.kind === 'assistant' && !narrationVisible(density) && !findInside) return null
-  return <>{children}</>
 }
 
 /** A notice's words. A retry counts down once a second while its turn runs, on one clipped line. */
@@ -608,14 +618,13 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
   const task = ctx.tasksByToolCall.get(block.call.id)
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
-  const children = ctx.childrenByParent.get(block.call.id) ?? []
+  const { children, nestedTarget } = useToolChildren(block, ctx)
   // A launch whose child thread is known opens it (`SubagentLaunchRow`, `DelegationLaunchRow`).
   const child = isAgentLaunchBlock(block, task) || isDelegationLaunchBlock(block) ? launchThread(block, ctx) : undefined
   const opensActivity = isAgentLaunchBlock(block, task) || !!child
   const canExpand = !opensActivity && (children.length > 0 || view.hasOutput)
   // Find in thread: a match in this call's result, or in a call nested under it, opens it; one in its input marks the line.
   const outputTarget = useFindTarget(block.seq, 'tool_output')
-  const nestedTarget = useFindInside(children)
   useOpenForFind(canExpand ? (outputTarget?.generation ?? nestedTarget) : 0, open, setOpen)
   const inputTarget = useFindTarget(block.seq, 'tool_input')
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
