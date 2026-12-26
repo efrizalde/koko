@@ -82,6 +82,11 @@ test('SSH installer plans forward a validated release repository', () => {
     for (const tag of ['staging-v1.2.3', 'nightly-v1.2.4', 'release-v1.2.3-dev.1']) {
       expect(() => networkBootstrapPlan(config, '1.2.3', tag)).toThrow('matching release tag')
     }
+    const nightly = '1.2.4-nightly.20261221.1'
+    expect(networkBootstrapPlan(config, nightly, `nightly-v${nightly}`).installIfMissingOrOlder.stdin)
+      .toContain(`set -- --version 'nightly-v${nightly}'`)
+    expect(() => networkBootstrapPlan(config, nightly, `release-v${nightly}`)).toThrow('matching release tag')
+    expect(() => networkBootstrapPlan(config, nightly)).toThrow('matching release tag')
     expect(() => bootstrapPlan(config, 'https://example.com/install')).toThrow('not supported')
     process.env.KOKO_REPO = 'owner/koko;touch bad'
     expect(() => bootstrapPlan(config)).toThrow('KOKO_REPO')

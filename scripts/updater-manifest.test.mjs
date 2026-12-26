@@ -110,3 +110,20 @@ test('staging, legacy and mismatched version tags cannot write an updater manife
     assert.throws(() => manifestAt(version, allFiles, tag), /matching the workspace version/)
   }
 })
+
+test('a dated nightly publishes its prerelease version to the nightly feed', () => {
+  const nightlyVersion = '0.21.1-nightly.20261221.1'
+  const files = Object.fromEntries([
+    `koko-gpuix_${nightlyVersion}_aarch64.app.tar.gz`, `koko-gpuix_${nightlyVersion}_x86_64.app.tar.gz`,
+    `koko-gpuix_${nightlyVersion}_x64-setup.exe`, `koko-gpuix_${nightlyVersion}_x86_64.AppImage`,
+  ].flatMap(name => [[name, 'x'], [`${name}.sig`, `${name}-sig`]]))
+  const nightly = manifestAt(nightlyVersion, files, `nightly-v${nightlyVersion}`)
+  assert.deepEqual(Object.keys(nightly), ['latest-nightly.json'])
+  assert.equal(nightly['latest-nightly.json'].version, nightlyVersion)
+  assert.equal(
+    nightly['latest-nightly.json'].platforms['windows-x86_64-gpuix'].url,
+    `https://github.com/o/r/releases/download/nightly-v${nightlyVersion}/koko-gpuix_${nightlyVersion}_x64-setup.exe`,
+  )
+  // An unstamped checkout cannot publish a dated nightly manifest.
+  assert.throws(() => manifestAt(version, allFiles, `nightly-v${nightlyVersion}`), /stamped first/)
+})

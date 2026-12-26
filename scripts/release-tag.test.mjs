@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { downloadsSection, notesBody, notesRange, publishedManifest, releaseTag, validateTag } from './release-tag.mjs'
+import { compareVersions, downloadsSection, notesBody, notesRange, planNightly, publishedManifest, releaseTag, validateTag } from './release-tag.mjs'
 
 function history(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'koko-tags-'))
@@ -16,9 +16,10 @@ function history(t) {
   }).trim()
   const git = (...args) => gitAt(undefined, ...args)
   git('init', '-b', 'main')
-  const commit = (version, date) => {
+  const commit = (version, date, note) => {
     writeFileSync(join(cwd, 'Cargo.toml'), `[workspace.package]\nversion = "${version}"\n`)
-    git('add', 'Cargo.toml')
+    if (note) writeFileSync(join(cwd, 'note.txt'), note)
+    git('add', 'Cargo.toml', ...(note ? ['note.txt'] : []))
     gitAt(date, 'commit', '-m', version)
     return git('rev-parse', 'HEAD')
   }
@@ -136,4 +137,67 @@ test('download links come from the built assets, never a template', () => {
   assert.doesNotMatch(section, /dist-manifest\.json/)
   // Without an asset list every row shows, as before.
   assert.match(downloadsSection({ tag: 'release-v0.1.12', repository: 'owner/repo' }), /x64-setup\.exe/)
+})
+
+test('dated nightly tags parse, sort as semver prereleases, and reject bad forms', () => {
+  assert.deepEqual(releaseTag('nightly-v0.3.9-nightly.20261221.1'), {
+    channel: 'nightly', version: '0.3.9-nightly.20261221.1', core: '0.3.9', branch: 'main',
+    nightlyDate: '20261221', nightlySequence: 1,
+  })
+  for (const bad of ['release-v0.3.9-nightly.20261221.1', 'staging-v0.3.9-nightly.20261221.1',
+    'nightly-v0.3.9-nightly.20260230.1', 'nightly-v0.3.9-nightly.20261221.0',
+    'nightly-v0.3.9-nightly.2026121.1', 'nightly-v0.3.9-dev.1', 'nightly-v0.3.9-nightly.20261221']) {
+    assert.equal(releaseTag(bad), null, bad)
+  }
+  assert.ok(compareVersions('0.3.9-nightly.20261221.2', '0.3.8') > 0)
+  assert.ok(compareVersions('0.3.9-nightly.20261221.2', '0.3.9-nightly.20261221.10') < 0)
+  assert.ok(compareVersions('0.3.9-nightly.20261222.1', '0.3.9-nightly.20261221.10') > 0)
+  assert.ok(compareVersions('0.3.9', '0.3.9-nightly.20261222.1') > 0)
+  assert.ok(compareVersions('0.3.10-nightly.20261223.1', '0.3.9') > 0)
+})
+
+test('nightly planning picks the next core, sequences same-day reruns, and skips an unmoved main', () => {
+  const head = 'b'.repeat(40)
+  // Workspace already shipped as stable: nightly targets the next patch.
+  assert.deepEqual(planNightly({
+    workspace: '0.3.8', tags: { 'release-v0.3.8': 'a'.repeat(40) }, head, date: '20261221',
+  }), { skip: false, tag: 'nightly-v0.3.9-nightly.20261221.1', version: '0.3.9-nightly.20261221.1', core: '0.3.9' })
+  // Bump landed but stable has not shipped: nightly previews that core.
+  assert.equal(planNightly({ workspace: '0.3.9', tags: {}, head, date: '20261221' }).tag,
+    'nightly-v0.3.9-nightly.20261221.1')
+  // Same-day rerun on a newer commit takes the next sequence.
+  assert.equal(planNightly({
+    workspace: '0.3.8', head, date: '20261221',
+    tags: { 'release-v0.3.8': 'a'.repeat(40), 'nightly-v0.3.9-nightly.20261221.1': 'c'.repeat(40) },
+  }).tag, 'nightly-v0.3.9-nightly.20261221.2')
+  // Main unmoved since the newest nightly: skip, unless forced.
+  const tags = { 'release-v0.3.8': 'a'.repeat(40), 'nightly-v0.3.9-nightly.20261220.1': head }
+  assert.equal(planNightly({ workspace: '0.3.8', tags, head, date: '20261221' }).skip, true)
+  assert.equal(planNightly({ workspace: '0.3.8', tags, head, date: '20261221', force: true }).tag,
+    'nightly-v0.3.9-nightly.20261221.1')
+  assert.throws(() => planNightly({ workspace: '0.3.9-nightly.20261221.1', tags: {}, head, date: '20261221' }), /stable X\.Y\.Z/)
+})
+
+test('dated nightly validation follows the stable tag state and notes range from the previous nightly', t => {
+  const { git, commit, tag, branch } = history(t)
+  const stable = commit('1.2.3')
+  tag('release-v1.2.3')
+  const first = commit('1.2.3', undefined, 'first nightly day')
+  tag('nightly-v1.2.4-nightly.20261221.1')
+  branch('main')
+  assert.equal(validateTag(git, 'nightly-v1.2.4-nightly.20261221.1', first).version, '1.2.4-nightly.20261221.1')
+  // The workspace core itself is stale once its stable tag exists.
+  tag('nightly-v1.2.3-nightly.20261221.1')
+  assert.throws(() => validateTag(git, 'nightly-v1.2.3-nightly.20261221.1', first), /must target 1\.2\.4/)
+  const second = commit('1.2.3', undefined, 'second nightly day')
+  tag('nightly-v1.2.4-nightly.20261222.1')
+  branch('main')
+  const range = notesRange(git, 'nightly-v1.2.4-nightly.20261222.1', [
+    published('nightly-v1.2.4-nightly.20261221.1'), published('release-v1.2.3'),
+  ])
+  assert.deepEqual(range, { previous: 'nightly-v1.2.4-nightly.20261221.1', commits: [second] })
+  assert.match(notesBody({
+    tag: 'nightly-v1.2.4-nightly.20261222.1', ...range, pulls: [], repository: 'owner/repo',
+  }), /koko-gpuix_1\.2\.4-nightly\.20261222\.1_aarch64\.dmg/)
+  assert.ok(stable)
 })
