@@ -25,6 +25,7 @@ import { Button } from '../kit/Button.tsx'
 import { artifactBrowserCopy, type ArtifactBrowserPhase } from './artifactFallback.ts'
 import { TextField } from '../kit/Field.tsx'
 import { openTab } from '../tabs/open.ts'
+import { artifactsSpoken } from './artifactsSpoken.ts'
 
 /** `--font-mono-family` (kit.css): JetBrains Mono first. */
 const FONT_CODE = 'JetBrains Mono'
@@ -36,6 +37,8 @@ export function ArtifactsPane({ thread }: { thread: Thread }) {
   const [error, setError] = useState<Error | null>(null)
   const failed = useRef<'load' | 'older' | 'publish'>('load')
   const [busy, setBusy] = useState(false)
+  const [listBusy, setListBusy] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const [refresh, setRefresh] = useState(0)
   // An away machine shows as the list's error ("SatyaMas is offline"); the list is read again when it is back.
   const live = useThreadLive(thread.id)
@@ -44,15 +47,15 @@ export function ArtifactsPane({ thread }: { thread: Thread }) {
   const [notice, setNotice] = useState('')
   useEffect(() => {
     let alive = true
-    setBusy(true)
-    void callThread(thread.id, 'threads.artifacts.list', { thread_id: thread.id }).then(result => { if (alive) { setItems(result.artifacts); setBefore(result.next_before_seq); setError(null) } }, e => { if (alive) { failed.current = 'load'; setError(asError(e)) } }).finally(() => { if (alive) setBusy(false) })
+    setBusy(true); setListBusy(true)
+    void callThread(thread.id, 'threads.artifacts.list', { thread_id: thread.id }).then(result => { if (alive) { setItems(result.artifacts); setBefore(result.next_before_seq); setError(null); setLoaded(true) } }, e => { if (alive) { failed.current = 'load'; setError(asError(e)); setLoaded(true) } }).finally(() => { if (alive) { setBusy(false); setListBusy(false) } })
     return () => { alive = false }
   }, [thread.id, thread.status, refresh, live])
   const older = async () => {
     if (before === null || busy) return
-    setBusy(true)
+    setBusy(true); setListBusy(true)
     try { const result = await requireThreadClient(thread.id).call('threads.artifacts.list', { thread_id: thread.id, before_seq: before }); setItems(old => [...old, ...result.artifacts.filter(a => !old.some(b => a.seq === b.seq))]); setBefore(result.next_before_seq) }
-    catch (e) { failed.current = 'older'; setError(asError(e)) } finally { setBusy(false) }
+    catch (e) { failed.current = 'older'; setError(asError(e)) } finally { setBusy(false); setListBusy(false) }
   }
   const publish = async (artifact: Pick<ArtifactView, 'path' | 'url'>) => {
     if (busy) return
@@ -74,11 +77,14 @@ export function ArtifactsPane({ thread }: { thread: Thread }) {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>{artifact.path && <Button size="sm" onClick={() => openTab(thread.id, { kind: 'artifact', path: artifact.path!, title: artifact.title, ...(artifact.url ? { url: artifact.url } : {}) })}>Preview</Button>}{artifact.url && <Button size="sm" onClick={() => openUrl(artifact.url!)}>Open in Claude</Button>}{artifact.url && <Button size="sm" variant="ghost" onClick={() => openUrl(artifact.url!)}>Share and versions</Button>}{artifact.path && artifact.status !== 'publishing' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void publish(artifact)}>{busy ? 'Sending…' : artifact.url ? 'Ask to update publication' : 'Check publishing options'}</Button>}</div>
     </div> }] : []
   })
-  return <div testId="dock-artifacts" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+  const emptyText = thread.provider.kind === 'claude-code' ? 'Preview a local file or check whether Claude has a publishing tool available.' : 'Local previews stay on your computer. Hosting requires a publishing tool available to the agent.'
+  const spoken = artifactsSpoken(loaded, listBusy, entries.length, before !== null, !!error, emptyText)
+  return <div testId="dock-artifacts" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+    <div testId="artifacts-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 12, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={20} weight={500} style={{ flexGrow: 1 }}>Artifacts</Label><Button size="sm" variant="ghost" disabled={busy} onClick={() => setRefresh(n => n + 1)}>Refresh</Button></div>
     <ErrorLine error={error} action={failed.current === 'older' ? 'load earlier artifacts' : failed.current === 'publish' ? 'check the publishing tools' : 'load the artifacts'} retry={failed.current === 'older' ? () => void older() : failed.current === 'load' ? () => setRefresh((n) => n + 1) : undefined} projectId={thread.project_id} />{notice && <Section label={notice} />}
     {thread.provider.kind === 'claude-code' && <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 12, paddingRight: 12, paddingBottom: 16 }}><TextField testId="artifact-path" label="Artifact file path" placeholder="artifacts/dashboard.html" value={path} onChange={setPath} width="100%" /><div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}><Button size="sm" testId="artifact-preview" disabled={!path.trim()} onClick={() => setSelected({ id: 'local', seq: 0, title: path.split('/').pop() || 'Artifact', path: path.trim(), url: null, status: 'completed' })}>Preview file</Button><Button size="sm" disabled={!path.trim() || busy} onClick={() => void publish({ path: path.trim(), url: null })}>Check publishing options</Button></div></div>}
-    {entries.length ? <TaskWindow entries={entries} card testId="artifacts-list" /> : busy ? <Working size={12} label="Loading artifacts" style={{ paddingLeft: 12, paddingRight: 12 }} /> : <Label color={t.textSecondary} size={12} lineHeight={19.5} style={{ paddingLeft: 12, paddingRight: 12, whiteSpace: 'normal' }}>{thread.provider.kind === 'claude-code' ? 'Preview a local file or check whether Claude has a publishing tool available.' : 'Local previews stay on your computer. Hosting requires a publishing tool available to the agent.'}</Label>}
+    {entries.length ? <TaskWindow entries={entries} card testId="artifacts-list" /> : busy ? <Working size={12} label="Loading artifacts" style={{ paddingLeft: 12, paddingRight: 12 }} /> : <Label color={t.textSecondary} size={12} lineHeight={19.5} style={{ paddingLeft: 12, paddingRight: 12, whiteSpace: 'normal' }}>{emptyText}</Label>}
     {before !== null && <div style={{ display: 'flex', paddingLeft: 12, paddingTop: 12 }}><Button size="sm" variant="ghost" disabled={busy} onClick={() => void older()}>Load earlier artifacts</Button></div>}
     {selected && <ArtifactPreview key={`${thread.id}:${selected.path}`} thread={thread} artifact={selected} close={() => setSelected(null)} />}
   </div>
