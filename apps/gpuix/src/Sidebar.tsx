@@ -11,6 +11,7 @@ import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
+import { chordCaps, useCommandChord } from './nav/keybindings.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
 import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
@@ -108,6 +109,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
   const paletteOpen = useNav((s) => s.paletteOpen)
+  const searchChord = useCommandChord('open-search')
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
@@ -524,7 +526,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
           size="sm"
           glyph={15}
           label="Search"
-          tooltip={['Search (⌘K)']}
+          tooltip={[searchChord ? `Search (${chordCaps(searchChord).join('')})` : 'Search']}
           tooltipSide="bottom"
           onClick={() => setNav({ paletteOpen: true })}
           testId="sidebar-search"

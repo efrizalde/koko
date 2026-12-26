@@ -45,7 +45,9 @@ test('caps read as macOS glyphs for Kbd to convert', () => {
 })
 
 test('built-in collisions are named, free chords are not', () => {
-  expect(builtinCollision(parseChord('mod+k')!)).toBe('Search')
+  // Search is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+k')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+k')!).commands.map((owner) => owner.command.id)).toEqual(['open-search'])
   expect(builtinCollision(parseChord('mod+shift+s')!)).toBe('Stash draft')
   expect(builtinCollision(parseChord('mod+shift+q')!)).toBeNull()
   expect(builtinCollision(parseChord('q')!)).toBeNull()
@@ -239,7 +241,8 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
+  expect(searchCommands('')).toHaveLength(20)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -293,12 +296,13 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
     commands: [{ command: expect.objectContaining({ id: 'recent-thread-switcher' }), custom: false }],
     builtins: [],
   })
-  expect(chordOwners(parseChord('mod+k')!)).toEqual({ commands: [], builtins: ['Search'] })
+  expect(chordOwners(parseChord('mod+k')!).commands).toEqual([{ command: expect.objectContaining({ id: 'open-search' }), custom: false }])
+  expect(chordOwners(parseChord('mod+k')!).builtins).toEqual([])
   expect(chordOwners(parseChord('mod+shift+q')!)).toEqual({ commands: [], builtins: [] })
   setCommandBinding('cite-selection', 'mod+k')
   const shadow = chordOwners(parseChord('mod+k')!)
   expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
-  expect(shadow.builtins).toEqual(['Search'])
+  expect(shadow.builtins).toEqual([])
   resetAllBindings()
 })
 
@@ -387,7 +391,7 @@ test('recording the effort pair round-trips, and press-to-find names it', () => 
     const recorded = chordFromEvent({ key: '<', modifiers: { ctrl: true, shift: true } })!
     expect(formatChord(recorded)).toBe('ctrl+shift+,')
     expect(chordOwners(recorded).commands.map(owner => owner.command.id)).toEqual(['lower-reasoning-effort'])
-    // On macOS ⌃K is no built-in; ⌘K is Search.
+    // On macOS ⌃K is nobody's; ⌘K is the bindable Search command.
     expect(builtinCollision(parseChord('ctrl+k')!)).toBeNull()
     expect(sameChord(parseChord('ctrl+shift+,')!, parseChord('mod+shift+,')!)).toBe(false)
   } finally { restoreMac() }
@@ -398,7 +402,8 @@ test('recording the effort pair round-trips, and press-to-find names it', () => 
     expect(formatChord(recorded)).toBe('mod+shift+.')
     expect(chordOwners(recorded).commands.map(owner => owner.command.id)).toEqual(['raise-reasoning-effort'])
     expect(conflictingCommand('cite-selection', recorded)?.id).toBe('raise-reasoning-effort')
-    expect(builtinCollision(parseChord('ctrl+k')!)).toBe('Search')
+    expect(builtinCollision(parseChord('ctrl+k')!)).toBeNull()
+    expect(chordOwners(parseChord('ctrl+k')!).commands.map(owner => owner.command.id)).toEqual(['open-search'])
     expect(sameChord(parseChord('ctrl+shift+,')!, parseChord('mod+shift+,')!)).toBe(true)
   } finally { restoreWin() }
 })
