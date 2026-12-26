@@ -870,6 +870,36 @@ function TagChips({ thread }: { thread: Thread }) {
   )
 }
 
+/**
+ * "Compare 1 of 3" with tabular digits: GPUIX text has no font-variant-numeric, so each digit
+ * sits in a fixed cell (the Elapsed pattern) and the run number pads to the total's digit
+ * count. Every row of a set then reserves the same label width, so identical titles truncate
+ * identically; the label itself never truncates, since it tells same-title runs apart.
+ */
+function CompareLabel({ label, color, testId }: { label: string; color: string; testId: string }) {
+  const match = label.match(/^Compare (\d+) of (\d+)$/)
+  if (!match) return <div testId={testId} style={{ display: 'flex', flexShrink: 0 }}><Label color={color} size={11}>{label}</Label></div>
+  const [, index, total] = match as unknown as [string, string, string]
+  const digits = (text: string, pad: number) => (
+    <>
+      {Array.from({ length: pad }, (_, i) => <div key={`pad-${i}`} style={{ width: 7, flexShrink: 0 }} />)}
+      {[...text].map((digit, i) => (
+        <div key={i} style={{ display: 'flex', justifyContent: 'center', width: 7, flexShrink: 0 }}>
+          <Label color={color} size={11}>{digit}</Label>
+        </div>
+      ))}
+    </>
+  )
+  return (
+    <div testId={testId} style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{'Compare '}</Label>
+      {digits(index, total.length - index.length)}
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{' of '}</Label>
+      {digits(total, 0)}
+    </div>
+  )
+}
+
 export const ThreadRow = memo(function ThreadRow({
   thread,
   depth,
@@ -1081,11 +1111,7 @@ export const ThreadRow = memo(function ThreadRow({
               </Label>
             )}
             {compareLabel && !renaming && !tagging && (
-              // Never truncated: the label is what tells same-title runs apart,
-              // so the title gives up room first.
-              <div testId={`compare-label-${thread.id}`} style={{ display: 'flex', flexShrink: 0 }}>
-                <Label color={secondary} size={11}>{compareLabel}</Label>
-              </div>
+              <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
             )}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
             {badge && (
