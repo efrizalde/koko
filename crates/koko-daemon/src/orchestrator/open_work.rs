@@ -33,7 +33,11 @@ struct OpenWorkScan {
 }
 
 fn checkpoint_key(thread_id: ThreadId) -> String {
-    format!("open_work_reconcile:v1:{thread_id}")
+    // v2 is the validation epoch: a v1 checkpoint sealed logs by shape
+    // alone, before startup validated that every stored event decodes, so
+    // it must not skip the first scan on this build. Bumping the key makes
+    // that first start validate every log once, then checkpoint under v2.
+    format!("open_work_reconcile:v2:{thread_id}")
 }
 
 impl Orchestrator {
@@ -171,7 +175,22 @@ impl Orchestrator {
         Ok(closed)
     }
 
-    fn scan_open_work(&self, thread: Thread) -> Result<Option<OpenWorkScan>> {
+    fn scan_open_work(&self, mut thread: Thread) -> Result<Option<OpenWorkScan>> {
+        // A marked thread revalidates on every start, checkpoint or not:
+        // the copy tells the person to update and restart, so a build that
+        // can decode the log again must clear the marker and restore the
+        // thread instead of leaving it Damaged for good. Only the states
+        // marking produces heal here; a running thread keeps its own pass.
+        if thread.problem == Some(ThreadProblem::StoredEventUnreadable)
+            && matches!(thread.status, ThreadStatus::Failed | ThreadStatus::Archived)
+        {
+            self.inner.store.thread_events_readable(thread.id)?;
+            self.inner.store.thread_clear_problem(thread.id)?;
+            thread.problem = None;
+            if thread.status == ThreadStatus::Failed {
+                thread.status = ThreadStatus::Idle;
+            }
+        }
         let fingerprint = self.open_work_fingerprint(&thread)?;
         if self.inner.store.meta_get(&checkpoint_key(thread.id))?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(None);

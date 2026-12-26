@@ -18503,6 +18503,50 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn damaged_threads_sealed_by_an_old_checkpoint_are_marked_then_heal() {
+        let fixture = Fixture::on_disk();
+        let idle = fixture.thread(ThreadStatus::Idle);
+        seed_raw_event(&fixture, idle.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        let archived = fixture.thread(ThreadStatus::Archived);
+        seed_raw_event(&fixture, archived.id, "provider_notice", r#"{"kind":"provider_notice"}"#);
+        // Seal both logs the way the old build did: a v1 checkpoint whose
+        // fingerprint covers shape only, not whether payloads decode. The
+        // first start on this build must validate them anyway.
+        for thread in [&idle, &archived] {
+            let log = fixture.store.event_log_fingerprint(thread.id).unwrap();
+            let fingerprint = format!("{log}|{:?}|-|-", thread.status);
+            fixture.store.meta_set(&format!("open_work_reconcile:v1:{}", thread.id), &fingerprint).unwrap();
+        }
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        let marked_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
+        assert_eq!(marked_idle.status, ThreadStatus::Failed);
+        assert_eq!(marked_idle.problem, Some(ThreadProblem::StoredEventUnreadable));
+        let marked_archived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(marked_archived.status, ThreadStatus::Archived);
+        assert_eq!(marked_archived.problem, Some(ThreadProblem::StoredEventUnreadable));
+
+        // A later build that can decode the rows again heals both on the
+        // next start: marker cleared, idle restored, archived kept.
+        let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
+        conn.execute(
+            "UPDATE events SET payload = ?1 WHERE kind = 'provider_notice'",
+            [r#"{"kind":"provider_notice","level":"info","text":"readable again"}"#],
+        )
+        .unwrap();
+        drop(conn);
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        let healed_idle = fixture.store.thread_get(idle.id).unwrap().unwrap();
+        assert_eq!(healed_idle.status, ThreadStatus::Idle);
+        assert_eq!(healed_idle.problem, None);
+        let healed_archived = fixture.store.thread_get(archived.id).unwrap().unwrap();
+        assert_eq!(healed_archived.status, ThreadStatus::Archived);
+        assert_eq!(healed_archived.problem, None);
+    }
+
+    #[tokio::test]
     async fn a_malformed_tool_call_row_does_not_block_restart_recovery() {
         let fixture = Fixture::on_disk();
         let healthy = healthy_running_thread(&fixture);

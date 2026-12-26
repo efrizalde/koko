@@ -1040,6 +1040,22 @@ impl Store {
         })
     }
 
+    /// Clear a thread's problem marker after its log decoded cleanly again,
+    /// as a later build that can read the row would find it. An archived
+    /// thread stays archived; any other marked thread returns to Idle, the
+    /// state marking took it from. No event is appended.
+    pub fn thread_clear_problem(&self, id: ThreadId) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET problem = NULL,
+                    status = CASE WHEN status = 'archived' THEN status ELSE 'idle' END
+                 WHERE id = ?1 AND problem IS NOT NULL",
+                params![id.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The project's Coordinator thread. Archiving it clears the marker, so a
     /// project's slot is free again once its Coordinator is archived.
     pub fn project_coordinator_thread(&self, project_id: ProjectId) -> Result<Option<Thread>> {
