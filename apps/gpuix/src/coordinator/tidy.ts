@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TidyOffer } from '../../../../packages/koko-client/src/types.ts'
 import { projectClient } from '../state.ts'
+import { clearTidyNotesResult } from './tidyNotesSpoken.ts'
 
 export function useTidyOffer(projectId: string | null | undefined): [TidyOffer | null, (offer: TidyOffer) => void] {
   const [offer, setOffer] = useState<{ projectId: string; offer: TidyOffer } | null>(null)
@@ -14,7 +15,10 @@ export function useTidyOffer(projectId: string | null | undefined): [TidyOffer |
     const mine = ++request.current
     try {
       const result = await client.call('notes.tidy_offer', { project_id: projectId })
-      if (mine === request.current) setOffer({ projectId, offer: result })
+      if (mine === request.current) {
+        if (!result.offer) clearTidyNotesResult(projectId)
+        setOffer({ projectId, offer: result })
+      }
     } catch { /* An older daemon has no offer: the card never shows. */ }
   }, [projectId])
   useEffect(() => {
@@ -24,5 +28,8 @@ export function useTidyOffer(projectId: string | null | undefined): [TidyOffer |
     try { off = projectClient(projectId)?.onNotification('notes.changed', () => void read()) } catch { /* The machine is away: the card keeps what it has. */ }
     return () => { request.current++; off?.() }
   }, [projectId, read])
-  return [offer && offer.projectId === projectId ? offer.offer : null, (next) => setOffer(projectId ? { projectId, offer: next } : null)]
+  return [offer && offer.projectId === projectId ? offer.offer : null, (next) => {
+    if (projectId && !next.offer) clearTidyNotesResult(projectId)
+    setOffer(projectId ? { projectId, offer: next } : null)
+  }]
 }

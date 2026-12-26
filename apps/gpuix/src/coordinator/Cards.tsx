@@ -1,5 +1,5 @@
 import { FencedMarkdown } from '../transcript/markdown.tsx'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { problemSentence } from '../problems/sentence.ts'
 import type { ApprovalDecision, ApprovalRequest, TidyOffer } from '../../../../packages/koko-client/src/types.ts'
 import { briefProposalInput, settingsProposalInput, noteChangesProposalInput, noteChangesTitle, tidyOfferTitle, leadGitCardInput, COORDINATOR_CARD_COPY as COPY, gitCardCopy, cardPartsText, checksLabel, mergeMethodLabel } from '../../../../packages/koko-client/src/coordinatorCards.ts'
@@ -20,6 +20,20 @@ import { NOTE_CATEGORIES } from '../../../../packages/koko-client/src/notesHisto
 import { requireProjectClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { isPrimary } from '../platform/keys.ts'
+import {
+  beginTidyNotes,
+  claimTidyNotesCompleted,
+  claimTidyNotesErrorSpeaker,
+  failTidyNotes,
+  getTidyNotesState,
+  mountTidyNotes,
+  settleTidyNotes,
+  subscribeTidyNotes,
+  tidyNotesSpoken,
+  tidyOfferFingerprint,
+  unmountTidyNotes,
+  type TidyNotesAction,
+} from './tidyNotesSpoken.ts'
 
 const MAGIC = glyph('ai-magic')
 const categoryLabel = (value: string | null | undefined) => NOTE_CATEGORIES.find((c) => c.value === value)?.label ?? ''
@@ -108,25 +122,46 @@ export function CoordinatorCard({ approval, count }: { approval: ApprovalRequest
  */
 export function TidyNotesCard({ projectId, offer, onOffer }: { projectId: string; offer: TidyOffer; onOffer: (offer: TidyOffer) => void }) {
   const t = useTheme()
-  const [busy, setBusy] = useState<'start' | 'snooze' | null>(null)
-  const [error, setError] = useState('')
-  const run = async (kind: 'start' | 'snooze') => {
-    if (busy) return
-    setBusy(kind); setError('')
+  const instance = useId()
+  const state = useSyncExternalStore(subscribeTidyNotes, () => getTidyNotesState(projectId), () => getTidyNotesState(projectId))
+  const fingerprint = tidyOfferFingerprint(offer.stale)
+  const busy = state.busy
+  const settled = !!state.completed
+  useEffect(() => {
+    mountTidyNotes(projectId, instance)
+    return () => unmountTidyNotes(projectId, instance)
+  }, [projectId, instance])
+  useEffect(() => {
+    if (state.error && !state.speaker) claimTidyNotesErrorSpeaker(projectId, instance)
+  }, [projectId, instance, state.error, state.speaker])
+  useEffect(() => {
+    if (!state.completed?.applyTo.has(instance)) return
+    const completed = claimTidyNotesCompleted(projectId, instance, fingerprint)
+    if (completed) onOffer(completed.offer ?? { ...offer, offer: false })
+  }, [projectId, instance, fingerprint, offer, onOffer, state.completed])
+  const run = async (kind: TidyNotesAction) => {
+    const generation = beginTidyNotes(projectId, instance, kind, offer.stale.length, fingerprint)
+    if (generation === null) return
     try {
       const client = requireProjectClient(projectId)
-      if (kind === 'snooze') onOffer(await client.call('notes.tidy_snooze', { project_id: projectId }))
-      else { await client.call('notes.tidy_start', { project_id: projectId }); onOffer({ ...offer, offer: false }) }
-    } catch (e) { setError(problemSentence(e, { action: kind === 'start' ? 'start tidying' : 'snooze this' })) } finally { setBusy(null) }
+      if (kind === 'snooze') settleTidyNotes(projectId, generation, await client.call('notes.tidy_snooze', { project_id: projectId }))
+      else {
+        await client.call('notes.tidy_start', { project_id: projectId })
+        settleTidyNotes(projectId, generation, null)
+      }
+    } catch (e) {
+      failTidyNotes(projectId, generation, problemSentence(e, { action: kind === 'start' ? 'start tidying' : 'snooze this' }))
+    }
   }
   return <CardShell testId="tidy-notes-card" stealFocus={false}>
+    <div role="status" aria-live="polite" aria-label={state.speaker === instance ? tidyNotesSpoken(state.error, state.busyLine) : ''} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <RequestHeader glyph={MAGIC} title={tidyOfferTitle(offer.stale.length)} meta={COPY.tidyMeta} />
-    {error && <Para color={t.red} size={12} style={{ marginTop: 6 }}>{error}</Para>}
+    {state.error && <Para color={t.red} size={12} style={{ marginTop: 6 }}>{state.error}</Para>}
     <Hints
       left={<HintText>{COPY.tidyHint}</HintText>}
       right={<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
-        <Button variant="ghost" size="sm" testId="tidy-not-now" disabled={!!busy} onClick={() => void run('snooze')}>{COPY.tidyNotNow}</Button>
-        <Button variant="primary" size="sm" testId="tidy-start" busy={busy === 'start'} disabled={!!busy} onClick={() => void run('start')}>{COPY.tidyAction}</Button>
+        <Button variant="ghost" size="sm" testId="tidy-not-now" disabled={!!busy || settled} onClick={() => void run('snooze')}>{COPY.tidyNotNow}</Button>
+        <Button variant="primary" size="sm" testId="tidy-start" busy={busy === 'start'} busyLabel={null} disabled={!!busy || settled} onClick={() => void run('start')}>{COPY.tidyAction}</Button>
       </div>}
     />
   </CardShell>
