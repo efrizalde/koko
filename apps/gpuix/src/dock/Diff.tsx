@@ -6,7 +6,7 @@ import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, Tip } from 
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
+import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, lineRangePatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
@@ -341,23 +341,26 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     } catch (e) { toastProblem(e, { action: paths.length === 1 ? `${kind} ${paths[0]}` : `${kind} ${paths.length} files`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
   }
   const actOnFile = (kind: 'stage' | 'unstage' | 'discard', filePath: string) => void actOnFiles(kind, [filePath])
-  // Per-hunk staging (#109): the uncommitted source stages a hunk, the
-  // staged source unstages it. The daemon validates the fragment and
+  // Per-hunk and per-line staging (#109): the uncommitted source stages,
+  // the staged source unstages. The daemon validates the fragment and
   // applies it to the index only.
-  const actOnHunk = async (kind: 'stage' | 'unstage', filePath: string, patch: string, hunkIndex: number) => {
-    if (busy || fileBlocked) return
-    const endWrite = beginGitWrite(writeKey, kind === 'stage' ? 'Stage hunk' : 'Unstage hunk')
-    if (!endWrite) return
+  const actOnPatch = async (kind: 'stage' | 'unstage', filePath: string, patch: string, what: string): Promise<boolean> => {
+    if (busy || fileBlocked) return false
+    const endWrite = beginGitWrite(writeKey, kind === 'stage' ? `Stage ${what}` : `Unstage ${what}`)
+    if (!endWrite) return false
     setBusy(kind)
     try {
       const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : 'git.unstage', { thread_id: thread.id, paths: [filePath], patch })
       setGit(status)
-      setNotice(kind === 'stage' ? `Staged hunk ${hunkIndex + 1} in ${filePath}` : `Unstaged hunk ${hunkIndex + 1} in ${filePath}`)
+      setNotice(kind === 'stage' ? `Staged ${what} in ${filePath}` : `Unstaged ${what} in ${filePath}`)
       refresh()
-    } catch (e) { toastProblem(e, { action: `${kind} hunk ${hunkIndex + 1} in ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
+      return true
+    } catch (e) { toastProblem(e, { action: `${kind} ${what} in ${filePath}`, projectId: thread.project_id }); return false } finally { endWrite(); setBusy(null) }
   }
+  const actOnHunk = (kind: 'stage' | 'unstage', filePath: string, patch: string, hunkIndex: number) => void actOnPatch(kind, filePath, patch, `hunk ${hunkIndex + 1}`)
+  const actOnLines = (kind: 'stage' | 'unstage', filePath: string, patch: string, changed: number) => actOnPatch(kind, filePath, patch, `${changed} changed ${changed === 1 ? 'line' : 'lines'}`)
   const fileActions = (file: FileChange) => staging && fileStatus.get(file.path)
-    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null), hunkKind: source.kind === 'staged' ? 'unstage' as const : 'stage' as const, onActHunk: actOnHunk }
+    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null), hunkKind: source.kind === 'staged' ? 'unstage' as const : 'stage' as const, onActHunk: actOnHunk, onActLines: actOnLines }
     : undefined
   const allFiles = useMemo(() => (diff?.files ?? []).filter((file) => !path || file.path === path), [diff, path])
   // Hand-written files first, generated files last (group rows order within each repository).
@@ -666,6 +669,8 @@ export interface FileGitActions {
   /** Which way hunks move in this source: stage from uncommitted, unstage from staged. */
   hunkKind?: 'stage' | 'unstage'
   onActHunk?: (kind: 'stage' | 'unstage', path: string, patch: string, hunkIndex: number) => void
+  /** Stage or unstage the picked lines only. Resolves true when it landed, so the pick can close. */
+  onActLines?: (kind: 'stage' | 'unstage', path: string, patch: string, changed: number) => Promise<boolean>
 }
 
 /** Stage / Unstage / Discard for one file, with the discard confirmation naming what is lost. Short labels at rest; the consequence lives in the confirmation. */
@@ -775,6 +780,14 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
   // labelled rows above it. A whitespace-filtered patch renumbers hunks, so
   // it keeps the rows too, indexed against the raw patch that staging uses.
   const headerHunks = !!(actions && rawPatch && !truncated && !showRichMarkdown && !filtered && (layout === 'split' || settings.wordDiff))
+  // Line staging (#109) rides the same pick as a line comment: click a
+  // line, click another to extend, then stage or unstage just those lines.
+  // A whitespace-filtered patch renumbers lines, so it keeps hunk staging
+  // only, the same reason its hunk rows stay indexed to the raw patch.
+  const lineKind = actions?.hunkKind && actions.onActLines && !file.binary && !file.old_path && (file.status === 'modified' || file.status === 'added') ? actions.hunkKind : null
+  const lineVerdict = draft && lineKind && rawPatch && !truncated && !filtered && !showRichMarkdown
+    ? lineRangePatch(rawPatch, draft.side, draft.startLine, draft.endLine)
+    : null
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
       <NativeDiffHeader file={{ ...file, oldPath: file.old_path }} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
@@ -795,9 +808,17 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
         {!file.binary && rawPatch && <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 8 }}>
           <DiffCommentCards threadId={threadId} path={file.path} palette={settings.palette} />
           {draft
-            ? <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
+            ? <>
+              {lineKind && lineVerdict && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                {!lineVerdict.ok && <Label color={t.textSecondary} size={11} style={{ flexGrow: 1 }}>{lineVerdict.reason}</Label>}
+                <Button size="sm" variant="secondary" disabled={actions!.busy || !lineVerdict.ok} testId={`${lineKind}-lines-${file.path}`}
+                  label={`${lineKind === 'stage' ? 'Stage' : 'Unstage'} the picked lines in ${file.path}`}
+                  onClick={() => { if (lineVerdict.ok) void actions!.onActLines!(lineKind, file.path, lineVerdict.patch, lineVerdict.changed).then((done) => { if (done) setDraft(null) }) }}>{lineVerdict.ok ? `${lineKind === 'stage' ? 'Stage' : 'Unstage'} ${lineVerdict.changed} ${lineVerdict.changed === 1 ? 'line' : 'lines'}` : lineKind === 'stage' ? 'Stage lines' : 'Unstage lines'}</Button>
+              </div>}
+              <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
+            </>
             : showRichMarkdown ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Label>
+              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>{lineKind ? `Click lines to comment, or to ${lineKind} part of a hunk.` : 'Click a line to comment on it.'}</Label>
               <Button size="sm" variant="ghost" testId={`diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
             </div>}
         </div>}

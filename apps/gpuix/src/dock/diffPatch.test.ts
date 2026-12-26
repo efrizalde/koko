@@ -2,7 +2,7 @@
 // content lines only, split rows pair removals with additions, and word
 // segments pick out the changed tokens inside a paired line.
 import { expect, test } from 'bun:test'
-import { diffViewport, findInPatch, findInVisiblePatches, hunkPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
+import { diffViewport, findInPatch, findInVisiblePatches, hunkPatch, hideWhitespaceOnly, hunkWordSegments, lineRangePatch, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -96,6 +96,108 @@ test('a hunk fragment carries the file header and only that hunk', () => {
   // Rename and binary patches fall back to whole-file staging.
   expect(hunkPatch('diff --git a/a.ts b/b.ts\nrename from a.ts\nrename to b.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n', 0)).toBeNull()
   expect(hunkPatch('diff --git a/a.bin b/a.bin\nBinary files a/a.bin and b/a.bin differ\n', 0)).toBeNull()
+})
+
+test('a line range stages only its changed lines, the rest reads as context', () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,4 +1,4 @@
+ const a = 1
+-const b = 2
+-const c = 4
++const b = 3
++const c = 5
+ const d = 6
+`
+  // Picking one addition on the new side: both removals become context
+  // and the other addition drops out, as interactive staging reads it.
+  const first = lineRangePatch(patch, 'new', 2, 2)
+  expect(first.ok).toBe(true)
+  if (first.ok) {
+    expect(first.hunkIndex).toBe(0)
+    expect(first.changed).toBe(1)
+    expect(first.patch).toContain('@@ -1,4 +1,5 @@')
+    expect(first.patch).toContain(' const b = 2\n const c = 4\n+const b = 3')
+    expect(first.patch).not.toContain('const c = 5')
+  }
+  // Picking one removal on the old side drops both additions.
+  const removed = lineRangePatch(patch, 'old', 2, 2)
+  expect(removed.ok && removed.changed).toBe(1)
+  if (removed.ok) {
+    expect(removed.patch).toContain('@@ -1,4 +1,3 @@')
+    expect(removed.patch).toContain('-const b = 2\n const c = 4')
+    expect(removed.patch).not.toContain('const b = 3')
+  }
+  // A context-only range and a range the diff does not show are refused.
+  expect(lineRangePatch(patch, 'new', 1, 1).ok).toBe(false)
+  expect(lineRangePatch(patch, 'new', 40, 41).ok).toBe(false)
+})
+
+test('a line range inside a larger block stages exactly the picked line', () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,3 +1,3 @@
+-old one
+-old two
++new one
++new two
+ keep
+`
+  const picked = lineRangePatch(patch, 'new', 1, 1)
+  expect(picked.ok).toBe(true)
+  if (picked.ok) {
+    expect(picked.changed).toBe(1)
+    expect(picked.patch).toContain('@@ -1,3 +1,4 @@')
+    expect(picked.patch).toContain(' old one\n old two\n+new one')
+    expect(picked.patch).not.toContain('new two')
+  }
+})
+
+test('a line range refuses to cross hunks or split a no-newline ending', () => {
+  const two = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,2 +1,2 @@
+-old one
++new one
+ keep
+@@ -10,2 +10,2 @@
+-old two
++new two
+ keep
+`
+  const crossed = lineRangePatch(two, 'new', 1, 10)
+  expect(crossed.ok).toBe(false)
+  if (!crossed.ok) expect(crossed.reason).toContain('one hunk')
+  const noNewline = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n-old\n+new\n-last\n\\ No newline at end of file\n+final\n\\ No newline at end of file\n'
+  const partial = lineRangePatch(noNewline, 'new', 1, 1)
+  expect(partial.ok).toBe(false)
+  if (!partial.ok) expect(partial.reason).toContain('without a newline')
+  // Even a whole-side pick leaves the other side out, so it refuses too.
+  // The hunk control stages this file's ending instead.
+  expect(lineRangePatch(noNewline, 'new', 1, 2).ok).toBe(false)
+  expect(lineRangePatch(noNewline, 'old', 1, 2).ok).toBe(false)
+})
+
+test('a line range in an added file keeps only the picked additions', () => {
+  const added = `diff --git a/new.ts b/new.ts
+new file mode 100644
+--- /dev/null
++++ b/new.ts
+@@ -0,0 +1,3 @@
++one
++two
++three
+`
+  const picked = lineRangePatch(added, 'new', 2, 3)
+  expect(picked.ok).toBe(true)
+  if (picked.ok) {
+    expect(picked.patch).toContain('@@ -0,0 +1,2 @@')
+    expect(picked.patch).not.toContain('+one')
+    expect(picked.patch).toContain('+two\n+three')
+  }
 })
 
 test('find counts content lines, not headers', () => {

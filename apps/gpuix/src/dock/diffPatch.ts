@@ -147,6 +147,88 @@ export function hunkPatch(patch: string, hunkIndex: number): string | null {
   return null
 }
 
+export type LineRangeVerdict =
+  | { ok: true; patch: string; hunkIndex: number; changed: number }
+  | { ok: false; reason: string }
+
+/**
+ * A selected range of lines inside one hunk as a self-contained fragment
+ * (#109), for staging or unstaging part of a hunk. The range names lines on
+ * one side, like a line comment; changed lines between its ends ride along.
+ * Unselected removals become context and unselected additions drop out,
+ * which is how interactive staging reads the same pick. A range across
+ * hunks, a range with no changed lines, and a partial pick in a hunk that
+ * ends without a
+ * newline are refused with the reason, never staged in part.
+ */
+export function lineRangePatch(patch: string, side: 'new' | 'old', startLine: number, endLine: number): LineRangeVerdict {
+  const whole = { ok: false, reason: 'This file stages as a whole file.' } as const
+  const lines = patch.split('\n')
+  const header: string[] = []
+  const hunks: { oldStart: number; newStart: number; suffix: string; body: { raw: string; kind: 'ctx' | 'add' | 'del' | 'marker'; oldNo: number | null; newNo: number | null }[] }[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(line)
+    if (!hunk) {
+      if (hunks.length && line) return whole
+      if (line.startsWith('diff --git ') && header.length) return whole
+      if (/^(rename|copy|old mode|new mode|Binary files|GIT binary patch)/.test(line)) return whole
+      if (line) header.push(line)
+      continue
+    }
+    let oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2])
+    let newLeft = hunk[4] === undefined ? 1 : Number(hunk[4])
+    let oldNo = Number(hunk[1])
+    let newNo = Number(hunk[3])
+    const body: typeof hunks[number]['body'] = []
+    let j = i + 1
+    while (j < lines.length && (oldLeft > 0 || newLeft > 0)) {
+      const raw = lines[j]!
+      if (raw.startsWith('\\')) { body.push({ raw, kind: 'marker', oldNo: null, newNo: null }); j++; continue }
+      if (raw.startsWith('-')) { body.push({ raw, kind: 'del', oldNo: oldNo++, newNo: null }); oldLeft-- }
+      else if (raw.startsWith('+')) { body.push({ raw, kind: 'add', oldNo: null, newNo: newNo++ }); newLeft-- }
+      else if (raw.startsWith(' ') || raw === '') { body.push({ raw, kind: 'ctx', oldNo: oldNo++, newNo: newNo++ }); oldLeft--; newLeft-- }
+      else return whole
+      if (oldLeft < 0 || newLeft < 0) return whole
+      j++
+    }
+    if (oldLeft !== 0 || newLeft !== 0) return whole
+    if (lines[j]?.startsWith('\\')) { body.push({ raw: lines[j]!, kind: 'marker', oldNo: null, newNo: null }); j++ }
+    hunks.push({ oldStart: Number(hunk[1]), newStart: Number(hunk[3]), suffix: hunk[5]!, body })
+    i = j - 1
+  }
+  const lo = Math.min(startLine, endLine)
+  const hi = Math.max(startLine, endLine)
+  const picked = hunks.flatMap((hunk, hunkIndex) => hunk.body
+    .map((line, index) => ({ hunkIndex, index, no: side === 'new' ? line.newNo : line.oldNo }))
+    .filter((line) => line.no !== null && line.no >= lo && line.no <= hi))
+  if (!picked.length) return { ok: false, reason: 'Pick lines the diff shows.' }
+  if (picked[0]!.hunkIndex !== picked.at(-1)!.hunkIndex) return { ok: false, reason: 'Pick lines inside one hunk. Stage a whole hunk for more.' }
+  const hunkIndex = picked[0]!.hunkIndex
+  const hunk = hunks[hunkIndex]!
+  const from = picked[0]!.index
+  const to = picked.at(-1)!.index
+  const changedIn = (a: number, b: number) => hunk.body.slice(a, b + 1).filter((line) => line.kind === 'add' || line.kind === 'del').length
+  const changed = changedIn(from, to)
+  if (!changed) return { ok: false, reason: 'That range has no changed lines.' }
+  if (changed < changedIn(0, hunk.body.length - 1) && hunk.body.some((line) => line.kind === 'marker')) {
+    return { ok: false, reason: 'This hunk ends without a newline. Stage the whole hunk instead.' }
+  }
+  const out: string[] = []
+  let oldCount = 0
+  let newCount = 0
+  hunk.body.forEach((line, index) => {
+    const selected = index >= from && index <= to
+    if (line.kind === 'marker') { out.push(line.raw); return }
+    if (line.kind === 'add' && !selected) return
+    out.push(line.kind === 'del' && !selected ? ` ${line.raw.slice(1)}` : line.raw)
+    if (line.kind !== 'add') oldCount++
+    if (!(line.kind === 'del' && selected)) newCount++
+  })
+  const head = `@@ -${hunk.oldStart},${oldCount} +${hunk.newStart},${newCount} @@${hunk.suffix}`
+  return { ok: true, patch: [...header, head, ...out].join('\n') + '\n', hunkIndex, changed }
+}
+
 export interface PatchMatch {
   /** Matching lines, with the hunk context a reader needs to place them. */
   lines: { kind: DiffLine['kind']; text: string; oldNo: number | null; newNo: number | null }[]
