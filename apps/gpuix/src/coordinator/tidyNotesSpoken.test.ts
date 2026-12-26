@@ -9,6 +9,7 @@ import {
   mountTidyNotes,
   settleTidyNotes,
   tidyNotesBusyLine,
+  tidyNotesKey,
   tidyNotesSpoken,
   tidyOfferFingerprint,
   unmountTidyNotes,
@@ -123,6 +124,45 @@ describe('tidy notes action store', () => {
     expect(claimTidyNotesCompleted(project, 'second', tidyOfferFingerprint(['a', 'b']))).toBeNull()
     expect(getTidyNotesState(project).completed).toBeNull()
     unmountTidyNotes(project, 'second')
+  })
+
+  test('failure speaker transfers when its pane unmounts beside another, then to a returning pane', () => {
+    const project = 'project-speaker-transfer'
+    const fingerprint = tidyOfferFingerprint(['a'])
+    mountTidyNotes(project, 'first')
+    mountTidyNotes(project, 'second')
+    const generation = beginTidyNotes(project, 'first', 'start', 1, fingerprint)!
+    failTidyNotes(project, generation, 'Could not start tidying.')
+    expect(getTidyNotesState(project).speaker).toBe('first')
+    unmountTidyNotes(project, 'first')
+    expect(getTidyNotesState(project).speaker).toBe('second')
+    unmountTidyNotes(project, 'second')
+    expect(getTidyNotesState(project).speaker).toBeNull()
+    mountTidyNotes(project, 'third')
+    claimTidyNotesErrorSpeaker(project, 'third')
+    expect(getTidyNotesState(project).speaker).toBe('third')
+    unmountTidyNotes(project, 'third')
+    clearTidyNotesResult(project)
+  })
+
+  test('same project on two machines is independent, two panes on one machine share', () => {
+    const local = tidyNotesKey(undefined, 'shared-project')
+    const remote = tidyNotesKey('studio', 'shared-project')
+    const fingerprint = tidyOfferFingerprint(['a'])
+    mountTidyNotes(local, 'local-first')
+    mountTidyNotes(local, 'local-second')
+    mountTidyNotes(remote, 'remote-first')
+    const generation = beginTidyNotes(local, 'local-first', 'start', 1, fingerprint)!
+    expect(beginTidyNotes(local, 'local-second', 'snooze', 1, fingerprint)).toBeNull()
+    expect(getTidyNotesState(remote).busy).toBeNull()
+    expect(beginTidyNotes(remote, 'remote-first', 'snooze', 1, fingerprint)).not.toBeNull()
+    failTidyNotes(local, generation, 'Could not start tidying.')
+    expect(getTidyNotesState(remote).error).toBeNull()
+    unmountTidyNotes(local, 'local-first')
+    unmountTidyNotes(local, 'local-second')
+    unmountTidyNotes(remote, 'remote-first')
+    clearTidyNotesResult(local)
+    clearTidyNotesResult(remote)
   })
 
   test('another project is unaffected by a pending action', () => {

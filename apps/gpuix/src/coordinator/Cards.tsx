@@ -29,6 +29,7 @@ import {
   mountTidyNotes,
   settleTidyNotes,
   subscribeTidyNotes,
+  tidyNotesKey,
   tidyNotesSpoken,
   tidyOfferFingerprint,
   unmountTidyNotes,
@@ -120,37 +121,38 @@ export function CoordinatorCard({ approval, count }: { approval: ApprovalRequest
  * "5 notes may be outdated": the daemon's offer (`notes.tidy_offer`) to have an agent check the flagged notes. "Tidy notes" sends
  * the Coordinator the request (the transcript shows it as a "Tidy notes" row); "Not now" snoozes the offer for a week.
  */
-export function TidyNotesCard({ projectId, offer, onOffer }: { projectId: string; offer: TidyOffer; onOffer: (offer: TidyOffer) => void }) {
+export function TidyNotesCard({ projectId, machineId, offer, onOffer }: { projectId: string; machineId?: string; offer: TidyOffer; onOffer: (offer: TidyOffer) => void }) {
   const t = useTheme()
   const instance = useId()
-  const state = useSyncExternalStore(subscribeTidyNotes, () => getTidyNotesState(projectId), () => getTidyNotesState(projectId))
+  const identity = tidyNotesKey(machineId, projectId)
+  const state = useSyncExternalStore(subscribeTidyNotes, () => getTidyNotesState(identity), () => getTidyNotesState(identity))
   const fingerprint = tidyOfferFingerprint(offer.stale)
   const busy = state.busy
   const settled = !!state.completed
   useEffect(() => {
-    mountTidyNotes(projectId, instance)
-    return () => unmountTidyNotes(projectId, instance)
-  }, [projectId, instance])
+    mountTidyNotes(identity, instance)
+    return () => unmountTidyNotes(identity, instance)
+  }, [identity, instance])
   useEffect(() => {
-    if (state.error && !state.speaker) claimTidyNotesErrorSpeaker(projectId, instance)
-  }, [projectId, instance, state.error, state.speaker])
+    if (state.error && !state.speaker) claimTidyNotesErrorSpeaker(identity, instance)
+  }, [identity, instance, state.error, state.speaker])
   useEffect(() => {
     if (!state.completed?.applyTo.has(instance)) return
-    const completed = claimTidyNotesCompleted(projectId, instance, fingerprint)
+    const completed = claimTidyNotesCompleted(identity, instance, fingerprint)
     if (completed) onOffer(completed.offer ?? { ...offer, offer: false })
-  }, [projectId, instance, fingerprint, offer, onOffer, state.completed])
+  }, [identity, instance, fingerprint, offer, onOffer, state.completed])
   const run = async (kind: TidyNotesAction) => {
-    const generation = beginTidyNotes(projectId, instance, kind, offer.stale.length, fingerprint)
+    const generation = beginTidyNotes(identity, instance, kind, offer.stale.length, fingerprint)
     if (generation === null) return
     try {
-      const client = requireProjectClient(projectId)
-      if (kind === 'snooze') settleTidyNotes(projectId, generation, await client.call('notes.tidy_snooze', { project_id: projectId }))
+      const client = requireProjectClient(projectId, machineId)
+      if (kind === 'snooze') settleTidyNotes(identity, generation, await client.call('notes.tidy_snooze', { project_id: projectId }))
       else {
         await client.call('notes.tidy_start', { project_id: projectId })
-        settleTidyNotes(projectId, generation, null)
+        settleTidyNotes(identity, generation, null)
       }
     } catch (e) {
-      failTidyNotes(projectId, generation, problemSentence(e, { action: kind === 'start' ? 'start tidying' : 'snooze this' }))
+      failTidyNotes(identity, generation, problemSentence(e, { action: kind === 'start' ? 'start tidying' : 'snooze this' }))
     }
   }
   return <CardShell testId="tidy-notes-card" stealFocus={false}>

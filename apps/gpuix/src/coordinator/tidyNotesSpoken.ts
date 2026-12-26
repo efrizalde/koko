@@ -25,11 +25,15 @@ export function tidyOfferFingerprint(stale: readonly string[]): string {
 // An action outlives the card that started it: a request can take its
 // place, the reader can switch thread, and the same project can show
 // in two panes. The in-flight state therefore lives here, keyed by
-// project, so a remount stays busy and cannot act twice, only the
+// machine and project, so a remount stays busy and cannot act twice, only the
 // pane that pressed speaks the busy line, a failure that settles
 // while away is still there on return, and a success that settles
 // while away is applied once to the same offer instead of leaving a
 // stale card able to start again.
+export function tidyNotesKey(machineId: string | undefined, projectId: string): string {
+  return JSON.stringify([machineId ?? null, projectId])
+}
+
 export type TidyNotesState = {
   busy: TidyNotesAction | null
   busyLine: string | null
@@ -62,9 +66,9 @@ const idle: TidyNotesState = {
 const actions = new Map<string, TidyNotesState>()
 const listeners = new Set<() => void>()
 
-function put(projectId: string, state: TidyNotesState | null) {
-  if (state) actions.set(projectId, state)
-  else actions.delete(projectId)
+function put(identity: string, state: TidyNotesState | null) {
+  if (state) actions.set(identity, state)
+  else actions.delete(identity)
   for (const listener of listeners) listener()
 }
 
@@ -73,33 +77,34 @@ export function subscribeTidyNotes(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-export function getTidyNotesState(projectId: string): TidyNotesState {
-  return actions.get(projectId) ?? idle
+export function getTidyNotesState(identity: string): TidyNotesState {
+  return actions.get(identity) ?? idle
 }
 
-export function mountTidyNotes(projectId: string, instance: string) {
-  const state = getTidyNotesState(projectId)
+export function mountTidyNotes(identity: string, instance: string) {
+  const state = getTidyNotesState(identity)
   if (state.mounted.has(instance)) return
   const completed = state.completed && !state.completed.applyTo.has(instance)
     ? { ...state.completed, applyTo: new Set(state.completed.applyTo).add(instance) }
     : state.completed
-  put(projectId, { ...state, mounted: new Set(state.mounted).add(instance), completed })
+  put(identity, { ...state, mounted: new Set(state.mounted).add(instance), completed })
 }
 
-export function unmountTidyNotes(projectId: string, instance: string) {
-  const state = actions.get(projectId)
+export function unmountTidyNotes(identity: string, instance: string) {
+  const state = actions.get(identity)
   if (!state || !state.mounted.has(instance)) return
   const mounted = new Set(state.mounted)
   mounted.delete(instance)
   if (mounted.size === 0 && !state.busy && !state.error && !state.completed) {
-    put(projectId, null)
+    put(identity, null)
     return
   }
   const applyTo = state.completed ? new Set(state.completed.applyTo) : null
   const acknowledged = applyTo?.delete(instance) ?? false
-  put(projectId, {
+  put(identity, {
     ...state,
     mounted,
+    speaker: state.error && state.speaker === instance ? [...mounted][0] ?? null : state.speaker,
     completed: state.completed && applyTo
       ? acknowledged && applyTo.size === 0
         ? null
@@ -109,16 +114,16 @@ export function unmountTidyNotes(projectId: string, instance: string) {
 }
 
 export function beginTidyNotes(
-  projectId: string,
+  identity: string,
   instance: string,
   action: TidyNotesAction,
   count: number,
   fingerprint: string,
 ): number | null {
-  const state = getTidyNotesState(projectId)
+  const state = getTidyNotesState(identity)
   if (state.busy || state.completed) return null
   const generation = state.generation + 1
-  put(projectId, {
+  put(identity, {
     ...state,
     busy: action,
     busyLine: tidyNotesBusyLine(action, count),
@@ -132,11 +137,11 @@ export function beginTidyNotes(
   return generation
 }
 
-export function settleTidyNotes(projectId: string, generation: number, offer: TidyOffer | null) {
-  const state = actions.get(projectId)
+export function settleTidyNotes(identity: string, generation: number, offer: TidyOffer | null) {
+  const state = actions.get(identity)
   if (!state?.busy || state.generation !== generation || !state.fingerprint) return
   const applyTo = new Set(state.mounted)
-  put(projectId, {
+  put(identity, {
     ...state,
     busy: null,
     busyLine: null,
@@ -146,19 +151,19 @@ export function settleTidyNotes(projectId: string, generation: number, offer: Ti
   })
 }
 
-export function failTidyNotes(projectId: string, generation: number, error: string) {
-  const state = actions.get(projectId)
+export function failTidyNotes(identity: string, generation: number, error: string) {
+  const state = actions.get(identity)
   if (!state?.busy || state.generation !== generation) return
   const speaker = state.owner && state.mounted.has(state.owner) ? state.owner : [...state.mounted][0] ?? null
-  put(projectId, { ...state, busy: null, busyLine: null, error, owner: null, speaker })
+  put(identity, { ...state, busy: null, busyLine: null, error, owner: null, speaker })
 }
 
 // A failure that settled while away gets its speaker on return, so
 // the announcer transitions to the line instead of mounting with it.
-export function claimTidyNotesErrorSpeaker(projectId: string, instance: string) {
-  const state = actions.get(projectId)
+export function claimTidyNotesErrorSpeaker(identity: string, instance: string) {
+  const state = actions.get(identity)
   if (!state?.error || state.speaker || !state.mounted.has(instance)) return
-  put(projectId, { ...state, speaker: instance })
+  put(identity, { ...state, speaker: instance })
 }
 
 // Every mounted card applies a settled success to its own offer
@@ -166,16 +171,16 @@ export function claimTidyNotesErrorSpeaker(projectId: string, instance: string) 
 // stays until each one has claimed or acknowledged a newer offer,
 // so a stale pane cannot act again after another pane applied it.
 export function claimTidyNotesCompleted(
-  projectId: string,
+  identity: string,
   instance: string,
   fingerprint: string,
 ): { action: TidyNotesAction; offer: TidyOffer | null } | null {
-  const state = actions.get(projectId)
+  const state = actions.get(identity)
   if (!state?.completed || !state.completed.applyTo.has(instance)) return null
   const completed = state.completed
   const applyTo = new Set(completed.applyTo)
   applyTo.delete(instance)
-  put(projectId, {
+  put(identity, {
     ...state,
     fingerprint: applyTo.size === 0 ? null : state.fingerprint,
     completed: applyTo.size === 0 ? null : { ...completed, applyTo },
@@ -185,9 +190,9 @@ export function claimTidyNotesCompleted(
 
 // The daemon no longer offers the card, so a retained failure or
 // success has nothing left to land on.
-export function clearTidyNotesResult(projectId: string) {
-  const state = actions.get(projectId)
+export function clearTidyNotesResult(identity: string) {
+  const state = actions.get(identity)
   if (!state || state.busy || (!state.error && !state.completed)) return
-  if (state.mounted.size === 0) put(projectId, null)
-  else put(projectId, { ...state, error: null, speaker: null })
+  if (state.mounted.size === 0) put(identity, null)
+  else put(identity, { ...state, error: null, speaker: null })
 }
