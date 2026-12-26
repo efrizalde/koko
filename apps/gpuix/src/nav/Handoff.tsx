@@ -9,6 +9,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { revealTransform, SwapOnChange } from '../motion/kit.tsx'
 import { handOff } from './actions.ts'
 import { N } from './glyphs.ts'
+import { handoffSpoken } from './handoffSpoken.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
@@ -38,6 +39,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
   const providers = useNav((s) => s.providers)
   const thread = useNav((s) => s.children[threadId])
   const [busy, setBusy] = useState<string | null>(null)
+  const [busyName, setBusyName] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [hover, setHover] = useState<string | null>(null)
   const listed = useApp((s) => s.threads.find((x) => x.id === threadId))
@@ -52,6 +54,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
         onClose={close}
       />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 20 }}>
+        <div testId="handoff-announcer" role="status" aria-live="polite" aria-label={handoffSpoken({ error, busyName })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {choices.length === 0 && <Label color={muted(t, 1)}>No other agent is installed in this environment.</Label>}
         {choices.map((p) => {
           const model = p.models?.find((m) => m.is_default) ?? p.models?.[0]
@@ -65,6 +68,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
               onClick={async () => {
                 if (busy) return
                 setBusy(p.kind)
+                setBusyName(p.display_name)
                 setError(null)
                 try {
                   await handOff(threadId, { kind: p.kind, instance: 'default' }, model?.id)
@@ -73,6 +77,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
                   setError(problemSentence(e, { action: 'hand off' }))
                 } finally {
                   setBusy(null)
+                  setBusyName(null)
                 }
               }}
               style={{
