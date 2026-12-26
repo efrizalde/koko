@@ -2,7 +2,7 @@ import { closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, sp
 import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
-// ⌘B thread panel (rebindable in Settings), ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
+// ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
 // most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
@@ -178,6 +178,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
   const newChat = commandChord('new-chat')
   if (newChat && isCustomized('new-chat') && chordMatches(newChat, event)) return false
+  const search = commandChord('open-search')
+  if (search && isCustomized('open-search') && chordMatches(search, event)) return false
   const settings = commandChord('open-settings')
   if (settings && isCustomized('open-settings') && chordMatches(settings, event)) return false
   const panel = commandChord('toggle-thread-panel')
@@ -215,11 +217,6 @@ function shortcut(event: EventPayload): boolean {
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
-  switch (key) {
-    case 'k':
-      setNav({ paletteOpen: !nav.paletteOpen })
-      return true
-  }
   return false
 }
 
@@ -233,6 +230,18 @@ function newChatShortcut(event: EventPayload): boolean {
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   setNav({ settingsOpen: false, paletteOpen: false })
   newThread()
+  return true
+}
+
+/** Search (#35): mod+k by default, rebindable in Settings. It toggles the
+ *  palette exactly where the fixed chord did (any page, open or closed),
+ *  surface handlers still run first, and a bare hand-edited chord does not
+ *  steal typing. */
+function searchShortcut(event: EventPayload): boolean {
+  const chord = commandChord('open-search')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  setNav({ paletteOpen: !getNav().paletteOpen })
   return true
 }
 
@@ -339,7 +348,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -348,7 +357,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'undo-sidebar-action']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

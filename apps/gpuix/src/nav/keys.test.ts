@@ -232,6 +232,46 @@ describe('assignable settle or reopen thread', () => {
   })
 })
 
+describe('bindable Search shortcut', () => {
+  test('the shipped chord toggles the palette, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(true)
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    setCommandBinding('open-search', 'alt+k')
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('open-search', null)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    setNav({ paletteOpen: false })
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    noteTerminalFocus(true)
+    try {
+      press('k', { ctrl: true })
+      expect(getNav().paletteOpen).toBe(false)
+      setCommandBinding('open-search', 'alt+k')
+      press('k', { alt: true })
+      expect(getNav().paletteOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      setNav({ paletteOpen: false })
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable Snooze shortcut', () => {
   test('the shipped chord opens snooze for the open thread, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')

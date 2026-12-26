@@ -57,6 +57,11 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // off macOS keeps the shipped chord for its shell; an explicit binding is
   // the override that reaches the app (`nav/keys.ts`).
   { id: 'new-chat', label: 'New chat', defaultChord: 'mod+n', context: 'Everywhere' },
+  // Search (#35): mod+k ships as the default, so a person whose terminal
+  // or window manager owns it can move or unassign it. A focused terminal
+  // off macOS keeps the shipped chord for its shell; an explicit binding
+  // is the override that reaches the app (`nav/keys.ts`).
+  { id: 'open-search', label: 'Search', defaultChord: 'mod+k', context: 'Everywhere' },
   // Settings (#35): mod+, ships as the default, so a person whose terminal
   // or window manager owns it can move it (Alt+, say) or unassign it. A
   // focused terminal off macOS keeps the shipped chord for its shell; an
@@ -219,7 +224,6 @@ export function chordCaps(chord: Chord): string[] {
  * both spellings, so no platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
-  { chord: 'mod+k', label: 'Search' },
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+t', label: 'Reopen tab' },
