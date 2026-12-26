@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(27)
+  expect(searchCommands('')).toHaveLength(28)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -530,4 +530,20 @@ test('close pane ships on mod+shift+w, listed and rebindable', () => {
   expect(commandChord('close-pane')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('close-pane')!)).toBe('mod+shift+w')
+})
+
+test('copy link or path ships on mod+shift+c, listed and rebindable', () => {
+  resetAllBindings()
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
+  expect(searchCommands('copy link').map(command => command.id)).toEqual(['copy-surface'])
+  expect(chordOwners(parseChord('mod+shift+c')!)).toEqual({
+    commands: [{ command: expect.objectContaining({ id: 'copy-surface' }), custom: false }],
+    builtins: [],
+  })
+  setCommandBinding('copy-surface', 'mod+shift+y')
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+y')
+  setCommandBinding('copy-surface', null)
+  expect(commandChord('copy-surface')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('copy-surface')!)).toBe('mod+shift+c')
 })

@@ -858,3 +858,47 @@ describe('bindable sidebar undo', () => {
     }
   })
 })
+
+describe('bindable copy link or path', () => {
+  test('the shipped chord is consumed, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ keyboardNav: false })
+    press('c', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('copy-surface', 'mod+shift+y')
+    setNav({ keyboardNav: false })
+    press('c', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(false)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(true)
+    // The palette keeps its keys: the recorded chord does not act under it.
+    setNav({ paletteOpen: true, keyboardNav: false })
+    press('y', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(false)
+    setNav({ paletteOpen: false })
+    setCommandBinding('copy-surface', null)
+    press('y', { cmd: true, shift: true })
+    expect(getNav().keyboardNav).toBe(false)
+    resetAllBindings()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal; a recorded chord is the override', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    noteTerminalFocus(true)
+    try {
+      setNav({ keyboardNav: false })
+      press('c', { ctrl: true, shift: true })
+      expect(getNav().keyboardNav).toBe(true)
+      setCommandBinding('copy-surface', 'ctrl+y')
+      setNav({ keyboardNav: false })
+      press('c', { ctrl: true, shift: true })
+      expect(getNav().keyboardNav).toBe(false)
+      press('y', { ctrl: true })
+      expect(getNav().keyboardNav).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
