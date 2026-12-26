@@ -103,6 +103,55 @@ export interface TranscriptCacheOptions<T> {
 
 type Read<T> = () => CachedTranscript<T> | undefined;
 
+/** The saved-copy surface reconciliation needs, without bodies. */
+export interface SavedTranscriptCache {
+  recent(): Promise<TranscriptCacheIndexRow[]>;
+  forget(machineId: string, threadId: string): Promise<void>;
+}
+
+/**
+ * Forget saved copies whose thread is archived on that machine. This is the
+ * closed-client path: a fresh subscription is live-only, so on launch or
+ * reconnect the client reads that machine's archived rows and intersects
+ * them with the saved-copy keys. Absence from a live list proves nothing;
+ * only an archived row removes a copy. A same id thread on another machine
+ * is a different key and keeps its copy.
+ */
+export async function forgetArchivedSavedCopies(
+  cache: SavedTranscriptCache,
+  machineId: string,
+  archivedThreadIds: Iterable<string>,
+): Promise<string[]> {
+  const archived = new Set(archivedThreadIds);
+  if (!archived.size) return [];
+  const saved = await cache.recent();
+  const gone = saved.filter((row) => row.machineId === machineId && archived.has(row.threadId));
+  await Promise.all(gone.map((row) => cache.forget(row.machineId, row.threadId)));
+  return gone.map((row) => row.threadId);
+}
+
+/**
+ * Reconcile one machine's saved copies against its archived rows. The list
+ * read is skipped when nothing is saved for that machine, and it must be the
+ * complete archived read (archived, subagent, and inbound rows, unbounded):
+ * a bounded live list cannot prove a thread was archived. A failed read
+ * forgets nothing; the caller retries on the next launch or reconnect.
+ */
+export async function reconcileArchivedSavedCopies(
+  cache: SavedTranscriptCache,
+  cacheMachineId: string,
+  listThreads: () => Promise<readonly { id: string; status?: string }[]>,
+): Promise<string[]> {
+  const saved = await cache.recent();
+  if (!saved.some((row) => row.machineId === cacheMachineId)) return [];
+  const rows = await listThreads();
+  return forgetArchivedSavedCopies(
+    cache,
+    cacheMachineId,
+    rows.filter((row) => row.status === "archived").map((row) => row.id),
+  );
+}
+
 interface Pending<T> {
   machineId: string;
   threadId: string;
@@ -559,6 +608,10 @@ export class TranscriptCache<T> {
       return Promise.resolve();
     }
     if (!snapshot) return Promise.resolve();
+    // A save scheduled before the archive must not rewrite the copy the
+    // archive removed: an archived snapshot is never saved, on any client.
+    const thread = (snapshot.data as { thread?: { status?: unknown } } | null)?.thread;
+    if (thread?.status === "archived") return Promise.resolve();
     let body: string;
     try {
       body = JSON.stringify(snapshot.data);

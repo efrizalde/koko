@@ -25,6 +25,7 @@ import { createThreadPrefetch, keepsRunningInBackground, sessionsToDrop } from '
 import { createLinger } from '../../../packages/koko-client/src/threadWarmth.ts'
 import { applyThreadList, hasListCursor, moreParams, refreshParams, FIRST_LIST_SETTLED_LIMIT, type ThreadListState } from '../../../packages/koko-client/src/threadListCursor.ts'
 import { replayProjectPositions, replayThreadPositions, threadListChanged } from '../../../packages/koko-client/src/listReplay.ts'
+import { reconcileArchivedSavedCopies } from '../../../packages/koko-client/src/transcriptCache.ts'
 // App state: one daemon connection, the project and thread lists, and the open
 // thread's transcript. Transport and transcript folding come from the shared
 // `packages/koko-client` sources, the same ones desktop and mobile use.
@@ -456,6 +457,21 @@ export function forgetThreadTranscript(id: ThreadId, machineId?: MachineId) {
   forgetWarm(sessionKey(id, machineId))
   void cache().forget(cacheMachine(machineId), id)
 }
+/**
+ * Closed-client reconciliation for one machine: a fresh subscription is
+ * live-only, so a thread archived while this app was closed is never
+ * replayed. Read that machine's archived rows (subagent and inbound rows
+ * included, unbounded) and forget the saved copies they name. Absence from
+ * the bounded live list proves nothing and removes nothing. A failed read
+ * forgets nothing; the next launch or reconnect tries again.
+ */
+export async function reconcileArchivedTranscripts(owner: KokoClient, machineId?: MachineId): Promise<void> {
+  const gone = await reconcileArchivedSavedCopies(cache(), cacheMachine(machineId), async () =>
+    (await owner.call('threads.list', { include_archived: true, include_subagents: true, include_inbound: true })).threads)
+  for (const id of gone) forgetWarm(sessionKey(id, machineId))
+}
+/** Local clients whose saved copies were reconciled against archived rows this launch. */
+const reconciledLocalClients = new WeakSet<KokoClient>()
 /** Forget what is cached for a machine that was removed or forgotten. */
 export function wipeMachineTranscripts(machineId: MachineId) {
   forgetWarm(scopedKey(machineId, ''))
@@ -888,6 +904,12 @@ async function loadLists() {
   const composed = composeLists(projects, listedThreads)
   const omitted = listState?.omitted ?? {}
   set({ projects: composed.projects, threads: withNewChats(composed.threads), listsLoaded: true, ...(JSON.stringify(omitted) !== JSON.stringify(state.omitted) ? { omitted } : {}) })
+  // Once per local connection, in the background: copies of threads archived
+  // while the app was closed leave now, not when someone opens them.
+  if (!reconciledLocalClients.has(owner)) {
+    reconciledLocalClients.add(owner)
+    void reconcileArchivedTranscripts(owner).catch(() => reconciledLocalClients.delete(owner))
+  }
   // At launch the restored threads and the sidebar go first; the rows on screen are fetched ahead once they had their turn.
   if (initial && !prefetchSettled) backgroundTimers.setTimeout(() => { prefetchSettled = true; if (owner === client) prefetchVisible(visibleRows) }, PREFETCH_AFTER_LAUNCH_MS)
   if (initial) {

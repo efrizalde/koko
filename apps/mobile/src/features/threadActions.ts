@@ -11,7 +11,7 @@ import { offersMachineMoves, threadMachineModel } from "../state/threadMachineMo
 import type { Thread } from "../state/protocol";
 import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
 import { optimisticThreadWrite } from "../state/optimisticThread";
-import { errorText, forgetSavedTranscript, listedThread, mutate, refresh, rpc } from "../state/runtime";
+import { errorText, listedThread, mutate, noteArchiveReceipt, refresh, rpc } from "../state/runtime";
 import { noteUnseenActivity } from "../state/listState";
 import { isArchiveNewActivity } from "../../../../packages/koko-client/src/problems";
 import { Alert } from "../ui/Alert";
@@ -51,8 +51,7 @@ export async function archiveThread(threadId: string, updatedAt?: string, seenLa
         // and their saved transcript copies leave this phone at once.
         const childIds = receipt?.archived_child_thread_ids ?? [];
         const owner = machineHub().machineOfThread(threadId);
-        machineHub().confirmArchive(threadId, childIds);
-        for (const id of [threadId, ...childIds]) void forgetSavedTranscript(id, owner);
+        void noteArchiveReceipt(threadId, childIds, owner);
       }),
     );
   } catch (e) {

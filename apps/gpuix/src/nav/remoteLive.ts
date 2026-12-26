@@ -64,6 +64,8 @@ export interface RemoteLiveDeps {
   onProgress?: () => void
   /** An archived thread of another machine: drop its saved transcript copy here. */
   forgetTranscript?: (machineId: MachineId, threadId: ThreadId) => void
+  /** A machine came live: reconcile its saved copies against its archived rows (closed-client archives). */
+  reconcileArchived?: (machineId: MachineId) => void | boolean | Promise<boolean>
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
 }
@@ -76,6 +78,7 @@ export class RemoteLive {
   pending: NavState['pending'] = {}
   private readonly reads = new Map<MachineId, unknown>()
   private readonly seen = new Map<MachineId, readonly ThreadActivitySummary[] | undefined>()
+  private readonly reconciled = new Set<MachineId>()
   private readonly childLoads = new ChildLoads()
   private stops: (() => void)[] = []
   private viewStop: (() => void) | undefined
@@ -206,6 +209,12 @@ export class RemoteLive {
       const id = connection.record.machineId
       if (id === local || !LIVE.has(connection.status)) continue
       live.add(id)
+      if (!this.reconciled.has(id)) {
+        this.reconciled.add(id)
+        const done = this.deps.reconcileArchived?.(id)
+        if (done === false) this.reconciled.delete(id)
+        else if (done && typeof done !== 'boolean') void done.then((ok) => { if (!ok) this.reconciled.delete(id) }, () => this.reconciled.delete(id))
+      }
       const summaries = hub.set.activityOf(id)
       if (this.seen.has(id) && this.seen.get(id) === summaries) continue
       this.seen.set(id, summaries)
@@ -213,6 +222,7 @@ export class RemoteLive {
       // Delegated children are no runtime tasks of their parent: they count in `active_children` (ADE-74).
       for (const summary of summaries ?? []) if (summary.active_agents > 0 || (summary.active_children ?? 0) > 0) void this.loadChildren(id, summary.thread_id)
     }
+    for (const id of [...this.reconciled]) if (!live.has(id)) this.reconciled.delete(id)
     for (const id of [...this.seen.keys()]) if (!live.has(id)) {
       this.seen.delete(id); changed = true
       // Disconnecting clears the machine's run anchors (#658, #745).

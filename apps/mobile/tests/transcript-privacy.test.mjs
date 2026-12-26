@@ -230,9 +230,42 @@ test("archiving from the phone removes the saved copies, keyed by owning machine
     await original.cache.flush();
   } finally { await original.close(); }
   const runtime = await startRuntime();
-  // The archive receipt path: parent and children archived with it.
-  for (const id of ["shared", "child"]) await runtime.forgetSavedTranscript(id, "remove");
+  // The archive receipt path threadActions calls: parent and children with it.
+  await runtime.noteArchiveReceipt("shared", ["child"], "remove");
   assert.deepEqual(cachedRows(file), [["keep", "other"], ["keep", "shared"]]);
+  // The archive event path, keyed by the machine that sent it.
+  await runtime.noteArchiveEvent("keep", { kind: "thread_archived", thread_id: "shared" });
+  assert.deepEqual(cachedRows(file), [["keep", "other"]]);
+});
+
+test("closed-client reconciliation removes archived copies and keeps same id copies elsewhere", async (t) => {
+  const { file } = setup(t);
+  await disk.loadTranscriptCachePrivacy();
+  const original = openCache(Date.now());
+  try {
+    for (const [machine, thread] of [["remove", "shared"], ["remove", "child"], ["remove", "live"], ["keep", "shared"]])
+      original.cache.schedule(machine, thread, () => payload(marker));
+    await original.cache.flush();
+  } finally { await original.close(); }
+  const runtime = await startRuntime();
+  const calls = [];
+  const owner = {
+    call: async (method, params) => {
+      calls.push([method, params]);
+      return { threads: [
+        { id: "shared", status: "archived" },
+        { id: "child", status: "archived" },
+        { id: "live", status: "idle" },
+      ] };
+    },
+  };
+  assert.equal(await runtime.reconcileArchivedSavedTranscripts(owner, "remove"), true);
+  assert.deepEqual(calls, [["threads.list", { include_archived: true, include_subagents: true, include_inbound: true }]]);
+  assert.deepEqual(cachedRows(file), [["keep", "shared"], ["remove", "live"]]);
+  // A failed read forgets nothing and answers false for a later retry.
+  const away = { call: async () => { throw new Error("away"); } };
+  assert.equal(await runtime.reconcileArchivedSavedTranscripts(away, "keep"), false);
+  assert.deepEqual(cachedRows(file), [["keep", "shared"], ["remove", "live"]]);
 });
 
 test("unavailable preferences, keys, or SQLite never cause a plaintext fallback", async (t) => {
