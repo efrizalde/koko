@@ -17,7 +17,7 @@ import type { HeartbeatAction, Pal } from "../state/protocol";
 import { problemFor } from "../state/runtime";
 import { Alert } from "../ui/Alert";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../ui/List";
-import { T, Tap } from "../ui/primitives";
+import { Button, T, Tap } from "../ui/primitives";
 import { space, useTheme } from "../ui/theme";
 
 async function change(pal: Pal, action: HeartbeatAction) {
@@ -57,26 +57,30 @@ export function PalHeartbeatSettings({ pal }: { pal: Pal }) {
           <>
             <ListRow
               title="Check interval"
-              value={h.interval_minutes + " min"}
-              onPress={() =>
-                Alert.alert("Check interval", "Quiet checks can wait longer.", [
-                  ...heartbeatPresets.map((p) => ({
-                    text: p.name + " · " + p.minutes + " min",
-                    onPress: () => update({ interval_minutes: p.minutes }),
-                  })),
-                  { text: "Cancel", style: "cancel" },
-                ])
-              }
+              value={heartbeatPresets.find((p) => p.minutes === h.interval_minutes)?.name ?? h.interval_minutes + " min"}
+              valueMenu={heartbeatPresets.map((p) => ({
+                title: p.name + " · " + p.minutes + " min",
+                checked: h.interval_minutes === p.minutes,
+                onPress: () => update({ interval_minutes: p.minutes }),
+              }))}
             />
             <ListRow
               title="Quiet from"
               value={heartbeatHour(h.quiet_start)}
-              onPress={() => update({ quiet_start: (h.quiet_start + 1) % 24 })}
+              valueMenu={Array.from({ length: 24 }, (_, hour) => ({
+                title: heartbeatHour(hour),
+                checked: h.quiet_start === hour,
+                onPress: () => update({ quiet_start: hour }),
+              }))}
             />
             <ListRow
               title="Until"
               value={heartbeatHour(h.quiet_end)}
-              onPress={() => update({ quiet_end: (h.quiet_end + 1) % 24 })}
+              valueMenu={Array.from({ length: 24 }, (_, hour) => ({
+                title: heartbeatHour(hour),
+                checked: h.quiet_end === hour,
+                onPress: () => update({ quiet_end: hour }),
+              }))}
             />
             <ListRow
               title="Check now"
@@ -90,7 +94,7 @@ export function PalHeartbeatSettings({ pal }: { pal: Pal }) {
       {h && (h.enabled || h.intentions.length > 0) && (
         <>
           {h.enabled && (
-            <SectionFooter>{`Tap an hour to advance it. Equal hours turn quiet time off. ${h.month_tokens.toLocaleString()} tokens this month. ${heartbeatBudget}`}</SectionFooter>
+            <SectionFooter>{`Equal hours turn quiet time off. ${h.month_tokens.toLocaleString()} tokens this month. ${heartbeatBudget}`}</SectionFooter>
           )}
           <SectionHeader title="Ideas to revisit" inset />
           <InsetGroup>
@@ -157,18 +161,20 @@ export function PalHeartbeatCard({ threadId }: { threadId: string }) {
         {pal.profile.name} · Heartbeat
       </T>
       <T variant="subhead">{m.text}</T>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.lg }}>
-        <Tap
-          label="Reply"
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.md }}>
+        <Button
+          role="tinted"
+          size="small"
           onPress={() => {
             const chip = makeQuoteChip(m.text, { threadId, seq: 0, messageId: m.id, turnId: "", role: "assistant" });
             if (chip) addQuoteToDraft(threadId, chip);
           }}
         >
-          <T variant="label">Reply</T>
-        </Tap>
-        <Tap
-          label="Explore this"
+          Reply
+        </Button>
+        <Button
+          role="plain"
+          size="small"
           onPress={() =>
             Alert.alert("Explore this idea?", "Send a follow-up in this chat.", [
               { text: "Cancel", style: "cancel" },
@@ -187,20 +193,22 @@ export function PalHeartbeatCard({ threadId }: { threadId: string }) {
             ])
           }
         >
-          <T variant="label">Explore this</T>
+          Explore this
+        </Button>
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.lg }}>
+        <Tap label="Why this?" hitSlop={{ top: 12, bottom: 12 }} onPress={() => Alert.alert("Heartbeat", m.reason)}>
+          <T variant="label" tone="secondary">Why this?</T>
         </Tap>
-        <Tap label="Why this?" onPress={() => Alert.alert("Heartbeat", m.reason)}>
-          <T variant="label">Why this?</T>
+        <Tap label="Later" hitSlop={{ top: 12, bottom: 12 }} onPress={() => void change(pal, { action: "later", id: m.id })}>
+          <T variant="label" tone="secondary">Later</T>
         </Tap>
-        <Tap label="Later" onPress={() => void change(pal, { action: "later", id: m.id })}>
-          <T variant="label">Later</T>
-        </Tap>
-        <Tap label="Dismiss" onPress={() => void change(pal, { action: "dismiss", id: m.id })}>
-          <T variant="label">Dismiss</T>
+        <Tap label="Dismiss" hitSlop={{ top: 12, bottom: 12 }} onPress={() => void change(pal, { action: "dismiss", id: m.id })}>
+          <T variant="label" tone="secondary">Dismiss</T>
         </Tap>
         {heartbeatConfig(pal).interval_minutes < 1440 && (
-          <Tap label="Less often" onPress={() => void change(pal, lessOften(pal))}>
-            <T variant="label">Less often</T>
+          <Tap label="Less often" hitSlop={{ top: 12, bottom: 12 }} onPress={() => void change(pal, lessOften(pal))}>
+            <T variant="label" tone="secondary">Less often</T>
           </Tap>
         )}
       </View>

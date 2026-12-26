@@ -6,12 +6,16 @@ import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { exploreHeartbeat, lessOften, heartbeatBudget, heartbeatCard, heartbeatConfig, heartbeatConsent, heartbeatHour, heartbeatPresets } from '../../../../packages/koko-client/src/palHeartbeat.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
+import { Select } from '../kit/Select.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { changeHeartbeat } from './store.ts'
 
 const row = { display: 'flex', alignItems: 'center', gap: 8 } as const
+const HOURS = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: heartbeatHour(hour) }))
+const presetLabel = (minutes: number) => minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`
 export function HeartbeatCard({ pal, threadId }: { pal: Pal; threadId: string }) {
   const t = useTheme()
   const [why, setWhy] = useState(false)
@@ -38,11 +42,11 @@ export function HeartbeatCard({ pal, threadId }: { pal: Pal; threadId: string })
           setSending(false)
         }
       }}>Explore this</Button>
-      <Button size="sm" variant="secondary" onClick={() => setWhy(!why)}>Why this?</Button>
-      <Button size="sm" variant="secondary" onClick={() => void changeHeartbeat(pal, { action: 'later', id: m.id })}>Later</Button>
-      <Button size="sm" variant="secondary" onClick={() => void changeHeartbeat(pal, { action: 'dismiss', id: m.id })}>Dismiss</Button>
+      <Button size="sm" variant="ghost" onClick={() => setWhy(!why)}>Why this?</Button>
+      <Button size="sm" variant="ghost" onClick={() => void changeHeartbeat(pal, { action: 'later', id: m.id })}>Later</Button>
+      <Button size="sm" variant="ghost" onClick={() => void changeHeartbeat(pal, { action: 'dismiss', id: m.id })}>Dismiss</Button>
       {heartbeatConfig(pal).interval_minutes < 1440 &&
-        <Button size="sm" variant="secondary" onClick={() => void changeHeartbeat(pal, lessOften(pal))}>Less often</Button>}
+        <Button size="sm" variant="ghost" onClick={() => void changeHeartbeat(pal, lessOften(pal))}>Less often</Button>}
     </div>
   </div>
 }
@@ -53,9 +57,11 @@ export function HeartbeatSettings({ pal }: { pal: Pal }) {
   const config = heartbeatConfig(pal)
   const [text, setText] = useState('')
   const [interval, setIntervalText] = useState('')
+  const [customOpen, setCustomOpen] = useState(false)
   const update = (patch: Partial<typeof config>) => void changeHeartbeat(pal, { ...config, ...patch })
   const dim = muted(t, 0.78)
   const minutes = Number(interval)
+  const custom = customOpen || !heartbeatPresets.some(p => p.minutes === config.interval_minutes)
   return <>
     <div style={row}>
       <Label size={14} weight={500} color={t.text}>{`Let ${pal.profile.name} start conversations`}</Label>
@@ -64,20 +70,32 @@ export function HeartbeatSettings({ pal }: { pal: Pal }) {
     </div>
     <Label size={13} lineHeight={18} color={dim}>{heartbeatConsent}</Label>
     {h?.enabled && <>
-      <Label size={13} weight={500} color={t.text}>{`Check every ${config.interval_minutes} minutes`}</Label>
-      <div style={row}>{heartbeatPresets.map(p =>
-        <Button key={p.name} size="sm" variant={config.interval_minutes === p.minutes ? 'primary' : 'secondary'} onClick={() => update({ interval_minutes: p.minutes })}>{p.name}</Button>)}</div>
-      <div style={row}>
+      <div style={{ ...row, flexWrap: 'wrap' }}>
+        <Label size={13} weight={500} color={t.text}>Check interval</Label>
+        <div style={{ flexGrow: 1 }} />
+        <Segmented
+          aria-label="Check interval"
+          testId="heartbeat-interval"
+          value={custom ? 'custom' : String(config.interval_minutes)}
+          options={[...heartbeatPresets.map(p => ({ value: String(p.minutes), label: p.name, count: presetLabel(p.minutes) })), { value: 'custom', label: 'Custom' }]}
+          onChange={value => {
+            if (value === 'custom') setCustomOpen(true)
+            else { setCustomOpen(false); update({ interval_minutes: Number(value) }) }
+          }}
+        />
+      </div>
+      {custom && <div style={row}>
         <div style={{ flexGrow: 1 }}><TextField label="Custom minutes" placeholder="15 to 1440 minutes" value={interval} onChange={setIntervalText} /></div>
         <Button size="sm" variant="secondary" disabled={!Number.isInteger(minutes) || minutes < 15 || minutes > 1440} onClick={() => update({ interval_minutes: minutes })}>Set interval</Button>
-      </div>
-      <div style={row}>
-        <Label size={13} color={t.text}>Quiet hours</Label>
-        <Button size="sm" variant="secondary" onClick={() => update({ quiet_start: (config.quiet_start + 1) % 24 })}>{heartbeatHour(config.quiet_start)}</Button>
+      </div>}
+      <div style={{ ...row, flexWrap: 'wrap' }}>
+        <Label size={13} weight={500} color={t.text}>Quiet hours</Label>
+        <div style={{ flexGrow: 1 }} />
+        <Select size="sm" width={92} label="Quiet from" testId="heartbeat-quiet-from" value={String(config.quiet_start)} options={HOURS} onValueChange={value => update({ quiet_start: Number(value) })} />
         <Label size={13} color={dim}>to</Label>
-        <Button size="sm" variant="secondary" onClick={() => update({ quiet_end: (config.quiet_end + 1) % 24 })}>{heartbeatHour(config.quiet_end)}</Button>
+        <Select size="sm" width={92} label="Quiet until" testId="heartbeat-quiet-until" value={String(config.quiet_end)} options={HOURS} onValueChange={value => update({ quiet_end: Number(value) })} />
       </div>
-      <Label size={12} color={dim}>Tap an hour to advance it. Equal hours turn quiet time off.</Label>
+      <Label size={12} color={dim}>Equal hours turn quiet time off.</Label>
     </>}
     {h && (h.enabled || h.intentions.length > 0) && <>
       <Label size={13} weight={500} color={t.text}>Ideas to revisit</Label>
