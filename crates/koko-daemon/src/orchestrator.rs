@@ -18533,7 +18533,7 @@ for line in sys.stdin:
         // A later build that can decode the rows again must heal that
         // state too, instead of checkpointing the clean log with the
         // marker stuck on.
-        assert!(fixture.store.thread_unarchive(archived.id, Utc::now()).unwrap());
+        assert!(fixture.store.thread_unarchive(archived.id, chrono::Utc::now()).unwrap());
         let unarchived = fixture.store.thread_get(archived.id).unwrap().unwrap();
         assert_eq!(unarchived.status, ThreadStatus::Idle);
         assert_eq!(unarchived.problem, Some(ThreadProblem::StoredEventUnreadable));
