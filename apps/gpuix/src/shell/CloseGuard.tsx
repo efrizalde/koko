@@ -9,6 +9,7 @@ import { Dialog } from '../nav/overlay.tsx'
 import { errorText } from '../nav/actions.ts'
 import { callThread, flushTranscriptCache, getState, type StateThread } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { load, save, flushBeforeClose } from './persist.ts'
 import { closeFocusedTab } from '../dock/store.ts'
 import { closeRequestSource } from '../tabs/closeKey.ts'
@@ -24,6 +25,7 @@ function busyThreads(): Thread[] | null {
 }
 
 export function CloseGuard() {
+  const palAvatar = useThreadPalAvatar()
   const renderer = useGpuixRequired()
   const theme = useTheme()
   const [pending, setPending] = useState<Thread[] | null>(null)
@@ -140,7 +142,7 @@ export function CloseGuard() {
       <Label color={theme.textSecondary} size={14} lineHeight={19}>{`Agents keep working after the window closes. Open Koko again to see what they did.${waiting ? ' Threads waiting for approval stay paused until you answer.' : ''}`}</Label>
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 12 }}>
-      {pending.slice(0, 4).map((thread) => <div key={thread.id} style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}><ProviderMark kind={thread.provider.kind} size={16} /><Label color={theme.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{thread.title || 'Untitled'}</Label><Label color={theme.textSecondary} size={13}>{thread.status === 'awaiting-approval' ? 'Waiting for approval' : 'Working'}</Label></div>)}
+      {pending.slice(0, 4).map((thread) => <div key={thread.id} style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>{palAvatar(thread.id, 16) ?? <ProviderMark kind={thread.provider.kind} size={16} />}<Label color={theme.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{thread.title || 'Untitled'}</Label><Label color={theme.textSecondary} size={13}>{thread.status === 'awaiting-approval' ? 'Waiting for approval' : 'Working'}</Label></div>)}
       {pending.length > 4 && <div style={{ paddingLeft: 10, paddingTop: 4, paddingBottom: 4 }}><Label color={theme.textSecondary} size={12}>{`and ${pending.length - 4} more`}</Label></div>}
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 4 }}>

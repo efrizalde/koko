@@ -31,8 +31,11 @@ export function ComposerControls({
   disabled,
   leading,
   trailing,
+  chatOnly,
 }: {
   thread?: Thread | null;
+  /** A Pal chat: only attach and send. Its model lives in the Pal's settings. */
+  chatOnly?: boolean;
   disabled?: boolean;
   leading?: ReactNode;
   trailing?: ReactNode;
@@ -72,6 +75,15 @@ export function ComposerControls({
     Keyboard.dismiss();
     setPickerPanel(panel);
   }
+
+  if (chatOnly)
+    return (
+      <View style={[styles.line, { gap: 0 }]}>
+        {leading}
+        <View style={{ flex: 1 }} />
+        {trailing}
+      </View>
+    );
 
   return (
     <>
