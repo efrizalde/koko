@@ -273,6 +273,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             latest_reply_preview: None,
             read_only: false,

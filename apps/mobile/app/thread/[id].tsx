@@ -34,6 +34,8 @@ import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { SideChatBar } from "../../src/features/SideChatBar";
 import { CompareBar } from "../../src/features/CompareBar";
+import { DamagedBanner } from "../../src/features/DamagedBanner";
+import { THREAD_PROBLEM_TITLE, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { SnoozeBanner } from "../../src/features/SnoozeBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
@@ -814,9 +816,11 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // the input name as if it explained a block.
   // The computer refuses a Pal with no model; say so and open its setting. The composer's picker stays hidden.
   const palNeedsModel = !!pal && !modelChosen(pal.profile.capabilities?.model);
-  const composerBlockedReason = palNeedsModel
-    ? "Choose a model first"
-    : thread?.read_only && !thread?.subagent
+  const composerBlockedReason = threadHasProblem(thread)
+    ? THREAD_PROBLEM_TITLE
+    : palNeedsModel
+      ? "Choose a model first"
+      : thread?.read_only && !thread?.subagent
       ? "This thread is read-only. It can no longer be continued."
       : thread?.inbound
         ? "This thread only records tool calls from another machine"
@@ -1446,6 +1450,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
+              <DamagedBanner thread={thread} />
               <SnoozeBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -1469,7 +1474,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                 />
               )}
             </View>
-            {thread?.status === "idle" && <PalHeartbeatCard threadId={id} />}
+            {!threadHasProblem(thread) && thread?.status === "idle" && <PalHeartbeatCard threadId={id} />}
             {thread?.status === "archived" && !isChildThread(thread) && !thread.moved ? (
               <ArchivedBar threadId={id} disabled={!connection.open} />
             ) : (
@@ -1481,6 +1486,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   !connection.open ||
                   !snapshot.loaded ||
                   thread?.status === "archived" ||
+                  threadHasProblem(thread) ||
                   !!thread?.moved ||
                   !!thread?.inbound ||
                   !!thread?.read_only ||

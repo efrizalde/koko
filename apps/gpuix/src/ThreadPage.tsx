@@ -4,6 +4,8 @@ import { ArchivedBar } from './archive/ArchivedBar.tsx'
 import { SettledWork } from './archive/SettledWork.tsx'
 import { Composer } from './Composer.tsx'
 import { ReadOnlyBar } from './composer/ReadOnlyBar.tsx'
+import { THREAD_PROBLEM_TITLE, threadHasProblem, threadProblemBody } from '../../../packages/koko-client/src/threadProblem.ts'
+import { ProblemRow } from './kit/Problem.tsx'
 import { useMeasureComposerOverlay } from './composer/height.ts'
 import { useLaunch, useLaunchMotion } from './draft/Morph.tsx'
 import { MoveBar } from './fork/MoveBar.tsx'
@@ -40,12 +42,17 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
   // frame, then let large or still-loading chats crossfade from placeholders.
   const [enter] = useState(() => returning)
   // Until the transcript loads, the listed thread already gives the composer its thread (no draft composer flashes in).
-  const listed = useApp((s) => (s.open.thread ? null : s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null))
+  const listedRow = useApp((s) => s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null)
+  const listed = thread ? null : listedRow
   // Read-only is a durable property of the thread (archived, moved, inbound, `read_only`), so the
   // listed copy already decides it before the transcript loads: an older chat never opens with a
   // composer that accepts a send only to fail, and a transient load failure changes nothing here.
   const shown = thread ?? listed
-  const hasComposer = !!shown && !blocking && !shown.subagent && !shown.inbound && !shown.read_only && !shown.moved && shown.status !== 'archived'
+  // The open copy can come from a cached snapshot taken before recovery
+  // marked the damage; the listed row is the daemon's current word.
+  const damaged = threadHasProblem(shown) || threadHasProblem(listedRow)
+  const damagedBody = threadProblemBody(threadHasProblem(listedRow) ? listedRow : shown)
+  const hasComposer = !!shown && !blocking && !damaged && !shown.subagent && !shown.inbound && !shown.read_only && !shown.moved && shown.status !== 'archived'
   const launch = useLaunch(pane.id, selectedId)
   const motion = useLaunchMotion(launch)
   const pal = usePalForThread(selectedId)
@@ -71,13 +78,18 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
               <SettledWork thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} />
             </ErrorBoundary>
           )}
-          {pal && !blocking && thread?.status === 'idle' && <HeartbeatCard pal={pal} threadId={selectedId} />}
+          {pal && !damaged && !blocking && thread?.status === 'idle' && <HeartbeatCard pal={pal} threadId={selectedId} />}
           {pal && !blocking && <PalDeskStrip pal={pal} />}
-          {/* An empty chat asks in its hero; one with history asks here, above the closed composer. */}
-          {pal && !blocking && hasMessages && !hasExplicitPalModel(pal.profile.capabilities.model) && <PalModelCard key={pal.id} pal={pal} side="top" />}
+          {damaged && !blocking && (
+            <div style={{ width: '100%', marginBottom: 8 }}>
+              <ProblemRow testId="thread-damaged-problem" title={THREAD_PROBLEM_TITLE} body={damagedBody} />
+            </div>
+          )}
+          {/* An empty chat asks in its hero; one with history asks here, above the closed composer. A damaged thread shows its problem instead. */}
+          {pal && !damaged && !blocking && hasMessages && !hasExplicitPalModel(pal.profile.capabilities.model) && <PalModelCard key={pal.id} pal={pal} side="top" />}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
-              {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : shown?.read_only ? <ReadOnlyBar /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}
+              {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : damaged ? null : shown?.read_only ? <ReadOnlyBar /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}
             </ErrorBoundary>
           )}
           </ActivityScope>
