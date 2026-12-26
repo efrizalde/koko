@@ -70,9 +70,9 @@ export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target
         </Label>
         <div testId="armed-switch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {executing ? (
-          <span aria-hidden={!executingSpeaker || undefined} style={{ display: 'flex' }}>
+          <div aria-hidden={!executingSpeaker || undefined} style={{ display: 'flex' }}>
             <Spinner size={12} label={harnessSwitchProgressLabel(target)} testId="armed-harness-switch-progress" />
-          </span>
+          </div>
         ) : (
           <Button
             variant="ghost"
