@@ -10,6 +10,7 @@ import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { ProblemLine } from '../problems/Line.tsx'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { mergeBranchSpoken } from './mergeBranchSpoken.ts'
 
 export function MergeBranch({ threadId, machineId, close }: { threadId: string; machineId?: string; close: () => void }) {
   const t = useTheme()
@@ -18,6 +19,7 @@ export function MergeBranch({ threadId, machineId, close }: { threadId: string; 
   const [result, setResult] = useState<WorktreeMergeResult | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [busy, setBusy] = useState(false)
+  const [merging, setMerging] = useState<{ source: string; target: string } | null>(null)
   const [target, setTarget] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
   const request = useRef(0)
@@ -31,7 +33,7 @@ export function MergeBranch({ threadId, machineId, close }: { threadId: string; 
   }, [threadId, machineId, target, reload])
   const merge = async () => {
     if (!preview?.target_branch || !preview.target_head) return
-    setBusy(true); setError(null)
+    setBusy(true); setError(null); setMerging({ source: preview.source_branch, target: preview.target_branch })
     try {
       const client = requireThreadClient(threadId, machineId)
       const next = await client.call('threads.worktree.merge', {
@@ -47,7 +49,7 @@ export function MergeBranch({ threadId, machineId, close }: { threadId: string; 
       // The branch may have moved under the preview. Show fresh state
       // beside the refusal instead of offering a blind retry.
       setReload((n) => n + 1)
-    } finally { setBusy(false) }
+    } finally { setBusy(false); setMerging(null) }
   }
   const dismiss = () => { if (!busy) close() }
   const source = preview?.source_branch ?? thread?.worktree?.branch ?? 'This branch'
@@ -55,6 +57,7 @@ export function MergeBranch({ threadId, machineId, close }: { threadId: string; 
   const truncated = preview && preview.commit_count > preview.commits.length
   return <Dialog onClose={dismiss} width={512} testId="worktree-merge"><DialogHeader title="Merge branch" description={`${source} into a local branch. Fast-forward only.`} onClose={dismiss} />
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>
+      <div role="status" aria-live="polite" aria-label={mergeBranchSpoken({ failed: !!error, merging, preview, result })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {error && <ProblemLine error={error} action="merge the branch" testId="worktree-merge-problem" />}
       {!preview && !error && <Working size={14} label="Checking branches" />}
       {preview && !result && <>
@@ -78,7 +81,7 @@ export function MergeBranch({ threadId, machineId, close }: { threadId: string; 
       {result && <Label color={t.text} size={14} lineHeight={22}>{result.already_merged ? `Already merged into ${result.target_branch}.` : `Merged into ${result.target_branch} at ${result.head.slice(0, 7)}.`}</Label>}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
         {result ? <Button size="lg" variant="primary" disabled={busy} onClick={dismiss}>Done</Button> : <>
-          <Button size="lg" variant="ghost" icon={N.refresh} disabled={busy} onClick={() => setReload((n) => n + 1)}>Refresh</Button>
+          <Button size="lg" variant="ghost" icon={N.refresh} disabled={busy} onClick={() => { setPreview(null); setReload((n) => n + 1) }}>Refresh</Button>
           <div style={{ flexGrow: 1 }} />
           <Button size="lg" variant="secondary" disabled={busy} onClick={dismiss}>Cancel</Button>
           <Button size="lg" variant="primary" testId="worktree-merge-confirm" disabled={!canMerge} onClick={() => void merge()}>{busy ? 'Merging…' : 'Merge'}</Button>
