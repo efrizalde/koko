@@ -169,7 +169,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
     }
   }
   const chooseCell = (index: number) => {
-    if (saving) return
+    if (busy) return
     setGridIndex(index)
     setLogo(index === 0 ? { kind: 'initials' } : { kind: 'icon', icon: SPACE_ICONS[index - 1]! })
     if (action?.kind === 'uploaded') setAction(null)
@@ -234,7 +234,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
             backgroundColor: fileHover ? ink(t, 0.06) : ink(t, 0.03),
           }}
         >
-          {uploading ? <Spinner size={14} />
+          {uploading ? <div aria-hidden style={{ display: 'flex', pointerEvents: 'none' }}><Spinner size={14} /></div>
             : hasImage && (previewImage || stored.kind === 'image') ? <SpaceLogo space={preview} size={44} previewImage={previewImage} />
             : <Icon source={N.imageUpload} size={18} color={fileHover ? t.link : t.textTertiary} style={{ pointerEvents: 'none' }} />}
         </div>
@@ -264,7 +264,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
                 fill={swatch.fill}
                 fg={swatch.fg}
                 focused={zone === 'grid' && gridIndex === i}
-                onPick={() => { setZone('grid'); chooseCell(i) }}
+                onPick={() => { if (!busy) { setZone('grid'); chooseCell(i) } }}
               />
             ))}
           </div>
