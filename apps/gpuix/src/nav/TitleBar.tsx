@@ -2,7 +2,7 @@ import { Spinner } from '../kit/Spinner.tsx'
 import { splitFocusedPane, splitPane, closePane, maximizePane, canSplitPane, useSplitRoot, useGroup, collectThreadPanes } from '../split/store.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
-import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
+import { GroupStrip, usePalMark, useThreadRecord } from '../tabs/Strip.tsx'
 import { openTab } from '../tabs/open.ts'
 import { openFind } from '../find/store.ts'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
@@ -458,6 +458,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: 'header-rename', elementId: () => renameInput.current?.id ?? null, focus: () => { if (renameInput.current) renderer?.focusElement?.(renameInput.current.id) } })
   // A Pal's conversation shows the Pal (`pals/PalHeader.tsx`) in place of the thread title.
   const pal = usePalForThread(thread?.id)
+  const palMark = usePalMark()
   const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
   const openGroupRecord = usePalGroup(openGroupId)
   if (openGroupRecord && !inSplit) {
@@ -511,7 +512,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             )}
             {renaming ? (
               <>
-                <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                {/* The rename field stands in for the chat tab, so it keeps that tab's glyph. */}
+                {palMark(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} tone="header" />}
                 <div onAuxClick={renameEditMenu.onAuxClick} style={{ display: 'flex' }}>
                 <input
                   autoFocus
