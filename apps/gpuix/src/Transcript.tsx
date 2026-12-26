@@ -1006,7 +1006,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     )
 
   if (turns.length === 0 && !marker) {
-    if (pal) return <PalEmptyHero pal={pal} />
+    if (pal) return <PalEmptyHero key={pal.id} pal={pal} />
     return (
       <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
         {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}

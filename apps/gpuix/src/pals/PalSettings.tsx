@@ -479,7 +479,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
             )}
 
             {active === 'model' && (
-              <DrawerSection id="model" title="Model" description="Every Pal runs on an explicitly chosen agent and model — never a default fallback.">
+              <DrawerSection id="model" title="Model" description="This Pal runs only on the agent and model you pick here.">
                 <ModelSection model={form.capabilities.model} onChange={(model) => edit('capabilities', { ...form.capabilities, model })} />
               </DrawerSection>
             )}
@@ -594,7 +594,7 @@ function CapabilityRows({ capabilities, onChange }: { capabilities: PalCapabilit
   )
 }
 
-/** Every Pal uses an explicitly chosen agent and model — never the app's default agent. */
+/** Every Pal uses an explicitly chosen agent and model, never the app's default agent. */
 function ModelSection({ model, onChange }: { model: PalModel; onChange: (next: PalModel) => void }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

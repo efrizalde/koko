@@ -4978,6 +4978,8 @@ export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 /** The daemon pauses one queued follow-up on its own (`queue.set_paused`, `QueuedMessage.paused`). */
 export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
+/** The daemon hands a Pal chat's queued message into the running turn itself. */
+export const PAL_QUEUE_JOIN_FEATURE = "pals.queue.join.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
