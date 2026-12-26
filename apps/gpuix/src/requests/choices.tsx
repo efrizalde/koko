@@ -9,6 +9,8 @@ import { reportError, respondApproval } from '../transcript/store.ts'
 import { NoteField, OptionList, OptionRow } from './Card.tsx'
 import { threadProvider } from './actions.ts'
 import { agentName, forwardsDeclineReason, stepHighlight, type Part } from './model.ts'
+import { getPals } from '../pals/store.ts'
+import { palForThread } from '../../../../packages/koko-client/src/pals.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { forgetCardUi, getCardUi, patchCardUi, registerCardKeys, setCardStart, useCardUi } from './ui.ts'
 
@@ -23,6 +25,9 @@ export interface Choice {
 
 /** "Claude" for the copy; "The agent" when the harness is unknown. */
 export const agentFor = (approval: ApprovalRequest) => {
+  // A summoned card in a Pal chat names the Pal, like the approval card.
+  const palName = palForThread(getPals().pals, approval.thread_id)?.profile.name.trim()
+  if (palName) return palName
   const name = agentName(threadProvider(approval.thread_id))
   return name.charAt(0).toUpperCase() + name.slice(1)
 }

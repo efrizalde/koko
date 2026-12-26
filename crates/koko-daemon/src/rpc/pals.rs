@@ -30,7 +30,9 @@ pub(super) async fn dispatch_part_pals(
         }
         PalsUpdate::NAME => {
             let p: PalsUpdateParams = parse(params)?;
-            ok(pals.update(p).map_err(pal_err)?)
+            let pal = pals.update(p).map_err(pal_err)?;
+            state.orchestrator.pal_model_changed();
+            ok(pal)
         }
         PalsSetFlags::NAME => {
             let p: PalsSetFlagsParams = parse(params)?;

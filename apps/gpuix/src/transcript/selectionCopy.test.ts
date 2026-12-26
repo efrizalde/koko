@@ -84,4 +84,25 @@ describe('code selection language (#312)', () => {
     const both = '```rust\nrun();\n```\n\n```go\nrun();\n```'
     expect(codeSelectionLanguage('run();', both)).toBeNull()
   })
+
+  test('an indented block is code with no language named', () => {
+    const indented = 'Try this:\n\n    make build\n    make ship\n\nThen rest.'
+    expect(codeSelectionLanguage('make build\nmake ship', indented)).toBe('')
+    expect(codeSelectionLanguage('make ship', indented)).toBe('')
+    expect(codeSelectionLanguage('make build\nThen rest.', indented)).toBeNull()
+    const tabbed = 'Try this:\n\n\tmake build\n\nThen rest.'
+    expect(codeSelectionLanguage('make build', tabbed)).toBe('')
+    const gapped = 'Try this:\n\n    make build\n\n    make ship\n\nThen rest.'
+    expect(codeSelectionLanguage('make build\n\nmake ship', gapped)).toBe('')
+  })
+
+  test('indent that is paragraph or list content stays plain', () => {
+    // No blank line before it: a paragraph continuation, not code.
+    expect(codeSelectionLanguage('make build', 'Try this:\n    make build')).toBeNull()
+    // Under a list item the indent is the item's own content.
+    expect(codeSelectionLanguage('make build', '- First step\n\n    make build')).toBeNull()
+    // The same lines in a named fence and an indented block stay plain.
+    const both = '```rust\nrun();\n```\n\n    run();'
+    expect(codeSelectionLanguage('run();', both)).toBeNull()
+  })
 })

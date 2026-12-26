@@ -10,7 +10,7 @@ import { Icon } from '../icons.tsx'
 import { currentSvgFor } from '../icons/iconSets.ts'
 import { controlsFor } from '../kit/controls.ts'
 import { FONT_MONO, FONT_UI, type Theme } from '../theme.ts'
-import { ink, Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
+import { ink, Label, proseDirectionStyle, truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
 
 
@@ -82,8 +82,9 @@ export function CountBadge({ text }: { text: string }) {
 
 /** Plain paragraph text that wraps. */
 export function Para({ children, color, size = TEXT.size, lineHeight = TEXT.lineHeight, weight, selectable, style }: { children: string; color: string; size?: number; lineHeight?: number; weight?: number; selectable?: boolean; style?: StyleDesc }) {
-  // A clamped paragraph follows its own direction, like a truncated label.
-  const direction = style?.lineClamp != null ? truncatedDirectionStyle(children, style.lineClamp === 1) : {}
+  // A clamped paragraph follows its own direction, like a truncated label;
+  // unclamped prose follows most of its words. A caller's alignment wins.
+  const direction = style?.lineClamp != null ? truncatedDirectionStyle(children, style.lineClamp === 1) : proseDirectionStyle(children)
   return (
     <text
       style={{

@@ -44,6 +44,7 @@ import {
   useThemeStudio,
 } from '../theme/store.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { backgroundErrorSpoken } from './backgroundErrorSpoken.ts'
 import { ColorField } from './ColorField.tsx'
 import { Row, Section } from './controls.tsx'
 
@@ -158,6 +159,8 @@ export function BackgroundSettings() {
     : 'transparent'
 
   return (
+    <>
+    <div testId="background-error-announcer" role="status" aria-live="polite" aria-label={backgroundErrorSpoken(error)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section
       id="background-canvas"
       title="Background"
@@ -581,5 +584,6 @@ export function BackgroundSettings() {
         </Row>
       )}
     </Section>
+    </>
   )
 }
