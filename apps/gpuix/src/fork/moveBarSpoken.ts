@@ -7,8 +7,10 @@
 // while that operation is on screen, a keep speaks at press, and success
 // or failure keeps its toast as the single spoken result. Claimed entries
 // live only while a bar is mounted or a keep is running. One latest
-// operation tombstone per source, thread, and target stays behind, so a
-// stale toast cannot revive a superseded operation after its bar unmounts.
+// operation tombstone per source and thread stays behind, with the target
+// and operation as its value, so a stale toast cannot revive a superseded
+// operation after its bar unmounts, even when the newer move went to a
+// different machine.
 export interface MoveBarKeep {
   machineName: string
   force: boolean
@@ -19,8 +21,8 @@ export interface MoveBarEntry {
 }
 
 interface StoredEntry extends MoveBarEntry {
-  baseKey: string
-  operationId: string
+  tombstoneKey: string
+  operationKey: string
   mounts: number
   claimed: Set<string>
 }
@@ -41,22 +43,26 @@ function announce(text: string) {
   announcement = { text, sequence: announcement.sequence + 1 }
 }
 
-function parseKey(key: string): { baseKey: string; operationId: string } {
-  const split = key.lastIndexOf('\0')
-  return { baseKey: key.slice(0, split), operationId: key.slice(split + 1) }
+function parseKey(key: string): { tombstoneKey: string; operationKey: string } {
+  const sourceEnd = key.indexOf('\0')
+  const threadEnd = key.indexOf('\0', sourceEnd + 1)
+  return { tombstoneKey: key.slice(0, threadEnd), operationKey: key.slice(threadEnd + 1) }
 }
 
 function ensureEntry(key: string, authoritative = false): StoredEntry | null {
-  const { baseKey, operationId } = parseKey(key)
-  const latest = latestOperation.get(baseKey)
+  const { tombstoneKey, operationKey } = parseKey(key)
+  const latest = latestOperation.get(tombstoneKey)
   // A mounted bar carries the thread's current operation and advances the
   // epoch. A toast action only carries its press-time operation, so it
-  // cannot revive an operation a newer operation has superseded.
-  if (!authoritative && latest !== undefined && latest !== operationId) return null
-  latestOperation.set(baseKey, operationId)
+  // cannot revive an operation a newer operation has superseded. The
+  // tombstone is keyed by source and thread only: the daemon abandon call
+  // carries no target or operation, so a newer move to another machine
+  // must supersede the stale toast too.
+  if (!authoritative && latest !== undefined && latest !== operationKey) return null
+  latestOperation.set(tombstoneKey, operationKey)
   let entry = entries.get(key)
   if (!entry) {
-    entry = { baseKey, operationId, mounts: 0, keep: null, claimed: new Set() }
+    entry = { tombstoneKey, operationKey, mounts: 0, keep: null, claimed: new Set() }
     entries.set(key, entry)
   }
   return entry
@@ -70,8 +76,8 @@ function forgetIfIdle(key: string) {
   const entry = entries.get(key)
   if (!entry || entry.mounts > 0 || entry.keep) return
   entries.delete(key)
-  // Keep the latest-operation tombstone. It is one small key per source,
-  // thread, and target, overwritten by the next mounted operation.
+  // Keep the latest-operation tombstone. It is one small key per source
+  // and thread, overwritten by the next mounted operation.
 }
 
 /** Identity for one move: source machine, thread, target machine, operation. */

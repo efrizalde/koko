@@ -92,3 +92,34 @@ test('a newer operation supersedes a running keep without losing its settle clea
   unmountSecond()
   expect(moveBarEntry(second)).toBeNull()
 })
+
+test('a newer move to a different machine supersedes a stale toast after its bar unmounts', () => {
+  const stale = moveBarKey('source-a', 'thread-d', 'studio', 'operation-a')
+  const newer = moveBarKey('source-a', 'thread-d', 'laptop', 'operation-b')
+  const uncertain = "Couldn't confirm the move to Studio. It may already be there."
+
+  const unmountStale = mountMoveBar(stale)
+  expect(observeMoveBarBanner(stale, transition('departing', true, uncertain), uncertain)).toBe(true)
+  expect(beginMoveBarKeep(stale, { machineName: 'Studio', force: false })).toBe(true)
+  endMoveBarKeep(stale)
+  unmountStale()
+  expect(moveBarEntry(stale)).toBeNull()
+
+  // The newer move goes to Laptop. Its bar mounts, then unmounts while
+  // the move is still current. The tombstone must still block the stale
+  // Studio toast, whose abandon call would otherwise hit the Laptop move.
+  const unmountNewer = mountMoveBar(newer)
+  expect(observeMoveBarBanner(newer, transition('departing', false, 'Moving to Laptop…'), 'Moving to Laptop…')).toBe(true)
+  unmountNewer()
+  expect(moveBarEntry(newer)).toBeNull()
+  expect(beginMoveBarKeep(stale, { machineName: 'Studio', force: true })).toBe(false)
+  expect(observeMoveBarBanner(stale, transition('departed', false, 'This thread continues on Studio.'), 'This thread continues on Studio.')).toBe(false)
+
+  // A later mounted operation advances the tombstone and speaks again.
+  const later = moveBarKey('source-a', 'thread-d', 'studio', 'operation-c')
+  const unmountLater = mountMoveBar(later)
+  expect(observeMoveBarBanner(later, transition('departing', false, 'Moving to Studio…'), 'Moving to Studio…')).toBe(true)
+  expect(beginMoveBarKeep(stale, { machineName: 'Studio', force: true })).toBe(false)
+  unmountLater()
+  expect(moveBarEntry(later)).toBeNull()
+})
