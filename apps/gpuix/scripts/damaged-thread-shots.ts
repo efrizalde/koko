@@ -120,13 +120,13 @@ async function run(variant: 'dark' | 'light') {
   try {
     await f.app.getByTestId('app-ready').waitFor({ timeoutMs: 90_000 })
     await f.app.getByTestId(`thread-${threadId}`).waitFor({ timeoutMs: 30_000 })
+    await Bun.sleep(1500)
     for (let attempt = 0; ; attempt++) {
-      try { await f.app.getByTestId(`thread-${threadId}`).click(); break } catch (error) {
-        if (attempt >= 5) throw error
-        await Bun.sleep(1000)
-      }
+      await f.app.getByTestId(`thread-${threadId}`).click().catch(() => {})
+      await Bun.sleep(1500)
+      const text = await painted(f)
+      if (!text.includes('Continue') || attempt >= 5) break
     }
-    await Bun.sleep(1200)
     for (let i = 0; i < 10 && (await painted(f)).includes('Sign in Codex'); i++) {
       await f.app.getByText('Not now').click().catch(() => {})
       await Bun.sleep(800)
