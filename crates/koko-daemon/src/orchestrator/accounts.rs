@@ -1600,9 +1600,7 @@ impl Orchestrator {
                     // Koko allows whatever it still asks (see
                     // `allows_without_asking`). Stricter modes keep the error.
                     Err(koko_drivers::DriverError::Unsupported(_))
-                        if (mode == PermissionMode::FullAccess && thread.provider.kind == ProviderKind::Omp)
-                            // Muse's sandbox is a flag of its process, both ways.
-                            || thread.provider.kind == ProviderKind::Muse =>
+                        if mode == PermissionMode::FullAccess && thread.provider.kind == ProviderKind::Omp =>
                     {
                         self.respawn_with_permission(&live, &desired).await?
                     }
@@ -1730,11 +1728,6 @@ fn validate_non_antigravity_permission(kind: ProviderKind, provider_session_id: 
         if !legacy_cursor && !matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess) {
             return Err(super::picker_refusals::mode_refused("Cursor supports Auto and Full access. Choose one of those modes.".into()));
         }
-    }
-    if kind == ProviderKind::Muse && mode == PermissionMode::Supervised {
-        return Err(super::picker_refusals::mode_refused(
-            "Muse Code edits files without asking. Choose Approve edits, Approve for me, or Full access.".into(),
-        ));
     }
     if matches!(kind, ProviderKind::Pi | ProviderKind::Omp) && mode == PermissionMode::Auto {
         let name = if kind == ProviderKind::Omp { "Oh My Pi" } else { "Pi" };

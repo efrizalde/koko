@@ -37,7 +37,7 @@ export interface PalsState {
 }
 
 /** The settings drawer's pages, for deep links (a receipt opens Memory). */
-export type PalSettingsPage = 'profile' | 'personality' | 'about-you' | 'memory' | 'model' | 'capabilities' | 'chat-apps' | 'advanced' | 'lifecycle'
+export type PalSettingsPage = 'profile' | 'personality' | 'about-you' | 'memory' | 'model' | 'capabilities' | 'chat-apps' | 'advanced' | 'heartbeat' | 'lifecycle'
 
 export interface PalsUi {
   creating: boolean
@@ -320,4 +320,14 @@ export function usePalAvatarFile(pal: Pal | null | undefined, machineId?: string
     return () => { alive = false }
   }, [key])
   return shown?.key === key ? shown.file : null
+}
+
+export async function changeHeartbeat(pal: Pal, action: import('../../../../packages/koko-client/src/types.ts').HeartbeatAction) {
+  try {
+    put(await requireClient().call('pals.heartbeat', { pal_id: pal.id, revision: pal.heartbeat?.revision ?? 0, ...action }))
+    return true
+  } catch (error) {
+    toastProblem(error, { action: 'update heartbeat' })
+    return false
+  }
 }

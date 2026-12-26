@@ -696,7 +696,7 @@ mod guard_tests {
         #[cfg(windows)]
         let mut command = {
             let mut command = std::process::Command::new("ping").no_window();
-            command.args(["-t", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            command.current_dir(dir).args(["-t", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             command
         };
         command.spawn().unwrap()
