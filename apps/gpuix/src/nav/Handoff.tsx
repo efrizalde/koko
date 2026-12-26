@@ -1,8 +1,9 @@
 // "Hand off to another agent" (`views/Handoff.tsx`): pick an installed agent and
 // start a new thread in the same project, seeded with the conversation so far.
+import { useControls } from '../kit/controls.ts'
 import { Spinner } from '../kit/Spinner.tsx'
 import { problemSentence } from '../problems/sentence.ts'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Icon } from '../icons.tsx'
 import { useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
@@ -11,15 +12,15 @@ import { handOff } from './actions.ts'
 import { N } from './glyphs.ts'
 import { handoffSpoken } from './handoffSpoken.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
-import { setNav, useNav } from './store.ts'
+import { getNav, setNav, useNav, type NavState } from './store.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 /** The target row's trailing slot: the arrow fades in with a 4px slide on hover and out over 100 ms (`t-reveal`); the loader swaps in for it when the hand-off starts (`IconSwap`). */
-export function HandoffTrailing({ busy, hover }: { busy: boolean; hover: boolean }) {
+export function HandoffTrailing({ busy, hover, decorative = false }: { busy: boolean; hover: boolean; decorative?: boolean }) {
   const t = useTheme()
   return (
     <SwapOnChange kind="icon" active={busy ? 'busy' : 'idle'} style={{ width: 16, height: 16, flexShrink: 0 }}>
-      {busy ? <Spinner size={14} label="Handing off" /> : (
+      {busy ? (decorative ? <div aria-hidden style={{ display: 'flex', pointerEvents: 'none' }}><Spinner size={14} /></div> : <Spinner size={14} label="Handing off" />) : (
         <div paintTransform={revealTransform(hover)} style={{ display: 'flex' }}>
           <Icon source={N.arrowRight} size={14} color={muted(t, 1)} />
         </div>
@@ -31,21 +32,27 @@ export function HandoffTrailing({ busy, hover }: { busy: boolean; hover: boolean
 export function HandoffDialog() {
   const handoff = useNav((s) => s.handoff)
   if (!handoff) return null
-  return <HandoffBody threadId={handoff.threadId} target={handoff.target} />
+  return <HandoffBody key={`${handoff.threadId}:${handoff.target ?? ''}`} handoff={handoff} />
 }
 
-function HandoffBody({ threadId, target }: { threadId: string; target: string | null }) {
+function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> }) {
+  const { threadId, target } = handoff
   const t = useTheme()
+  const c = useControls()
   const providers = useNav((s) => s.providers)
   const thread = useNav((s) => s.children[threadId])
   const [busy, setBusy] = useState<string | null>(null)
   const [busyName, setBusyName] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [hover, setHover] = useState<string | null>(null)
+  const [focused, setFocused] = useState<string | null>(null)
+  const inFlight = useRef(false)
   const listed = useApp((s) => s.threads.find((x) => x.id === threadId))
   const kind = (thread ?? listed)?.provider.kind
   const choices = selectableProviders(providers).filter((p) => p.available && p.kind !== kind)
-  const close = () => setNav({ handoff: null })
+  const close = () => {
+    if (!inFlight.current && getNav().handoff === handoff) setNav({ handoff: null })
+  }
   return (
     <Dialog onClose={close} width={448} testId="handoff-dialog">
       <DialogHeader
@@ -58,27 +65,39 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
         {choices.length === 0 && <Label color={muted(t, 1)}>No other agent is installed in this environment.</Label>}
         {choices.map((p) => {
           const model = p.models?.find((m) => m.is_default) ?? p.models?.[0]
-          const lit = busy === p.kind || target === p.kind || hover === p.kind
+          const lit = busy === p.kind || target === p.kind || hover === p.kind || focused === p.kind
+          const pick = async () => {
+            if (inFlight.current) return
+            inFlight.current = true
+            setBusy(p.kind)
+            setBusyName(p.display_name)
+            setError(null)
+            try {
+              await handOff(threadId, { kind: p.kind, instance: 'default' }, model?.id)
+              if (getNav().handoff === handoff) setNav({ handoff: null })
+            } catch (e) {
+              if (getNav().handoff === handoff) setError(problemSentence(e, { action: 'hand off' }))
+            } finally {
+              inFlight.current = false
+              setBusy(null)
+              setBusyName(null)
+            }
+          }
           return (
             <div
               key={p.kind}
               testId={`handoff-${p.kind}`}
+              role="button"
+              tabIndex={busy ? -1 : 0}
+              aria-label={model ? `Hand off to ${p.display_name}, ${model.display_name}` : `Hand off to ${p.display_name}`}
+              aria-disabled={busy ? true : undefined}
               onMouseEnter={() => setHover(p.kind)}
               onMouseLeave={() => setHover((h) => (h === p.kind ? null : h))}
-              onClick={async () => {
-                if (busy) return
-                setBusy(p.kind)
-                setBusyName(p.display_name)
-                setError(null)
-                try {
-                  await handOff(threadId, { kind: p.kind, instance: 'default' }, model?.id)
-                  close()
-                } catch (e) {
-                  setError(problemSentence(e, { action: 'hand off' }))
-                } finally {
-                  setBusy(null)
-                  setBusyName(null)
-                }
+              onFocus={() => setFocused(p.kind)}
+              onBlur={() => setFocused((f) => (f === p.kind ? null : f))}
+              onClick={() => void pick()}
+              onKeyDown={(e) => {
+                if (e.key === 'enter' || e.key === 'space') void pick()
               }}
               style={{
                 display: 'flex',
@@ -92,6 +111,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
                 cursor: busy ? 'default' : 'pointer',
                 opacity: busy && busy !== p.kind ? 0.5 : 1,
                 ...(lit ? { backgroundColor: t.buttonSecondaryHover } : {}),
+                ...(busy ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
               }}
             >
               <ProviderMark kind={p.kind} size={16} />
@@ -105,7 +125,7 @@ function HandoffBody({ threadId, target }: { threadId: string; target: string | 
                   </Label>
                 )}
               </div>
-              <HandoffTrailing busy={busy === p.kind} hover={hover === p.kind} />
+              <HandoffTrailing busy={busy === p.kind} hover={hover === p.kind || focused === p.kind} decorative />
             </div>
           )
         })}
