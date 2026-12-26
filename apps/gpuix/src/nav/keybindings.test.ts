@@ -56,7 +56,9 @@ test('built-in collisions are named, free chords are not', () => {
 test('the reference names the window chords the recorder used to miss', () => {
   expect(builtinCollision(parseChord('mod+z')!)).toBeNull()
   expect(chordOwners(parseChord('mod+z')!).commands.map((owner) => owner.command.id)).toEqual(['undo-sidebar-action'])
-  expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
+  // Snooze is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+shift+z')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+z')!).commands.map((owner) => owner.command.id)).toEqual(['snooze-thread'])
   expect(builtinCollision(parseChord('mod+,')!)).toBeNull()
   expect(chordOwners(parseChord('mod+,')!).commands.map((owner) => owner.command.id)).toEqual(['open-settings'])
   expect(builtinCollision(parseChord('mod+b')!)).toBeNull()
@@ -246,11 +248,11 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
+  expect(searchCommands('snooze').map((command) => command.id)).toEqual(['snooze-thread'])
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
-  expect(searchCommands('')).toHaveLength(22)
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(22)
+  expect(searchCommands('')).toHaveLength(23)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -320,7 +322,7 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'snooze-thread', 'toggle-thread-read', 'settle-thread'])
   const toggle = THREAD_COMMANDS.find(command => command.id === 'toggle-thread-read')!
   expect(toggle.defaultChord).toBeNull()
   expect(toggle.context).toBe('Thread')

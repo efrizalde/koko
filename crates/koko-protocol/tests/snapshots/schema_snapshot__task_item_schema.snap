@@ -235,7 +235,6 @@ expression: schema_for!(TaskItem)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

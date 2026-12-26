@@ -115,7 +115,6 @@ pub(crate) fn harness_supports_steer(kind: ProviderKind) -> bool {
             | ProviderKind::Omp
             | ProviderKind::Antigravity
             | ProviderKind::GrokBuild
-            | ProviderKind::Muse
     )
 }
 
@@ -1133,6 +1132,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),

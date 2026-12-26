@@ -1908,7 +1908,6 @@ expression: schema_for!(TranscriptEntry)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },
