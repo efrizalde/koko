@@ -69,6 +69,8 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(chordOwners(parseChord('shift+f6')!).commands.map((owner) => owner.command.id)).toEqual(['previous-area'])
   expect(chordOwners(parseChord('f2')!).commands.map((owner) => owner.command.id)).toEqual(['rename-thread'])
   // The dock toggle is bindable now, not a fixed built-in.
+  expect(builtinCollision(parseChord('mod+n')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+n')!).commands.map((owner) => owner.command.id)).toEqual(['new-chat'])
   expect(builtinCollision(parseChord('mod+j')!)).toBeNull()
   expect(chordOwners(parseChord('mod+j')!).commands.map((owner) => owner.command.id)).toEqual(['toggle-dock'])
   expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
@@ -242,7 +244,8 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
   expect(searchCommands('snooze').map((command) => command.id)).toEqual(['snooze-thread'])
-  expect(searchCommands('')).toHaveLength(20)
+  expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
+  expect(searchCommands('')).toHaveLength(21)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {

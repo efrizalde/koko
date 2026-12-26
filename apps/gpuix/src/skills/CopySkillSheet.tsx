@@ -20,6 +20,7 @@ import { DialogBody, DialogFooter, DialogHeader, ErrorText, Field, Hint } from '
 import { Label, useTheme } from '../ui.tsx'
 import { FONT_MONO } from '../theme.ts'
 import { copySkill, skillsClient } from './store.ts'
+import { skillCopySpoken, type SkillCopyState } from './skillCopySpoken.ts'
 
 /** `inline` draws the sheet in the window instead of a popup layer (native fixtures, whose captures leave popups out). */
 export function CopySkillSheet({ view, entry, close, inline = false }: { view: SkillsNetworkView; entry: SkillNetworkEntry; close: () => void; inline?: boolean }) {
@@ -50,6 +51,21 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<SkillsCopyResult | null>(null)
+  const [items, setItems] = useState<Record<string, OutboxItem>>({})
+  // Queued copies follow the outbox here, so a row settling also moves the spoken count.
+  useEffect(() => {
+    const client = skillsClient()
+    const ids = new Set((result?.targets ?? []).map((target) => target.outbox_id).filter(Boolean))
+    if (!client || !ids.size) return
+    return client.onNotification(OUTBOX_CHANGED_NOTIFICATION, (params) => { const next = params as OutboxItem; if (ids.has(next.id)) setItems((held) => ({ ...held, [next.id]: next })) })
+  }, [result])
+  const spoken = skillCopySpoken(result?.targets.map((target): SkillCopyState => {
+    const item = target.outbox_id ? items[target.outbox_id] : undefined
+    if (target.state === 'failed' || target.state === 'unsupported' || item?.state === 'failed' || item?.state === 'expired') return 'failed'
+    if (target.state === 'done' || item?.state === 'delivered') return 'done'
+    return 'waiting'
+  }) ?? null)
+  const announcer = <div testId="skill-copy-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   const title = entry.display_name || entry.name
   const dismiss = () => { if (!busy) close() }
   const ready = !!source && folders.length > 0 && (selected.length > 0 || extra.length > 0)
@@ -70,8 +86,9 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
   if (result) return <Frame onClose={close} width={560} testId="skill-copy-sheet">
     <DialogHeader title={`Copying ${title}`} description={result.targets.some((target) => target.state === 'queued') ? 'You can close this. A machine that is offline gets it when it returns.' : 'Nothing else changed on any machine.'} onClose={close} />
     <DialogBody footer>
+      {announcer}
       <div testId="skill-copy-result" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {result.targets.map((target) => <OutcomeRow key={target.machine_id} outcome={target} />)}
+        {result.targets.map((target) => <OutcomeRow key={target.machine_id} outcome={target} item={target.outbox_id ? items[target.outbox_id] ?? null : null} />)}
       </div>
       {(result.skipped?.length ?? 0) > 0 && <Hint>{`Left out: ${result.skipped!.join(', ')}`}</Hint>}
     </DialogBody>
@@ -81,6 +98,7 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
   return <Frame onClose={dismiss} width={560} testId="skill-copy-sheet">
     <DialogHeader title={`Copy ${title}`} description={entry.description || 'Choose where it goes. Nothing is copied until you do.'} onClose={dismiss} />
     <DialogBody footer scroll>
+      {announcer}
       {!source ? <Hint>No machine that has this skill is online to send it.</Hint> : <>
         {sources.length > 1 && <Field label="From"><div role="radiogroup" aria-label="From" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {sources.map((machine) => <PickerChip key={machine.id} testId={`skill-from-${machine.id}`} chevron={false} selected={machine.id === source.id} disabled={busy} label={`From ${machine.name}`} onClick={() => setSourceId(machine.id)}>{machine.is_self ? `${machine.name} (this computer)` : machine.name}</PickerChip>)}
@@ -157,14 +175,8 @@ function FolderList({ selected, origin, disabled, onChange }: { selected: readon
 }
 
 /** A target after the copy: queued items follow the outbox when this machine holds them. */
-function OutcomeRow({ outcome }: { outcome: SkillsCopyResult['targets'][number] }) {
+function OutcomeRow({ outcome, item }: { outcome: SkillsCopyResult['targets'][number]; item: OutboxItem | null }) {
   const t = useTheme()
-  const [item, setItem] = useState<OutboxItem | null>(null)
-  useEffect(() => {
-    const client = skillsClient()
-    if (!client || !outcome.outbox_id) return
-    return client.onNotification(OUTBOX_CHANGED_NOTIFICATION, (params) => { const next = params as OutboxItem; if (next.id === outcome.outbox_id) setItem(next) })
-  }, [outcome.outbox_id])
   const failed = outcome.state === 'failed' || outcome.state === 'unsupported' || item?.state === 'failed' || item?.state === 'expired'
   const text = item?.state === 'delivered' ? 'Copied' : item && failed ? item.last_error ?? 'Not copied' : copyOutcomeText(outcome)
   const tone = failed ? t.red : item?.state === 'delivered' || outcome.state === 'done' ? t.green : t.textTertiary

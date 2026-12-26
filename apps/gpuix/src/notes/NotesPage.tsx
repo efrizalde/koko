@@ -25,6 +25,7 @@ import { notesSearchRef } from './Header.tsx'
 import { NoteThumb } from './NoteThumb.tsx'
 import { cardIn, cardLeave, useFreshNotes, useLeavingNotes } from './motion.ts'
 import { NOTES_META, NOTES_UI, ProjectDot, Ring, notesTokens, useNotesTokens } from './kit.tsx'
+import { notesSpoken } from './notesSpoken.ts'
 import { deleteNote, display, getNotes, openNote, refreshNotes, searchNotes, setAllMachines, setNotes, useNotes } from './store.ts'
 import { isPrimaryNotAltGr, shortcutLabel } from '../platform/keys.ts'
 
@@ -83,6 +84,10 @@ export function NotesGallery() {
   const { list: visible, leaving, gone } = useLeavingNotes(matches)
   const fresh = useFreshNotes(matches, `${loaded}|${JSON.stringify(filter)}|${query}|${prefs.layout}|${prefs.group}|${prefs.sort}|${cols}`)
   const sections = useMemo(() => gallerySections(visible, { ...prefs, projects: projectMap, projectOrder: [], flat: !!query || filter.kind === 'deleted' }), [visible, prefs, projectMap, query, filter.kind])
+  const trimmedQuery = query.trim()
+  const emptyTitleText = trimmedQuery ? `No notes match “${trimmedQuery}”` : emptyTitle(filter, projectMap)
+  const emptyDetailText = trimmedQuery ? 'Search looks at titles and text.' : emptyDetail(filter)
+  const spoken = notesSpoken({ narrowed: !!trimmedQuery || filter.kind !== 'all', loaded, results: visible.length, query: trimmedQuery, emptyText: `${emptyTitleText}. ${emptyDetailText}` })
   const rows = useMemo(() => {
     const out: Row[] = [{ key: 'filters', kind: 'filters' }]
     const left = allMachines ? footerOf(federation, 'notes') : null
@@ -142,6 +147,7 @@ export function NotesGallery() {
     {choices.deleted > 0 && filter.kind !== 'deleted' && <Chip testId="notes-filter-deleted" label="Recently deleted" onClick={(byKey) => pickFilter({ kind: 'deleted' }, byKey)} />}
   </div>
   return <div testId="page-notes" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+    <div testId="notes-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     {error && <div style={{ padding: 24 }}><ProblemLine error={error.error} action={error.action} retry={() => void refreshNotes()} testId="notes-problem" /></div>}
     {!loaded ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}><Working size={14} label="Loading notes" /></div> : <div ref={listFocus} tabIndex={0} onKeyDown={(e) => keys(e.key ?? '')} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}><virtual-list ref={list} testId="notes-gallery" style={{ flexGrow: 1, minHeight: 0 }}>
       {rows.map((row, index) => <div key={row.key} style={{ paddingLeft: gutter, paddingRight: gutter }}>
@@ -151,8 +157,8 @@ export function NotesGallery() {
           : <div style={{ display: 'flex', gap: row.list ? 0 : 20, paddingBottom: row.list ? 0 : 24 }}>{row.notes!.map((note, column) => <NoteCard key={note.id} note={note} big={!!row.big} list={!!row.list} scope={foreignOwner('notes', note.id)?.name ?? (note.scope === 'global' ? 'Global' : projectMap[note.project_id ?? '']?.name ?? 'Chats')} projectId={note.scope === 'global' ? null : note.project_id ?? null} active={active === note.id && keyboard} enter={!keyboard && ((enterGen > 0 && index < 5 && !seen.current.has(note.id)) || fresh.has(note.id))} enterGen={enterGen} leaving={leaving.get(note.id)} onGone={gone} index={index + column} onSeen={() => seen.current.add(note.id)} onFocus={() => setActive(note.id)} />)}{Array.from({ length: row.per! - row.notes!.length }, (_, i) => <div key={i} style={{ flexGrow: 1, flexBasis: 0 }} />)}</div>}
       </div>)}
       {loaded && !visible.length && <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 320, paddingTop: 48, paddingBottom: 48 }}>
-        <Label color={k.fg} size={17} lineHeight={23} weight={600}>{query ? `No notes match “${query.trim()}”` : emptyTitle(filter, projectMap)}</Label>
-        <Label color={k.fg3} size={NOTES_UI} lineHeight={20}>{query ? 'Search looks at titles and text.' : emptyDetail(filter)}</Label>
+        <Label color={k.fg} size={17} lineHeight={23} weight={600}>{emptyTitleText}</Label>
+        <Label color={k.fg3} size={NOTES_UI} lineHeight={20}>{emptyDetailText}</Label>
       </div>}
     </virtual-list></div>}
     {prefs.hints && <Hints list={prefs.layout === 'list'} />}
