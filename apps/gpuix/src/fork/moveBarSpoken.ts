@@ -1,65 +1,141 @@
-// What a screen reader hears in the move bar (`MoveBar.tsx`). The banner
-// words land as a plain label and Keep here only spun its button, so the
-// banner speaks here and the running keep speaks by the machine pinned at
-// press. Success and failure keep their toasts as the single spoken result,
-// so the announcer goes quiet for that machine once a keep settles. The
-// in-flight keep lives outside the bar, keyed by thread and machine:
-// switching away and back, or a second pane on the same thread, stays busy
-// and quiet, and only the pane that pressed speaks the keep.
+// What a screen reader hears for a thread move (`MoveBar.tsx`). One live
+// region lives in the app shell, outside every pane: two panes showing the
+// same thread cannot speak a banner transition twice, and a force retry
+// from the failure toast still speaks after the bar has unmounted.
+//
+// Speech is claimed per move operation. A banner transition speaks once
+// while that operation is on screen, a keep speaks at press, and success
+// or failure keeps its toast as the single spoken result. Entries live
+// only while a bar is mounted or a keep is running, so a later move to the
+// same machine starts with a clean operation identity.
 export interface MoveBarKeep {
-  originId: string
   machineName: string
   force: boolean
 }
 
-export interface MoveBarSpokenEntry {
+export interface MoveBarEntry {
   keep: MoveBarKeep | null
-  settledMachine: string | null
 }
 
-const entries = new Map<string, MoveBarSpokenEntry>()
-const listeners = new Set<() => void>()
-const notify = () => { for (const listener of listeners) listener() }
+interface StoredEntry extends MoveBarEntry {
+  baseKey: string
+  operationId: string
+  mounts: number
+  claimed: Set<string>
+}
 
-export function subscribeMoveBarKeeps(listener: () => void): () => void {
+export interface MoveBarAnnouncement {
+  text: string
+  sequence: number
+}
+
+const entries = new Map<string, StoredEntry>()
+const latestOperation = new Map<string, string>()
+const listeners = new Set<() => void>()
+let announcement: MoveBarAnnouncement = { text: '', sequence: 0 }
+
+const notify = () => { for (const listener of [...listeners]) listener() }
+
+function announce(text: string) {
+  announcement = { text, sequence: announcement.sequence + 1 }
+}
+
+function parseKey(key: string): { baseKey: string; operationId: string } {
+  const split = key.lastIndexOf('\0')
+  return { baseKey: key.slice(0, split), operationId: key.slice(split + 1) }
+}
+
+function ensureEntry(key: string, authoritative = false): StoredEntry | null {
+  const { baseKey, operationId } = parseKey(key)
+  const latest = latestOperation.get(baseKey)
+  // A mounted bar carries the thread's current operation and advances the
+  // epoch. A toast action only carries its press-time operation, so it
+  // cannot revive an operation a newer mounted bar has superseded.
+  if (!authoritative && latest !== undefined && latest !== operationId) return null
+  latestOperation.set(baseKey, operationId)
+  let entry = entries.get(key)
+  if (!entry) {
+    entry = { baseKey, operationId, mounts: 0, keep: null, claimed: new Set() }
+    entries.set(key, entry)
+  }
+  return entry
+}
+
+function replaceEntry(key: string, entry: StoredEntry) {
+  entries.set(key, entry)
+}
+
+function forgetIfIdle(key: string) {
+  const entry = entries.get(key)
+  if (!entry || entry.mounts > 0 || entry.keep) return
+  entries.delete(key)
+  if (latestOperation.get(entry.baseKey) === entry.operationId) latestOperation.delete(entry.baseKey)
+}
+
+/** Identity for one move: source machine, thread, target machine, operation. */
+export function moveBarKey(sourceMachineId: string | undefined, threadId: string, targetMachineId: string, operationId: string): string {
+  return `${sourceMachineId ?? ''}\0${threadId}\0${targetMachineId}\0${operationId}`
+}
+
+export function subscribeMoveBar(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
 
-export function moveBarEntry(key: string): MoveBarSpokenEntry | null {
+export function moveBarEntry(key: string): MoveBarEntry | null {
   return entries.get(key) ?? null
 }
 
-/** Start a keep for this identity. False when one is already running. */
-export function beginMoveBarKeep(key: string, keep: MoveBarKeep): boolean {
-  if (entries.get(key)?.keep) return false
-  entries.set(key, { keep, settledMachine: null })
+export function moveBarAnnouncement(): MoveBarAnnouncement {
+  return announcement
+}
+
+/** Keep this operation's claimed transitions while any pane shows its bar. */
+export function mountMoveBar(key: string): () => void {
+  const entry = ensureEntry(key, true)
+  if (!entry) return () => {}
+  replaceEntry(key, { ...entry, mounts: entry.mounts + 1 })
+  let mounted = true
+  return () => {
+    if (!mounted) return
+    mounted = false
+    const current = entries.get(key)
+    if (!current) return
+    replaceEntry(key, { ...current, mounts: Math.max(0, current.mounts - 1) })
+    forgetIfIdle(key)
+  }
+}
+
+/**
+ * Speak a banner transition once for this move operation. The transition
+ * includes state and words, so departing, uncertain, and departed each
+ * speak once even when two panes observe them together.
+ */
+export function observeMoveBarBanner(key: string, transition: string, text: string): boolean {
+  const entry = ensureEntry(key)
+  if (!entry || entry.claimed.has(transition)) return false
+  entry.claimed.add(transition)
+  announce(text.replace(/…$/, '.'))
   notify()
   return true
 }
 
-export function endMoveBarKeep(key: string, originId: string): void {
-  const entry = entries.get(key)
-  if (!entry?.keep || entry.keep.originId !== originId) return
-  entries.set(key, { keep: null, settledMachine: entry.keep.machineName })
+/** Start a keep for this operation. False when one is already running. */
+export function beginMoveBarKeep(key: string, keep: MoveBarKeep): boolean {
+  const entry = ensureEntry(key)
+  if (!entry || entry.keep) return false
+  replaceEntry(key, { ...entry, keep })
+  announce(keep.force
+    ? `Keeping this thread here anyway. Asking ${keep.machineName} to give it back.`
+    : `Asking ${keep.machineName} to give this thread back.`)
   notify()
+  return true
 }
 
-export function moveBarSpoken(input: {
-  bannerText: string
-  bannerState: 'departing' | 'departed'
-  machineName: string
-  uncertain: boolean
-  entry: MoveBarSpokenEntry | null
-  originId: string
-}): string {
-  const keep = input.entry?.keep
-  if (keep) {
-    if (keep.originId !== input.originId) return ''
-    return keep.force
-      ? `Keeping this thread here anyway. Asking ${keep.machineName} to give it back.`
-      : `Asking ${keep.machineName} to give this thread back.`
-  }
-  if (input.entry?.settledMachine === input.machineName && (input.uncertain || input.bannerState === 'departed')) return ''
-  return input.bannerText.replace(/…$/, '.')
+export function endMoveBarKeep(key: string): void {
+  const entry = entries.get(key)
+  if (!entry?.keep) return
+  replaceEntry(key, { ...entry, keep: null })
+  forgetIfIdle(key)
+  notify()
 }

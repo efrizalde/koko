@@ -4,7 +4,7 @@
 import { Spinner } from '../kit/Spinner.tsx'
 import { writeClipboardText } from '../platform/os.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
-import { useId, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { moveBanner } from '../../../../packages/koko-client/src/continueOn.ts'
 import { parseThreadLink } from '../../../../packages/koko-client/src/forkMachine.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
@@ -16,19 +16,45 @@ import { toast } from '../shell/toasts.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { muted } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
-import { beginMoveBarKeep, endMoveBarKeep, moveBarEntry, moveBarSpoken, subscribeMoveBarKeeps } from './moveBarSpoken.ts'
+import { beginMoveBarKeep, endMoveBarKeep, mountMoveBar, moveBarAnnouncement, moveBarEntry, moveBarKey, observeMoveBarBanner, subscribeMoveBar } from './moveBarSpoken.ts'
+
+/**
+ * The one move live region, mounted by the app shell. It stays mounted
+ * when every move bar unmounts, so the failure toast's force retry speaks
+ * after switching away. Clearing first makes an identical later line
+ * speak again.
+ */
+export function MoveBarAnnouncer() {
+  const announcement = useSyncExternalStore(subscribeMoveBar, moveBarAnnouncement)
+  const [spoken, setSpoken] = useState('')
+  useEffect(() => {
+    if (!announcement.text) return
+    setSpoken('')
+    const timer = setTimeout(() => setSpoken(announcement.text), 50)
+    return () => clearTimeout(timer)
+  }, [announcement.sequence, announcement.text])
+  return <div testId="move-bar-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+}
 
 export function MoveBar({ thread, machineId }: { thread: Thread; machineId?: string }) {
   const t = useTheme()
   const banner = moveBanner(thread)
-  const originId = useId()
-  const key = `${machineId ?? ''}\0${thread.id}`
-  const entry = useSyncExternalStore(subscribeMoveBarKeeps, () => moveBarEntry(key))
+  const operationId = thread.moved?.operation_id ?? ''
+  const key = banner ? moveBarKey(machineId, thread.id, banner.machineId, operationId) : ''
+  const entry = useSyncExternalStore(subscribeMoveBar, () => key ? moveBarEntry(key) : null)
   const busy = !!entry?.keep
+  const bannerState = banner?.state
+  const bannerUncertain = banner?.uncertain
+  const bannerText = banner?.text
+  useEffect(() => key ? mountMoveBar(key) : undefined, [key])
+  useEffect(() => {
+    if (!key || !bannerState || bannerUncertain === undefined || !bannerText) return
+    observeMoveBarBanner(key, `${bannerState}\0${bannerUncertain}\0${bannerText}`, bannerText)
+  }, [key, bannerState, bannerUncertain, bannerText])
   if (!banner) return null
   const target = banner.open ? parseThreadLink(banner.open.href) : null
   const keep = async (force: boolean) => {
-    if (!beginMoveBarKeep(key, { originId, machineName: banner.machineName, force })) return
+    if (!beginMoveBarKeep(key, { machineName: banner.machineName, force })) return
     try {
       const result = await callThread(thread.id, 'threads.move_abandon', { thread_id: thread.id, force }, machineId)
       if (result.outcome === 'completed') toast.success(`${banner.machineName} already had the thread.`, { description: 'The move is done; this thread is read-only.' })
@@ -40,17 +66,15 @@ export function MoveBar({ thread, machineId }: { thread: Thread; machineId?: str
         ...(force ? {} : { action: { label: 'Keep here anyway', onClick: () => void keep(true) } }),
         secondary: { label: 'Copy', onClick: () => { void writeClipboardText(view.detail).catch(() => {}) } },
       })
-    } finally { endMoveBarKeep(key, originId) }
+    } finally { endMoveBarKeep(key) }
   }
-  const spoken = moveBarSpoken({ bannerText: banner.text, bannerState: banner.state, machineName: banner.machineName, uncertain: banner.uncertain, entry, originId })
   return <div testId="move-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, width: '100%', minHeight: 48, padding: 8, paddingLeft: 16, borderRadius: 19.2, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
-    <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     {banner.state === 'departing' && !banner.uncertain
-      ? <div aria-hidden="true" style={{ display: 'flex', flexShrink: 0 }}><Spinner size={14} /></div>
+      ? <Spinner size={14} label={null} />
       : <Icon source={banner.uncertain ? T.alert : T.check} size={14} color={muted(t)} />}
     <Label color={t.text} size={13} truncate>{banner.text}</Label>
     <div style={{ flexGrow: 1 }} />
-    {banner.uncertain && <Button variant="ghost" size="sm" testId="move-keep-here" label="Keep here" disabled={busy} onClick={() => void keep(false)}>{busy ? <><div aria-hidden="true" style={{ display: 'flex', flexShrink: 0 }}><Spinner size={12} /></div><Label color={t.textTertiary} size={12} lineHeight={16} weight={500} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>Keep here</Label></> : 'Keep here'}</Button>}
+    {banner.uncertain && <Button variant="ghost" size="sm" testId="move-keep-here" label="Keep here" busy={busy} busyLabel={null} onClick={() => void keep(false)}>Keep here</Button>}
     {target && <Button size="sm" testId="move-open" onClick={() => openThread(target.threadId, target.machineId)}>{banner.open!.label}</Button>}
   </div>
 }
