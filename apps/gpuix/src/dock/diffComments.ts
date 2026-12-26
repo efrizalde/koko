@@ -206,28 +206,39 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
 
 /**
  * Recheck a historical comment (anchored in one turn or commit) against the
- * thread patch, which is cumulative since the thread started. A quote made
- * only of added lines must still appear in that patch as one contiguous
- * block; when it does not, a later turn changed or removed those lines, so
- * the comment goes stale. A quote with context lines, or a removed-lines
- * quote, can be absent from the cumulative patch without having changed
- * (hunk context is trimmed, and removed lines may predate the thread), so
- * those stay as they are rather than going stale on a guess. This never
+ * thread patch, which is cumulative since the thread started. Each run of
+ * added lines in the quote must still appear in that patch as one
+ * contiguous block; when a run does not, a later turn changed or removed
+ * those lines, so the comment goes stale. Context lines in the quote prove
+ * nothing either way (hunk context is trimmed in the cumulative patch), so
+ * they are skipped, and a quote with no added lines, or a removed-lines
+ * quote, stays as it is rather than going stale on a guess. This never
  * un-stales or moves a comment: the thread patch numbers lines as they are
  * now, not as the anchored turn numbered them.
  */
 export function staleAgainstThreadPatch(comment: DiffComment, patch: string): DiffComment {
-  if (comment.stale || comment.side !== 'new' || !comment.quoted.length) return comment
-  if (comment.quoted.some((line) => line.kind !== 'add')) return comment
+  if (comment.stale || comment.side !== 'new') return comment
+  const runs: string[][] = []
+  for (const [i, line] of comment.quoted.entries()) {
+    if (line.kind !== 'add') continue
+    // A context line between added lines ends the run: the cumulative patch
+    // may trim that context, so the runs need not stay joined there.
+    if (i > 0 && comment.quoted[i - 1]!.kind === 'add') runs[runs.length - 1]!.push(line.text)
+    else runs.push([line.text])
+  }
+  if (!runs.length) return comment
   const files = parseUnifiedDiff(patch)
   if (files.length > 1 && !files.some((f) => comment.path === f.path || comment.path.endsWith(`/${f.path}`))) return comment
   const lines = patchLines(patch, comment.path).filter((line) => line.newNo != null)
-  for (let i = 0; i + comment.quoted.length <= lines.length; i++) {
-    const window = lines.slice(i, i + comment.quoted.length)
-    const contiguous = window.every((line, j) => j === 0 || line.newNo === window[j - 1]!.newNo! + 1)
-    if (contiguous && window.every((line, j) => line.text === comment.quoted[j]!.text)) return comment
+  const present = (run: string[]) => {
+    for (let i = 0; i + run.length <= lines.length; i++) {
+      const window = lines.slice(i, i + run.length)
+      const contiguous = window.every((line, j) => j === 0 || line.newNo === window[j - 1]!.newNo! + 1)
+      if (contiguous && window.every((line, j) => line.text === run[j])) return true
+    }
+    return false
   }
-  return { ...comment, stale: true }
+  return runs.every(present) ? comment : { ...comment, stale: true }
 }
 
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
