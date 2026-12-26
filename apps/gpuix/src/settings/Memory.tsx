@@ -7,6 +7,7 @@ import { SavedMemories } from '../pals/SavedMemories.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { PageBlock, Row, Section, SectionHeading, Select } from './controls.tsx'
+import { MEMORY_NOTHING_SAVED, MEMORY_UNSUPPORTED, memoryScopeSpoken } from './memoryScopeSpoken.ts'
 
 const counts = new Intl.NumberFormat()
 
@@ -15,20 +16,24 @@ export function Memory() {
   const { scopes, loaded, unsupported } = useMemoryScopes()
   const [chosen, setChosen] = useState('user')
   const current = scopes.find((info) => memoryScopeKey(info.scope) === chosen) ?? scopes[0]
+  const name = current ? (current.scope.kind === 'user' ? 'About you' : current.label) : null
+  const entries = current ? (current.entries === 1 ? '1 memory' : `${counts.format(current.entries)} memories`) : null
+  const description = current ? `${entries}. ${current.scope.kind === 'user' ? 'Shared by every Pal.' : 'Only this Pal reads them.'}${current.enabled ? '' : ' Memory is off for it.'}` : null
+  const announcer = <div role="status" aria-live="polite" aria-label={memoryScopeSpoken({ loaded, unsupported, name, description })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   if (unsupported) {
-    return <PageBlock><Label color={muted(t, 0.75)}>Saved memories need a newer Koko on this machine.</Label></PageBlock>
+    return <>{announcer}<PageBlock><Label color={muted(t, 0.75)}>{MEMORY_UNSUPPORTED}</Label></PageBlock></>
   }
   if (!loaded || !current) {
-    return <PageBlock><Label color={muted(t, 0.75)}>{loaded ? 'Nothing saved yet.' : 'Reading memories…'}</Label></PageBlock>
+    return <>{announcer}<PageBlock><Label color={muted(t, 0.75)}>{loaded ? MEMORY_NOTHING_SAVED : 'Reading memories…'}</Label></PageBlock></>
   }
   const options = scopes.map((info) => ({ value: memoryScopeKey(info.scope), label: info.scope.kind === 'user' ? 'About you' : info.label }))
-  const entries = current.entries === 1 ? '1 memory' : `${counts.format(current.entries)} memories`
   return (
     <>
+      {announcer}
       <Section id="memory-scope" title="Whose memories">
         <Row
-          title={current.scope.kind === 'user' ? 'About you' : current.label}
-          description={`${entries}. ${current.scope.kind === 'user' ? 'Shared by every Pal.' : 'Only this Pal reads them.'}${current.enabled ? '' : ' Memory is off for it.'}`}
+          title={name ?? ''}
+          description={description ?? ''}
           testId="memory-scope-row"
         >
           <Select value={memoryScopeKey(current.scope)} onChange={setChosen} options={options} label="Memories of" testId="memory-scope" />

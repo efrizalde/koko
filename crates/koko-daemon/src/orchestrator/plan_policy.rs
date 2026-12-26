@@ -75,7 +75,8 @@ pub(super) fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -
 /// read-only builtins (`read`/`grep`/`find`/`ls`); Cursor names the ACP
 /// tool kind (`read`/`search`); Grok and generic ACP carry the typed ACP
 /// kind the driver read, in `input.koko_tool_kind`, since their tool name
-/// can be the agent's own title or meta name. Codex asks only for commands,
+/// can be the agent's own title or meta name; Muse carries the same field,
+/// set only for what Muse itself types as a file read. Codex asks only for commands,
 /// file changes, and permission grants, so it has no read shape here.
 ///
 /// An ACP-shaped request (one carrying `options`) must offer an allow-once
@@ -92,7 +93,7 @@ pub(super) fn plan_read_only(provider: ProviderKind, tool_name: &str, input: &se
         }
         ProviderKind::Pi | ProviderKind::Omp => matches!(tool_name, "read" | "grep" | "find" | "ls"),
         ProviderKind::Cursor => matches!(tool_name, "read" | "search"),
-        ProviderKind::GrokBuild | ProviderKind::Acp => {
+        ProviderKind::GrokBuild | ProviderKind::Acp | ProviderKind::Muse => {
             !tool_name.starts_with("mcp__")
                 && !tool_name.starts_with("koko_")
                 && matches!(object.get("koko_tool_kind").and_then(serde_json::Value::as_str), Some("read" | "search"))

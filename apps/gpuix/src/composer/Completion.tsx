@@ -37,6 +37,7 @@ import { COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMention
 import { sharesHome } from '../notes/home.ts'
 import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
+import { completionSpoken } from './completionSpoken.ts'
 import { tokenIcon } from './token-icons.ts'
 import { struckLabel, type TokenReference } from './token-text.ts'
 import { getAttachmentIconName, getFileIconName } from '../shared/lib/kit/fileIcons.ts'
@@ -868,6 +869,7 @@ export function useCompletion({
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
+      spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? 'pull requests' : 'suggestions')}
       loading={loading}
       projects={projects}
       threads={threads}
@@ -1001,6 +1003,7 @@ function CompletionList({
   filter,
   onFilter,
   empty,
+  spoken,
   loading,
   projects,
   threads,
@@ -1019,6 +1022,7 @@ function CompletionList({
   filter: MentionFilter
   onFilter: (filter: MentionFilter) => void
   empty: string
+  spoken: string
   loading: boolean
   projects: { id: string; name: string }[]
   threads: Thread[]
@@ -1049,6 +1053,7 @@ function CompletionList({
       testId="completion"
       style={{ ...popoverStyle(t), borderRadius: PICKER_RADIUS, display: 'flex', flexDirection: 'column', ...(width === null ? {} : { width: Math.min(width, windowWidth - 16) }), maxWidth: windowWidth - 16, overflow: 'hidden' }}
     >
+      <div testId="completion-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {chips.length > 1 && <MentionChips chips={chips.map((id) => ({ id, label: MENTION_FILTER_LABEL[id] }))} active={filter} onSelect={onFilter} />}
       <div edgeFade={capped && EDGE_FADE ? { bottom: 28 } : undefined} style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(listMax, windowHeight * 0.5) }}>
       {items.length === 0 ? (
