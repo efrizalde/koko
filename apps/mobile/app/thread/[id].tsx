@@ -89,6 +89,7 @@ import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../../src/ui/ChromeBar";
 import { usePageSettled } from "../../src/ui/usePageSettled";
+import { PalHeartbeatCard } from "../../src/features/Heartbeat";
 import { ThreadHeader } from "../../src/features/ThreadHeader";
 import {
   Empty,
@@ -1468,6 +1469,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                 />
               )}
             </View>
+            {thread?.status === "idle" && <PalHeartbeatCard threadId={id} />}
             {thread?.status === "archived" && !isChildThread(thread) && !thread.moved ? (
               <ArchivedBar threadId={id} disabled={!connection.open} />
             ) : (
