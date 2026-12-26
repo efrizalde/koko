@@ -23,31 +23,87 @@ fn delay(base: u16, quiet_ticks: u8) -> u16 {
     base.saturating_mul(1 << quiet_ticks.min(2)).min(base.max(240))
 }
 
+fn sample_delay(gate: &WakeGate) -> std::time::Duration {
+    if gate.is_confirmed() { std::time::Duration::from_secs(20) } else { wake::SAMPLE_WHILE_PENDING }
+}
+
+fn reflection_context(name: &str, voice: &str, guide: &str, recent: &[String], idea: Option<&str>) -> Option<(String, String)> {
+    // Escaping a newline or truncating a key can hide its boundary from the scanner.
+    if [name, voice, guide].into_iter().chain(idea).any(|text| crate::pal_memory::secrets::find_secret(text).is_some()) {
+        return None;
+    }
+    let mut data = serde_json::json!({
+        "name":clip(name,48), "voice":clip(voice,220), "guide":clip(guide,320), "recent":recent,
+    });
+    // Consuming an idea isn't new conversation.
+    let fingerprint = crate::pals::hash(&data.to_string());
+    data["idea"] = serde_json::json!(idea);
+    Some((data.to_string(), fingerprint))
+}
+
+fn unavailable(s: &mut State, at: DateTime<Utc>, tokens: Option<u64>) {
+    let outcome = if tokens.is_some() { "Haiku unavailable" } else { "Haiku unavailable. Estimated usage" };
+    s.record(at, outcome, tokens.unwrap_or(RESERVE));
+    s.schedule(at, s.view.interval_minutes.max(240));
+    s.backoff = true;
+    if let Some(idea) = s.view.intentions.iter_mut().find(|i| i.due <= at) {
+        idea.due = at + Duration::hours(12);
+    }
+}
+
 impl Orchestrator {
     pub async fn heartbeat_loop(self, shutdown: CancellationToken) {
         let mut gate = WakeGate::new();
+        // Keep sampling during slow calls. Dropping the set cancels work on shutdown.
+        let mut running = tokio::task::JoinSet::new();
         loop {
             gate.observe(wake::sample_now());
-            if gate.is_confirmed() {
-                tokio::select! {
-                    _=shutdown.cancelled()=>return,
-                    _=self.heartbeat_tick()=>{}
+            while let Some(result) = running.try_join_next() {
+                if let Err(error) = result
+                    && !error.is_cancelled()
+                {
+                    tracing::warn!(%error,"heartbeat worker stopped");
                 }
             }
+            if !gate.is_confirmed() {
+                running.abort_all();
+            } else if running.is_empty() {
+                let this = self.clone();
+                running.spawn(async move { this.heartbeat_tick().await });
+            }
             tokio::select! {
-                _=shutdown.cancelled()=>return,
-                _=tokio::time::sleep(std::time::Duration::from_secs(20))=>{}
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(sample_delay(&gate)) => {}
             }
         }
     }
-    async fn heartbeat_tick(&self) {
+
+    fn heartbeat_acknowledge(&self, id: PalId, mut s: State, message: HeartbeatMessage, now: DateTime<Utc>) -> Result<()> {
+        if self.inner.store.thread_latest_person_turn_at(message.thread_id)?.is_some_and(|at| at > message.at) {
+            s.dismiss(&message, now);
+            self.pals().heartbeat_save(id, &mut s)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn heartbeat_tick(&self) {
         let items = match self.pals().heartbeat_candidates() {
             Ok(rows) => rows,
             Err(error) => return tracing::warn!(%error,"could not read heartbeat state"),
         };
-        for (id, s, tid) in items {
+        for (id, mut s, tid) in items {
             let now = Utc::now();
-            if !s.view.enabled || night(&s.view, now) || s.view.message.is_some() {
+            if !s.view.enabled {
+                continue;
+            }
+            // A reply from either client retires the card, including after a restart.
+            if let Some(message) = s.view.message.take() {
+                if let Err(error) = self.heartbeat_acknowledge(id, s, message, now) {
+                    tracing::warn!(%id,%error,"could not acknowledge heartbeat");
+                }
+                continue;
+            }
+            if night(&s.view, now) {
                 continue;
             }
             let Some(next) = s.view.next_at else { continue };
@@ -102,13 +158,13 @@ impl Orchestrator {
             }
             return skip(s, "Snooze ended");
         }
-        let home = pals.home(id);
-        let guide = home.join("HEARTBEAT.md");
-        if !guide.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            return skip(s, "Check HEARTBEAT.md");
-        }
-        let Ok(Some(guide)) = crate::pals::folder::read_text(&home, "HEARTBEAT.md", 4000, "Heartbeat") else {
-            return skip(s, "Check HEARTBEAT.md");
+        let guide = match pals.heartbeat_guide(id) {
+            Ok(Some(guide)) => guide,
+            Ok(None) => return skip(s, "Check HEARTBEAT.md"),
+            Err(error) => {
+                tracing::warn!(%id,%error,"could not read heartbeat guide");
+                return skip(s, "Check HEARTBEAT.md");
+            }
         };
         let events = self.inner.store.thread_message_events(tid, i64::MAX, None, 16)?;
         let recent: Vec<_> = events
@@ -131,18 +187,11 @@ impl Orchestrator {
         if guide.trim().is_empty() || (recent.is_empty() && due.is_none()) {
             return skip(s, "Nothing to revisit");
         }
-        let context = serde_json::json!({
-            "name":clip(&pal.profile.name,48),
-            "voice":clip(&pal.profile.soul,220),
-            "guide":clip(&guide,320),
-            "recent":recent,
-            "idea":due.as_ref().map(|i|&i.text)
-        })
-        .to_string();
-        if crate::pal_memory::secrets::find_secret(&context).is_some() {
+        let Some((context, fingerprint)) =
+            reflection_context(&pal.profile.name, &pal.profile.soul, &guide, &recent, due.as_ref().map(|i| i.text.as_str()))
+        else {
             return skip(s, "Private context excluded");
-        }
-        let fingerprint = crate::pals::hash(&context);
+        };
         let spontaneous = s.last_context == fingerprint && due.is_none() && !manual;
         if spontaneous && s.view.history.iter().any(|r| r.tokens > 0 && r.at > now - Duration::hours(6)) {
             s.quiet_ticks = s.quiet_ticks.saturating_add(1);
@@ -150,6 +199,9 @@ impl Orchestrator {
             return skip(s, "No new context");
         }
         let kind = ProviderKind::ClaudeCode;
+        if self.harness_updating(kind) {
+            return skip(s, "Claude Code is updating");
+        }
         let Some(env) = self.one_shot_env(&thread, kind) else { return skip(s, "Claude Code unavailable for this account") };
         if !pals.heartbeat_save(id, &mut s)? {
             return Ok(());
@@ -160,16 +212,25 @@ impl Orchestrator {
         };
         let result = koko_drivers::claude::heartbeat(&context, self.binary_for(kind).as_ref(), &env).await;
         let (out, tokens) = match result {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(%id,%error,"heartbeat model failed");
-                s.record(now, "Haiku unavailable. Estimated usage", RESERVE);
-                s.schedule(now, base.max(240));
-                s.backoff = true;
+            Ok((Some(text), tokens)) => (text, tokens),
+            failed => {
+                let usage = match failed {
+                    Ok((_, tokens)) => {
+                        pals.heartbeat_settle(&key, tokens, false)?;
+                        Some(tokens)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%id,%error,"heartbeat model failed");
+                        None
+                    }
+                };
+                unavailable(&mut s, Utc::now(), usage);
                 pals.heartbeat_save(id, &mut s)?;
                 return Ok(());
             }
         };
+        // Settle even when the Pal disappeared during inference.
+        pals.heartbeat_settle(&key, tokens, false)?;
         let done = Utc::now();
         let current = pals.get(id)?;
         let fresh = current.status == PalStatus::Active
@@ -180,7 +241,6 @@ impl Orchestrator {
             && !night(&s.view, done)
             && self.inner.store.thread_get(tid)?.is_some_and(|t| t.status == ThreadStatus::Idle && t.updated_at == thread.updated_at);
         if !fresh {
-            pals.heartbeat_settle(&key, tokens, false)?;
             return Ok(());
         }
         s.last_context = fingerprint;
@@ -196,7 +256,9 @@ impl Orchestrator {
         };
         let reason = apply_reflection(&mut s, &out, done, tid, trigger);
         s.record(done, reason, tokens);
-        pals.heartbeat_settle(&key, tokens, s.view.message.is_some())?;
+        if s.view.message.is_some() {
+            pals.heartbeat_settle(&key, tokens, true)?;
+        }
         pals.heartbeat_save(id, &mut s)?;
         Ok(())
     }
@@ -206,7 +268,9 @@ fn apply_reflection(s: &mut State, out: &str, done: DateTime<Utc>, tid: koko_pro
     let base = s.view.interval_minutes;
     let due = s.view.intentions.iter().find(|i| i.due <= done).cloned();
     let mut reason = "No suggestion";
-    if let Ok(reply) = serde_json::from_str::<Reflection>(out.trim()) {
+    let text = out.trim();
+    let unfenced = text.strip_prefix("```json").or_else(|| text.strip_prefix("```")).and_then(|s| s.strip_suffix("```")).unwrap_or(text);
+    if let Ok(reply) = serde_json::from_str::<Reflection>(unfenced.trim()) {
         if let Some(minutes) = reply.next {
             s.schedule(done, minutes.clamp(base, base.max(240)));
         }
@@ -249,6 +313,48 @@ fn apply_reflection(s: &mut State, out: &str, done: DateTime<Utc>, tid: koko_pro
 mod tests {
     use super::*;
     #[test]
+    fn heartbeat_reopens_after_sleep_even_with_timer_jitter() {
+        let mut gate = WakeGate::new();
+        let start = Utc::now();
+        let mut elapsed = std::time::Duration::ZERO;
+        for n in 0..70 {
+            let wall = start + Duration::from_std(elapsed).unwrap() + Duration::hours(if n == 0 { 0 } else { 8 });
+            gate.observe(wake::WakeSample { wall, mono: elapsed, locked: Some(false), display_asleep: Some(false), input_idle: None });
+            if n == 1 {
+                assert!(!gate.is_confirmed());
+            }
+            elapsed += sample_delay(&gate) + std::time::Duration::from_millis(5);
+        }
+        assert!(gate.is_confirmed());
+    }
+
+    #[test]
+    fn heartbeat_scans_raw_fields_before_escaping_and_clipping() {
+        let secret = "hello\npassword: sample12345!";
+        assert!(reflection_context("M", secret, "ok", &[], None).is_none());
+        assert!(reflection_context("M", "ok", secret, &[], None).is_none());
+        let long = format!("{}\npassword: sample12345!", "x".repeat(315));
+        assert!(reflection_context("M", "ok", &long, &[], None).is_none());
+        let (with, first) = reflection_context("M", "ok", "guide", &[], Some("idea")).unwrap();
+        let (without, second) = reflection_context("M", "ok", "guide", &[], None).unwrap();
+        assert_ne!(with, without);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn heartbeat_api_error_backs_off_without_consuming_an_idea() {
+        let mut s = State::default();
+        let at = Utc::now();
+        s.add("Check the list", at).unwrap();
+        s.last_context = "previous".into();
+        unavailable(&mut s, at, Some(0));
+        assert_eq!(s.view.history[0].tokens, 0);
+        assert_eq!(s.view.next_at, Some(at + Duration::hours(4)));
+        assert!(s.backoff && s.view.intentions[0].due > at);
+        assert_eq!(s.last_context, "previous");
+    }
+
+    #[test]
     fn heartbeat_reflections_are_bounded_and_silent_by_default() {
         let mut s = State::default();
         s.view.interval_minutes = 60;
@@ -262,13 +368,17 @@ mod tests {
         assert_eq!(s.view.intentions.len(), 1);
         assert_eq!(s.view.next_at, Some(now + Duration::minutes(60)));
         let later = now + Duration::hours(13);
-        let reply = r#"{"action":"message","text":"Try a restart with Wi-Fi off","next":999}"#;
+        let reply = r#"```json
+{"action":"message","text":"Try a restart with Wi-Fi off","next":999}
+```"#;
         apply_reflection(&mut s, reply, later, tid, "test");
         assert!(s.view.intentions.is_empty());
         let msg = s.view.message.take().unwrap();
         assert_eq!(msg.thread_id, tid);
         assert_eq!(s.view.next_at, Some(later + Duration::hours(4)));
-        s.dismissed.push(crate::pals::hash(&msg.text));
+        s.view.next_at = Some(now);
+        s.dismiss(&msg, later);
+        assert_eq!(s.view.next_at, Some(later + Duration::hours(1)));
         apply_reflection(&mut s, reply, later, tid, "test");
         assert!(s.view.message.is_none());
     }

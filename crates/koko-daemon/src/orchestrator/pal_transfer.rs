@@ -333,7 +333,12 @@ impl Orchestrator {
             Some(thread_id) => self.pal_carry_over(thread_id, &pal.profile.name, &from_name, &mut gaps)?,
             None => (None, 0),
         };
+        let heartbeat_guide = if packaged.heartbeat.is_some() { self.pals().heartbeat_guide(pal.id)? } else { None };
+        if heartbeat_guide.as_deref().and_then(crate::pal_memory::secrets::find_secret).is_some() {
+            return Err(invalid("Remove credentials from HEARTBEAT.md before moving this Pal."));
+        }
         let params = PeerPalsAdoptParams {
+            heartbeat_guide: heartbeat_guide.clone(),
             transfer_id: uuid::Uuid::now_v7(),
             source_pal_id: pal.id,
             heartbeat: packaged.heartbeat.as_ref().map(|h| koko_protocol::PalHeartbeat {
@@ -362,10 +367,18 @@ impl Orchestrator {
             Err(CallFailure::Remote(error)) if error.code == codes::CONFLICT => return Err(PalError::Conflict(error.message).into()),
             Err(CallFailure::Remote(error)) => return Err(invalid(error.message)),
         };
+        if packaged.heartbeat.is_some() && !adopted.heartbeat_imported {
+            return Err(PalError::Conflict(format!(
+                "{target_name} made a copy without confirming the heartbeat settings. The original stays here. Check both copies before retrying."
+            )).into());
+        }
         gaps.extend(adopted.gaps);
         // Removed here only while it is still what was packaged.
         let now = self.inner.pals.get(pal.id)?;
-        if now.version != packaged.version {
+        if now.version != packaged.version
+            || now.heartbeat.as_ref().map(|h| h.revision) != packaged.heartbeat.as_ref().map(|h| h.revision)
+            || (packaged.heartbeat.is_some() && self.pals().heartbeat_guide(pal.id)? != heartbeat_guide)
+        {
             return Err(PalError::Conflict(format!(
                 "{} changed while it was moving, so it stays here. The copy on {target_name} has the version from before the change.",
                 pal.profile.name
@@ -406,7 +419,12 @@ impl Orchestrator {
             && let Ok(pal_id) = existing.parse::<PalId>()
             && let Ok(pal) = pals.get(pal_id)
         {
-            return Ok(PeerPalsAdoptResult { pal_id, thread_id: pal.canonical_thread_id, gaps: Vec::new() });
+            return Ok(PeerPalsAdoptResult {
+                pal_id,
+                heartbeat_imported: pal.heartbeat.is_some(),
+                thread_id: pal.canonical_thread_id,
+                gaps: Vec::new(),
+            });
         }
         if let Some(taken) = pals.transfer_meta(&adopted_key(params.source_pal_id)).map_err(|error| rpc(error.into()))?
             && let Ok(version) = taken.parse::<u32>()
@@ -426,9 +444,13 @@ impl Orchestrator {
         let installed = pals.install_parsed(&parsed, PackageUse::Transfer, params.package_origin).map_err(|error| rpc(error.into()))?;
         let pal_id = installed.pal.id;
         let mut gaps = installed.gaps;
+        let mut heartbeat_imported = false;
         if let Some(h) = params.heartbeat {
-            let message = match pals.import_heartbeat(pal_id, h) {
-                Ok(()) => "Review the saved ideas and enable heartbeat on this computer.".to_owned(),
+            let message = match pals.import_heartbeat(pal_id, h, params.heartbeat_guide.as_deref()) {
+                Ok(()) => {
+                    heartbeat_imported = true;
+                    "Review the saved ideas before enabling heartbeat on this computer.".to_owned()
+                }
                 Err(error) => format!("Could not import heartbeat preferences: {error}."),
             };
             gaps.push(gap(PalGapKind::Routine, "Heartbeat", message));
@@ -459,7 +481,7 @@ impl Orchestrator {
         if let Err(error) = saved {
             tracing::warn!(%pal_id, %error, "could not record a Pal move");
         }
-        Ok(PeerPalsAdoptResult { pal_id, thread_id, gaps })
+        Ok(PeerPalsAdoptResult { pal_id, heartbeat_imported, thread_id, gaps })
     }
 }
 

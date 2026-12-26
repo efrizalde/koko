@@ -95,6 +95,14 @@ impl State {
         }
         Ok(())
     }
+    pub fn dismiss(&mut self, message: &HeartbeatMessage, now: DateTime<Utc>) {
+        self.dismissed.insert(0, super::hash(&message.text));
+        self.dismissed.truncate(16);
+        self.schedule(now, self.view.interval_minutes);
+        // A reply should not bring the next check forward immediately.
+        self.backoff = true;
+    }
+
     pub fn schedule(&mut self, now: DateTime<Utc>, minutes: u16) {
         self.view.next_at = Some(now + Duration::minutes(minutes.into()));
         self.manual = false;
@@ -130,7 +138,16 @@ impl PalService {
             Ok(Some(v))
         })
     }
-    pub(crate) fn import_heartbeat(&self, id: PalId, h: PalHeartbeat) -> PalResult<()> {
+    pub(crate) fn heartbeat_guide(&self, id: PalId) -> PalResult<Option<String>> {
+        let home = self.home(id);
+        match home.join("HEARTBEAT.md").symlink_metadata() {
+            Ok(m) if m.is_file() => super::folder::read_text(&home, "HEARTBEAT.md", 4000, "Heartbeat"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(PalError::Invalid("Check HEARTBEAT.md before continuing.".into())),
+        }
+    }
+
+    pub(crate) fn import_heartbeat(&self, id: PalId, h: PalHeartbeat, guide: Option<&str>) -> PalResult<()> {
         if !(15..=1440).contains(&h.interval_minutes) || h.quiet_start > 23 || h.quiet_end > 23 || h.intentions.len() > 12 {
             return Err(PalError::Invalid("Invalid heartbeat settings.".into()));
         }
@@ -149,9 +166,24 @@ impl PalService {
                 }
             }
         }
+        if let Some(text) = guide {
+            if text.chars().count() > 4000 || crate::pal_memory::secrets::find_secret(text).is_some() {
+                return Err(PalError::Invalid("Check the length and privacy of HEARTBEAT.md.".into()));
+            }
+            self.create_heartbeat_guide(id, text, false)?;
+        }
         self.with_db(|db| save(&db.conn, id, &mut state))?;
         self.publish(Some(id), false);
         Ok(())
+    }
+
+    fn create_heartbeat_guide(&self, id: PalId, text: &str, keep_existing: bool) -> PalResult<()> {
+        let path = self.home(id).join("HEARTBEAT.md");
+        match std::fs::OpenOptions::new().create_new(true).write(true).open(path) {
+            Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| PalError::Internal(e.to_string())),
+            Err(e) if keep_existing && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(PalError::Internal(e.to_string())),
+        }
     }
 
     pub(crate) fn heartbeat_action(&self, p: PalsHeartbeatParams) -> PalResult<Pal> {
@@ -170,14 +202,7 @@ impl PalService {
                         return Err(PalError::Invalid("Check the interval and quiet hours.".into()));
                     }
                     if enabled {
-                        let path = self.home(id).join("HEARTBEAT.md");
-                        match std::fs::OpenOptions::new().create_new(true).write(true).open(path) {
-                            Ok(mut file) => {
-                                std::io::Write::write_all(&mut file, GUIDE.as_bytes()).map_err(|e| PalError::Internal(e.to_string()))?
-                            }
-                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                            Err(e) => return Err(PalError::Internal(e.to_string())),
-                        }
+                        self.create_heartbeat_guide(id, GUIDE, true)?;
                     }
                     s.view.enabled = enabled;
                     s.view.interval_minutes = interval_minutes;
@@ -201,10 +226,7 @@ impl PalService {
                         s.snoozed = Some(msg);
                         s.schedule(now, 120);
                     } else {
-                        s.dismissed.push(super::hash(&msg.text));
-                        s.dismissed.reverse();
-                        s.dismissed.truncate(16);
-                        s.dismissed.reverse();
+                        s.dismiss(&msg, now);
                     }
                 }
                 HeartbeatAction::Run => {

@@ -138,3 +138,38 @@ async fn a_draft_without_a_helper_fails_plainly_and_frees_the_slot() {
     assert!(fixture.orchestrator.pal_draft_create(empty).await.unwrap_err().to_string().contains("Describe"));
     fixture.orchestrator.shutdown().await;
 }
+
+#[tokio::test]
+async fn heartbeat_retires_a_suggestion_only_after_a_person_replies() {
+    use koko_protocol::{HeartbeatAction, HeartbeatMessage, PalsHeartbeatParams};
+    let fixture = Fixture::new();
+    let pal = codex_pal(&fixture, "Mira");
+    let o = &fixture.orchestrator;
+    let tid = o.pal_open(pal.id).await.unwrap().thread_id;
+    let pals = o.pals();
+    pals.heartbeat_action(PalsHeartbeatParams {
+        pal_id: pal.id,
+        revision: 0,
+        action: HeartbeatAction::Configure { enabled: true, interval_minutes: 60, quiet_start: 0, quiet_end: 0 },
+    })
+    .unwrap();
+    let mut state = pals.heartbeat_candidates().unwrap().pop().unwrap().1;
+    let now = chrono::Utc::now();
+    state.view.message = Some(HeartbeatMessage {
+        id: uuid::Uuid::now_v7(),
+        at: now - chrono::Duration::seconds(1),
+        thread_id: tid,
+        text: "Try offline?".into(),
+        reason: "Test".into(),
+    });
+    assert!(pals.heartbeat_save(pal.id, &mut state).unwrap());
+    o.heartbeat_tick().await;
+    assert!(pals.get(pal.id).unwrap().heartbeat.unwrap().message.is_some());
+    human_turns(&fixture, tid, 1);
+    o.heartbeat_tick().await;
+    let h = pals.get(pal.id).unwrap().heartbeat.unwrap();
+    assert!(h.message.is_none());
+    assert!(h.next_at.unwrap() >= now + chrono::Duration::minutes(60));
+    assert_eq!(h.month_tokens, 0);
+    o.shutdown().await;
+}

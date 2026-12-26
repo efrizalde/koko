@@ -100,6 +100,22 @@ mod pal_transfer_tests {
         let home = pals_a.home(pal.id);
         std::fs::create_dir_all(home.join("skills/digest")).unwrap();
         std::fs::write(home.join("skills/digest/SKILL.md"), "---\nname: Digest\n---\nSum up a page.").unwrap();
+        use koko_protocol::{HeartbeatAction, PalsHeartbeatParams};
+        pals_a
+            .heartbeat_action(PalsHeartbeatParams {
+                pal_id: pal.id,
+                revision: 0,
+                action: HeartbeatAction::Configure { enabled: true, interval_minutes: 60, quiet_start: 0, quiet_end: 8 },
+            })
+            .unwrap();
+        pals_a
+            .heartbeat_action(PalsHeartbeatParams {
+                pal_id: pal.id,
+                revision: 1,
+                action: HeartbeatAction::Remember { text: "Plan Saturday".into() },
+            })
+            .unwrap();
+        std::fs::write(home.join("HEARTBEAT.md"), "Suggest weekend walks.").unwrap();
         let opened = a.state.orchestrator.pal_open(pal.id).await.unwrap();
         say(&a, opened.thread_id, "What did we plan for Friday?", "A walk at the lake.");
         say(&a, opened.thread_id, "And Saturday?", "Groceries in the morning.");
@@ -116,7 +132,8 @@ mod pal_transfer_tests {
             .unwrap();
         assert_eq!(moved.machine_id, b.id());
         assert_eq!(moved.carried_messages, 4);
-        assert!(moved.gaps.is_empty(), "{:?}", moved.gaps);
+        assert_eq!(moved.gaps.len(), 1, "{:?}", moved.gaps);
+        assert_eq!(moved.gaps[0].item, "Heartbeat");
 
         // Gone from a, its conversation kept there as an ordinary chat, its routines removed.
         assert!(pals_a.get(pal.id).is_err());
@@ -129,6 +146,10 @@ mod pal_transfer_tests {
         let pals_b = b.state.orchestrator.pals();
         let arrived = pals_b.get(moved.pal_id).unwrap();
         assert_eq!(arrived.profile.name, "Mira");
+        let heartbeat = arrived.heartbeat.as_ref().unwrap();
+        assert!(!heartbeat.enabled);
+        assert_eq!(heartbeat.intentions[0].text, "Plan Saturday");
+        assert_eq!(pals_b.heartbeat_guide(arrived.id).unwrap().as_deref(), Some("Suggest weekend walks."));
         assert_eq!(arrived.profile.soul, pal.profile.soul);
         assert_eq!(arrived.profile.user_context, "The user is called Ef.");
         assert_eq!(arrived.profile.capabilities.model, PalModel::default(), "a model is chosen on each computer");
@@ -184,6 +205,7 @@ mod pal_transfer_tests {
             transfer_id,
             source_pal_id: pal.id,
             heartbeat: None,
+            heartbeat_guide: None,
             source_version,
             versions: Vec::new(),
             package: package.clone(),

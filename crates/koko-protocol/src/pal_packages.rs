@@ -355,6 +355,8 @@ pub struct PeerPalsAdoptParams {
     /// User preferences and open ideas only. The new home needs its own consent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat: Option<crate::PalHeartbeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat_guide: Option<String>,
     pub source_version: u32,
     /// The sending computer's version history, newest first, for the record.
     #[serde(default)]
@@ -375,6 +377,9 @@ pub struct PeerPalsAdoptParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PeerPalsAdoptResult {
     pub pal_id: PalId,
+    /// Older peers ignore heartbeat fields. Keep the original until import is confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heartbeat_imported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
