@@ -264,10 +264,12 @@ export interface SavedExcerpt {
  * What "Save to note" adds to a note: the text as a quote, then where it came
  * from. A whole message saves whole. An excerpt is bounded to the quote cap
  * and says so when shortened; a code excerpt keeps its fence inside the quote
- * so the note renders it as code, language included.
+ * so the note renders it as code, language included. An optional comment sits
+ * between the quote and the link, in the saver's own words.
  */
-export function savedMessageMarkdown(text: string, threadTitle: string, threadId: ThreadId, seq?: number, excerpt?: SavedExcerpt): string {
-  if (!excerpt) return `${blockquote(text)}\n\n${threadLink(threadTitle, threadId, seq)}`
+export function savedMessageMarkdown(text: string, threadTitle: string, threadId: ThreadId, seq?: number, excerpt?: SavedExcerpt, comment?: string): string {
+  const said = comment?.trim() ? `\n\n${comment.trim()}` : ""
+  if (!excerpt) return `${blockquote(text)}${said}\n\n${threadLink(threadTitle, threadId, seq)}`
   const trimmed = text.trim()
   const bounded = capQuoteChars(trimmed)
   const shortened = bounded.length < trimmed.length
@@ -280,7 +282,7 @@ export function savedMessageMarkdown(text: string, threadTitle: string, threadId
     quoted = blockquote(bounded)
   }
   const note = shortened ? "\n\nExcerpt shortened." : ""
-  return `${quoted}${note}\n\n${threadLink(threadTitle, threadId, seq)}`
+  return `${quoted}${note}${said}\n\n${threadLink(threadTitle, threadId, seq)}`
 }
 
 // ---- the gallery: which notes a filter shows, and how they are grouped ----
