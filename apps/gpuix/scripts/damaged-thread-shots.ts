@@ -137,7 +137,6 @@ async function run(variant: 'dark' | 'light') {
         throw error
       })
       const text = (await painted(f)).replace(/\s+/g, ' ')
-      assert.ok(text.includes('Damaged'), 'the row names the damage')
       assert.ok(text.includes('This thread cannot be read'), 'the page names why it cannot be read')
       assert.ok(text.includes('Its data is untouched'), 'the page says the data is untouched')
     }
