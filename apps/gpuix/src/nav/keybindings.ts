@@ -76,6 +76,11 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
 export const TAB_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-tab', label: 'Next tab', defaultChord: 'ctrl+tab', context: 'Thread tabs' },
   { id: 'previous-tab', label: 'Previous tab', defaultChord: 'ctrl+shift+tab', context: 'Thread tabs' },
+  // Reopen tab (#35): mod+shift+t ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // the shipped chord still reaches the app from a focused terminal, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'reopen-tab', label: 'Reopen tab', defaultChord: 'mod+shift+t', context: 'Thread tabs' },
 ]
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
@@ -212,7 +217,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+k', label: 'Search' },
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+shift+w', label: 'Close pane' },
-  { chord: 'mod+shift+t', label: 'Reopen tab' },
   { chord: 'mod+shift+u', label: 'Mark unread' },
   { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },

@@ -9,7 +9,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
-// tab, the pane), ⌘⇧W closes the focused pane, ⌘⇧T reopens the last closed one,
+// tab, the pane), ⌘⇧W closes the focused pane, ⌘⇧T reopens the last closed one (rebindable in Settings),
 // ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
 // macOS, `isFocusGroupModifier`) focus the next group. They work while typing, like the desktop's
 // `allowInInput`. Nothing they change animates: they set `keyboardNav` first.
@@ -184,6 +184,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
+  const reopen = commandChord('reopen-tab')
+  if (reopen && isCustomized('reopen-tab') && chordMatches(reopen, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -196,7 +198,6 @@ function shortcut(event: EventPayload): boolean {
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
   if (key === '\\' && home && !nav.paletteOpen) { splitActive(m?.shift ? 'vertical' : 'horizontal'); return true }
-  if (key === 't' && m?.shift && home && !nav.paletteOpen) return reopenTab()
   if (key === 'w' && m?.shift && home && !nav.paletteOpen) return closeFocusedPane()
   if (key === 'u' && m?.shift && home && !nav.paletteOpen) {
     const id = getState().selectedId
@@ -312,13 +313,26 @@ function settleShortcut(event: EventPayload): boolean {
   return !!thread && toggleThreadSettled(thread)
 }
 
+/** Reopen tab (#35): mod+shift+t by default, rebindable in Settings. It
+ *  acts exactly where the fixed chord did, on the home page outside
+ *  Settings and the palette, and a bare hand-edited chord does not steal
+ *  typing. Consumed only when a tab actually reopens. */
+function reopenTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('reopen-tab')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  return reopenTab()
+}
+
 export function onWindowKeyDown(event: EventPayload) {
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || reopenTabShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -327,7 +341,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action', 'reopen-tab']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
@@ -336,7 +350,7 @@ const isShortcut = (event: EventPayload) => {
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */

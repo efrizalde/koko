@@ -239,7 +239,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('')).toHaveLength(20)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -300,6 +300,25 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
   expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
   expect(shadow.builtins).toEqual(['Search'])
   resetAllBindings()
+})
+
+test('reopen tab ships on mod+shift+t, listed and rebindable', () => {
+  resetAllBindings()
+  const reopen = TAB_COMMANDS.find(command => command.id === 'reopen-tab')!
+  expect(reopen.label).toBe('Reopen tab')
+  expect(reopen.defaultChord).toBe('mod+shift+t')
+  expect(reopen.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('mod+shift+t')
+  expect(builtinCollision(parseChord('mod+shift+t')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+t')!).commands.map((owner) => owner.command.id)).toEqual(['reopen-tab'])
+  expect(searchCommands('reopen').map(command => command.id)).toContain('reopen-tab')
+  expect(searchCommands('mod+shift+t').map(command => command.id)).toEqual(['reopen-tab'])
+  setCommandBinding('reopen-tab', 'alt+t')
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('alt+t')
+  setCommandBinding('reopen-tab', null)
+  expect(commandChord('reopen-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('reopen-tab')!)).toBe('mod+shift+t')
 })
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
