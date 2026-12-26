@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(23)
+  expect(searchCommands('')).toHaveLength(24)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -320,9 +320,28 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
   resetAllBindings()
 })
 
+test('mark thread unread ships on mod+shift+u, listed and rebindable', () => {
+  resetAllBindings()
+  const mark = THREAD_COMMANDS.find(command => command.id === 'mark-thread-unread')!
+  expect(mark.label).toBe('Mark thread unread')
+  expect(mark.defaultChord).toBe('mod+shift+u')
+  expect(mark.context).toBe('Thread')
+  expect(formatChord(commandChord('mark-thread-unread')!)).toBe('mod+shift+u')
+  expect(builtinCollision(parseChord('mod+shift+u')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+shift+u')!).commands.map((owner) => owner.command.id)).toEqual(['mark-thread-unread'])
+  expect(searchCommands('mark unread').map(command => command.id)).toContain('mark-thread-unread')
+  expect(searchCommands('mod+shift+u').map(command => command.id)).toEqual(['mark-thread-unread'])
+  setCommandBinding('mark-thread-unread', 'alt+u')
+  expect(formatChord(commandChord('mark-thread-unread')!)).toBe('alt+u')
+  setCommandBinding('mark-thread-unread', null)
+  expect(commandChord('mark-thread-unread')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('mark-thread-unread')!)).toBe('mod+shift+u')
+})
+
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'snooze-thread', 'toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'mark-thread-unread', 'snooze-thread', 'toggle-thread-read', 'settle-thread'])
   const toggle = THREAD_COMMANDS.find(command => command.id === 'toggle-thread-read')!
   expect(toggle.defaultChord).toBeNull()
   expect(toggle.context).toBe('Thread')

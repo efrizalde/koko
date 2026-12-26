@@ -4,7 +4,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
 // ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
-// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
@@ -192,6 +192,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
   const find = commandChord('find-in-thread')
   if (find && isCustomized('find-in-thread') && chordMatches(find, event)) return false
+  const markUnread = commandChord('mark-thread-unread')
+  if (markUnread && isCustomized('mark-thread-unread') && chordMatches(markUnread, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -206,12 +208,6 @@ function shortcut(event: EventPayload): boolean {
   if (key === '\\' && home && !nav.paletteOpen) { splitActive(m?.shift ? 'vertical' : 'horizontal'); return true }
   if (key === 't' && m?.shift && home && !nav.paletteOpen) return reopenTab()
   if (key === 'w' && m?.shift && home && !nav.paletteOpen) return closeFocusedPane()
-  if (key === 'u' && m?.shift && home && !nav.paletteOpen) {
-    const id = getState().selectedId
-    if (!id) return false
-    markThreadUnread(id)
-    return true
-  }
   if (key === 'a' && m?.shift && home && !nav.paletteOpen) return goToNextAttention()
   // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
   // with a quiet word when the active surface has no reference.
@@ -319,6 +315,22 @@ function undoShortcut(event: EventPayload): boolean {
   return runLatestUndo()
 }
 
+/** Mark thread unread (#35): mod+shift+u by default, rebindable in
+ *  Settings. It acts exactly where the fixed chord did, on the open thread
+ *  on the home page outside Settings and the palette, and a bare
+ *  hand-edited chord does not steal typing. */
+function markUnreadShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('mark-thread-unread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const id = getState().selectedId
+  if (!id) return false
+  markThreadUnread(id)
+  return true
+}
+
 /** The assignable read/unread toggle (#50): unbound by default; a bound chord
  *  acts on the open thread on the same surface as the built-in mark-unread
  *  chord, and is consumed only when the marker actually flips. */
@@ -350,7 +362,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -359,7 +371,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'undo-sidebar-action', 'mark-thread-unread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
@@ -368,7 +380,7 @@ const isShortcut = (event: EventPayload) => {
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */
