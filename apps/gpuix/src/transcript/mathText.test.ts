@@ -359,4 +359,25 @@ describe('texToUnicode', () => {
     expect(texToUnicode('\\overrightarrow{AB} \\phantom{x} \\fbox{y} \\colorbox{red}{z}')).toBe('A⃗B⃗ [y] z')
     expect(rewriteInlineMath('so $\\mathfrak{g}$ holds')).toBe('so `g` holds')
   })
+
+  test('an environment inside an inline formula reads as its rows, fences kept', () => {
+    expect(rewriteInlineMath('so $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ holds'))
+      .toBe('so `(a, b; c, d)` holds')
+    expect(texToUnicode('f(x) = \\begin{cases} x & x > 0 \\\\ -x & x < 0 \\end{cases}'))
+      .toBe('f(x) = {x, x > 0; -x, x < 0')
+    expect(texToUnicode('\\begin{aligned} x &= y \\\\ &= z \\end{aligned}')).toBe('x = y; = z')
+    expect(texToUnicode('\\begin{array}{cc} a & b \\\\ c & d \\end{array}')).toBe('a, b; c, d')
+    expect(texToUnicode('\\begin{bmatrix} \\frac{1}{2} & 0 \\\\ 0 & 1 \\end{bmatrix}')).toBe('[½, 0; 0, 1]')
+    // Row spacing, a nested environment in a cell, and braces keep working.
+    expect(texToUnicode('\\begin{pmatrix} \\begin{pmatrix} a \\end{pmatrix} \\\\[4pt] b \\end{pmatrix}'))
+      .toBe('((a); b)')
+    // Unknown and unclosed environments stay literal instead of blanking.
+    expect(texToUnicode('\\begin{itemize} x \\end{itemize}')).toBe('beginitemize x enditemize')
+    expect(texToUnicode('\\begin{pmatrix} a & b')).toBe('beginpmatrix a & b')
+  })
+
+  test('braces over and under a term keep the term, and its label still attaches', () => {
+    expect(texToUnicode('\\underbrace{a+b}_{s} + \\overbrace{c+d}^{t}')).toBe('(a+b)ₛ + (c+d)ᵗ')
+    expect(texToUnicode('\\|x\\|_2, A \\subsetneq B')).toBe('‖x‖₂, A ⊊ B')
+  })
 })

@@ -62,6 +62,7 @@ import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } fro
 import {
   QUEUE_EDIT_LOCK_FEATURE,
   QUEUE_PAUSE_FEATURE,
+  PAL_QUEUE_JOIN_FEATURE,
   SESSION_CLEAR_FEATURE,
   TERMINAL_VISIBILITY_FEATURE,
 } from "../../../../packages/koko-client/src/types";
@@ -1046,6 +1047,12 @@ export function supportsQueuePause(threadId: string) {
   const target = hub?.routeFor({ thread_id: threadId });
   const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
   return !!owner?.info?.features?.includes(QUEUE_PAUSE_FEATURE);
+}
+/** True when the daemon that runs `threadId` hands a Pal chat's queued message into the running turn itself. */
+export function supportsPalJoin(threadId: string) {
+  const target = hub?.routeFor({ thread_id: threadId });
+  const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
+  return !!owner?.info?.features?.includes(PAL_QUEUE_JOIN_FEATURE);
 }
 /** True when the connected daemon understands group projects (0.15.0 and later). */
 export function supportsGroupProjects() {

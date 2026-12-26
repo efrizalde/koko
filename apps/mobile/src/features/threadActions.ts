@@ -220,10 +220,14 @@ export async function reopenThread(thread: Thread) {
   }, 5000);
 }
 
-/** The Snooze / Wake menu items: presets, indefinite, and a custom time. */
-export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void): MenuItem[] {
+/**
+ * The Snooze / Wake menu items: presets, indefinite, and a custom time.
+ * `wake: false` leaves Wake out where another control already owns it
+ * (the snooze strip's Return now).
+ */
+export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void, options: { wake?: boolean } = {}): MenuItem[] {
   const items: MenuItem[] = [];
-  if (isSnoozed(thread))
+  if (options.wake !== false && isSnoozed(thread))
     items.push({ title: `Wake (snoozed ${wakeLabel(thread)})`, icon: "bell", onPress: () => void wakeThread(thread).then(refresh).catch(fail) });
   for (const preset of SNOOZE_PRESETS)
     items.push({

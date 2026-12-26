@@ -40,7 +40,7 @@ import { createPasteGuard } from './pasteGuard.ts'
 import { clearSuggestion, keyEndsSuggestion, onSuggestionChange, suggestionFor } from './suggestion.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
-import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, visibleTerminalLines, type CaretLine } from './screenReader.ts'
+import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, terminalSearchSpoken, visibleTerminalLines, type CaretLine } from './screenReader.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
 import { observeElementBounds } from '../native/layout.ts'
@@ -614,7 +614,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     </div>}
     {search !== null && <div style={{ display: 'flex', alignItems: 'center', height: 32, gap: 4, paddingLeft: 8 }}>
       <TextField testId="terminal-search" autoFocus label="Search terminal scrollback" value={search} placeholder="Search scrollback…" onChange={v => { find(v, false, -1) }} onSubmit={() => find(search)} onKeyDown={e => { if (e.key === 'escape') { setSearch(null); if (host.current) renderer?.focusElement?.(host.current.id) } }} shell={{ flexGrow: 1 }} />
-      <Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
+      <div testId="terminal-search-count" role="status" aria-live="polite" aria-label={terminalSearchSpoken(search, match)} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label></div><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
     </div>}
     {/* The readable mirror: visible lines in order for screen-reader navigation, and the live announcer. Visually hidden; the drawn grid below is hidden from readers so lines are not read twice. */}
     <div testId="terminal-output" role="log" aria-label="Terminal output" style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }}>
