@@ -44,6 +44,7 @@
       "./plugins/withAndroidNightIcon",
       "./plugins/withAndroidReleaseSigning",
       "./plugins/withPrivacyBackupExclusion",
+      "./plugins/withReceivedFile",
       [
         "expo-splash-screen",
         {
