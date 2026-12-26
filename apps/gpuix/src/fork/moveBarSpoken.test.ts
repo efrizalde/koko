@@ -61,6 +61,19 @@ test('force retry speaks after switching away and a later move to the same machi
   expect(observeMoveBarBanner(first, transition('departed', false, 'This thread continues on Studio.'), 'This thread continues on Studio.')).toBe(false)
   unmountSecond()
   expect(moveBarEntry(second)).toBeNull()
+
+  // The latest-operation tombstone survives the newer bar unmounting, so
+  // the stale first toast still cannot begin or observe after B is gone.
+  expect(beginMoveBarKeep(first, { machineName: 'Studio', force: true })).toBe(false)
+  expect(observeMoveBarBanner(first, transition('departed', false, 'This thread continues on Studio.'), 'This thread continues on Studio.')).toBe(false)
+
+  // A later mounted operation advances the tombstone and speaks again.
+  const third = moveBarKey('source-a', 'thread-b', 'studio', 'operation-c')
+  const unmountThird = mountMoveBar(third)
+  expect(observeMoveBarBanner(third, transition('departing', true, uncertain), uncertain)).toBe(true)
+  expect(beginMoveBarKeep(first, { machineName: 'Studio', force: true })).toBe(false)
+  unmountThird()
+  expect(moveBarEntry(third)).toBeNull()
 })
 
 test('a newer operation supersedes a running keep without losing its settle cleanup', () => {

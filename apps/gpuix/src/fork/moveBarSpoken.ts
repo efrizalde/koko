@@ -5,9 +5,10 @@
 //
 // Speech is claimed per move operation. A banner transition speaks once
 // while that operation is on screen, a keep speaks at press, and success
-// or failure keeps its toast as the single spoken result. Entries live
-// only while a bar is mounted or a keep is running, so a later move to the
-// same machine starts with a clean operation identity.
+// or failure keeps its toast as the single spoken result. Claimed entries
+// live only while a bar is mounted or a keep is running. One latest
+// operation tombstone per source, thread, and target stays behind, so a
+// stale toast cannot revive a superseded operation after its bar unmounts.
 export interface MoveBarKeep {
   machineName: string
   force: boolean
@@ -50,7 +51,7 @@ function ensureEntry(key: string, authoritative = false): StoredEntry | null {
   const latest = latestOperation.get(baseKey)
   // A mounted bar carries the thread's current operation and advances the
   // epoch. A toast action only carries its press-time operation, so it
-  // cannot revive an operation a newer mounted bar has superseded.
+  // cannot revive an operation a newer operation has superseded.
   if (!authoritative && latest !== undefined && latest !== operationId) return null
   latestOperation.set(baseKey, operationId)
   let entry = entries.get(key)
@@ -69,7 +70,8 @@ function forgetIfIdle(key: string) {
   const entry = entries.get(key)
   if (!entry || entry.mounts > 0 || entry.keep) return
   entries.delete(key)
-  if (latestOperation.get(entry.baseKey) === entry.operationId) latestOperation.delete(entry.baseKey)
+  // Keep the latest-operation tombstone. It is one small key per source,
+  // thread, and target, overwritten by the next mounted operation.
 }
 
 /** Identity for one move: source machine, thread, target machine, operation. */
