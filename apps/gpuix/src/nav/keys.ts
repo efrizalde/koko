@@ -4,7 +4,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
 // ⌘B thread panel (rebindable in Settings), ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
-// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread (rebindable in Settings), ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
@@ -184,6 +184,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (panel && isCustomized('toggle-thread-panel') && chordMatches(panel, event)) return false
   const dock = commandChord('toggle-dock')
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
+  const snooze = commandChord('snooze-thread')
+  if (snooze && isCustomized('snooze-thread') && chordMatches(snooze, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
@@ -207,14 +209,6 @@ function shortcut(event: EventPayload): boolean {
     return true
   }
   if (key === 'a' && m?.shift && home && !nav.paletteOpen) return goToNextAttention()
-  // ⌘⇧Z snoozes the open thread (the preset/custom dialog). Sidebar undo
-  // is bindable (`undoShortcut` below), so its shipped ⌘Z is not fixed here.
-  if (key === 'z' && m?.shift && home && !nav.paletteOpen) {
-    const id = getState().selectedId
-    if (!id) return false
-    showDialog({ kind: 'snooze', threadId: id })
-    return true
-  }
   // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
   // with a quiet word when the active surface has no reference.
   if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
@@ -286,6 +280,22 @@ function dockShortcut(event: EventPayload): boolean {
   return true
 }
 
+/** Snooze (#35): mod+shift+z by default, rebindable in Settings. It acts
+ *  exactly where the fixed chord did (the home page outside Settings and
+ *  the palette, on the open thread), and a bare hand-edited chord does not
+ *  steal typing. */
+function snoozeShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('snooze-thread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const id = getState().selectedId
+  if (!id) return false
+  showDialog({ kind: 'snooze', threadId: id })
+  return true
+}
+
 /** Sidebar undo (#35, #47): mod+z by default, rebindable in Settings.
  *  Text editing keeps its own undo, and the chord is consumed only when
  *  an action actually undoes. */
@@ -329,7 +339,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -338,7 +348,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'undo-sidebar-action']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
@@ -347,7 +357,7 @@ const isShortcut = (event: EventPayload) => {
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c')
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */
