@@ -341,7 +341,7 @@ test('mark thread unread ships on mod+shift+u, listed and rebindable', () => {
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'snooze-thread', 'mark-thread-unread', 'toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['undo-sidebar-action', 'rename-thread', 'mark-thread-unread', 'snooze-thread', 'toggle-thread-read', 'settle-thread'])
   const toggle = THREAD_COMMANDS.find(command => command.id === 'toggle-thread-read')!
   expect(toggle.defaultChord).toBeNull()
   expect(toggle.context).toBe('Thread')
