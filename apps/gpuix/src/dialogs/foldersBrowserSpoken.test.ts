@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { foldersBrowserSpoken } from './foldersBrowserSpoken.ts'
 
-test('loading stands in for the stale listing', () => {
-  assert.equal(foldersBrowserSpoken({ loading: true, failed: false, listing: null }), 'Loading folders.')
+test('first load stays silent beside the spinner, loading stands in for the stale listing', () => {
+  assert.equal(foldersBrowserSpoken({ loading: true, failed: false, listing: null }), '')
   assert.equal(
     foldersBrowserSpoken({ loading: true, failed: false, listing: { path: '/old', count: 3, hasMore: false } }),
     'Loading folders.',

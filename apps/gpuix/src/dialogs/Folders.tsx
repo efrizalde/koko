@@ -510,8 +510,8 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
         <TextField label="Folder path" value={typed} onChange={setTyped} size="sm" mono onSubmit={() => setAt(typed.trim() || null)} testId="folders-browse-path" style={{ flexGrow: 1 }} />
         <IconButton size="sm" icon={A.homeFolder} motion="homeFolder" label="Home folder" onClick={() => setAt(null)} />
       </div>
+      <div testId="folders-browse-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div testId="folders-browse-list" role="list" aria-label={listing ? `Folders in ${listing.path}` : 'Loading folders'} style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 4, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, backgroundColor: c.ink(0.015), overflowY: 'scroll', height: Math.max(180, Math.min(380, window.height - 340)) }}>
-        <div testId="folders-browse-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {!listing && !error && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24 }}><Spinner size={14} /></div>}
         {listing?.directories.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>{FOLDERS_BROWSER_EMPTY}</Label>}
         {listing?.directories.map((dir) => {
