@@ -129,7 +129,7 @@ export function Keyboard() {
         <Button testId="keyboard-open-config" variant="ghost" size="sm" onClick={() => void openTarget(stateFilePath()).catch((error) => toastProblem(error, { action: 'open the config file' }))}>Open config file</Button>
         <Button testId="keyboard-dismiss-dropped" variant="ghost" size="sm" onClick={dismissDroppedBindings}>Dismiss</Button>
       </Row>}
-      <Row title="" description={finding
+      <Row wrap title="" description={finding
         ? findNote ?? (found
           ? `Showing what ${chordLabel(found)} does. Press another chord, or Escape to stop.`
           : 'Press a chord to see what it does. Escape stops; nothing is changed.')
