@@ -6,6 +6,7 @@ import {
   nextSideChat,
   parsePendingSideChat,
   pendingOperationId,
+  serialQueue,
   sideChatParent,
   sideChatRefusal,
   sideChatsOf,
@@ -127,4 +128,36 @@ test("a failed open frees its key and other parents run beside it", async () => 
   assert.equal(beside, true);
   release();
   await held;
+});
+
+test("restart record work runs in order, so a clear cannot erase a newer start", async () => {
+  const queue = serialQueue();
+  let record = { parentId: "main", operationId: "op-1" };
+  const order = [];
+  // The clear reads the old record, then its delete lands late. The newer
+  // start saves only after that delete, so its record survives.
+  const clear = queue(async () => {
+    const seen = record;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (record?.operationId === seen.operationId) record = null;
+    order.push("clear");
+  });
+  const claim = queue(async () => {
+    record = { parentId: "other", operationId: "op-2" };
+    order.push("claim");
+  });
+  await Promise.all([clear, claim]);
+  assert.deepEqual(order, ["clear", "claim"]);
+  assert.deepEqual(record, { parentId: "other", operationId: "op-2" });
+});
+
+test("a failed piece of queued work does not block the next", async () => {
+  const queue = serialQueue();
+  await assert.rejects(
+    queue(async () => {
+      throw new Error("no");
+    }),
+    /no/,
+  );
+  assert.equal(await queue(async () => "ok"), "ok");
 });
