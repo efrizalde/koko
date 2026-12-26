@@ -1,4 +1,5 @@
 import { InlineDiffHeader } from './InlineDiff.tsx'
+import { bloodIdentity } from './blood.ts'
 import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
@@ -586,17 +587,23 @@ export function CodeMore({ text, preview, onExpand }: { text: string; preview: s
 
 export function lineChunks(text: string): string[] {
   const chunks: string[] = []
-  let start = 0, lines = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\n') lines++
-    if (lines >= TOOL_RESULT_LINE_LIMIT || i - start + 1 >= TOOL_RESULT_CHAR_LIMIT) {
-      // Do not split a surrogate pair at the character boundary.
-      if (text.charCodeAt(i) >= 0xd800 && text.charCodeAt(i) <= 0xdbff) i++
-      chunks.push(text.slice(start, i + 1)); start = i + 1; lines = 0
+  // Keep the next newline across character cuts, including a very long single line.
+  let newline = text.indexOf('\n')
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(text.length, start + TOOL_RESULT_CHAR_LIMIT)
+    for (let lines = 1; newline >= 0 && newline < end; lines++) {
+      if (lines === TOOL_RESULT_LINE_LIMIT) end = newline + 1
+      newline = text.indexOf('\n', newline + 1)
     }
+    const last = text.charCodeAt(end - 1)
+    if (last >= 0xd800 && last <= 0xdbff && end < text.length) {
+      end++
+      if (newline === end - 1) newline = text.indexOf('\n', end)
+    }
+    chunks.push(text.slice(start, end))
+    start = end
   }
-  if (start < text.length || !chunks.length) chunks.push(text.slice(start))
-  return chunks
+  return chunks.length ? chunks : ['']
 }
 
 /** Past this a piece splits inside a block (only pathological answers: a 256-line table, one giant list). */
@@ -1019,7 +1026,7 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
   const [collapsed, setCollapsed] = useRowState(key + ':collapsed', false)
   const chunks = useMemo(() => lineChunks(text), [text])
   const shown = collapsed ? [] : expanded ? chunks : chunks.slice(0, 1)
-  const offsets = useMemo(() => patchOffsets(chunks), [chunks])
+  const offsets = useMemo(() => expanded && !collapsed ? patchOffsets(chunks) : [], [chunks, expanded, collapsed])
   return <div testId="diff-fence" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
     <InlineDiffHeader chunks={chunks} text={raw} collapsed={collapsed} onCollapse={() => setCollapsed(!collapsed)} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
     {shown.map((chunk, i) => <CodeChunk key={i} start={offsets[i]} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === chunks.length - 1} />)}
@@ -1029,6 +1036,8 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
 
 /** 32-bit FNV-1a of `text`: an identity for a diff fence's row state that survives remounts. */
 function contentHash(text: string): string {
+  const identity = bloodIdentity(text)
+  if (identity !== undefined) return identity.toString(36)
   let hash = 0x811c9dc5
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
   return (hash >>> 0).toString(36)
