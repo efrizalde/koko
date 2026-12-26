@@ -158,8 +158,9 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const [moving, setMoving] = useState(false)
   const [repointing, setRepointing] = useState(false)
   const [approving, setApproving] = useState(false)
+  const [cardAction, setCardAction] = useState<'resume' | 'run' | null>(null)
   // One editor action at a time, so a completion cannot overwrite another action's spoken line.
-  const busy = saving || moving || repointing || approving
+  const busy = saving || moving || repointing || approving || cardAction !== null
   const [error, setError] = useState('')
   const [action, setAction] = useState<ScheduleEditorAction>(null)
   const actionName = () => draft.name.trim() || schedule?.name || firstLine(draft.prompt) || 'the schedule'
@@ -335,6 +336,25 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       setApproving(false)
     }
   }
+  // The problem card actions hold the same lock while they run, so they cannot run beside a save, move, repoint, or approve.
+  const resume = async () => {
+    if (!schedule || busy) return
+    setCardAction('resume')
+    try {
+      await setScheduleEnabled(schedule, true)
+    } finally {
+      setCardAction(null)
+    }
+  }
+  const runNow = async () => {
+    if (!schedule || busy) return
+    setCardAction('run')
+    try {
+      await runScheduleNow(schedule)
+    } finally {
+      setCardAction(null)
+    }
+  }
   // Opening a schedule clears its count of failed runs nobody has seen (#106).
   useEffect(() => {
     if (schedule && !schedule.unavailable && (schedule.unseen_failed_runs ?? 0) > 0) void markScheduleSeen(schedule)
@@ -404,8 +424,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               icon={N.alert}
               title="Paused · needs permission"
               body={schedule.paused_reason}
-              primary={{ label: 'Resume', testId: 'schedule-resume-permission', onClick: () => void setScheduleEnabled(schedule, true) }}
-              secondary={{ label: 'Run now', testId: 'schedule-run-now-permission', onClick: () => void runScheduleNow(schedule) }}
+              primary={{ label: 'Resume', busy: cardAction === 'resume', disabled: busy, testId: 'schedule-resume-permission', onClick: () => void resume() }}
+              secondary={{ label: 'Run now', busy: cardAction === 'run', disabled: busy, testId: 'schedule-run-now-permission', onClick: () => void runNow() }}
             />
           ) : (
             <ProblemRow
@@ -422,7 +442,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               secondary={
                 movedTarget
                   ? { label: 'Start a new thread', busy: repointing, disabled: busy, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
-                  : { label: 'Resume anyway', disabled: busy, testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
+                  : { label: 'Resume anyway', busy: cardAction === 'resume', disabled: busy, testId: 'schedule-resume-anyway', onClick: () => void resume() }
               }
             />
           )}
@@ -437,7 +457,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               title="The last run failed"
               body={lastFailed.reason ?? 'Open its thread to see why.'}
               primary={{ label: 'Open thread', onClick: () => openThread(lastFailed.thread_id!, lastFailed.machine_id || schedule!.holder || undefined) }}
-              secondary={{ label: 'Try again', onClick: () => void runScheduleNow(schedule!) }}
+              secondary={{ label: 'Try again', busy: cardAction === 'run', disabled: busy, onClick: () => void runNow() }}
             />
           ) : (
             <ProblemRow
@@ -445,7 +465,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               tone="danger"
               title="The last run didn’t start"
               body={lastFailed.reason ?? 'Try again, or check the agent and the computer it runs on.'}
-              primary={{ label: 'Try again', onClick: () => void runScheduleNow(schedule!) }}
+              primary={{ label: 'Try again', busy: cardAction === 'run', disabled: busy, onClick: () => void runNow() }}
             />
           )}
         </div>
