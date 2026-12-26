@@ -3,7 +3,7 @@ import { FREE_CHAT_PROJECT_ID, type Project, type Space, type Thread } from '../
 import { currentEntry, goPage } from '../nav/history.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { getState, set } from '../state.ts'
-import { activateSpace, currentSpaceId, getSpaceNavigationGeneration, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
+import { activateSpace, completeDeletedSpaceNavigation, currentSpaceId, getSpaceNavigationGeneration, getSpaceNavigationSnapshot, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
 import { shouldMoveAfterDeleteSpace } from './deleteSpaceSpoken.ts'
 import { setSpacesState } from './store.ts'
 
@@ -119,6 +119,7 @@ describe('switchSpace', () => {
       pressGeneration,
       currentGeneration: getSpaceNavigationGeneration(),
       currentSpaceId: getNav().spaceId,
+      deliberateSpaceId: getSpaceNavigationSnapshot().spaceId,
       pinnedId: 's1',
       movedTo: 's2',
     })
@@ -137,6 +138,50 @@ describe('switchSpace', () => {
     set({ selectedId: 'tc' })
     expect(getNav().spaceId).toBe('s2')
     expect(getSpaceNavigationGeneration()).toBeGreaterThan(beforeFollow)
+  })
+
+  // Rail order B, A, D, C with D the default move target. Adoption of the
+  // remaining spaces lets reconcile write fallback B over deleted A before
+  // completion runs; the deliberate switch target must still land on D.
+  const rail = () => [
+    { ...space('b', 0), is_default: false },
+    space('a', 1),
+    { ...space('d', 2), is_default: true },
+    space('c', 3),
+  ]
+  const freeChatOnly = () => set({ projects: [], threads: [thread('chat', FREE_CHAT_PROJECT_ID)], selectedId: 'chat', draft: {} })
+  const adoptRemaining = () => setSpacesState({
+    supported: true,
+    spaces: rail().filter((s) => s.id !== 'a').map((s, position) => ({ ...s, position })),
+  })
+
+  test('switching away and back during delete lands on the move target, not the rail fallback', () => {
+    setSpacesState({ supported: true, spaces: rail() })
+    freeChatOnly()
+    setNav({ spaceId: 'a' })
+    const press = getSpaceNavigationSnapshot()
+    switchSpace('c', 'pointer')
+    switchSpace('a', 'pointer')
+    expect(getState().selectedId).toBe('chat')
+    adoptRemaining()
+    // Reconcile has already overwritten the missing saved id with fallback B.
+    expect(getNav().spaceId).toBe('b')
+    expect(getSpaceNavigationSnapshot().spaceId).toBe('a')
+    expect(completeDeletedSpaceNavigation({ pinnedId: 'a', movedTo: 'd', wasActive: true, pressGeneration: press.generation })).toBe(true)
+    expect(getNav().spaceId).toBe('d')
+  })
+
+  test('switching into a non-active deleted space lands on the move target', () => {
+    setSpacesState({ supported: true, spaces: rail() })
+    freeChatOnly()
+    setNav({ spaceId: 'c' })
+    const press = getSpaceNavigationSnapshot()
+    switchSpace('a', 'pointer')
+    adoptRemaining()
+    expect(getNav().spaceId).toBe('b')
+    expect(getSpaceNavigationSnapshot().spaceId).toBe('a')
+    expect(completeDeletedSpaceNavigation({ pinnedId: 'a', movedTo: 'd', wasActive: false, pressGeneration: press.generation })).toBe(true)
+    expect(getNav().spaceId).toBe('d')
   })
 })
 

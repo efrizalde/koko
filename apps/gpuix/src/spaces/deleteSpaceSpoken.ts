@@ -9,16 +9,23 @@ export function deleteSpaceSpoken(deletingName: string | null): string {
  * completion must not yank them back. The stale-saved fallback still moves,
  * because no switch happened and the generation is unchanged. Switching back
  * to the deleted space, or already sitting on the move target, also moves.
+ *
+ * Once a switch happens, its deliberate target is the identity that counts,
+ * not the saved id: adopting the remaining spaces can make reconcile write
+ * the rail fallback over a deleted space before completion runs.
  */
 export function shouldMoveAfterDeleteSpace(input: {
   wasActive: boolean
   pressGeneration: number
   currentGeneration: number
   currentSpaceId: string | null
+  deliberateSpaceId: string | null
   pinnedId: string
   movedTo: string
 }): boolean {
-  if (input.currentSpaceId === input.pinnedId) return true
+  const switched = input.currentGeneration !== input.pressGeneration
+  const readerSpaceId = switched ? input.deliberateSpaceId : input.currentSpaceId
+  if (readerSpaceId === input.pinnedId) return true
   if (!input.wasActive) return false
-  return input.currentGeneration === input.pressGeneration || input.currentSpaceId === input.movedTo
+  return !switched || readerSpaceId === input.movedTo
 }
