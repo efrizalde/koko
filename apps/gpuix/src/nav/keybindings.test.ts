@@ -301,7 +301,11 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
   expect(chordOwners(parseChord('mod+shift+q')!)).toEqual({ commands: [], builtins: [] })
   setCommandBinding('cite-selection', 'mod+k')
   const shadow = chordOwners(parseChord('mod+k')!)
-  expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
+  // The custom binding shadows the shipped Search default on the same chord.
+  expect(shadow.commands).toEqual([
+    { command: expect.objectContaining({ id: 'cite-selection' }), custom: true },
+    { command: expect.objectContaining({ id: 'open-search' }), custom: false },
+  ])
   expect(shadow.builtins).toEqual([])
   resetAllBindings()
 })
