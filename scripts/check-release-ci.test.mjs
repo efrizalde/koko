@@ -109,27 +109,41 @@ test('staging builds artifacts but cannot package a desktop bundle or publish', 
   }
 })
 
-test('only a single unassigned Mac job with a hosted capacity error can be retried once', () => {
+test('only unassigned Mac jobs with a hosted capacity error can be retried, capped', () => {
   const release = { ...run, path: '.github/workflows/release.yml', head_branch: 'release-v1.2.3', conclusion: 'failure' }
   const job = { id: 42, name: 'custom-desktop / bundle (gpuix x86_64-apple-darwin)', labels: ['macos-15'], runner_id: 0, steps: [], conclusion: 'cancelled' }
+  const other = { ...job, id: 43, name: 'custom-desktop / bundle (gpuix aarch64-apple-darwin)' }
   const capacity = 'The job was not acquired by Runner of type hosted even after multiple attempts'
   const candidate = (changes = {}, jobs = [job], message = capacity, tip = sha) => retryCandidate({ ...release, ...changes }, path => {
-    if (path === 'actions/runs/1/attempts/1/jobs?per_page=100') return { jobs, total_count: jobs.length }
-    if (path === 'check-runs/42/annotations') return [{ message }]
+    if (/^actions\/runs\/1\/attempts\/[1-9]\/jobs/.test(path)) return { jobs, total_count: jobs.length }
+    if (/^check-runs\/(42|43)\/annotations$/.test(path)) return [{ message }]
     if (path === 'commits/refs/tags/release-v1.2.3') return { sha: tip }
     assert.fail(path)
   })
-  assert.equal(candidate(), 42)
-  assert.equal(candidate({}, [{ ...job, name: 'build-local-artifacts (aarch64-apple-darwin)' }, { conclusion: 'skipped' }]), 42)
-  for (const change of [{ run_attempt: 2 }, { conclusion: 'cancelled' }, { event: 'pull_request' }, { head_branch: 'main' }, { head_branch: 'staging-v1.2.3' }]) {
+  assert.deepEqual(candidate(), [42])
+  assert.deepEqual(candidate({}, [{ ...job, name: 'build-local-artifacts (aarch64-apple-darwin)' }, { conclusion: 'skipped' }]), [42])
+  // Both Mac jobs of a stage cancelled by capacity retry together.
+  assert.deepEqual(candidate({}, [job, other, { conclusion: 'success' }]), [42, 43])
+  assert.deepEqual(candidate({ run_attempt: 3 }, [job, other]), [42, 43])
+  for (const change of [{ run_attempt: 4 }, { conclusion: 'cancelled' }, { event: 'pull_request' }, { head_branch: 'main' }, { head_branch: 'staging-v1.2.3' }]) {
     assert.equal(candidate(change), undefined)
   }
   for (const change of [{ name: 'host' }, { runner_id: 1 }, { steps: [{}] }, { conclusion: 'failure' }]) {
     assert.equal(candidate({}, [{ ...job, ...change }]), undefined)
   }
   assert.equal(candidate({}, [job, { conclusion: 'failure' }]), undefined)
+  assert.equal(candidate({}, [job, other, { ...other, id: 44 }]), undefined)
   assert.equal(candidate({}, [job], 'Cancelled by user'), undefined)
   assert.equal(candidate({}, [job], capacity, 'other'), undefined)
+})
+
+test('dist cache warming is optional and pushes skip Mac targets', () => {
+  const warmer = readWorkflow('dist-cache.yml')
+  assert.match(warmer, /warm:\n(?:.*\n)*?    continue-on-error: true\n    needs: plan/)
+  assert.match(warmer, /if \$event == "push" then \.include \|= map\(select\(\.targets \| any\(endswith\("apple-darwin"\)\) \| not\)\)/)
+  const retry = readWorkflow('retry-mac-release.yml')
+  assert.match(retry, /run_attempt <= 3/)
+  assert.doesNotMatch(retry, /run_attempt == 1/)
 })
 
 test('main refreshes all desktop addon caches when a hashed input changes', () => {

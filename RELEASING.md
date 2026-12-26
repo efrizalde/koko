@@ -135,4 +135,4 @@ Mobile uses `expo.version` in `apps/mobile/app.json`. EAS advances preview and p
 
 Bump `PROTOCOL_VERSION` when introducing a breaking wire change, and update the daemon and both clients together.
 
-Stable and nightly runs get one automatic retry when a single Mac archive or bundle job never acquired a hosted runner. The retry checks the tag commit and GitHub's runner annotation. A cancelled workflow, a failed step, multiple failures or a second attempt require manual review.
+Stable and nightly runs get up to three automatic retries when one or both Mac archive or bundle jobs of a stage never acquired a hosted runner. The retry checks the tag commit and GitHub's runner annotation, and reruns only the failed jobs and their dependents. A cancelled workflow, a failed step, any other failure, or a fourth attempt requires manual review. The dist cache warmer is optional: pushes warm non-Mac targets only, and a manual dispatch warms every target, so dispatch it before a release if the lockfile changed since the last Mac warm.
