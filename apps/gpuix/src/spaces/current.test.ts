@@ -3,7 +3,8 @@ import { FREE_CHAT_PROJECT_ID, type Project, type Space, type Thread } from '../
 import { currentEntry, goPage } from '../nav/history.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { getState, set } from '../state.ts'
-import { activateSpace, currentSpaceId, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
+import { activateSpace, currentSpaceId, getSpaceNavigationGeneration, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
+import { shouldMoveAfterDeleteSpace } from './deleteSpaceSpoken.ts'
 import { setSpacesState } from './store.ts'
 
 const space = (id: string, position: number): Space => ({
@@ -107,6 +108,35 @@ describe('switchSpace', () => {
     switchSpace('s1', 'pointer')
     expect(getNav().page).toBe('tasks')
     expect(getState().selectedId).toBe('ta')
+  })
+
+  test('a delete completion does not yank a reader who switched during the call', () => {
+    setSpacesState({ supported: true, spaces: [space('s1', 0), space('s2', 1), space('s3', 2)] })
+    // Press Delete on the active s1; its projects would move to s2.
+    const pressGeneration = getSpaceNavigationGeneration()
+    const completion = () => shouldMoveAfterDeleteSpace({
+      wasActive: true,
+      pressGeneration,
+      currentGeneration: getSpaceNavigationGeneration(),
+      currentSpaceId: getNav().spaceId,
+      pinnedId: 's1',
+      movedTo: 's2',
+    })
+    // The stale-saved fallback write is not a switch: generation holds, so
+    // a completion with no switch during the call still moves.
+    setNav({ spaceId: 'gone' })
+    expect(getSpaceNavigationGeneration()).toBe(pressGeneration)
+    expect(completion()).toBe(true)
+    // Switch to s3 while the delete runs: completion must stay on s3.
+    switchSpace('s3', 'pointer')
+    expect(getNav().spaceId).toBe('s3')
+    expect(completion()).toBe(false)
+    // The follow rule counts as a switch too.
+    switchSpace('s1', 'pointer')
+    const beforeFollow = getSpaceNavigationGeneration()
+    set({ selectedId: 'tc' })
+    expect(getNav().spaceId).toBe('s2')
+    expect(getSpaceNavigationGeneration()).toBeGreaterThan(beforeFollow)
   })
 })
 

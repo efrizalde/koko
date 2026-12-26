@@ -71,6 +71,15 @@ export function onSpaceSwitched(listener: () => void): () => void {
 
 let switching = false
 
+/**
+ * Advances when the reader moves to another space, by tile, keyboard, or the
+ * follow rule. The stale-saved fallback write in `reconcile` does not advance
+ * it: nobody switched. Async completions capture it to tell a deliberate
+ * switch during their call from an automatic fallback.
+ */
+let spaceNavigationGeneration = 0
+export const getSpaceNavigationGeneration = () => spaceNavigationGeneration
+
 /** The switch target whose indicator is showing, after the delay below. Null for fast switches. */
 let switchIndicator: SpaceId | null = null
 const switchIndicatorListeners = new Set<() => void>()
@@ -171,6 +180,7 @@ function selectQuietly(chat: NavEntry | undefined) {
 export function switchSpace(id: SpaceId, via: 'pointer' | 'keyboard'): boolean {
   const { spaces } = getSpaces()
   if (id === currentSpaceId() || !spaces.some((space) => space.id === id)) return false
+  spaceNavigationGeneration++
   const previous = currentSpaceId()
   const chat = chatEntry()
   const before = getNav()
@@ -250,6 +260,7 @@ function reconcile() {
   seen = inputs
   const target = followTarget()
   if (target) {
+    spaceNavigationGeneration++
     setNav({ spaceId: target })
     return
   }

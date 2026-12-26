@@ -5,9 +5,9 @@ import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFoote
 import { getNav, setNav } from '../nav/store.ts'
 import { toast } from '../shell/toasts.tsx'
 import { useApp } from '../state.ts'
-import { currentSpaceId } from './current.ts'
+import { currentSpaceId, getSpaceNavigationGeneration } from './current.ts'
 import { deleteSpace, useSpaces } from './store.ts'
-import { deleteSpaceSpoken } from './deleteSpaceSpoken.ts'
+import { deleteSpaceSpoken, shouldMoveAfterDeleteSpace } from './deleteSpaceSpoken.ts'
 import { closeDeleteSpace, useSpaceUi } from './ui.ts'
 
 export function DeleteSpace() {
@@ -36,14 +36,24 @@ export function DeleteSpace() {
     if (inFlight.current) return
     const pinned = { id: space.id, name: space.name }
     const wasActive = currentSpaceId() === pinned.id
+    const pressGeneration = getSpaceNavigationGeneration()
     inFlight.current = pinned.id
     setDeleting(pinned)
     try {
       const result = await deleteSpace(pinned.id)
       const spaceViews = { ...getNav().spaceViews }
       delete spaceViews[pinned.id]
-      // The open view now belongs to the target (the follow rule agrees); a page stays on it.
-      setNav({ spaceViews, ...(wasActive || getNav().spaceId === pinned.id ? { spaceId: result.moved_to } : {}) })
+      // Move only if the reader is still where the press left them. A switch
+      // during the call already chose a space; never yank them to the target.
+      const shouldMove = shouldMoveAfterDeleteSpace({
+        wasActive,
+        pressGeneration,
+        currentGeneration: getSpaceNavigationGeneration(),
+        currentSpaceId: getNav().spaceId,
+        pinnedId: pinned.id,
+        movedTo: result.moved_to,
+      })
+      setNav({ spaceViews, ...(shouldMove ? { spaceId: result.moved_to } : {}) })
       toast(SPACE_COPY.deletedToast(pinned.name))
     } catch {
       toast.error(SPACE_COPY.deleteFailure)
