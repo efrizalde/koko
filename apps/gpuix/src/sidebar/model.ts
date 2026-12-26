@@ -10,6 +10,7 @@ import type { GoneCopy } from '../machines/merged.ts'
 import { orderProjects, threadMatchesFilter } from '@/state/sidebarOrganize'
 import { isSideChat } from '../dock/lineage.ts'
 import { nestedThreadRows } from '../../../../packages/koko-client/src/threadRows.ts'
+import { comparisonLabels } from '../../../../packages/koko-client/src/comparison.ts'
 import { isChildThread, visibleSubagentThreads } from '../../../../packages/koko-client/src/subagents.ts'
 import { descendantsOf, isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { attentionItems } from '../../../../packages/koko-client/src/threadAttention.ts'
@@ -61,6 +62,8 @@ export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
       /** The thread's own project name when it differs from the listed project's (a subfolder project under its repository). */
       activityProjectName?: string
       settle?: 'settle' | 'reopen'
+      /** "Compare 1 of 3" for a live model-comparison run (#42); runs share one title. */
+      compareLabel?: string
       /** Tree connectors (`flatTree`): the last of its siblings, and a bit per outer level whose stem runs on past it. */
       last?: boolean
       rails?: number
@@ -179,7 +182,7 @@ export function buildRows(input: SidebarInput): Row[] {
 
   if (nav.sidebarView === 'activity') {
     const activity = activityRows({ ...input, threads: roots }, shown, dismissedChildren(nav, input.selectedId))
-    if (activity.length) return withTree(activity)
+    if (activity.length) return withCompareLabels(withTree(activity), input.threads)
     const text = filtering ? filterEmptyText(nav.filter) : nav.attentionFilter ? "You're all caught up. No threads need attention." : 'No activity yet'
     return [{ kind: 'message', key: '__activity-empty', text, clearFilter: filtering }]
   }
@@ -401,7 +404,14 @@ export function buildRows(input: SidebarInput): Row[] {
       }
     }
   }
-  return withTree(rows)
+  return withCompareLabels(withTree(rows), input.threads)
+}
+
+/** Stamp each live comparison run's row with its place in the set, oldest first. */
+function withCompareLabels(rows: Row[], threads: readonly Thread[]): Row[] {
+  const labels = comparisonLabels(threads)
+  if (labels.size) for (const row of rows) if (row.kind === 'thread') row.compareLabel = labels.get(row.thread.id)
+  return rows
 }
 
 /** Connector facts for nested rows; every other row (headers, "Show more", Recents) closes the open levels. */

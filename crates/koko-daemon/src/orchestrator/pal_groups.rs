@@ -24,8 +24,7 @@ use koko_protocol::methods::ThreadsCreateParams;
 use koko_protocol::{
     ContentPart, PAL_GROUP_ATTACHMENTS_MAX, PAL_GROUP_MESSAGE_MAX_CHARS, PAL_GROUP_TURN_ATTACHMENTS_MAX, PalGroup, PalGroupAttachment,
     PalGroupAuthor, PalGroupId, PalGroupMessage, PalGroupMessageKind, PalGroupNotice, PalGroupPlanStatus, PalGroupsListResult,
-    PalGroupsSendParams, PalGroupsUpdateParams, PalId, PalStatus, ProviderInstance, StopReason, ThreadId, ThreadStatus, TurnId,
-    UserMessage,
+    PalGroupsSendParams, PalGroupsUpdateParams, PalId, PalStatus, SessionTarget, StopReason, ThreadId, ThreadStatus, TurnId, UserMessage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -638,13 +637,9 @@ impl Orchestrator {
     /// group conversation, with the model the member uses in this group.
     pub(super) async fn pal_group_create_lane(&self, member: &MemberRow, title: String) -> Result<ThreadId> {
         let pal = self.pals().get(member.pal_id)?;
-        let own = pal.profile.capabilities.model.clone();
-        let chosen = member.settings.model.clone().unwrap_or_default();
-        let settings = self.inner.settings.get();
-        let overridden = chosen.provider.is_some() || chosen.model.is_some();
-        let provider = chosen.provider.or(own.provider).unwrap_or_else(|| ProviderInstance::default_for(settings.default_provider));
-        // A model picked for another provider does not carry over.
-        let (model, effort) = if overridden { (chosen.model, chosen.effort) } else { (own.model, chosen.effort.or(own.effort)) };
+        let SessionTarget { provider, model, effort } =
+            super::pals::chosen_target(&pal.profile.capabilities.model, member.settings.model.as_ref())
+                .ok_or_else(|| super::pals::PalNeedsModel(pal.profile.name.trim().to_owned()))?;
         let params: ThreadsCreateParams = serde_json::from_value(serde_json::json!({
             "provider": provider,
             "model": model,
