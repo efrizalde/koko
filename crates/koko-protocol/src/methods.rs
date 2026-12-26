@@ -5812,6 +5812,10 @@ pub struct GitStashListParams {
 pub struct GitStash {
     /// The `stash@{index}` position; shifts as entries are created or dropped.
     pub index: u32,
+    /// The stash commit id. Stable while the entry exists, unlike `index`.
+    /// Absent from daemons that predate the identity guard.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub message: String,
     /// When the stash was created, unix seconds.
     pub created_at: i64,
@@ -5830,6 +5834,11 @@ pub struct GitStashActionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<ProjectRootId>,
     pub index: u32,
+    /// The picked stash commit id from `git.stash_list`. The daemon refuses
+    /// when the entry at `index` is no longer this stash. Absent from older
+    /// clients, which are refused rather than acting on a shifted number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_id: Option<String>,
 }
 // Apply keeps the stash entry; pop applies and drops it (only when it
 // applies cleanly); drop deletes it without applying.

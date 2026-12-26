@@ -5383,6 +5383,8 @@ export interface GitStashListParams {
 /** One stash entry, newest first in the list. */
 export interface GitStash {
   index: number;
+  /** Stash commit id, stable while the entry exists. Absent from older daemons. */
+  id?: string;
   message: string;
   /** Unix seconds. */
   created_at: number;
@@ -5397,6 +5399,8 @@ export interface GitStashActionParams {
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
   root_id?: ProjectRootId;
   index: number;
+  /** Picked stash commit id. The daemon refuses if the list shifted. */
+  expected_id?: string;
 }
 
 export interface GitPushResult {
