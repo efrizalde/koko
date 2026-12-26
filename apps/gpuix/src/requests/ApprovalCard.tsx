@@ -9,6 +9,7 @@ import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionL
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
 import { forgetCardUi, patchCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
+import { usePalForThread } from '../pals/store.ts'
 
 /** The thread's folder as the chip shows it: relative to the home folder, tail only when long. */
 export function folderLabel(cwd: string | undefined): string | undefined {
@@ -21,7 +22,8 @@ export function folderLabel(cwd: string | undefined): string | undefined {
 export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId; approval: ApprovalRequest; count: number }) {
   const provider = useApp((s) => s.open.thread?.provider.kind)
   const cwd = useApp((s) => s.open.thread?.cwd)
-  const card = approvalCard(approval, provider)
+  const pal = usePalForThread(threadId)
+  const card = approvalCard(approval, provider, undefined, pal?.profile.name)
   const ui = useCardUi(approval.id)
   const [note, setNote] = useState('')
   useEffect(() => () => forgetCardUi(approval.id), [approval.id])
@@ -39,7 +41,8 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const last = rows.length - 1
   const sending = ui.sending !== null
   const highlight = Math.min(ui.highlight, last)
-  const chip = card.chip ?? (folderLabel(cwd) ? { label: folderLabel(cwd)! } : undefined)
+  // The file or diff well already shows the path; a folder chip beside it only repeats it.
+  const chip = card.chip ?? (card.well?.kind !== 'file' && card.well?.kind !== 'diff' && folderLabel(cwd) ? { label: folderLabel(cwd)! } : undefined)
   const toggle = () => patchCardUi(approval.id, { expanded: !ui.expanded })
   const back = () => patchCardUi(approval.id, { note: false })
   return (

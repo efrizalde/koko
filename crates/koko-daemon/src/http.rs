@@ -46,6 +46,15 @@ fn parsed_query<T>(result: Result<Query<T>, QueryRejection>) -> Result<T, Box<Re
     result.map(|Query(value)| value).map_err(|_| Box::new((StatusCode::BAD_REQUEST, "invalid query").into_response()))
 }
 
+/// Parse a JSON request body by hand instead of through the `Json` extractor.
+/// The extractor runs before the handler, so its rejection answers before any
+/// cheap refusal (origin, rate limit, shutdown) and its message quotes
+/// supplied values, such as an unknown enum variant. Handlers take `Bytes`,
+/// run their cheap refusals first, then parse here and answer one fixed line.
+pub(crate) fn parse_json_body<T: serde::de::DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T, &'static str> {
+    serde_json::from_slice(body).map_err(|_| message)
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/links/icon", get(get_link_icon).options(asset_preflight))
@@ -118,16 +127,19 @@ async fn health(State(state): State<AppState>, query: Result<Query<HealthQuery>,
     response
 }
 
-async fn pair(
-    State(state): State<AppState>,
-    crate::ws::Peer(peer): crate::ws::Peer,
-    headers: HeaderMap,
-    Json(req): Json<PairRequest>,
-) -> Response {
+async fn pair(State(state): State<AppState>, crate::ws::Peer(peer): crate::ws::Peer, headers: HeaderMap, body: Bytes) -> Response {
     let origin = allowed_asset_origin(&headers);
     if headers.contains_key(header::ORIGIN) && origin.is_none() {
         return (StatusCode::FORBIDDEN, "origin cannot pair").into_response();
     }
+    let req: PairRequest = match parse_json_body(&body, "send a pairing code as a JSON object") {
+        Ok(req) => req,
+        Err(message) => {
+            let mut response = with_asset_cors((StatusCode::BAD_REQUEST, message).into_response(), origin);
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
+    };
     let response = match state.pairing.redeem_from(&state.store, &req.code, req.device_name, peer.map(|p| p.ip())) {
         Ok(crate::access::PairOutcome::Paired(redeemed)) => paired(&state, redeemed),
         Ok(crate::access::PairOutcome::AwaitingApproval { claim, expires_at }) => (
@@ -159,11 +171,19 @@ fn paired(state: &AppState, redeemed: crate::access::RedeemedPairing) -> Respons
 
 /// `POST /pair/claim`: a device that used a code needing approval asks whether the host has
 /// decided. Only the secret claim from `POST /pair` works here, never the code or the invitation id.
-async fn pair_claim(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<PairClaimRequest>) -> Response {
+async fn pair_claim(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let origin = allowed_asset_origin(&headers);
     if headers.contains_key(header::ORIGIN) && origin.is_none() {
         return (StatusCode::FORBIDDEN, "origin cannot pair").into_response();
     }
+    let req: PairClaimRequest = match parse_json_body(&body, "send a pairing claim as a JSON object") {
+        Ok(req) => req,
+        Err(message) => {
+            let mut response = with_asset_cors((StatusCode::BAD_REQUEST, message).into_response(), origin);
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
+    };
     let response = match state.pairing.collect(&state.store, &req.claim) {
         Ok(crate::access::ClaimAnswer::Paired(redeemed)) => paired(&state, redeemed),
         Ok(crate::access::ClaimAnswer::Waiting { expires_at }) => {
@@ -810,8 +830,8 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 #[cfg(test)]
 mod tests {
     use super::{
-        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range,
-        parse_snapshot_params, parsed_path, parsed_query, png_name,
+        ByteRange, MAX_SMALL_JSON_BYTES, PairClaimRequest, PairRequest, allowed_asset_origin, asset_preflight, budgeted,
+        is_markdown_blob_path, parse_byte_range, parse_json_body, parse_snapshot_params, parsed_path, parsed_query, png_name,
     };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
@@ -887,6 +907,67 @@ mod tests {
         // Nesting bombs are parse errors, not stack overflows.
         let nested = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
         assert!(parse_snapshot_params(nested.as_bytes(), id).is_err());
+    }
+
+    #[test]
+    fn mutated_json_bodies_never_panic_or_echo_content_in_parse_errors() {
+        const SENTINEL: &str = "sentinel-secret-value-21";
+        const MESSAGE: &str = "send it as a JSON object";
+        // The sentinel sits in an enum slot and in mistyped fields: the slots
+        // whose parser messages quote the supplied value back.
+        let seeds: Vec<String> = vec![
+            format!(r#"{{"code":"{SENTINEL}","device_name":7}}"#),
+            format!(r#"{{"claim":["{SENTINEL}"]}}"#),
+            format!(r#"{{"nonce":"n","to":"m","via":"{SENTINEL}","ops":[],"add":"a"}}"#),
+            format!(r#"{{"from":"a","to":"b","nonce_a":"n","at":"t","scopes":"{SENTINEL}","sig":"s"}}"#),
+        ];
+        assert!(parse_json_body::<PairRequest>(br#"{"code":"123456"}"#, MESSAGE).is_ok());
+        assert!(parse_json_body::<PairClaimRequest>(br#"{"claim":"c"}"#, MESSAGE).is_ok());
+        assert_eq!(parse_json_body::<crate::network::join::Offer>(seeds[2].as_bytes(), MESSAGE).unwrap_err(), MESSAGE);
+        // xorshift64*: deterministic across runs and platforms, same shape
+        // as the snapshot stress above.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        let alphabet: &[u8] = b"{}\",:[]0123456789truefalsenull.\\ \x00\x1f";
+        for round in 0..20_000u32 {
+            let mut body = seeds[(next() % seeds.len() as u64) as usize].clone().into_bytes();
+            for _ in 0..1 + next() % 8 {
+                match next() % 4 {
+                    0 if !body.is_empty() => {
+                        let at = (next() % body.len() as u64) as usize;
+                        body[at] = alphabet[(next() % alphabet.len() as u64) as usize];
+                    }
+                    1 if !body.is_empty() => {
+                        let at = (next() % body.len() as u64) as usize;
+                        body.remove(at);
+                    }
+                    2 => {
+                        let at = (next() % (body.len() as u64 + 1)) as usize;
+                        body.insert(at, alphabet[(next() % alphabet.len() as u64) as usize]);
+                    }
+                    _ => body.truncate((next() % (body.len() as u64 + 1)) as usize),
+                }
+            }
+            let errors = [
+                parse_json_body::<PairRequest>(&body, MESSAGE).err(),
+                parse_json_body::<PairClaimRequest>(&body, MESSAGE).err(),
+                parse_json_body::<crate::network::join::Offer>(&body, MESSAGE).err(),
+                parse_json_body::<crate::network::join::MergeOffer>(&body, MESSAGE).err(),
+                parse_json_body::<crate::network::session::SessionRequest>(&body, MESSAGE).err(),
+            ];
+            for message in errors.into_iter().flatten() {
+                assert_eq!(message, MESSAGE, "round {round}");
+                assert!(!message.contains(SENTINEL), "round {round}: parse error echoed body content");
+            }
+        }
+        // Nesting bombs are parse errors, not stack overflows.
+        let nested = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(parse_json_body::<PairRequest>(nested.as_bytes(), MESSAGE).is_err());
     }
 
     #[test]
