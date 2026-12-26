@@ -16,6 +16,7 @@ import { Row, Section } from './controls.tsx'
 import { FactoryReset } from './FactoryReset.tsx'
 import { canFactoryReset } from '../shell/factoryResetRun.ts'
 import { useResource } from './resource.ts'
+import { commandHistorySpoken } from './commandHistorySpoken.ts'
 
 /** Below this the daemon reports nothing to reclaim (`NOTHING_TO_RECLAIM_BYTES`). */
 const NOTHING_TO_RECLAIM = 32 * 1024 * 1024
@@ -168,7 +169,9 @@ function CommandHistory() {
       (error) => toastProblem(error, { action: 'clear command history' }),
     ).finally(() => setClearing(false))
   }
-  return <Section id="terminal-history" title="Terminal command history">
+  return <>
+    <div testId="command-history-announcer" role="status" aria-live="polite" aria-label={commandHistorySpoken({ total: total ?? null, cap: cap ?? null, loading: history.loading, failed: !!history.error, clearing })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="terminal-history" title="Terminal command history">
     <Row title="Recorded commands" description={<Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: METER, width: '100%' }}>
       {total == null ? 'Commands run in Koko terminals, with their exit status. They stay on this computer.' : `${counts.format(total)} of ${counts.format(cap ?? 0)} kept on this computer. Commands run in Koko terminals, with their exit status; secret-looking commands are masked in lists.`}
     </Label>}>
@@ -179,7 +182,8 @@ function CommandHistory() {
           </div>
         : <Button testId="history-clear" disabled={!total} onClick={() => setConfirming(true)}>Clear history</Button>}
     </Row>
-  </Section>
+    </Section>
+  </>
 }
 
 export function Storage() {
