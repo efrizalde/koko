@@ -65,4 +65,6 @@ test("a Pal's queued message says why it waits, and nothing when it is about to 
   expect(palQueueNote("Vega", thread("running", "cursor"))).toBe("Vega reads this next");
   expect(palQueueNote("", thread("awaiting-approval", "codex"))).toBe("Answer above and your Pal reads this");
   expect(palQueueNote("Vega", thread("idle", "opencode"))).toBeNull();
+  expect(palQueueNote("Vega", thread("running", "antigravity"), "1.4.9")).toBe("Vega reads this next");
+  expect(palQueueNote("Vega", thread("running", "antigravity"), "1.5.14")).toBeNull();
 });

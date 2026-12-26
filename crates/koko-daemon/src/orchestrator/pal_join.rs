@@ -50,12 +50,12 @@ impl Orchestrator {
         let this = self.clone();
         let thread_id = thread.id;
         tokio::spawn(async move {
-            let settled = this.join_running_turn(queued).await;
+            let delivered = this.join_running_turn(queued).await;
             this.inner.queue_joining.lock().unwrap_or_else(|poison| poison.into_inner()).remove(&thread_id);
             this.release_queue_claim(thread_id, id);
-            // The next row may join now. A temporary refusal waits for the
+            // The next row may join now. A row still queued waits for the
             // worker's short timer instead, so it never spins.
-            if settled {
+            if delivered {
                 this.inner.queue_wakeup.notify_one();
             }
         });
@@ -97,8 +97,7 @@ impl Orchestrator {
             && self.queued_revoked(queued.id, &target).is_none())
     }
 
-    /// Returns whether the answer is final for this turn (delivered, or refused
-    /// for good), as opposed to worth another try shortly.
+    /// Returns whether the row left the queue.
     async fn join_running_turn(&self, queued: methods::QueuedMessage) -> bool {
         let (thread_id, id) = (queued.thread_id, queued.id);
         let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else {
@@ -119,24 +118,24 @@ impl Orchestrator {
         // Harnesses that only confirm a steer later (Cursor SDK, Grok) keep
         // the queue: a revert has to put the row back where it was.
         if live.session.steer_may_pend() {
-            return true;
+            return false;
         }
         let refused = |orchestrator: &Self| {
             orchestrator.inner.queue_refused.lock().unwrap_or_else(|poison| poison.into_inner()).insert((turn_id, id));
         };
         if self.inner.queue_refused.lock().unwrap_or_else(|poison| poison.into_inner()).contains(&(turn_id, id)) {
-            return true;
+            return false;
         }
         // The turn pinned its Plan or Default mode when it started.
         match (self.inner.store.meta_get(&format!("turn_interaction:{turn_id}")), self.inner.store.thread_get(thread_id)) {
             (Ok(pinned), Ok(Some(thread))) if pinned.as_deref().is_none_or(|mode| mode == thread.interaction_mode.as_str()) => {}
-            (Ok(_), Ok(_)) => return true,
+            (Ok(_), Ok(_)) => return false,
             (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%thread_id, %error, "could not check a Pal's running turn");
                 return false;
             }
         }
-        match self.steer_from(queued, SteerSource::Queue, Some(turn_id)).await {
+        match self.steer_from(queued.clone(), SteerSource::Queue, Some(turn_id)).await {
             Ok(sent) if !sent.queued => {
                 // Recording the steer already consumed the row in the store;
                 // this tells open clients to drop it from their queue.
@@ -153,12 +152,54 @@ impl Orchestrator {
                     Some(koko_drivers::DriverError::SteerFallback | koko_drivers::DriverError::Unsupported(_))
                 ) || error.downcast_ref::<image_capability::ImageInputRefused>().is_some()
                     || error.downcast_ref::<audio_capability::AudioInputRefused>().is_some();
-                if for_good {
+                let unanswered = error.downcast_ref::<SteerTimedOut>().is_some();
+                if for_good || unanswered {
                     refused(self);
                 }
-                for_good
+                // The agent may or may not have it, so only the person can send it again.
+                if unanswered
+                    && let Err(error) = self.emit(
+                        thread_id,
+                        None,
+                        EventPayload::MessageQueueUpdated { message: methods::QueuedMessage { paused: true, ..queued } },
+                    )
+                {
+                    tracing::warn!(%thread_id, %error, "could not pause a message the agent did not answer for");
+                }
+                false
             }
         }
+    }
+
+    /// Whether this response is being stopped: nothing queued may join it.
+    pub(super) fn turn_is_stopping(&self, live: &LiveSession, thread_id: ThreadId, turn_id: TurnId, response_id: Uuid) -> Result<bool> {
+        Ok(*live.steers.interrupted.lock().unwrap_or_else(|poison| poison.into_inner()) == Some(response_id)
+            // Stop is recorded before the interrupt reaches the turn.
+            || self.inner.store.meta_get(&format!("pal_stopped:{thread_id}"))?.is_some_and(|stopped| stopped == turn_id.to_string()))
+    }
+
+    /// Claude withdrew a steer it had not read (Stop): it was recorded as sent,
+    /// so it goes back to the queue under a new id. The stopped turn pauses it.
+    pub(super) fn requeue_withdrawn_steer(&self, thread_id: ThreadId, message_id: MessageId) -> Result<()> {
+        let Some((thread, turn_id, message)) = self.inner.store.steering_receipt(message_id)? else {
+            return Ok(());
+        };
+        if thread != thread_id {
+            return Ok(());
+        }
+        self.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id, message, paused: false })?;
+        let provider = self.provider_name(thread_id).unwrap_or("The agent");
+        self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Warning,
+                text: format!("{provider} stopped before it read your message. It's queued again."),
+                data: None,
+                problem: None,
+            },
+        )?;
+        Ok(())
     }
 
     /// `threads.send` from a person. A Pal chat takes it even while busy: it is

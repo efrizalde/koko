@@ -16,6 +16,7 @@ import { canCancelQueued, canMergeQueued, isQueueMergeRefusal, mergeConfirmation
 import { confirm } from "../ui/Alert";
 import type { QueueHold, QueuedMessage } from "../state/protocol";
 import { usePalForThread } from "../state/pals";
+import { useComposerProviders } from "../state/machineProviders";
 import { queueHoldNotice, queuedSummary } from "../../../../packages/koko-client/src/queueHold";
 import { orchestrationLabel } from "../state/orchestration";
 import { releaseQueueEdit } from "../state/queueEditLock";
@@ -79,7 +80,9 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
   // A Pal chat's messages join the running turn on their own: no Steer, and a line only when one has to wait.
   const pal = usePalForThread(threadId);
   const joins = !!pal && supportsPalJoin(threadId);
-  const note = joins && thread && !hold ? palQueueNote(pal.profile.name, thread) : null;
+  const providers = useComposerProviders(thread);
+  const version = providers.find((item) => item.kind === thread?.provider.kind)?.version;
+  const note = joins && thread && !hold ? palQueueNote(pal.profile.name, thread, version) : null;
 
   async function steer(item: QueuedMessage) {
     if (!turn || starting.current || hold || editingRef.current || !threadConnection(threadId).open ||

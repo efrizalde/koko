@@ -5,7 +5,7 @@
 import { randomUUID } from "expo-crypto";
 import { useCallback, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
-import { createPendingStore, noteAgentUpdateWait, settledPending, withPending, type PendingSend } from "../../../../packages/koko-client/src/pendingSends";
+import { createPendingStore, noteAgentUpdateWait, settledPending, settleReceipt, withPending, type PendingSend } from "../../../../packages/koko-client/src/pendingSends";
 import type { Block } from "./transcript";
 import type { UserMessage } from "./protocol";
 import { ConnectionClosedError } from "../../../../packages/koko-client/src/client";
@@ -58,8 +58,8 @@ async function attemptReconcile(send: ReconcilingSend<UserMessage>): Promise<Rec
   const pending = pendingSends.pendingFor(send.threadId).find((p) => p.id === send.id);
   if (!pending || pending.state !== "sending") return "delivered";
   try {
-    await rpc("threads.send", { thread_id: send.threadId, message: send.message, message_id: send.id });
-    pendingSends.update(send.threadId, send.id, { state: "accepted" });
+    const receipt = await rpc("threads.send", { thread_id: send.threadId, message: send.message, message_id: send.id });
+    settleReceipt(pendingSends, send.threadId, send.id, receipt);
     void loadThread(send.threadId).catch(() => {});
     return "delivered";
   } catch (e) {
@@ -100,9 +100,8 @@ export async function sendWithPending(threadId: string, message: UserMessage, ex
   if (existing) pendingSends.update(threadId, id, { state: "sending", error: undefined, dismissed: false });
   try {
     const receipt = await rpc("threads.send", { thread_id: threadId, message, message_id: id });
-    // Taken as a queued message (a busy Pal chat): the queue row is its one representation.
-    if (receipt.queued) pendingSends.remove(threadId, id);
-    else if (existing) pendingSends.update(threadId, id, { state: "accepted" });
+    // A first send has no pending entry yet, so only a retry or a queued answer changes anything.
+    settleReceipt(pendingSends, threadId, id, receipt);
     void loadThread(threadId).catch(() => {});
     return receipt;
   } catch (e) {

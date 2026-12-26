@@ -31,6 +31,7 @@ import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-cli
 import { Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
+import { useMachineLists } from '../composer/machineTarget.ts'
 import { usePalForThread } from '../pals/store.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse, DURATION, EASE, Rise, SwapOnChange, revealTransform } from '../motion/kit.tsx'
@@ -208,9 +209,10 @@ function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayDat
     const thread = s.threads.find(x => x.id === threadId)
     return thread?.status === 'running' && canSteer(thread.provider)
   })
+  const { providers } = useMachineLists(useApp(s => s.threads.find(x => x.id === threadId)?.machineId))
   const note = useApp(s => {
     const thread = joins && entries.length ? s.threads.find(x => x.id === threadId) : undefined
-    return thread ? palQueueNote(pal!.profile.name, thread) : null
+    return thread ? palQueueNote(pal!.profile.name, thread, providers.find(p => p.kind === thread.provider.kind)?.version) : null
   })
   // A reorder slides each moved row from its old place to its new one (paint-only, one row height per step).
   const slide = useQueueSlide(queued)

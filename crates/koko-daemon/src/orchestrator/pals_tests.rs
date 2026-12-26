@@ -194,6 +194,16 @@ impl RunningPal {
         until(async || self.fixture.orchestrator.queue_joining(self.thread.id).is_none()).await;
     }
 
+    /// The queue worker loops as fast as it is woken, so a pass that moved
+    /// nothing must leave no wake-up behind.
+    async fn assert_no_wakeup_after_a_drain(&self) {
+        let orchestrator = &self.fixture.orchestrator;
+        // Take the one wake-up earlier events may have stored.
+        let _ = tokio::time::timeout(Duration::from_millis(1), orchestrator.queue_changed()).await;
+        self.drain().await;
+        assert!(tokio::time::timeout(Duration::from_millis(50), orchestrator.queue_changed()).await.is_err(), "the worker would spin");
+    }
+
     async fn complete(&self) {
         self.fixture
             .orchestrator
@@ -278,7 +288,7 @@ async fn a_refused_join_stays_queued_and_runs_as_the_next_turn() {
         let pal = pal_chat(session).await;
         let row = pal.queue("next");
         pal.drain().await;
-        pal.drain().await;
+        pal.assert_no_wakeup_after_a_drain().await;
         assert_eq!(pal.queued(), vec![row.id]);
         assert_eq!(pal.steered(), Vec::<MessageId>::new());
         assert_eq!(pal.messages.lock().await.len(), 1);
@@ -397,4 +407,87 @@ async fn a_restart_sends_a_pals_waiting_message_once_and_a_stop_keeps_it_paused(
         assert_eq!(pal.queued(), vec![waiting.id]);
         assert_eq!(pal.steered(), vec![joined.id]);
     }
+}
+
+#[tokio::test]
+async fn a_pass_that_moves_nothing_wakes_no_one() {
+    // An interaction mode the running turn did not start with.
+    let pal = pal_chat(TestSession::default()).await;
+    let row = pal.queue("plan first");
+    pal.fixture.store.meta_set(&format!("turn_interaction:{}", pal.turn_id), "plan").unwrap();
+    pal.drain().await;
+    pal.assert_no_wakeup_after_a_drain().await;
+    assert_eq!(pal.queued(), vec![row.id]);
+}
+
+#[tokio::test]
+async fn nothing_joins_a_turn_that_is_being_stopped() {
+    for by_the_person in [true, false] {
+        let interrupts = Arc::new(AtomicUsize::new(0));
+        let pal = pal_chat(TestSession { interrupts: interrupts.clone(), ..Default::default() }).await;
+        // A card is open, so the message waits.
+        let mut thread = pal.fixture.store.thread_get(pal.thread.id).unwrap().unwrap();
+        thread.status = ThreadStatus::AwaitingApproval;
+        pal.fixture.store.thread_upsert(&thread).unwrap();
+        let row = pal.queue("typed at the card");
+        pal.drain().await;
+        let (orchestrator, thread_id) = (pal.fixture.orchestrator.clone(), pal.thread.id);
+        let stopping = tokio::spawn(async move {
+            if by_the_person {
+                orchestrator.stop_thread(thread_id, "test").await
+            } else {
+                orchestrator.interrupt_turn(thread_id, "test").await
+            }
+        });
+        until(async || interrupts.load(Ordering::SeqCst) == 1).await;
+        // The card is released and the dying turn runs for a moment.
+        thread.status = ThreadStatus::Running;
+        pal.fixture.store.thread_upsert(&thread).unwrap();
+        pal.drain().await;
+        assert_eq!(pal.steered(), Vec::<MessageId>::new(), "by_the_person: {by_the_person}");
+        pal.fixture
+            .orchestrator
+            .handle_driver_event(pal.thread.id, &pal.live, completed_response(StopReason::Interrupted))
+            .await
+            .unwrap();
+        stopping.await.unwrap().unwrap();
+        pal.drain().await;
+        assert_eq!(pal.queued(), vec![row.id]);
+        assert_eq!(pal.turns_started(), 1);
+        let thread = pal.fixture.store.thread_get(pal.thread.id).unwrap().unwrap();
+        assert!(matches!(pal.fixture.orchestrator.queue_hold_state(&thread).unwrap(), super::queue_hold::QueueHoldState::Held(_)));
+    }
+}
+
+#[tokio::test]
+async fn a_message_claude_takes_back_on_stop_returns_to_the_queue_paused() {
+    let pal = pal_chat(TestSession::default()).await;
+    let row = pal.queue("never read");
+    pal.drain().await;
+    assert_eq!(pal.steered(), vec![row.id]);
+    let withdrawn = DriverEvent::SteerSettled { steer_id: row.id.to_string(), outcome: koko_drivers::SteerOutcome::RevertToFollowup };
+    pal.fixture.orchestrator.handle_driver_event(pal.thread.id, &pal.live, withdrawn).await.unwrap();
+    pal.fixture
+        .orchestrator
+        .handle_driver_event(pal.thread.id, &pal.live, completed_response(StopReason::Interrupted))
+        .await
+        .unwrap();
+    pal.drain().await;
+    let queued = pal.fixture.store.queue_list(Some(pal.thread.id)).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_ne!(queued[0].id, row.id, "the old id is recorded as sent and would not send again");
+    assert_eq!(queued[0].message.plain_text(), "never read");
+    assert_eq!(pal.turns_started(), 1);
+}
+
+#[tokio::test]
+async fn a_join_the_harness_never_answers_frees_the_turn_and_pauses_the_row() {
+    // `steer_release` is never notified.
+    let pal = pal_chat(TestSession { steer_release: Some(Arc::new(tokio::sync::Notify::new())), ..Default::default() }).await;
+    let row = pal.queue("stuck");
+    pal.drain().await;
+    let queued = pal.fixture.store.queue_list(Some(pal.thread.id)).unwrap();
+    assert_eq!(queued.iter().map(|item| (item.id, item.paused)).collect::<Vec<_>>(), vec![(row.id, true)]);
+    assert_eq!(pal.steered(), Vec::<MessageId>::new());
+    assert!(pal.live.turn.try_lock().is_ok(), "Stop can take the turn again");
 }

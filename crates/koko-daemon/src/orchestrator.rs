@@ -959,6 +959,9 @@ pub(super) struct SteerTracker {
     /// The turn whose first message is still on its way to the agent. A queued
     /// follow-up must not join it yet (`pal_join.rs`).
     starting: std::sync::Mutex<Option<TurnId>>,
+    /// The response an interrupt was last asked for. Scoped by response id, so
+    /// the next turn or continuation is unaffected.
+    interrupted: std::sync::Mutex<Option<Uuid>>,
     /// Steers currently being submitted or awaiting `DriverEvent::SteerSettled`.
     pending: std::sync::Mutex<HashMap<MessageId, PendingSteer>>,
 }
@@ -1751,6 +1754,13 @@ pub(super) enum Admission {
     /// It waits in the thread's queue (a Coordinator's context is being refreshed).
     Queued,
 }
+
+/// How long a queued message may hold the turn lock while a harness takes it.
+const QUEUE_STEER_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+#[derive(Debug, thiserror::Error)]
+#[error("The agent did not answer in time, so the message stays queued.")]
+pub(super) struct SteerTimedOut;
 
 /// Who is steering a turn. Only a person's message may restart the turn on a
 /// newly selected target; Koko's own deliveries (agent results, thread
@@ -4798,6 +4808,10 @@ impl Orchestrator {
                 return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
             };
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
+            anyhow::ensure!(
+                source != SteerSource::Queue || !self.turn_is_stopping(&live, params.thread_id, active.id, active.response_id)?,
+                "The turn is stopping, so the message stays queued."
+            );
             live.touch();
             let active_id = active.id;
             let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
@@ -4814,7 +4828,15 @@ impl Orchestrator {
                 )?;
                 return Ok(methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false });
             }
-            match live.session.steer(&params.id.to_string(), &provider_message).await {
+            let steer_id = params.id.to_string();
+            let steer = live.session.steer(&steer_id, &provider_message);
+            // Stop needs the turn lock held here, so the queue's own steer is bounded.
+            let answer = if source == SteerSource::Queue {
+                tokio::time::timeout(QUEUE_STEER_TIMEOUT, steer).await.map_err(|_| SteerTimedOut)?
+            } else {
+                steer.await
+            };
+            match answer {
                 Ok(()) => {
                     self.emit(
                         params.thread_id,
@@ -5937,10 +5959,15 @@ impl Orchestrator {
             }
             return Err(anyhow!("thread has no live session"));
         };
-        let response_id = live.turn.lock().await.as_ref().map(|turn| turn.response_id);
-        if expected.is_some() && response_id != expected {
-            return Ok(());
-        }
+        let response_id = {
+            let turn = live.turn.lock().await;
+            let response_id = turn.as_ref().map(|turn| turn.response_id);
+            if expected.is_some() && response_id != expected {
+                return Ok(());
+            }
+            *live.steers.interrupted.lock().unwrap_or_else(|poison| poison.into_inner()) = response_id;
+            response_id
+        };
         // A failed turn registers its resend while it holds `live.turn`: one that did while Stop waited for
         // the lock has no turn left here, and ends through the resend instead.
         if response_id.is_none() && self.stop_resend(thread_id) {
@@ -9338,7 +9365,16 @@ impl Orchestrator {
             return Ok(());
         }
         if let DriverEvent::SteerSettled { steer_id, outcome } = &ev {
-            self.settle_pending_steer(thread_id, live, steer_id, *outcome)?;
+            // A steer already recorded as sent has no pending entry; Claude can still withdraw it.
+            let pending = steer_id
+                .parse::<MessageId>()
+                .is_ok_and(|id| live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner()).contains_key(&id));
+            match steer_id.parse::<MessageId>() {
+                Ok(id) if !pending && *outcome == koko_drivers::SteerOutcome::RevertToFollowup && !live.session.steer_may_pend() => {
+                    self.requeue_withdrawn_steer(thread_id, id)?;
+                }
+                _ => self.settle_pending_steer(thread_id, live, steer_id, *outcome)?,
+            }
             return Ok(());
         }
         // A subagent's own prose and tool calls belong to its child thread and
