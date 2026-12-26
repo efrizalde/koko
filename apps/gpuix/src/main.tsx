@@ -110,6 +110,18 @@ if (process.env.KOKO_GPUIX_SMOKE === '1') {
     createRequire(import.meta.url)(addon)
     await import('./App.tsx')
     readFileSync(new URL(`./assets/fonts/${FONTS[0]}`, import.meta.url))
+    // Importing the app doesn't start the lazy workers or load their packaged dependencies.
+    if (process.platform === 'win32') {
+      const math = await import('./transcript/math.ts')
+      const mermaid = await import('./transcript/mermaid.ts')
+      try {
+        if (!await math.renderMath('\\frac{a+b}{c}', '#27272a', 18)) throw Error('MathJax worker failed')
+        if (!await mermaid.renderMermaid('graph TD\nA-->B', true)) throw Error('Mermaid worker failed')
+      } finally {
+        math.releaseMath()
+        mermaid.releaseMermaid()
+      }
+    }
     if (out) writeFileSync(out, 'ok')
   } catch (error) {
     if (out) writeFileSync(out, error instanceof Error ? error.stack ?? errorMessage(error) : errorMessage(error))

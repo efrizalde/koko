@@ -25,6 +25,21 @@ and compare whole payload sizes because the JIT builds ship the addon separately
 Repeat in reverse order and check that all keys painted and stream deliveries
 succeeded before comparing timings. Neither flag allows installer creation.
 
+Before timing, run the packaged smoke check from PowerShell. It loads the
+native addon and asks both workers to render an SVG, without starting a daemon.
+
+```powershell
+$env:KOKO_GPUIX_SMOKE = '1'
+try {
+  foreach ($variant in 'control', 'trim', 'aot') {
+    $app = Start-Process -FilePath "dist/windows-$variant/payload/Koko.exe" -WindowStyle Hidden -Wait -PassThru
+    if ($app.ExitCode -ne 0) { throw "Smoke check failed for $variant" }
+  }
+} finally {
+  Remove-Item Env:KOKO_GPUIX_SMOKE
+}
+```
+
 ## Scenarios
 
 | Scenario | Composer context | Workers | Live stream |

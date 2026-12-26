@@ -64,10 +64,8 @@ for (const { name, source } of binaries) cpSync(source, path.join(payload, name 
 if (!aot) cpSync(addon, path.join(payload, 'gpuix-native.win32-x64-msvc.node'))
 // The embedded web view (`src/native/webview.ts` loads it from KOKO_GPUIX_RESOURCES, this folder).
 if (webview) cpSync(webview, path.join(payload, 'koko-webview.dll'))
-// Mermaid for transcript diagrams (`src/transcript/mermaid.ts` runs it in a hidden web view document).
-if (webview) cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(payload, 'mermaid.min.js'))
-// MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker, no web view needed).
-copyMathJax(root, payload)
+// The Mermaid worker bundles pele. Only the JIT math worker needs files on disk.
+if (!aot) copyMathJax(root, payload)
 writeFileSync(path.join(payload, 'version'), version)
 writePackagedReleaseTag(payload, version)
 cpSync(icon, path.join(payload, 'icon.ico'))
@@ -107,7 +105,7 @@ try {
   result = await Bun.build({
     entrypoints: appEntrypoints(root, 'packaging/entry-windows.ts'), target: 'bun',
     // Production React: the development build records a performance entry per component render and never clears them.
-    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+    define: { 'process.env.NODE_ENV': JSON.stringify('production'), KOKO_WINDOWS_AOT: String(aot) },
     compile: {
       ...(trim ? { aot, trim } : {}),
       target: 'bun-windows-x64', outfile: path.join(payload, 'Koko.exe'),
