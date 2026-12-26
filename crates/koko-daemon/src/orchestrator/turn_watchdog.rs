@@ -268,6 +268,7 @@ impl super::Orchestrator {
         );
         // Unwind the provider first, bounded: a wedged agent may never
         // answer the interrupt, and the turn must still fail.
+        *live.steers.interrupted.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(response_id);
         let answered = matches!(tokio::time::timeout(Duration::from_secs(5), live.session.interrupt()).await, Ok(Ok(())));
         // The interrupt may have settled the turn itself; the notice
         // above already names why. Fail it only while it is still the

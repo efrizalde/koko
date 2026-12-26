@@ -142,8 +142,8 @@ export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size =
 }
 
 /** A listed Pal's avatar; an uploaded picture is read once per revision, with Riri's bundled portrait as instant fallback. */
-export function PalAvatar({ pal, size = 20, radius, ring, testId }: { pal: Pal; size?: number; radius?: number; ring?: PalRingState; testId?: string }) {
-  const image = usePalAvatarFile(pal)
+export function PalAvatar({ pal, machineId, size = 20, radius, ring, testId }: { pal: Pal; /** The other computer this Pal lives on. */ machineId?: string; size?: number; radius?: number; ring?: PalRingState; testId?: string }) {
+  const image = usePalAvatarFile(pal, machineId)
   const fallback = pal.built_in && (pal.profile.avatar.kind === 'image' || pal.profile.avatar.kind === 'preset') ? RIRI_PORTRAIT : null
   return (
     <PalAvatarView

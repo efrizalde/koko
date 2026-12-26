@@ -66,6 +66,109 @@ export function promptLinkFromParams(
   })
 }
 
+/** Hosts whose web URLs name a repository in the first two path segments. */
+const TWO_SEGMENT_HOSTS = new Set(["github.com", "bitbucket.org", "codeberg.org"])
+const HOST_ALIASES: Record<string, string> = {
+  "ssh.github.com": "github.com",
+  "altssh.gitlab.com": "gitlab.com",
+}
+
+/**
+ * The origin a prompt link names, as `host/owner/repo`, or undefined when
+ * the value is a plain project name or path. Vendor web URLs resolve to
+ * their repository: `https://github.com/owner/repo/pull/45` and the clone
+ * forms `git@github.com:owner/repo.git` and `github.com/owner/repo` all
+ * read as `github.com/owner/repo`, matching the normalized origin a
+ * project carries. GitLab paths keep their subgroups and stop at the
+ * `/-/` web marker. Any other host keeps its whole path, the same shape
+ * the daemon stores for a clone URL, so a self-hosted origin still
+ * matches. Userinfo, ports, queries, and fragments never survive, so a
+ * credential riding in the link is neither matched nor shown.
+ */
+export function promptLinkRepoRemote(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  let text = value.trim()
+  if (text.startsWith("<") && text.endsWith(">")) text = text.slice(1, -1).trim()
+  if (!text || /[\s\\]/.test(text) || /^[a-z]:/i.test(text)) return undefined
+  let host: string
+  let path: string
+  const scp = /^[^/@]+@([^/:]+):(.+)$/.exec(text)
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    let url: URL
+    try { url = new URL(text) } catch { return undefined }
+    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol)) return undefined
+    host = url.hostname
+    path = url.pathname
+  } else if (scp) {
+    host = scp[1]!
+    path = scp[2]!
+  } else {
+    const slash = text.indexOf("/")
+    if (slash < 0) return undefined
+    host = text.slice(0, slash)
+    path = text.slice(slash + 1)
+    // A plain `owner/repo` or folder path has no dotted host segment.
+    if (!host.includes(".")) return undefined
+  }
+  host = host.toLowerCase().split(":")[0]!.replace(/^www\./, "")
+  host = HOST_ALIASES[host] ?? host
+  if (!/^[a-z0-9.-]+$/.test(host) || host.startsWith(".") || host.endsWith(".")) return undefined
+  let segments: string[]
+  try {
+    segments = path.split("/").filter(Boolean).map(segment => decodeURIComponent(segment).toLowerCase())
+  } catch { return undefined }
+  if (TWO_SEGMENT_HOSTS.has(host)) segments = segments.slice(0, 2)
+  else if (host === "gitlab.com") {
+    const marker = segments.indexOf("-")
+    if (marker >= 0) segments = segments.slice(0, marker)
+  }
+  if (segments.length < 2) return undefined
+  segments[segments.length - 1] = segments[segments.length - 1]!.replace(/\.git$/, "")
+  if (segments.some(segment => !segment || segment === "." || segment === ".." || /[\u0000-\u001f\u007f@]/.test(segment)))
+    return undefined
+  return `${host}/${segments.join("/")}`
+}
+
+/** How a named repo reads in a refusal: its origin, never a credential. */
+export function promptLinkRepoLabel(value: string): string {
+  return promptLinkRepoRemote(value)
+    ?? value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, "$1").replace(/^[^/@]+@/, "")
+}
+
+export interface PromptLinkProjectLike {
+  id: string
+  name: string
+  path: string
+  /** The project's normalized origin, as the daemon reports it. */
+  repo?: { remote?: string | null } | null
+  /** A group project's member origins. */
+  repos?: readonly { remote?: string | null }[] | null
+}
+
+/**
+ * The project a prompt link names, or undefined. A vendor URL matches
+ * only the project whose origin it is, group members included, and
+ * never falls back to a same-named project from another owner or host.
+ * A plain name or path matches by id, name, or path as before.
+ */
+export function findPromptLinkProject<T extends PromptLinkProjectLike>(
+  projects: readonly T[],
+  repo: string | undefined,
+): T | undefined {
+  if (!repo) return undefined
+  const remote = promptLinkRepoRemote(repo)
+  if (remote)
+    return projects.find(project =>
+      project.repo?.remote?.toLowerCase() === remote
+      || project.repos?.some(member => member.remote?.toLowerCase() === remote))
+  const wanted = repo.toLowerCase()
+  return projects.find(project =>
+    project.id.toLowerCase() === wanted
+    || project.name.toLowerCase() === wanted
+    || project.path.toLowerCase() === wanted
+    || project.path.toLowerCase().endsWith(`/${wanted}`))
+}
+
 /** Build a prompt link. Invisible characters are stripped before sharing. */
 export function promptLinkHref(link: Omit<PromptLink, "removedInvisible">): string {
   const params = new URLSearchParams({ text: link.text.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX) })

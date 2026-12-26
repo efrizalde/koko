@@ -124,6 +124,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
+                    features.push(koko_protocol::features::PAL_QUEUE_JOIN_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
@@ -141,6 +142,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
+                    features.push(koko_protocol::features::WORKTREE_MERGE_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
@@ -900,7 +902,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
             state.orchestrator.ensure_pal_awake(p.thread_id).map_err(|e| RpcError::new(codes::CONFLICT, e.to_string()))?;
-            let sent = state.orchestrator.send_client_message(p).await.map_err(|e| {
+            let sent = state.orchestrator.send_or_queue_for_pal(p).await.map_err(|e| {
                 let msg = e.to_string();
                 // A refusal that says what to do keeps its words (a file named `busy.png` is not a busy thread).
                 if msg.contains("busy") && crate::problem::typed(&e).is_none() { RpcError::new(codes::THREAD_BUSY, msg) } else { bad(e) }
@@ -3013,6 +3015,16 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.worktree_remove(p).await.map_err(bad)?)
         }
+        WorktreeMergePreview::NAME => {
+            let p: WorktreeMergePreviewParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.worktree_merge_preview(p).await.map_err(bad)?)
+        }
+        WorktreeMerge::NAME => {
+            let p: WorktreeMergeParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.worktree_merge(p).await.map_err(bad)?)
+        }
         ApprovalsRespond::NAME => {
             let p: ApprovalsRespondParams = parse(params)?;
             if ctx.principal.allowed_projects.is_some()
@@ -3686,6 +3698,17 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     if let Some(pid) = p.project_id {
         require_project(principal, pid)?;
     }
+    // Only an unrestricted, unbounded, all-kinds read proves a missing thread is gone (deleted while a
+    // client was closed). A project-restricted caller never sees other projects' rows, so absence in
+    // their list must not read as deletion.
+    let complete = principal.allowed_projects.is_none()
+        && p.project_id.is_none()
+        && p.parent_thread_id.is_none()
+        && p.include_archived
+        && p.include_subagents
+        && p.include_inbound
+        && p.since_seq.is_none()
+        && p.settled_limit.is_none();
     let head_seq = state.store.events_head_seq().map_err(internal)?;
     let mut threads = match p.since_seq {
         // Archived rows come back too: the client drops them.
@@ -3775,7 +3798,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     if principal.allowed_projects.is_some() {
         archived.retain(|count| principal.allows_project(count.project_id));
     }
-    Ok(ThreadsListResult { threads, activity, head_seq: Some(head_seq), omitted, archived })
+    Ok(ThreadsListResult { threads, activity, head_seq: Some(head_seq), omitted, archived, complete })
 }
 
 /// `settled_limit`: per project keep every active thread (pinned, running, awaiting approval, or with an activity

@@ -97,6 +97,7 @@ function SaveToNote({ capture }: { capture: Capture }) {
   const t = useTheme()
   const all = useNotes((s) => s.notes)
   const [query, setQuery] = useState('')
+  const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
   const [active, setActive] = useState(0)
   const guard = useRef(false)
@@ -105,7 +106,7 @@ function SaveToNote({ capture }: { capture: Capture }) {
   const choose = async (id: string | null) => {
     if (guard.current) return
     guard.current = true; setBusy(true)
-    const body = savedMessageMarkdown(capture.text, capture.threadTitle, capture.threadId, capture.seq, capture.excerpt)
+    const body = savedMessageMarkdown(capture.text, capture.threadTitle, capture.threadId, capture.seq, capture.excerpt, comment)
     try {
       let note
       if (!id) {
@@ -126,6 +127,7 @@ function SaveToNote({ capture }: { capture: Capture }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}><Label color={t.text} weight={500}>Save to note</Label>
       <TextField testId="save-note-search" autoFocus label="Search notes" placeholder="Search notes" value={query} onChange={(value) => { setQuery(value); setActive(0) }} width="100%" onSubmit={() => void choose(choices[active]?.id ?? null)} onKeyDown={(e) => { if (e.key === 'down') setActive((at) => (at + 1) % choices.length); if (e.key === 'up') setActive((at) => (at - 1 + choices.length) % choices.length) }} />
       <virtual-list style={{ height: Math.min(320, choices.length * 36) }}>{choices.map((note, i) => <div key={note?.id ?? 'new'} testId={`save-note-${note?.id ?? 'new'}`} onClick={() => void choose(note?.id ?? null)} style={{ display: 'flex', alignItems: 'center', padding: 8, borderRadius: 6, backgroundColor: active === i ? t.hover : undefined, cursor: 'pointer', opacity: busy ? 0.5 : 1 }}><Label color={t.text} size={13} truncate>{note ? noteTitle(note) : '+ New note'}</Label></div>)}</virtual-list>
+      <TextField testId="save-note-comment" label="Comment" placeholder="Add a comment (optional)" value={comment} onChange={setComment} width="100%" disabled={busy} onSubmit={() => void choose(choices[active]?.id ?? null)} />
     </div>
   </Dialog>
 }

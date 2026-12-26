@@ -161,7 +161,7 @@ test("the composer input speaks why a thread cannot take a message", () => {
   assert.match(thread, /placeholder=\{composerPlaceholder\}/);
   assert.match(
     thread,
-    /composerPlaceholder =\s*composerBlockedReason \?\?\s*\(subagentWorking \? "Message this subagent\u2026" : undefined\)/,
+    /composerPlaceholder =\s*composerBlockedReason \?\?\s*\(subagentWorking\s*\? "Message this subagent\u2026"\s*: pal\s*\? palPlaceholder\(/,
   );
   const blockedBlock = thread.slice(
     thread.indexOf("const composerBlockedReason"),
