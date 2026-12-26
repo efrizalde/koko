@@ -1,7 +1,7 @@
 // What a settled thread left running (#297): processes and ports its agent or terminals started, with Stop all and a
 // Stop per process. Shown above the archived strip, and above the composer once an idle thread settles. Read once
 // when the thread settles or is opened, never polled.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { MachineId, Thread, ThreadCleanup, ThreadProcess } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { glyph, Icon } from '../icons.tsx'
@@ -12,6 +12,7 @@ import { threadClient, threadClientOrNull, useThreadLive } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
 import { muted } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
+import { settledStopResult, settledWorkSpoken } from './settledWorkSpoken.ts'
 
 const SHOWN = 4
 const TABULAR = { fontVariantNumeric: 'tabular-nums' } as never
@@ -27,6 +28,9 @@ export function settledHeadline(processes: readonly ThreadProcess[]): string {
 export function SettledWork({ thread, machineId }: { thread: Thread; machineId?: MachineId }) {
   const [cleanup, setCleanup] = useState<ThreadCleanup | null>(null)
   const [busy, setBusy] = useState<'all' | number | null>(null)
+  const [spoken, setSpoken] = useState<{ key: string; stopping: string | null; result: string }>({ key: '', stopping: null, result: '' })
+  const stopping = useRef(false)
+  const spokenKey = `${machineId ?? ''}:${thread.id}`
   const { settings } = useSettings()
   const live = useThreadLive(thread.id, machineId)
   // Only a thread that can be settled is asked: archived, or in a project that settles idle threads.
@@ -38,19 +42,41 @@ export function SettledWork({ thread, machineId }: { thread: Thread; machineId?:
     void client.call('cleanup.thread', { thread_id: thread.id }).then((next) => { if (live) setCleanup(next) }, () => { if (live) setCleanup(null) })
     return () => { live = false }
   }, [thread.id, thread.status, machineId, settles, live])
-  if (!cleanup?.settled || cleanup.processes.length === 0) return null
   const stop = async (pid?: number) => {
+    if (stopping.current) return
     const client = threadClient(thread.id, machineId)
     if (!client) return
+    const target = pid ? cleanup?.processes.find((process) => process.pid === pid)?.name ?? `process ${pid}` : null
+    stopping.current = true
     setBusy(pid ?? 'all')
+    setSpoken({ key: spokenKey, stopping: target ? `Stopping ${target}.` : 'Stopping everything this thread started.', result: '' })
     try {
       const result = await client.call('cleanup.thread.stop', { thread_id: thread.id, ...(pid ? { pids: [pid] } : {}) })
       setCleanup(result.cleanup)
+      setSpoken({
+        key: spokenKey,
+        stopping: null,
+        result: settledStopResult({
+          target,
+          stopped: result.stopped.length,
+          skipped: (result.skipped ?? []).map((skipped) => skipped.reason),
+          remaining: result.cleanup.processes.length,
+        }),
+      })
     } catch (e) {
+      setSpoken({ key: spokenKey, stopping: null, result: '' })
       toastProblem(e, { action: 'stop what this thread started', projectId: thread.project_id })
-    } finally { setBusy(null) }
+    } finally { stopping.current = false; setBusy(null) }
   }
-  return <div style={{ display: 'flex', width: '100%', paddingBottom: 8 }}><SettledWorkView cleanup={cleanup} busy={busy} onStop={(pid) => void stop(pid)} /></div>
+  const line = spoken.key === spokenKey ? settledWorkSpoken(spoken) : ''
+  return (
+    <>
+      <div testId="settled-work-announcer" role="status" aria-live="polite" aria-label={line} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      {cleanup?.settled && cleanup.processes.length > 0 && (
+        <div style={{ display: 'flex', width: '100%', paddingBottom: 8 }}><SettledWorkView cleanup={cleanup} busy={busy} onStop={(pid) => void stop(pid)} /></div>
+      )}
+    </>
+  )
 }
 
 /** The card for given processes; `settled.fixture.tsx` renders it with sample data. */
