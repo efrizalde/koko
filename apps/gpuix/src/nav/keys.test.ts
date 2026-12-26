@@ -303,6 +303,46 @@ describe('assignable settle or reopen thread', () => {
   })
 })
 
+describe('bindable Search shortcut', () => {
+  test('the shipped chord toggles the palette, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(true)
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    setCommandBinding('open-search', 'alt+k')
+    press('k', { cmd: true })
+    expect(getNav().paletteOpen).toBe(false)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('open-search', null)
+    press('k', { alt: true })
+    expect(getNav().paletteOpen).toBe(true)
+    setNav({ paletteOpen: false })
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ paletteOpen: false })
+    noteTerminalFocus(true)
+    try {
+      press('k', { ctrl: true })
+      expect(getNav().paletteOpen).toBe(false)
+      setCommandBinding('open-search', 'alt+k')
+      press('k', { alt: true })
+      expect(getNav().paletteOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      setNav({ paletteOpen: false })
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable Settings shortcut', () => {
   test('the shipped chord opens, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
@@ -335,6 +375,46 @@ describe('bindable Settings shortcut', () => {
       setCommandBinding('open-settings', 'ctrl+shift+,')
       press(',', { ctrl: true, shift: true })
       expect(getNav().settingsOpen).toBe(true)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
+describe('bindable New chat shortcut', () => {
+  test('the shipped chord opens a chat, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setNav({ page: 'notes', settingsOpen: true, paletteOpen: true })
+    press('n', { cmd: true })
+    expect(getNav().page).toBe('home')
+    expect(getNav().settingsOpen).toBe(false)
+    expect(getNav().paletteOpen).toBe(false)
+    expect(getNav().keyboardNav).toBe(true)
+    setCommandBinding('new-chat', 'alt+n')
+    setNav({ page: 'notes' })
+    press('n', { cmd: true })
+    expect(getNav().page).toBe('notes')
+    press('n', { alt: true })
+    expect(getNav().page).toBe('home')
+    setCommandBinding('new-chat', null)
+    setNav({ page: 'notes' })
+    press('n', { alt: true })
+    expect(getNav().page).toBe('notes')
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    setNav({ page: 'notes' })
+    noteTerminalFocus(true)
+    try {
+      press('n', { ctrl: true })
+      expect(getNav().page).toBe('notes')
+      setCommandBinding('new-chat', 'ctrl+shift+n')
+      press('n', { ctrl: true, shift: true })
+      expect(getNav().page).toBe('home')
     } finally {
       noteTerminalFocus(false)
       resetAllBindings()

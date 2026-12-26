@@ -48,7 +48,7 @@ export default function PalPanel() {
   const capabilities = pal.profile.capabilities;
   const model = capabilities?.model;
   const provider = model?.provider ? app.providers.find((item) => item.kind === model.provider!.kind) : undefined;
-  const modelName = model?.model ? (findModel(provider?.models ?? [], model.model)?.display_name ?? model.model) : "Default";
+  const modelName = model?.model ? (findModel(provider?.models ?? [], model.model)?.display_name ?? model.model) : "Choose a model";
   const edit = (page: "profile" | "soul" | "user_context") => router.push({ pathname: "/pal-edit", params: { palId: pal.id, page } });
   const paused = pal.status === "paused";
 

@@ -7,13 +7,15 @@ import { iconGap, markSlot, rowIndent } from './sidebar/marks.tsx'
 import { Icon } from './icons.tsx'
 import { N } from './nav/glyphs.ts'
 import { newThread, openThread } from './nav/history.ts'
+import { chordCaps, useCommandChord } from './nav/keybindings.ts'
 import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
-import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
+import { buildRows, filterSummary, isFiltering, type Row, type SidebarInput } from './sidebar/model.ts'
+import { sidebarFilterSpoken } from './sidebar/filterSpoken.ts'
 import { planOpens, revealPlan } from './sidebar/reveal.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
@@ -108,6 +110,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
   const paletteOpen = useNav((s) => s.paletteOpen)
+  const searchChord = useCommandChord('open-search')
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
@@ -159,6 +162,9 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
     [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
   )
   const rows = useMemo(() => buildRows(rowInput), [rowInput])
+  const filterShowing = rows.filter((row) => row.kind === 'thread').length
+  const filterEmpty = rows.find((row) => row.kind === 'message' && row.clearFilter)
+  const filterSpoken = sidebarFilterSpoken(isFiltering(filter), filterSummary(filter), filterShowing, filterEmpty?.kind === 'message' ? filterEmpty.text : '')
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
     setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
@@ -471,6 +477,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   }, [entries, listNode, renderer])
   const activeRegion = useActiveRegion()
   const keyboardNav = useNav((s) => s.keyboardNav)
+  const newChatChord = useCommandChord('new-chat')
   const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
   // After Settings the panel is already at full width. Include the header and
@@ -524,7 +531,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
           size="sm"
           glyph={15}
           label="Search"
-          tooltip={['Search (⌘K)']}
+          tooltip={[searchChord ? `Search (${chordCaps(searchChord).join('')})` : 'Search']}
           tooltipSide="bottom"
           onClick={() => setNav({ paletteOpen: true })}
           testId="sidebar-search"
@@ -537,7 +544,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
           icon={N.newThread}
           motion="newThread"
           label="New chat"
-          shortcut={['⌘', 'N']}
+          shortcut={newChatChord ? chordCaps(newChatChord) : undefined}
           active={freeDraftSelected}
           draft={!!composerDrafts['free:main']}
           onClick={() => newThread()}
@@ -548,6 +555,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       <PalsSection />
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+        <div testId="sidebar-filter-announcer" role="status" aria-live="polite" aria-label={filterSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SidebarMachines.Provider value={machineNames}>
           <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
@@ -687,7 +695,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
       const o = b as typeof a
       return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
         a.activityProject === o.activityProject && a.activityProjectName === o.activityProjectName && a.settle === o.settle &&
-        a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails
+        a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails && a.compareLabel === o.compareLabel
     }
     case 'child': {
       const o = b as typeof a
@@ -749,6 +757,7 @@ function renderRow(row: Row, ctx: RowContext) {
           activityProject={row.activityProject}
           activityProjectName={row.activityProjectName}
           settle={row.settle}
+          compareLabel={row.compareLabel}
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
