@@ -42,6 +42,7 @@ test('caps read as macOS glyphs for Kbd to convert', () => {
   expect(chordCaps(parseChord('mod+shift+q')!)).toEqual(['⌘', '⇧', 'Q'])
   expect(chordCaps(parseChord('q')!)).toEqual(['Q'])
   expect(chordCaps(parseChord('shift+f6')!)).toEqual(['⇧', 'F6'])
+  expect(chordCaps(parseChord('mod+shift+enter')!)).toEqual(['⌘', '⇧', '↵'])
 })
 
 test('built-in collisions are named, free chords are not', () => {
@@ -251,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(33)
+  expect(searchCommands('')).toHaveLength(34)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -574,8 +575,8 @@ test('open parent thread ships per platform and rebinds like the rest', () => {
     expect(builtinCollision(parseChord('mod+up')!)).toBeNull()
     expect(chordOwners(parseChord('mod+up')!).commands.map((owner) => owner.command.id)).toEqual(['open-parent-thread'])
     expect(searchCommands('open parent').map(command => command.id)).toEqual(['open-parent-thread'])
-    // Edit newest queued follow-up matches the same tokens through its label.
-    expect(searchCommands('mod+up').map(command => command.id)).toEqual(['open-parent-thread', 'edit-newest-queued'])
+    // The queued follow-up commands match the same tokens through their labels.
+    expect(searchCommands('mod+up').map(command => command.id)).toEqual(['open-parent-thread', 'edit-newest-queued', 'send-oldest-queued'])
   } finally { restore() }
   restore = setKeyPlatform('linux')
   try {
@@ -628,4 +629,19 @@ test('split right and down ship on mod+\\ and mod+shift+\\, listed and rebindabl
   resetAllBindings()
   expect(formatChord(commandChord('split-right')!)).toBe('mod+\\')
   expect(formatChord(commandChord('split-down')!)).toBe('mod+shift+\\')
+})
+
+test('send oldest queued ships on mod+shift+enter, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'send-oldest-queued')?.defaultChord)!
+  expect(chord).toEqual({ key: 'enter', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('send-oldest-queued')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['send-oldest-queued'])
+  expect(searchCommands('send oldest').map((command) => command.id)).toEqual(['send-oldest-queued'])
+  setCommandBinding('send-oldest-queued', 'mod+shift+d')
+  expect(commandChord('send-oldest-queued')?.key).toBe('d')
+  setCommandBinding('send-oldest-queued', null)
+  expect(commandChord('send-oldest-queued')).toBeNull()
+  resetCommandBinding('send-oldest-queued')
+  expect(commandChord('send-oldest-queued')).toEqual(chord)
 })

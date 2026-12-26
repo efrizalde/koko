@@ -11,6 +11,7 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   const t = useTheme()
   const stashChord = useCommandChord('stash-draft')
   const editQueuedChord = useCommandChord('edit-newest-queued')
+  const sendOldestChord = useCommandChord('send-oldest-queued')
   const rows: [string, string[]][] = [
     [running ? steer ? 'Steer now' : 'Queue follow-up' : 'Send', ['↵']],
   ]
@@ -21,7 +22,7 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   if (stashChord) rows.push(['Stash prompt', chordCaps(stashChord)])
   if (!launch) {
     if (editQueuedChord) rows.push(['Edit last queued message', chordCaps(editQueuedChord)])
-    if (canSteer) rows.push(['Send oldest queued now', ['⌘', '⇧', '↵']])
+    if (canSteer && sendOldestChord) rows.push(['Send oldest queued now', chordCaps(sendOldestChord)])
     rows.push(['Move focused queued message', ['⌥', '↑', '↓']], ['Recall prompt', ['↑', '↓']])
   }
   rows.push(['Select suggestion', ['Tab', '↵']])

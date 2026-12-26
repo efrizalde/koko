@@ -170,15 +170,17 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /**
- * Composer commands (#35): stashing the draft ships on mod+shift+s and
- * editing the newest queued follow-up on mod+shift+e, so a person whose
- * editor or window manager owns either can move or unassign it. The
+ * Composer commands (#35): stashing the draft ships on mod+shift+s,
+ * editing the newest queued follow-up on mod+shift+e, and sending the
+ * oldest queued follow-up on mod+shift+enter, so a person whose editor
+ * or window manager owns any of them can move or unassign it. The
  * composer handler (`Composer.tsx`) owns the surface guards; a shipped
  * default yields to an explicit binding on the same chord.
  */
 export const COMPOSER_COMMANDS: readonly BindableCommand[] = [
   { id: 'stash-draft', label: 'Stash draft', defaultChord: 'mod+shift+s', context: 'Composer' },
   { id: 'edit-newest-queued', label: 'Edit newest queued follow-up', defaultChord: 'mod+shift+e', context: 'Composer' },
+  { id: 'send-oldest-queued', label: 'Send oldest queued follow-up', defaultChord: 'mod+shift+enter', context: 'Composer' },
 ]
 
 /** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period
@@ -259,16 +261,16 @@ export function chordMatches(chord: Chord, event: { key?: string | null; keyChar
   return [event.key, event.keyChar].some((name) => !!name && chordKeyName(name, chord.shift) === chord.key)
 }
 
-const ARROW_CAPS: Record<string, string> = { up: '↑', down: '↓', left: '←', right: '→' }
-
 /** The chord as key caps for `Kbd` (macOS glyphs; converted off macOS there). */
+const KEY_CAPS: Record<string, string> = { enter: '↵', escape: '⎋', tab: '⇥', backspace: '⌫', delete: '⌦', up: '↑', down: '↓', left: '←', right: '→' }
+
 export function chordCaps(chord: Chord): string[] {
   return [
     ...(chord.mod ? ['⌘'] : []),
     ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
-    ARROW_CAPS[chord.key] ?? (chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key),
+    KEY_CAPS[chord.key] ?? (chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key),
   ]
 }
 
@@ -285,7 +287,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+[', label: 'Back' },
   { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
-  { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
   { chord: 'mod+0', label: 'Actual size' },
