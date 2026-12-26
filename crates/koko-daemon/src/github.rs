@@ -1627,6 +1627,7 @@ fn clear_readonly_tree(root: &Path) -> std::io::Result<()> {
                 permissions = std::fs::Permissions::from_mode(mode);
             }
             #[cfg(not(unix))]
+            #[allow(clippy::permissions_set_readonly_false, reason = "Unix uses owner-only PermissionsExt above")]
             permissions.set_readonly(false);
             std::fs::set_permissions(&path, permissions)?;
         }

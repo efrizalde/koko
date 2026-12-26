@@ -153,7 +153,6 @@ expression: schema_for!(SchedulesMoveParams)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

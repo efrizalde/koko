@@ -614,7 +614,6 @@ expression: schema_for!(TaskItemsFollowupParams)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

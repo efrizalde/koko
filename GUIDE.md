@@ -33,7 +33,7 @@ A running turn does not lock the composer.
 | You want to | Do this |
 | :--- | :--- |
 | Send something for later | **Queue follow-up**. It goes when the current work finishes. You can edit a queued message in place. |
-| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Grok Build, Cursor, Pi, Oh My Pi, Antigravity and Muse Code. Other agents queue instead. |
+| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Grok Build, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
 | Ask without interrupting | `/btw` asks a side question, answered from the transcript so far. The running agent never sees it. |
 | Stop | **Stop generation**, or `/stop`. |
 | Keep it on one objective | Set a thread goal. It is sent with every turn until you pause or clear it. |
@@ -182,7 +182,7 @@ koko watch
 
 Use **Resume session**, `/resume`, `/sessions`, the project menu, or the command palette. Filter saved sessions by harness and project, then search by title, directory, or native ID. Choosing an already imported session reopens its Koko thread, including archived ones. The import reads existing messages and tool history up to 64 MB. It keeps the original working directory and does not rerun tools, reconstruct old checkpoints, or attribute historical costs to Koko.
 
-Claude Code, Codex, OpenCode, Pi, Oh My Pi, Grok Build, Cursor, and Muse Code are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
+Claude Code, Codex, OpenCode, Pi, Oh My Pi, Grok Build, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
 
 ```sh
 koko sessions --provider codex --query "session picker"
@@ -194,7 +194,7 @@ koko send <returned-thread-id> "Pick up the investigation from here."
 
 ## Decide how much authority each agent gets
 
-The default for new threads and imports is Supervised where supported. Explicit permission requests either map to an enforceable provider mode or fail. A provider that lacks a restricted mode cannot silently obtain Full access. This is relevant for legacy Antigravity, Pi/OMP Auto, Muse Code's edits, and interactive approval modes on Cursor SDK.
+The default for new threads and imports is Supervised where supported. Explicit permission requests either map to an enforceable provider mode or fail. A provider that lacks a restricted mode cannot silently obtain Full access. This is relevant for legacy Antigravity, Pi/OMP Auto, and interactive approval modes on Cursor SDK.
 
 | Harness | Full access behavior |
 | :--- | :--- |
@@ -203,7 +203,6 @@ The default for new threads and imports is Supervised where supported. Explicit 
 | OpenCode | Applies a wildcard allow rule. |
 | Pi and OMP | Uses their yolo approval behavior. |
 | Cursor SDK | Disables its sandbox and automatic review. |
-| Muse Code | Starts with `--disable-sandbox` and allows every request. |
 
 Koko records automatic tool approvals in Full access. Provider questions, plan confirmation, forms, elicitations, and secret delivery still await an answer. For idle threads, Claude and OMP resume under the new mode, while Codex, Pi, Cursor, and OpenCode 2 can switch in place. OpenCode 1 keeps its launch-time rules and Koko handles resulting approvals. During a running turn, the new launch mode begins after the turn while Koko allows permission requests already arriving.
 
@@ -239,32 +238,6 @@ Cursor's agent is Grok Build now, so Koko lists them as one harness. Install the
 The model picker shows Grok's own names, reasoning efforts, speed and context sizes. All four permission modes, Plan, questions, steering and subagents work.
 
 Chats you started on Cursor keep running on Cursor's SDK with their sign-in. New chats, schedules and delegated agents that still ask for Cursor run on Grok Build with the same model. They stay on Cursor while the host has no signed-in Grok Build that lists that model.
-
-<a id="muse-code"></a>
-
-### Muse Code
-
-Install Meta's `muse` CLI on the daemon host, version 1.4.3 or later:
-
-```sh
-curl -fsSL https://dev.meta.ai/install.sh | bash
-```
-
-On Windows, run `irm https://dev.meta.ai/install.ps1 | iex` in PowerShell, then `muse sandbox windows setup` once. Until that is done, Muse refuses every command outside Full access.
-
-Sign in under **Settings → Accounts → Add account → Muse Code**. The page shows a code: check that it matches the one Koko shows. Each account keeps its own login and shares your skills and conversations. To pay by API key instead, set `META_API_KEY` in Muse Code's environment under **Settings → Agent providers**. A key that is only in your shell is ignored, so it is never billed by accident.
-
-None of Muse's permission profiles ask before it edits a file in the project, so Koko does not offer Ask for approval:
-
-| Mode | What Muse does |
-| :--- | :--- |
-| Approve edits | Edits files freely and asks before commands and other tools. |
-| Approve for me | Muse's own reviewer decides, and asks you when it is unsure. |
-| Full access | No sandbox and no questions. |
-
-New chats use Approve edits when your default is Ask for approval. Plan mode writes nothing. A side chat starts in Plan mode for the same reason.
-
-Muse's skills appear when you type `/`, with `/goal` to set, pause, resume or clear its goal. Koko can compact, steer, fork and rewind a Muse chat, and follows its subagents and background commands. A workflow's agents show their progress only.
 
 <a id="cursor-sdk"></a>
 
