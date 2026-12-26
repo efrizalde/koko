@@ -73,7 +73,6 @@ export const SETTINGS_SECTIONS = [
   section('acp-agents', 'agents', 'More agents', 'browse catalog agents you can add acp registry agent client protocol add agents local command api key goose gemini'),
   section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
   section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),
-  section('muse', 'agents', 'Muse Code', 'muse meta api key billing'),
   // Tools
   section('tools-gateway', 'tools', 'MCP gateway', 'mcp gateway offer servers to agents turn on off'),
   section('tools-servers', 'tools', 'Servers', 'mcp servers add server command address token secret header environment remove scope projects agents'),

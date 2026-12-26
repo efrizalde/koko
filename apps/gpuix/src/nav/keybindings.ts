@@ -124,6 +124,12 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'undo-sidebar-action', label: 'Undo sidebar action', defaultChord: 'mod+z', context: 'Sidebar' },
   { id: 'rename-thread', label: 'Rename', defaultChord: 'f2', context: 'Thread list' },
   { id: 'mark-thread-unread', label: 'Mark thread unread', defaultChord: 'mod+shift+u', context: 'Thread' },
+  // Snooze (#35): mod+shift+z ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // the shipped chord already reaches the app from a focused terminal
+  // (Ctrl+Shift is the window's there); a recorded chord is the explicit
+  // override for chords a terminal would otherwise keep (`nav/keys.ts`).
+  { id: 'snooze-thread', label: 'Snooze thread', defaultChord: 'mod+shift+z', context: 'Thread' },
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
   { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
 ]
@@ -229,7 +235,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+t', label: 'Reopen tab' },
-  { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
   { chord: 'mod+\\', label: 'Split' },

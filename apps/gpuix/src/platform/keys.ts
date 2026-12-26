@@ -83,7 +83,6 @@ export const SHORTCUT = {
   get back() { return isMacKeys() ? '⌘[' : '⌥←' },
   get forward() { return isMacKeys() ? '⌘]' : '⌥→' },
   get openParent() { return isMacKeys() ? '⌘↑' : '⌥↑' },
-  get snooze() { return '⌘⇧Z' },
   get nextAttention() { return '⌘⇧A' },
   /** Copy the active surface's link or path (#332); off macOS this is also the terminal's copy chord, and a terminal selection wins there. */
   get copySurface() { return '⌘⇧C' },

@@ -188,7 +188,6 @@ expression: schema_for!(ThreadsCreateParams)
         "cursor",
         "antigravity",
         "grok-build",
-        "muse",
         "acp"
       ]
     },

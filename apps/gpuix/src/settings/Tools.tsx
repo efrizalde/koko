@@ -25,6 +25,7 @@ import { useResource } from './resource.ts'
 import { toolsSpoken } from './toolsSpoken.ts'
 import { S } from './glyphs.ts'
 import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
+import { toolsActionSpoken, type ToolsAction } from './toolsActionSpoken.ts'
 import { toolsServerSheetSpoken, type ServerSheetAction } from './toolsServerSheetSpoken.ts'
 
 export function Tools() {
@@ -32,6 +33,7 @@ export function Tools() {
   const gateway = useResource('mcp_gateway.get', {})
   const [latest, setLatest] = useState<McpGatewayView | null>(null)
   const [busy, setBusy] = useState('')
+  const [actionSpoken, setActionSpoken] = useState<ToolsAction | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [editing, setEditing] = useState<McpGatewayServerView | 'new' | null>(null)
   const [adding, setAdding] = useState<McpGatewayFoundServer | null>(null)
@@ -40,18 +42,29 @@ export function Tools() {
   const projects = useApp((s) => s.projects)
   const view = latest ?? gateway.data
   const projectName = (id: ProjectId) => projects.find((project) => project.id === id)?.name
-  const run = async (key: string, action: string, call: () => Promise<McpGatewayView | void>) => {
-    setBusy(key); setError(null)
+  const run = async (key: string, action: string, busyLine: ToolsAction, call: () => Promise<{ view?: McpGatewayView; done: ToolsAction }>) => {
+    setBusy(key); setActionSpoken(busyLine); setError(null)
     try {
-      const next = await call()
+      const { view: next, done } = await call()
       if (next) setLatest(next)
+      setActionSpoken(done)
       gateway.refresh()
       found.refresh()
-    } catch (e) { setError(failure(action, e)) } finally { setBusy('') }
+    } catch (e) { setActionSpoken(null); setError(failure(action, e)) } finally { setBusy('') }
   }
-  const setEnabled = (enabled: boolean) => void run('gateway', enabled ? 'turn the gateway on' : 'turn the gateway off', () => requireClient().call('mcp_gateway.set_enabled', { enabled }))
-  const toggleServer = (entry: McpGatewayServerView, enabled: boolean) => void run(entry.server.name, `turn ${entry.server.name} ${enabled ? 'on' : 'off'}`, () => requireClient().call('mcp_gateway.save_server', { server: { ...entry.server, enabled } }))
-  const check = (entry: McpGatewayServerView) => void run(entry.server.name, `start ${entry.server.name}`, async () => { await requireClient().call('mcp_gateway.check', { name: entry.server.name }) })
+  const setEnabled = (enabled: boolean) => void run('gateway', enabled ? 'turn the gateway on' : 'turn the gateway off', { kind: 'gateway', enabled, done: false }, async () => {
+    const view = await requireClient().call('mcp_gateway.set_enabled', { enabled })
+    return { view, done: { kind: 'gateway', enabled: view.enabled, done: true } }
+  })
+  const toggleServer = (entry: McpGatewayServerView, enabled: boolean) => void run(entry.server.name, `turn ${entry.server.name} ${enabled ? 'on' : 'off'}`, { kind: 'server', name: entry.server.name, enabled, done: false }, async () => {
+    const view = await requireClient().call('mcp_gateway.save_server', { server: { ...entry.server, enabled } })
+    const landed = view.servers.find((server) => server.server.name === entry.server.name)
+    return { view, done: { kind: 'server', name: entry.server.name, enabled: landed ? landed.server.enabled !== false : enabled, done: true } }
+  })
+  const check = (entry: McpGatewayServerView) => void run(entry.server.name, `start ${entry.server.name}`, { kind: 'check', name: entry.server.name }, async () => {
+    const landed = await requireClient().call('mcp_gateway.check', { name: entry.server.name })
+    return { done: { kind: 'check', name: entry.server.name, statusLine: serverStatus(landed, true).line } }
+  })
   const on = view?.enabled ?? false
   const servers = view ? serverOrder(view.servers) : []
   const full = !!view && view.servers.length >= view.max_servers
@@ -64,6 +77,7 @@ export function Tools() {
   const saved = (next: McpGatewayView) => { setLatest(next); gateway.refresh(); found.refresh() }
   return <>
     <div testId="tools-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <div testId="tools-action-announcer" role="status" aria-live="polite" aria-label={toolsActionSpoken(actionSpoken)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 24 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><SearchField testId="tools-search" label="Search servers" placeholder="Search servers" value={query} onChange={setQuery} width="100%" interceptKeys={query ? ['escape'] : undefined} onKeyDown={(event) => { if (event.key === 'escape' && query) { event.preventDefault(); setQuery('') } }} /></div>

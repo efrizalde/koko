@@ -85,6 +85,19 @@ describe('code selection language (#312)', () => {
     expect(codeSelectionLanguage('run();', both)).toBeNull()
   })
 
+  test('an inline snippet is code with no language named', () => {
+    const inline = 'Run `make build` first, then rest.'
+    expect(codeSelectionLanguage('make build', inline)).toBe('')
+    expect(codeSelectionLanguage('make bui', inline)).toBe('')
+    expect(codeSelectionLanguage('Run make build', inline)).toBeNull()
+  })
+
+  test('the same words in prose or a second snippet stay plain', () => {
+    expect(codeSelectionLanguage('make build', 'make build, or `make build` to be sure.')).toBeNull()
+    expect(codeSelectionLanguage('make build', 'Run `make build`, then `make build` again.')).toBeNull()
+    expect(codeSelectionLanguage('make build', '```\nmake build\n```\n\nOr `make build` inline.')).toBe('')
+  })
+
   test('an indented block is code with no language named', () => {
     const indented = 'Try this:\n\n    make build\n    make ship\n\nThen rest.'
     expect(codeSelectionLanguage('make build\nmake ship', indented)).toBe('')

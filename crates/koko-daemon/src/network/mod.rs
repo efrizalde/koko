@@ -468,7 +468,6 @@ impl Network {
             features::UPDATE_PROGRESS_V1.to_string(),
             features::APP_UPDATE_V1.to_string(),
             features::HARNESS_UPDATE_V1.to_string(),
-            features::MUSE_V1.to_string(),
             features::FILES_PUSH_V1.to_string(),
             features::ASSETS_PUSH_V1.to_string(),
             features::PORTS_V1.to_string(),
@@ -495,6 +494,7 @@ impl Network {
             features::SCHEDULES_STEER_V1.to_string(),
             features::SCHEDULES_PERMISSION_BLOCK_V1.to_string(),
             features::PALS_TRANSFER_V1.to_string(),
+            features::PALS_TRANSFER_HEARTBEAT_V1.to_string(),
             features::SCHEDULES_LIST_V1.to_string(),
         ];
         list.extend(self.lock(&self.dynamic_features).iter().map(|feature| feature.to_string()));
