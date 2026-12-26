@@ -1,0 +1,50 @@
+import { expect, test } from 'bun:test'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import path from 'node:path'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
+import { PaneProvider } from '../state.ts'
+import { WorkRunRow } from './WorkRun.tsx'
+import { resetRowState, setRowStateDefault } from './store.ts'
+import type { RowContext } from './rows.tsx'
+
+const entry = createRequire(import.meta.url).resolve('@gpuix/react')
+const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
+
+test('a call arriving in an open run re-renders only the rows whose tree joint changed', () => {
+  // A member's render reads its block's `at` (`useFresh`), and nothing below it does.
+  const renders: number[] = []
+  const block = (i: number) => {
+    const id = `call-${i}`
+    return {
+      kind: 'tool', id, turnId: 'turn', seq: i + 1, origin: { kind: 'root' },
+      get at() { renders.push(i); return '2026-10-01T00:00:00Z' },
+      call: { id, name: 'Bash', input: { command: `echo ${i}` } },
+      stream: '', output: 'ok', isError: false, complete: true,
+    } as unknown as Block
+  }
+  const blocks = Array.from({ length: 22 }, (_, i) => block(i))
+  const ctx: RowContext = { threadId: 'thread', tasksByToolCall: new Map(), childrenByParent: new Map(), children: [] }
+  // The run's own header reads the first block's `at`, so the first member is left out of the counts.
+  const members = () => [...new Set(renders)].filter(i => i > 0).sort((a, b) => a - b)
+  setRowStateDefault(key => (key.endsWith(':group:call-0') ? true : undefined))
+  const root = createRoot({ applyBatch() { return [] }, setWindowKeyEvents() {}, setWindowSelectionChange() {} })
+  const render = (count: number, rowContext: RowContext) =>
+    flushSync(() => root.render(<PaneProvider id="work-run-test"><WorkRunRow blocks={blocks.slice(0, count)} ctx={rowContext} /></PaneProvider>))
+  try {
+    render(20, ctx)
+    expect(members()).toHaveLength(19)
+    renders.length = 0
+    render(21, ctx)
+    // The old last row loses its elbow and the new one mounts.
+    expect(members()).toEqual([19, 20])
+    renders.length = 0
+    // A rebuilt row context leaves leaf rows alone, including when the run grows in the same commit.
+    render(22, { ...ctx, childrenByParent: new Map() })
+    expect(members()).toEqual([20, 21])
+  } finally {
+    root.unmount()
+    setRowStateDefault(null)
+    resetRowState()
+  }
+})
