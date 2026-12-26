@@ -166,7 +166,7 @@ export const AUTH_QUERY_PARAM = "token";
 // ---- model ----
 
 export type ProviderKind =
-  "claude-code" | "codex" | "opencode" | "pi" | "omp" | "cursor" | "antigravity" | "grok-build" | "muse" | "acp";
+  "claude-code" | "codex" | "opencode" | "pi" | "omp" | "cursor" | "antigravity" | "grok-build" | "acp";
 
 export const PROVIDER_DISPLAY_NAME: Record<ProviderKind, string> = {
   "claude-code": "Claude Code",
@@ -177,7 +177,6 @@ export const PROVIDER_DISPLAY_NAME: Record<ProviderKind, string> = {
   cursor: "Cursor",
   antigravity: "Antigravity",
   "grok-build": "Grok Build",
-  muse: "Muse Code",
   acp: "ACP agent",
 };
 
@@ -187,7 +186,7 @@ export const providerDisplayName = (kind: string): string =>
 
 /** The native harnesses: every kind but `acp`, whose accounts are each their own ACP agent. */
 export const NATIVE_PROVIDER_KINDS = [
-  "claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build", "muse",
+  "claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build",
 ] as const satisfies readonly ProviderKind[];
 
 export interface ProviderInstance {
