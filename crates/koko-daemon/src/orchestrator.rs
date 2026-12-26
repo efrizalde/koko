@@ -18474,6 +18474,11 @@ for line in sys.stdin:
         let fixture = Fixture::on_disk();
         let healthy = healthy_running_thread(&fixture);
         let damaged = fixture.thread(ThreadStatus::Running);
+        // Expression indexes reject malformed JSON on insert; damage like
+        // this arrives by corruption, so drop them to seed the row.
+        let conn = rusqlite::Connection::open(fixture.root.join("state.sqlite")).unwrap();
+        conn.execute_batch("DROP INDEX artifact_calls; DROP INDEX tool_start_identity;").unwrap();
+        drop(conn);
         seed_raw_event(&fixture, damaged.id, "tool_call_started", "{not json");
         let before = raw_events(&fixture, damaged.id);
 
