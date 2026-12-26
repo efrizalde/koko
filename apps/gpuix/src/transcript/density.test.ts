@@ -2,7 +2,7 @@
 // minimal also drops intermediate narration. Errors show in every mode.
 import { expect, test } from 'bun:test'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
-import { anyVisible, foldThoughts, memberVisible, narrationVisible, normalizeDensity, visibleMembers } from './density.ts'
+import { anyVisible, foldThoughts, memberVisible, narrationVisible, normalizeDensity, visibleChunks, visibleMembers } from './density.ts'
 
 const tool = (id: string, complete: boolean, isError = false) => ({ kind: 'tool', id, complete, isError }) as unknown as Block
 const task = (id: string, status: string) => ({ kind: 'runtime_task', id, task: { status } }) as unknown as Block
@@ -25,6 +25,19 @@ test('hide-all keeps only failures; minimal also drops thoughts', () => {
   const blocks = [tool('a', true), tool('b', false), tool('c', true, true), thought('d'), task('e', 'running'), task('f', 'failed')]
   expect(visibleMembers(blocks, 'hide-all').map((b) => b.id)).toEqual(['c', 'd', 'f'])
   expect(visibleMembers(blocks, 'minimal').map((b) => b.id)).toEqual(['c', 'f'])
+})
+
+test('hidden runs leave no branches before or after a failure, even with trailing narration', () => {
+  const success = { kind: 'run' as const, blocks: [{ ...tool('ok', true), seq: 1 }] }
+  const failure = { kind: 'run' as const, blocks: [tool('bad', true, true)] }
+  const prose = { kind: 'single' as const, block: { ...narration('message'), seq: 3 } }
+  const tail = { kind: 'run' as const, blocks: [tool('done', true)] }
+  const chunks = [success, failure, prose, tail]
+  expect(visibleChunks(chunks, 'all', null)).toBe(chunks)
+  expect(visibleChunks(chunks, 'hide-successful', null)).toEqual([failure, prose])
+  expect(visibleChunks(chunks, 'hide-all', null, 1)).toEqual([success, failure, prose])
+  expect(visibleChunks(chunks, 'minimal', null)).toEqual([failure])
+  expect(visibleChunks(chunks, 'minimal', null, 3)).toEqual([failure, prose])
 })
 
 test('live reasoning stays in every mode', () => {

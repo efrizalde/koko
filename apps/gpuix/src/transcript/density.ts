@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { readPref, writePref } from '../platform/prefs.ts'
+import type { WorkChunk } from '../shared/lib/workChunks.ts'
 
 export type TranscriptDensity = 'all' | 'hide-successful' | 'hide-all' | 'minimal'
 export const DENSITY_MODES: readonly TranscriptDensity[] = ['all', 'hide-successful', 'hide-all', 'minimal']
@@ -71,6 +72,18 @@ export function foldThoughts(members: Block[], liveId: string | null, expanded: 
 
 /** Whether intermediate narration (an assistant message between work) shows: minimal keeps only prompt and final reply. */
 export const narrationVisible = (mode: TranscriptDensity) => mode !== 'minimal'
+
+/** Drop empty rows before paging and choosing the last branch. Find reveals its whole run. */
+export function visibleChunks(chunks: WorkChunk[], mode: TranscriptDensity, liveThinkingId: string | null, targetSeq?: number) {
+  if (mode === 'all') return chunks
+  return chunks.filter(chunk => {
+    if (chunk.kind === 'single') {
+      return chunk.block.kind !== 'assistant' || narrationVisible(mode) || (targetSeq != null && chunk.block.seq === targetSeq)
+    }
+    if (chunk.kind !== 'run' && chunk.kind !== 'tools') return true
+    return chunk.blocks.some(block => (targetSeq != null && block.seq === targetSeq) || memberVisible(block, mode, liveThinkingId))
+  })
+}
 
 /** Whether a block list renders anything at all under `mode` (the "Worked for" fold hides with its contents). */
 export function anyVisible(blocks: readonly Block[], mode: TranscriptDensity, liveThinkingId: string | null = null): boolean {

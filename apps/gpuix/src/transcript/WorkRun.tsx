@@ -46,7 +46,7 @@ export const RUN_ANCHOR = PAD + LINE / 2
 /** The chevron's 16 px slot: its 12 px glyph is inset 2. */
 export const RUN_TICK_END = 2 - TICK_GAP
 /** The open run's stem: down from under the chevron. */
-const RUN_STEM: TreeShape = { anchor: RUN_ANCHOR, below: { x: 8, from: RUN_ANCHOR + 6 + TICK_GAP } }
+const RUN_STEM: TreeShape = { anchor: LINE / 2, below: { x: 8, from: LINE / 2 + 6 + TICK_GAP } }
 /** Members sit 22 px in; ticks stop short of the verb. */
 const MEMBER_INSET = 22
 const MEMBER_LINE = 24
@@ -86,16 +86,16 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const fresh = useFresh(first.at)
   const [enter] = useState(() => (fresh && !tree.inTree ? arrivalTransform(ARRIVAL.first) : undefined))
   const tone = muted(t)
-  // Everything in the run folded away by density: no row, only the tree's stem continues past it.
-  if (filtered && members.length === 0) return <>{tree.lines}</>
   const shown = filtered || open
   return (
     <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
-      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
+      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, paddingLeft: filtered ? 2 : 0, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
         {shown && <TreeLines shape={RUN_STEM} />}
-        <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          {!filtered && <Chevron open={open} size={12} color={muted(t, 0.7)} />}
-        </div>
+        {!filtered && (
+          <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Chevron open={open} size={12} color={muted(t, 0.7)} />
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
           {summary.label && (
             // Counts change in place as calls settle: the old words rise out, the new ones in (no blur: a live row).
