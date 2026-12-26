@@ -205,10 +205,12 @@ function terminalOwns(event: EventPayload): boolean {
   if (panel && isCustomized('toggle-thread-panel') && chordMatches(panel, event)) return false
   const dock = commandChord('toggle-dock')
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
-  for (const id of ['go-back', 'go-forward']) {
-    if (chord && isCustomized(id) && chordMatches(chord, event)) return false
   const snooze = commandChord('snooze-thread')
   if (snooze && isCustomized('snooze-thread') && chordMatches(snooze, event)) return false
+  for (const id of ['go-back', 'go-forward']) {
+    const chord = commandChord(id)
+    if (chord && isCustomized(id) && chordMatches(chord, event)) return false
+  }
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
   const find = commandChord('find-in-thread')
