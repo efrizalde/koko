@@ -13901,6 +13901,35 @@ mod tests {
         watchdog.abort();
         assert!(live.turn.lock().await.is_none(), "the turn is unwound");
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        assert!(fixture.has_session(&thread).await, "a session that answers the interrupt stays for the next message");
+    }
+
+    #[tokio::test]
+    async fn a_silent_turn_whose_interrupt_fails_closes_the_session() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let closes = Arc::new(AtomicUsize::new(0));
+        let live =
+            fixture.active_session(&thread, TestSession { closes: closes.clone(), broken_interrupt: true, ..Default::default() }).await;
+        live.turn.lock().await.as_mut().unwrap().progress_watch = super::turn_watchdog::ProgressWatch::new(Some(Duration::from_millis(50)));
+        let watchdog = tokio::spawn(fixture.orchestrator.clone().watch_turn_progress(thread.id, live.clone(), Duration::from_millis(10)));
+        // Wait for the observable end: the failed turn, then the closed session.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            if events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. }))
+                && !fixture.has_session(&thread).await
+                && closes.load(Ordering::SeqCst) == 1
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the silent session was never closed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        watchdog.abort();
+        assert!(live.turn.lock().await.is_none(), "the turn is unwound");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        assert!(fixture.orchestrator.releasing().is_empty(), "the close barrier cleared");
     }
 
     #[tokio::test]
