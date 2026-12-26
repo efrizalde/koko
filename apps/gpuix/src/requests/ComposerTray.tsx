@@ -15,6 +15,7 @@ import { ActivityToggle, useActivitySlot } from '../composer/ActivitySlot.tsx'
 // loader for a check or alert and dims to the finished ink (`Dim`, 150 ms, paint-only); a changed count in the summary swaps
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueueHold, QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
@@ -614,7 +615,7 @@ function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canP
     {slot(<QueueButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} shortcut={!canMoveDown ? ['⌘', '⇧', 'E'] : undefined} onClick={edit} {...focus} />)}
     {canMerge && slot(<QueueButton testId={`queued-merge-${item.id}`} label="Merge with previous follow-up" icon={glyph('git-merge')} onClick={merge} {...focus} />)}
     {canPause && slot(<QueueButton testId={`queued-pause-${item.id}`} label={item.paused ? 'Resume follow-up' : 'Pause follow-up'} icon={item.paused ? glyph('play') : glyph('pause')} onClick={togglePaused} {...focus} />)}
-    {steerable && <SteerButton id={item.id} steer={steer} />}
+    {steerable && <SteerButton id={item.id} steer={steer} oldest={!canMoveUp} />}
     {slot(<QueueButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} onClick={remove} {...focus} />, true)}
   </>
 }
@@ -623,14 +624,15 @@ function QueueButton({ shortcut, tip, ...props }: IconButtonProps & { shortcut?:
   return <Tip label={tip ?? props.label} shortcut={shortcut}><IconButton size="sm" {...props} /></Tip>
 }
 
-function SteerButton({ id, steer }: { id: string; steer: () => void }) {
+function SteerButton({ id, steer, oldest }: { id: string; steer: () => void; oldest: boolean }) {
+  const sendOldestChord = useCommandChord('send-oldest-queued')
   const t = useTheme()
   const focus = useRowFocus()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   const expanded = hover || focused
   return (
-    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" onClick={steer}
+    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" shortcut={oldest && sendOldestChord ? chordCaps(sendOldestChord) : undefined} onClick={steer}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
       onFocus={() => { setFocused(true); focus.onFocus?.() }} onBlur={() => { setFocused(false); focus.onBlur?.() }}
       motion={false} style={{ width: undefined }}>

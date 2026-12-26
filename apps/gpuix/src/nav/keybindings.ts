@@ -110,6 +110,14 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
 ]
 
+/** Sending the oldest queued follow-up (#35): mod+shift+enter ships as the
+ *  default, so a person whose editor or window manager owns it can move or
+ *  unassign it. The composer handler (`Composer.tsx`) owns the surface
+ *  guards; a shipped default yields to an explicit binding on the same chord. */
+export const COMPOSER_COMMANDS: readonly BindableCommand[] = [
+  { id: 'send-oldest-queued', label: 'Send oldest queued follow-up', defaultChord: 'mod+shift+enter', context: 'Composer' },
+]
+
 /** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period
  *  raises by one step on every platform, so ⌘, keeps Settings and the zoom
  *  chords stay free. The composer handler (`Composer.tsx`) owns the surface
@@ -121,7 +129,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...EFFORT_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
@@ -189,13 +197,15 @@ export function chordMatches(chord: Chord, event: { key?: string | null; keyChar
 }
 
 /** The chord as key caps for `Kbd` (macOS glyphs; converted off macOS there). */
+const KEY_CAPS: Record<string, string> = { enter: '↵', escape: '⎋', tab: '⇥', backspace: '⌫', delete: '⌦', up: '↑', down: '↓', left: '←', right: '→' }
+
 export function chordCaps(chord: Chord): string[] {
   return [
     ...(chord.mod ? ['⌘'] : []),
     ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
-    chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key,
+    KEY_CAPS[chord.key] ?? (chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key),
   ]
 }
 
@@ -223,7 +233,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+up', label: 'Open parent thread' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
-  { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
   { chord: 'mod+shift+s', label: 'Stash draft' },
   { chord: 'mod+shift+e', label: 'Edit newest queued follow-up' },
   { chord: 'mod+f', label: 'Find in thread' },

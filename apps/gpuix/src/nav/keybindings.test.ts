@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, COMPOSER_COMMANDS, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -42,6 +42,7 @@ test('caps read as macOS glyphs for Kbd to convert', () => {
   expect(chordCaps(parseChord('mod+shift+q')!)).toEqual(['⌘', '⇧', 'Q'])
   expect(chordCaps(parseChord('q')!)).toEqual(['Q'])
   expect(chordCaps(parseChord('shift+f6')!)).toEqual(['⇧', 'F6'])
+  expect(chordCaps(parseChord('mod+shift+enter')!)).toEqual(['⌘', '⇧', '↵'])
 })
 
 test('built-in collisions are named, free chords are not', () => {
@@ -239,7 +240,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('')).toHaveLength(20)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -435,4 +436,19 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('send oldest queued ships on mod+shift+enter, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'send-oldest-queued')?.defaultChord)!
+  expect(chord).toEqual({ key: 'enter', mod: true, ctrl: false, alt: false, shift: true })
+  expect(commandChord('send-oldest-queued')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['send-oldest-queued'])
+  expect(searchCommands('send oldest').map((command) => command.id)).toEqual(['send-oldest-queued'])
+  setCommandBinding('send-oldest-queued', 'mod+shift+d')
+  expect(commandChord('send-oldest-queued')?.key).toBe('d')
+  setCommandBinding('send-oldest-queued', null)
+  expect(commandChord('send-oldest-queued')).toBeNull()
+  resetCommandBinding('send-oldest-queued')
+  expect(commandChord('send-oldest-queued')).toEqual(chord)
 })
