@@ -13,7 +13,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip, navDialogOpen, navMenuOp
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
-import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, pushCancelledNotice, pushRemote, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, subscribeGitWrites, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, draftIsStale, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, pushCancelledNotice, pushRemote, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, subscribeGitWrites, unstageablePaths, type GeneratedDraft } from './commitActions.ts'
 import { TextArea } from '../kit/TextArea.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
@@ -140,6 +140,11 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const [message, setMessage] = useState('')
   const messageRef = useRef('')
   const editMessage = (next: string) => { messageRef.current = next; setMessage(next) }
+  // The generated draft on show and the set it describes, so picking a
+  // different set never leaves a message describing the old one (#109).
+  const generatedDraft = useRef<GeneratedDraft | null>(null)
+  const draftToken = useRef(0)
+  const commitGroup = useRef(false)
   const [reload, setReload] = useState(0)
   const refresh = () => setReload((n) => n + 1)
   // Git can act on one of the chat's additional Git folders instead of its main checkout (#997).
@@ -227,6 +232,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         const result = await client.call('git.commit', { thread_id: threadId, ...scoped, message: message.trim() ? message : undefined, include_unstaged: stagedFiles(git, !!thread && isGroupThread(thread)) === 0 ? true : includeUnstaged })
         if (!current()) return
         setCommitting(false)
+        generatedDraft.current = null
         editMessage('')
         if (kind === 'commit') {
           const ahead = aheadLabel(result.ahead ?? 0)
@@ -307,17 +313,41 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const gitCall = () => requireThreadClient(threadId, machineId)
   // Opening the form prefills the generated draft, editable before committing.
   // A group keeps blank: each member generates its own message.
+  const generateDraft = (includeUnstaged: boolean) => {
+    const token = ++draftToken.current
+    setDrafting(true)
+    void requireThreadClient(threadId, machineId).call('git.commit_draft', { thread_id: threadId, include_unstaged: includeUnstaged, ...scoped })
+      .then(result => {
+        // A set picked while this generated wins: its draft, not this one,
+        // describes what will commit. Edited text is never overwritten.
+        if (token !== draftToken.current || !result.message) return
+        if (messageRef.current.trim() && messageRef.current !== generatedDraft.current?.message) return
+        generatedDraft.current = { message: result.message, includeUnstaged }
+        editMessage(result.message)
+      })
+      .catch(() => { /* blank still generates at commit time */ })
+      .finally(() => { if (token === draftToken.current) setDrafting(false) })
+  }
   const openCommit = (group: boolean) => {
+    commitGroup.current = group
     const includeUnstaged = defaultIncludeUnstaged(stagedFiles(git, group))
     setIncludeUnstaged(includeUnstaged)
     setCommitting(true)
     setConfirmingForce(false)
-    if (group || messageRef.current.trim() || drafting) return
-    setDrafting(true)
-    void requireThreadClient(threadId, machineId).call('git.commit_draft', { thread_id: threadId, include_unstaged: includeUnstaged, ...scoped })
-      .then(result => { if (result.message && !messageRef.current.trim()) editMessage(result.message) })
-      .catch(() => { /* blank still generates at commit time */ })
-      .finally(() => setDrafting(false))
+    if (group || drafting) return
+    if (!messageRef.current.trim() || draftIsStale(generatedDraft.current, messageRef.current, includeUnstaged)) generateDraft(includeUnstaged)
+  }
+  // Picking the other set regenerates an untouched draft for that set. A
+  // message the person edited stays exactly as written.
+  const pickIncludeUnstaged = (next: boolean) => {
+    setIncludeUnstaged(next)
+    if (!commitGroup.current && (!messageRef.current.trim() || draftIsStale(generatedDraft.current, messageRef.current, next))) {
+      if (draftIsStale(generatedDraft.current, messageRef.current, next)) editMessage('')
+      generateDraft(next)
+    } else {
+      draftToken.current++
+      setDrafting(false)
+    }
   }
   const escape = () => {
     if (navMenuOpen() || navDialogOpen() || kitOverlayOpen()) return
@@ -451,7 +481,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         {committing && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
           <TextArea label="Commit message" autoFocus minRows={2} maxRows={5} value={message} onChange={editMessage} placeholder={drafting ? 'Generating a draft…' : group ? 'Leave blank to generate one per repository' : 'Leave blank to generate a message'} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Checkbox testId="commit-include-unstaged" aria-label="Include unstaged" checked={staged === 0 ? true : includeUnstaged} disabled={staged === 0} onCheckedChange={setIncludeUnstaged} />
+            <Checkbox testId="commit-include-unstaged" aria-label="Include unstaged" checked={staged === 0 ? true : includeUnstaged} disabled={staged === 0} onCheckedChange={pickIncludeUnstaged} />
             <Label size={12} color={t.text}>Include unstaged</Label>
             <Label size={12} color={t.textSecondary}>{staged === 0 ? 'Nothing staged' : includeUnstaged ? `${dirty.files} files` : `${staged} staged`}</Label>
           </div>
