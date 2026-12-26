@@ -41,6 +41,7 @@ import { previewableAttachments } from "../state/attachmentPager";
 import { LongPressArea } from "./LongPressArea";
 import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
+import { interactionModeLabel } from "../state/interactionMode";
 import { updateWaitingLabel, waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
 import {
   USER_MESSAGE_CLAMP_LINES,
@@ -273,6 +274,7 @@ export function UserMessageBubble({
       )
     : null;
   const runNodes = runs ? <InlineRuns runs={runs} /> : null;
+  const modeLabel = interactionModeLabel(block.interactionMode);
   const tileSize = Math.min(220, (width - 48) * 0.72);
   const register = (index: number, view: View | null) => {
     const part = matching
@@ -473,6 +475,18 @@ export function UserMessageBubble({
           </LongPressArea>
             )}
           </ContextMenu>
+        )}
+        {modeLabel && (
+          // The mode this turn ran in (#111), named under the bubble the way
+          // the desktop footer names it. Default turns carry no mark.
+          <T
+            variant="caption"
+            tone="accent"
+            accessibilityLabel={`${modeLabel} mode`}
+            style={{ alignSelf: "flex-end", marginTop: -space.xs, fontWeight: "500" }}
+          >
+            {modeLabel}
+          </T>
         )}
         {failed?.state === "failed" && !failed.dismissed && (
           <View style={{ alignItems: "flex-end", gap: space.xs }} accessibilityLiveRegion="polite">

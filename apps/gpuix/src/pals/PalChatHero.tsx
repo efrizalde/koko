@@ -200,6 +200,75 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
   )
 }
 
+/** The prompt a Pal with no model shows: the person picks, nothing is preselected for them. */
+export function PalModelCard({ pal, onSaved, side }: { pal: Pal; onSaved?: (label: string) => void; side?: 'top' | 'bottom' }) {
+  const t = useTheme()
+  const g = useGlass()
+  const name = pal.profile.name || 'your Pal'
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  // An agent or account picked before its model is held here until the model is.
+  const [draft, setDraft] = useState<PalModel>(pal.profile.capabilities.model)
+  const saveModel = async (next: PalModel) => {
+    setDraft(next)
+    if (saving || !hasExplicitPalModel(next)) return
+    setSaving(true); setError('')
+    try {
+      await updatePal({
+        pal_id: pal.id,
+        expected_version: pal.version,
+        capabilities: { ...pal.profile.capabilities, model: next },
+      })
+      onSaved?.(palModelLabel(next))
+    } catch (err) {
+      setError(problemSentence(err, { action: `set ${name}'s model` }))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div
+      testId="pal-first-model-guide"
+      style={{
+        ...settingsCardStyle(t, g),
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        width: '100%',
+        maxWidth: 456,
+        marginTop: 4,
+        marginBottom: 4,
+        padding: 18,
+        borderRadius: 16,
+        overflow: 'hidden',
+      }}
+    >
+      {g.on && <GlassEdge radius={16} color={g.highlight} />}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+        <Label color={t.text} size={14} lineHeight={19} weight={600}>{`Choose a model to wake ${name} up`}</Label>
+        <Label color={t.textSecondary} size={12.5} lineHeight={18}>
+          {`Pick which agent and model ${name} should run on. You can switch anytime in Settings.`}
+        </Label>
+      </div>
+      <PalModelControl
+        model={draft}
+        onChange={(next) => void saveModel(next)}
+        label={saving ? 'Saving model…' : `Choose ${name}'s model`}
+        hint="Select an agent and model to start chatting"
+        side={side}
+        testId="pal-welcome-model-picker"
+      />
+      {error && <Label color={t.red} size={12} lineHeight={16}>{error}</Label>}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
+        <Label color={t.textTertiary} size={11.5} lineHeight={15}>Pals always run on a model you choose.</Label>
+        <Button variant="ghost" size="sm" icon={N.settings} testId="pal-welcome-settings" onClick={() => openPalSettings(pal.id)}>
+          Settings
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function starterPrompts(pal: Pal): readonly string[] {
   if (pal.built_in) {
     return [
@@ -218,12 +287,12 @@ function starterPrompts(pal: Pal): readonly string[] {
 function proactiveWelcomeCopy(pal: Pal, modelLabel: string): string {
   const name = pal.profile.name || 'your Pal'
   if (pal.built_in) {
-    return `Hey! I'm ${name} — all set on ${modelLabel}. Toss me whatever is on your plate: a bug, a quick question, or something you want me to remember.`
+    return `Hey! I'm ${name}, all set on ${modelLabel}. Toss me whatever is on your plate: a bug, a quick question, or something you want me to remember.`
   }
   const intro = pal.profile.description.trim()
   return intro
-    ? `Hi, I'm ${name} — ready on ${modelLabel}. ${intro} What should we start with?`
-    : `Hi, I'm ${name} — ready to go on ${modelLabel}. What's on your mind today?`
+    ? `Hi, I'm ${name}, ready on ${modelLabel}. ${intro} What should we start with?`
+    : `Hi, I'm ${name}, ready to go on ${modelLabel}. What's on your mind today?`
 }
 
 /** Centered empty-chat hero: guides first-open model selection, then proactively welcomes the user once a model is picked. */
@@ -239,26 +308,7 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
   const intro = pal.profile.description.trim()
   const modelReady = hasExplicitPalModel(pal.profile.capabilities.model)
   const [justConfiguredModel, setJustConfiguredModel] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
   const [sendingStarter, setSendingStarter] = useState<string | null>(null)
-  const [error, setError] = useState('')
-
-  const saveModel = async (next: PalModel) => {
-    if (saving || !hasExplicitPalModel(next)) return
-    setSaving(true); setError('')
-    try {
-      await updatePal({
-        pal_id: pal.id,
-        expected_version: pal.version,
-        capabilities: { ...pal.profile.capabilities, model: next },
-      })
-      setJustConfiguredModel(palModelLabel(next))
-    } catch (err) {
-      setError(problemSentence(err, { action: `set ${name}'s model` }))
-    } finally {
-      setSaving(false)
-    }
-  }
 
   const sendStarter = async (prompt: string) => {
     if (!threadId || sendingStarter) return
@@ -328,44 +378,8 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
       </div>
 
       {!modelReady ? (
-        <div
-          testId="pal-first-model-guide"
-          style={{
-            ...cardStyle,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-            width: '100%',
-            maxWidth: 456,
-            marginTop: 4,
-            padding: 18,
-            borderRadius: 16,
-            overflow: 'hidden',
-          }}
-        >
-          {g.on && <GlassEdge radius={16} color={g.highlight} />}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            <Label color={t.text} size={14} lineHeight={19} weight={600}>{`Choose a model to wake ${name} up`}</Label>
-            <Label color={t.textSecondary} size={12.5} lineHeight={18}>
-              {`Pick which agent and model ${name} should run on. You can switch anytime in Settings.`}
-            </Label>
-          </div>
-          <PalModelControl
-            model={pal.profile.capabilities.model}
-            onChange={(next) => void saveModel(next)}
-            label={saving ? 'Saving model…' : `Choose ${name}'s model`}
-            hint="Select an agent and model to start chatting"
-            testId="pal-welcome-model-picker"
-          />
-          {error && <Label color={t.red} size={12} lineHeight={16}>{error}</Label>}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
-            <Label color={t.textTertiary} size={11.5} lineHeight={15}>Pals always run on a model you choose.</Label>
-            <Button variant="ghost" size="sm" icon={N.settings} testId="pal-welcome-settings" onClick={() => openPalSettings(pal.id)}>
-              Settings
-            </Button>
-          </div>
-        </div>
-      ) : justConfiguredModel ? (
+        <PalModelCard pal={pal} onSaved={setJustConfiguredModel} />
+      ) : (
         <div
           testId="pal-proactive-welcome"
           style={{
@@ -378,10 +392,10 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
             marginTop: 4,
           }}
         >
-          <div
+          {justConfiguredModel && <><div
             role="button"
             tabIndex={0}
-            aria-label={`Running on ${justConfiguredModel} — change model`}
+            aria-label={`Running on ${justConfiguredModel}. Change model`}
             onClick={() => openPalSettings(pal.id, 'model')}
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(pal.id, 'model') }}
             style={{
@@ -421,7 +435,7 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
             <Label color={t.text} size={13.5} lineHeight={20}>
               {proactiveWelcomeCopy(pal, justConfiguredModel)}
             </Label>
-          </div>
+          </div></>}
 
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
             {starterPrompts(pal).map((prompt) => {
@@ -432,6 +446,7 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
                   role="button"
                   tabIndex={0}
                   aria-label={prompt}
+                  testId="pal-starter-prompt"
                   onClick={() => void sendStarter(prompt)}
                   onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void sendStarter(prompt) }}
                   style={{
@@ -457,7 +472,7 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
             })}
           </div>
         </div>
-      ) : null}
+      )}
     </div>
   )
 }

@@ -236,7 +236,7 @@ export function DiffCommentBar({ threadId }: { threadId: string }) {
   const recheckPaths = [...new Set(comments
     .filter((comment) => !comment.stale && comment.side === 'new'
       && (comment.source.startsWith('turn:') || comment.source.startsWith('commit:'))
-      && comment.quoted.length > 0 && comment.quoted.every((line) => line.kind === 'add'))
+      && comment.quoted.some((line) => line.kind === 'add'))
     .map((comment) => comment.path))]
   const recheckKey = recheckPaths.join('\n')
   const [recheckNonce, setRecheckNonce] = useState(0)

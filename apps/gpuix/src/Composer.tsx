@@ -121,7 +121,7 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
-import { chordMatches, commandChord, customChordClaim, isCustomized } from './nav/keybindings.ts'
+import { chordCaps, chordMatches, commandChord, customChordClaim, isCustomized, useCommandChord } from './nav/keybindings.ts'
 import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep.ts'
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
@@ -223,6 +223,7 @@ import {
   sendToThread,
   setQueuedEditing,
   steerQueued,
+  supportsPalJoin,
   setThreadInteractionMode,
   setThreadMode,
   updateQueued,
@@ -364,8 +365,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
           : approval
             ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
             : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
-            : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
-            : running
+            : isSummonedCard(approval) ? 'Choose above to continue'
+            : pal && supportsPalJoin(threadId) ? `Message ${pal.profile.name || 'your Pal'}…`
+            : 'Resolve this approval request to continue'
+            : running && !(pal && supportsPalJoin(threadId))
               ? 'Ask for follow-up changes'
               : pal
                 ? `Message ${pal.profile.name || 'your Pal'}…`
@@ -964,6 +967,8 @@ interface Attachment {
   asset?: string
   /** Its upload is gone and its bytes could not be read again: re-attach or remove it before sending (`composer/promptDraft.ts`). */
   stale?: boolean
+  /** Restored from a sent prompt: the upload is the original thread's, so draft cleanup never deletes it (`composer/promptDraft.ts`). */
+  borrowed?: boolean
 }
 
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
@@ -1259,6 +1264,7 @@ export function ComposerView(input: ComposerViewProps) {
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
   const stashEntries = useStashes()
+  const stashChord = useCommandChord('stash-draft')
   const registerModelPicker = useCallback(
     (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
     [props.currentThreadId],
@@ -1474,7 +1480,7 @@ export function ComposerView(input: ComposerViewProps) {
   const currentPrompt = (): PromptDraft => ({
     text,
     references: storeReferences(completion.snapshot()),
-    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label })),
+    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, ...(a.borrowed ? { borrowed: true } : {}) })),
     images: [],
   })
 
@@ -1531,7 +1537,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
-    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
+    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo, ...(s.borrowed ? { borrowed: true } : {}) }))
 
   /** Copies a shareable prompt link for the draft text (#45). The link only prefills a draft; it never sends. Attachments and quotes stay out of the link, and the feedback says so. */
   const copyPromptLink = () => {
@@ -1557,7 +1563,7 @@ export function ComposerView(input: ComposerViewProps) {
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
       text,
-      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset })),
+      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset, ...(a.borrowed ? { borrowed: true } : {}) })),
       references: storeReferences(completion.snapshot()),
       ...(quotes.length ? { quotes } : {}),
       ...(props.currentThreadId ? { threadId: props.currentThreadId } : {}),
@@ -2527,7 +2533,7 @@ export function ComposerView(input: ComposerViewProps) {
     stashCurrent: () => stashCurrent(),
     copyPromptLink: () => copyPromptLink(),
     openStash: () => setStashOpen(true),
-    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
+    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(stashChord ? `No stashed prompts yet, ${shortcutLabel(chordCaps(stashChord).join(''))} stashes the current draft` : 'No stashed prompts yet') },
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
@@ -2678,6 +2684,9 @@ export function ComposerView(input: ComposerViewProps) {
     <Label size={12} weight={500} color={t.text}>{String(attachmentCount)}</Label>
   </Button>, [compactAttachments, details, attachmentCount, t])
   const noticeIds = useMemo(() => new Set(notices.flatMap(n => n.file ? [n.file.id] : [])), [notices])
+  // Reference only, borrowed or fresh: no upload is deleted here. A fresh
+  // upload nobody references is reclaimed by the daemon sweep after its
+  // grace, and a borrowed one stays the original thread's file.
   const removeAttachment = useCallback((a: Attachment) => {
     setAttachments(list => list.filter(item => item.id !== a.id))
     setText(current => withoutAttachment(current, a.label))
@@ -2952,6 +2961,28 @@ export function ComposerView(input: ComposerViewProps) {
                     if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
                     // Esc leaves a queued edit: the text stays as a normal draft.
                     if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
+                    // Stash (`composer/stash.ts`): ⌘⇧S by default, rebindable in Settings › Keyboard (#35).
+                    // Never during IME composition; a bare hand-edited chord does not steal typing, and
+                    // the shipped default yields to an explicit binding on the same chord.
+                    const stash = commandChord('stash-draft')
+                    if (stash && chordMatches(stash, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (stash.mod || stash.ctrl || stash.alt || stash.key.length > 1)
+                      && (isCustomized('stash-draft') || !customChordClaim(e, ['stash-draft']))) {
+                      e.preventDefault(); stashCurrent(); return
+                    }
+                    // Queued editing: ⌘⇧E by default, rebindable in Settings › Keyboard (#35). Never during
+                    // IME composition; a bare hand-edited chord does not steal typing, and the shipped
+                    // default yields to an explicit binding on the same chord.
+                    const editQueued = commandChord('edit-newest-queued')
+                    if (editQueued && chordMatches(editQueued, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (editQueued.mod || editQueued.ctrl || editQueued.alt || editQueued.key.length > 1)
+                      && (isCustomized('edit-newest-queued') || !customChordClaim(e, ['edit-newest-queued']))) {
+                      e.preventDefault()
+                      const last = currentQueue()?.at(-1)
+                      if (last) editQueuedItem(last)
+                      else setFeedback('No queued follow-up to edit')
+                      return
+                    }
                     // Send oldest queued: ⌘⇧↵ by default, rebindable in Settings › Keyboard (#35). Never
                     // during IME composition; a bare hand-edited chord does not steal typing, and the shipped
                     // default yields to an explicit binding on the same chord.
@@ -2960,19 +2991,6 @@ export function ComposerView(input: ComposerViewProps) {
                       && (sendOldest.mod || sendOldest.ctrl || sendOldest.alt || /^f\d+$/.test(sendOldest.key))
                       && (isCustomized('send-oldest-queued') || !customChordClaim(e, ['send-oldest-queued']))) {
                       e.preventDefault(); sendOldestQueued(); return
-                    }
-                    // Stash and queued editing (`composer/stash.ts`): ⌘⇧S, ⌘⇧E (Ctrl off macOS). Never
-                    // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
-                    if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
-                      const key = (e.key ?? '').toLowerCase()
-                      if (key === 's') { e.preventDefault(); stashCurrent(); return }
-                      if (key === 'e') {
-                        e.preventDefault()
-                        const last = currentQueue()?.at(-1)
-                        if (last) editQueuedItem(last)
-                        else setFeedback('No queued follow-up to edit')
-                        return
-                      }
                     }
                     // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
                     // running it is send-and-advance (#256): send, then move to the next thread (or start this chat in
@@ -3127,6 +3145,7 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const stashChord = useCommandChord('stash-draft')
   const clipboardSend = sendTargets(machines)
   const clipboardPaste = clipboardSources(machines)
   return (
@@ -3146,7 +3165,7 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
     </PickerItem>
     <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
       <Label color={t.text}>Stash prompt</Label>
-      <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+      {stashChord && <Label color={muted(t, 0.6)} size={12}>{shortcutLabel(chordCaps(stashChord).join(''))}</Label>}
     </PickerItem>
     <PickerItem id="copy-prompt-link" testId="copy-prompt-link" icon={A.copyReference} motion="copyReference" disabled={empty || readOnly} onSelect={() => actionsRef.current.copyPromptLink()}>
       <Label color={t.text}>Copy prompt link</Label>

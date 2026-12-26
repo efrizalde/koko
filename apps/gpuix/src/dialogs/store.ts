@@ -13,6 +13,7 @@ type Dialog =
   /** #997: several folders picked for a new project; choose which one is Main. */
   | { kind: 'new-project'; paths: string[] }
   | { kind: 'worktree'; threadId: string; machineId?: string }
+  | { kind: 'worktree-merge'; threadId: string; machineId?: string }
   /** Export a thread as a ZIP (`dialogs/ExportThread.tsx`); built on the thread's machine. */
   | { kind: 'export'; threadId: string; machineId?: string }
   /** Fork a thread from a settled turn on this machine (`transcript/ForkFromTurnDialog.tsx`); no `turnId` forks the whole thread. */

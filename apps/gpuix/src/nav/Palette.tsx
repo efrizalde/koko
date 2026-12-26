@@ -82,6 +82,7 @@ import { openSpaceEditor } from '../spaces/ui.ts'
 import { useSpaces } from '../spaces/store.ts'
 import { SpaceLogo } from '../spaces/SpaceLogo.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
@@ -127,6 +128,7 @@ function PaletteDialog() {
   const { renderer } = useGpuix()
   const notes = useNotes((s) => s.notes)
   const listed = useApp((s) => s.threads)
+  const palAvatar = useThreadPalAvatar()
   // Agents other machines run for a thread here are not in the list but can be found and opened by title.
   const childrenNav = useNav((s) => s.children)
   const threads = useMemo(() => {
@@ -302,7 +304,7 @@ function PaletteDialog() {
         keywords: 'new thread create',
         group: 'Suggested',
         icon: <Icon source={N.newThread} size={15} color={muted(t, 1)} />,
-        meta: page === 'notes' ? undefined : kbd(['⌘', 'N']),
+        meta: page === 'notes' || !commandChord('new-chat') ? undefined : kbd(chordCaps(commandChord('new-chat')!)),
         run: () => newThread(),
       },
       // Notes and Tasks have no dock.
@@ -310,11 +312,11 @@ function PaletteDialog() {
         ? []
         : [{ id: 'dock', label: 'Toggle right sidebar', keywords: 'panel dock changes terminal', group: 'Suggested' as const, icon: <Icon source={N.panelRight} size={15} color={muted(t, 1)} />, meta: commandChord('toggle-dock') ? kbd(chordCaps(commandChord('toggle-dock')!)) : undefined, run: () => toggleDock() }]),
       ...(selectedId && page === 'home'
-        ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '\\']), run: () => void splitFocusedPane('horizontal') }]
+        ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: commandChord('split-right') ? kbd(chordCaps(commandChord('split-right')!)) : undefined, run: () => void splitFocusedPane('horizontal') }]
         : []),
       // Runs after the palette closes, so the pane closes while the tabs are on screen.
       ...(inSplit && page === 'home' && !settingsOpen
-        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'W']), run: () => void closeFocusedPane() }]
+        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: commandChord('close-pane') ? kbd(chordCaps(commandChord('close-pane')!)) : undefined, run: () => void closeFocusedPane() }]
         : []),
       ...(settingsOpen || canMoveNavHistory(history, -1, isNavEntryValid)
         ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.back)), run: () => void goBack() }]
@@ -352,13 +354,13 @@ function PaletteDialog() {
           }]
         : []),
       ...(selectedId && canMark && page === 'home'
-        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
+        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: commandChord('mark-thread-unread') ? kbd(chordCaps(commandChord('mark-thread-unread')!)) : undefined, run: () => markThreadUnread(selectedId) }]
         : []),
       ...(page === 'home'
-        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={A.nextAttention} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
+        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={A.nextAttention} size={15} color={muted(t, 1)} />, meta: commandChord('next-attention') ? kbd(chordCaps(commandChord('next-attention')!)) : undefined, run: () => void goToNextAttention() }]
         : []),
       ...(page === 'home' || page === 'pulls'
-        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={A.copySurface} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
+        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={A.copySurface} size={15} color={muted(t, 1)} />, meta: commandChord('copy-surface') ? kbd(chordCaps(commandChord('copy-surface')!)) : undefined, run: () => void copyActiveSurface() }]
         : []),
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable
@@ -405,7 +407,7 @@ function PaletteDialog() {
         group: 'Threads',
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: thread.status === 'running' ? <WorkingGlyph /> : <ProviderMark kind={thread.provider.kind} size={15} />,
+        icon: thread.status === 'running' ? <WorkingGlyph /> : palAvatar(thread.id, 15) ?? <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
           <>
             {machineMeta((thread as { machineId?: string }).machineId)}
@@ -522,7 +524,8 @@ function PaletteDialog() {
         group: 'Threads' as const,
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
+        // The Archived pill already names the state, so a Pal row keeps its avatar here.
+        icon: palAvatar(thread.id, 15) ?? <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
           <>
             <div style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 9, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}>
@@ -575,7 +578,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId, studio.versionKey])
+  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId, studio.versionKey, palAvatar])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))

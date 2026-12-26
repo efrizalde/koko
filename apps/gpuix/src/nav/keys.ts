@@ -1,16 +1,16 @@
 import { closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, splitActive } from '../tabs/open.ts'
 import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
-// focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
-// ⌘B thread panel (rebindable in Settings), ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
-// parent, ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
-// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
-// needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
-// or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
+// focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat (rebindable in Settings),
+// ⌘B thread panel (rebindable in Settings), ⌘K search (rebindable in Settings), ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
+// parent (rebindable in Settings), ⌘, Settings (rebindable in Settings), ⌘J the dock (rebindable in Settings), ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread (rebindable in Settings), ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing, rebindable in Settings), ⌘⇧A the next thread
+// needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
+// or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
-// tab, the pane), ⌘⇧W closes the focused pane, ⌘⇧T reopens the last closed one,
-// ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
+// tab, the pane), ⌘⇧W closes the focused pane (rebindable in Settings), ⌘⇧T reopens the last closed one (rebindable in Settings),
+// ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane; rebindable in Settings), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
 // macOS, `isFocusGroupModifier`) focus the next group. They work while typing, like the desktop's
 // `allowInInput`. Nothing they change animates: they set `keyboardNav` first.
 //
@@ -27,7 +27,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // Composer chords (`Composer.tsx`, `composer/sendAdvance.ts`): ↵ sends (queues behind a running turn), ⌘↵ steers a
 // running turn and, with nothing running, sends and advances (#256: a new chat starts in the background and leaves
 // a fresh draft; an idle thread opens the next thread in sidebar order), ⌘⇧↵ sends the oldest queued follow-up
-// now (rebindable in Settings), ⌘⇧S stashes the draft, ⌘⇧E edits the newest queued follow-up. The advance chord composes with the send
+// now (rebindable in Settings), ⌘⇧S stashes the draft (rebindable in Settings), ⌘⇧E edits the newest queued follow-up (rebindable in Settings). The advance chord composes with the send
 // chord and is remappable with the keybindings work (#35). Reasoning effort steps with ⌃⇧, / ⌃⇧. on every
 // platform (#494, `Composer.tsx`): a window handler there, so it stands down for terminals, previews, and
 // other text fields, and the shipped pair yields to an explicit binding on the same chord.
@@ -43,7 +43,7 @@ import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attenti
 import { toggleThreadSettled } from './actions.ts'
 import { chordMatches, commandChord, isCustomized } from './keybindings.ts'
 import { getNav, setNav } from './store.ts'
-import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
+import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { cycleFocusRegion } from './focusRegions.ts'
@@ -102,19 +102,28 @@ function tabShortcut(event: EventPayload): boolean {
   return false
 }
 
-/** Back, forward and a subagent's parent: ⌘[ ⌘] ⌘↑ on macOS, Alt+← Alt+→ Alt+↑ elsewhere. */
+/** Back and forward: ⌘[ ⌘] on macOS, Alt+← Alt+→ elsewhere. */
 function historyShortcut(event: EventPayload): boolean {
   const nav = getNav()
   if (isBackKey(event)) { if (nav.paletteOpen) return false; goBack(); return true }
   if (isForwardKey(event)) { if (nav.paletteOpen) return false; goForward(); return true }
-  if (isOpenParentKey(event)) {
-    if (nav.settingsOpen || nav.page !== 'home') return false
-    const parent = subagentParent()
-    if (!parent) return false
-    openThread(parent)
-    return true
-  }
   return false
+}
+
+/** Open parent thread (#35): ⌘↑ on macOS, Alt+↑ elsewhere by default,
+ *  rebindable in Settings. It acts exactly where the fixed chord did (home
+ *  page, outside Settings, consumed only when a parent opens), and a bare
+ *  hand-edited chord does not steal typing. */
+function parentShortcut(event: EventPayload): boolean {
+  const chord = commandChord('open-parent-thread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const nav = getNav()
+  if (nav.settingsOpen || nav.page !== 'home') return false
+  const parent = subagentParent()
+  if (!parent) return false
+  openThread(parent)
+  return true
 }
 
 /**
@@ -176,6 +185,10 @@ function terminalOwns(event: EventPayload): boolean {
   if (switcherActive() || isSwitcherChord(event)) return false
   const tabDirection = tabCycleDirection(event)
   if (tabDirection && isCustomized(tabDirection > 0 ? 'next-tab' : 'previous-tab')) return false
+  const newChat = commandChord('new-chat')
+  if (newChat && isCustomized('new-chat') && chordMatches(newChat, event)) return false
+  const search = commandChord('open-search')
+  if (search && isCustomized('open-search') && chordMatches(search, event)) return false
   const settings = commandChord('open-settings')
   if (settings && isCustomized('open-settings') && chordMatches(settings, event)) return false
   const panel = commandChord('toggle-thread-panel')
@@ -184,6 +197,24 @@ function terminalOwns(event: EventPayload): boolean {
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
   const undo = commandChord('undo-sidebar-action')
   if (undo && isCustomized('undo-sidebar-action') && chordMatches(undo, event)) return false
+  const find = commandChord('find-in-thread')
+  if (find && isCustomized('find-in-thread') && chordMatches(find, event)) return false
+  const markUnread = commandChord('mark-thread-unread')
+  if (markUnread && isCustomized('mark-thread-unread') && chordMatches(markUnread, event)) return false
+  const attention = commandChord('next-attention')
+  if (attention && isCustomized('next-attention') && chordMatches(attention, event)) return false
+  const reopen = commandChord('reopen-tab')
+  if (reopen && isCustomized('reopen-tab') && chordMatches(reopen, event)) return false
+  const closePane = commandChord('close-pane')
+  if (closePane && isCustomized('close-pane') && chordMatches(closePane, event)) return false
+  const copySurface = commandChord('copy-surface')
+  if (copySurface && isCustomized('copy-surface') && chordMatches(copySurface, event)) return false
+  const parent = commandChord('open-parent-thread')
+  if (parent && isCustomized('open-parent-thread') && chordMatches(parent, event)) return false
+  for (const id of ['split-right', 'split-down']) {
+    const split = commandChord(id)
+    if (split && isCustomized(id) && chordMatches(split, event)) return false
+  }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -195,16 +226,6 @@ function shortcut(event: EventPayload): boolean {
   const key = event.key
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
-  if (key === '\\' && home && !nav.paletteOpen) { splitActive(m?.shift ? 'vertical' : 'horizontal'); return true }
-  if (key === 't' && m?.shift && home && !nav.paletteOpen) return reopenTab()
-  if (key === 'w' && m?.shift && home && !nav.paletteOpen) return closeFocusedPane()
-  if (key === 'u' && m?.shift && home && !nav.paletteOpen) {
-    const id = getState().selectedId
-    if (!id) return false
-    markThreadUnread(id)
-    return true
-  }
-  if (key === 'a' && m?.shift && home && !nav.paletteOpen) return goToNextAttention()
   // ⌘⇧Z snoozes the open thread (the preset/custom dialog). Sidebar undo
   // is bindable (`undoShortcut` below), so its shipped ⌘Z is not fixed here.
   if (key === 'z' && m?.shift && home && !nav.paletteOpen) {
@@ -213,22 +234,35 @@ function shortcut(event: EventPayload): boolean {
     showDialog({ kind: 'snooze', threadId: id })
     return true
   }
-  // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
-  // with a quiet word when the active surface has no reference.
-  if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
-  switch (key) {
-    case 'k':
-      setNav({ paletteOpen: !nav.paletteOpen })
-      return true
-    case 'n':
-      setNav({ settingsOpen: false, paletteOpen: false })
-      newThread()
-      return true
-  }
   return false
+}
+
+/** New chat (#35): mod+n by default, rebindable in Settings. It acts
+ *  exactly where the fixed chord did (any page, and it closes Settings and
+ *  the palette), surface handlers still run first so Notes keeps its own
+ *  chord, and a bare hand-edited chord does not steal typing. */
+function newChatShortcut(event: EventPayload): boolean {
+  const chord = commandChord('new-chat')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  setNav({ settingsOpen: false, paletteOpen: false })
+  newThread()
+  return true
+}
+
+/** Search (#35): mod+k by default, rebindable in Settings. It toggles the
+ *  palette exactly where the fixed chord did (any page, open or closed),
+ *  surface handlers still run first, and a bare hand-edited chord does not
+ *  steal typing. */
+function searchShortcut(event: EventPayload): boolean {
+  const chord = commandChord('open-search')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  setNav({ paletteOpen: !getNav().paletteOpen })
+  return true
 }
 
 /** Open Settings (#35): mod+, by default, rebindable in Settings. It acts
@@ -275,6 +309,24 @@ function dockShortcut(event: EventPayload): boolean {
   return true
 }
 
+/** Split right and down (#35): mod+\ and mod+shift+\ by default,
+ *  rebindable in Settings. They act exactly where the fixed chords did,
+ *  on the home page outside Settings and the palette, and a bare
+ *  hand-edited chord does not steal typing. The press is consumed on
+ *  that surface even at the split limit, as the fixed chords were. */
+function splitShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const right = commandChord('split-right')
+  const down = commandChord('split-down')
+  const direction = right && chordMatches(right, event) ? 'horizontal' : down && chordMatches(down, event) ? 'vertical' : null
+  if (!direction) return false
+  const chord = direction === 'horizontal' ? right! : down!
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  splitActive(direction)
+  return true
+}
+
 /** Sidebar undo (#35, #47): mod+z by default, rebindable in Settings.
  *  Text editing keeps its own undo, and the chord is consumed only when
  *  an action actually undoes. */
@@ -285,6 +337,22 @@ function undoShortcut(event: EventPayload): boolean {
   if (!chord || !chordMatches(chord, event)) return false
   if (editableHasFocus()) return false
   return runLatestUndo()
+}
+
+/** Mark thread unread (#35): mod+shift+u by default, rebindable in
+ *  Settings. It acts exactly where the fixed chord did, on the open thread
+ *  on the home page outside Settings and the palette, and a bare
+ *  hand-edited chord does not steal typing. */
+function markUnreadShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('mark-thread-unread')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const id = getState().selectedId
+  if (!id) return false
+  markThreadUnread(id)
+  return true
 }
 
 /** The assignable read/unread toggle (#50): unbound by default; a bound chord
@@ -312,31 +380,86 @@ function settleShortcut(event: EventPayload): boolean {
   return !!thread && toggleThreadSettled(thread)
 }
 
+/** Next thread needing attention (#35): mod+shift+a by default, rebindable
+ *  in Settings. It acts exactly where the fixed chord did, on the home page
+ *  outside Settings and the palette, and a bare hand-edited chord does not
+ *  steal typing. Consumed only when a thread actually opens. */
+function nextAttentionShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('next-attention')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  return goToNextAttention()
+}
+
+/** Reopen tab (#35): mod+shift+t by default, rebindable in Settings. It
+ *  acts exactly where the fixed chord did, on the home page outside
+ *  Settings and the palette, and a bare hand-edited chord does not steal
+ *  typing. Consumed only when a tab actually reopens. */
+function reopenTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('reopen-tab')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  return reopenTab()
+}
+
+/** Close pane (#35): mod+shift+w by default, rebindable in Settings. It
+ *  acts exactly where the fixed chord did, on the home page outside
+ *  Settings and the palette, and a bare hand-edited chord does not steal
+ *  typing. Consumed only when a pane actually closes. */
+function closePaneShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('close-pane')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  return closeFocusedPane()
+}
+
+/** Copy link or path (#35): mod+shift+c by default, rebindable in
+ *  Settings. It acts exactly where the fixed chord did: the palette and
+ *  open dialogs keep their keys, everywhere else the chord is consumed,
+ *  with a quiet word when the active surface has no reference. Surface
+ *  handlers run first, so a text or terminal selection still wins, and a
+ *  bare hand-edited chord does not steal typing. */
+function copySurfaceShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.paletteOpen || kitOverlayOpen()) return false
+  const chord = commandChord('copy-surface')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  void copyActiveSurface()
+  return true
+}
+
 export function onWindowKeyDown(event: EventPayload) {
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || undoShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'undo-sidebar-action']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'split-right', 'split-down', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
   if (tabCycleDirection(event)) return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
-  if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
+  if (isBackKey(event) || isForwardKey(event)) return true
   if (zoomKey(event)) return true
   if (isSwitcherChord(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === 'z')
 }
 
 /** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */

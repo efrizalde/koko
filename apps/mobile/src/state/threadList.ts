@@ -9,6 +9,7 @@ import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
+export { comparisonLabels } from "../../../../packages/koko-client/src/comparison.ts";
 import { reconcileRestoredPlaces, restoredSortTime } from "./restoredPlace.ts";
 import { isSideChat } from "./sideChatModel.ts";
 import { effectiveUpdatedAt, type LiveProgressOf } from "../../../../packages/koko-client/src/liveProgress.ts";
@@ -426,29 +427,6 @@ export function activityLine(activity: readonly ThreadActivitySummary[]): string
     monitors ? `${monitors} ${monitors === 1 ? "monitor" : "monitors"}` : "",
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : null;
-}
-
-/**
- * "Compare 1 of 3" for each live run of a model comparison (#42), oldest
- * first. Runs of one prompt share a title, so the list row needs this to tell
- * them apart before one is opened. Archiving a run drops it from the set and
- * renumbers the rest; a lone remaining run and ordinary threads get no label.
- */
-export function comparisonLabels(threads: readonly Thread[]): Map<string, string> {
-  const groups = new Map<string, Thread[]>();
-  for (const thread of threads) {
-    if (!thread.comparison_group_id || thread.status === "archived" || thread.inbound) continue;
-    const group = groups.get(thread.comparison_group_id) ?? [];
-    group.push(thread);
-    groups.set(thread.comparison_group_id, group);
-  }
-  const labels = new Map<string, string>();
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    group.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-    group.forEach((thread, index) => labels.set(thread.id, `Compare ${index + 1} of ${group.length}`));
-  }
-  return labels;
 }
 
 /** "Now", "5m", "3h", "2d", "4w". */

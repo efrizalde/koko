@@ -724,6 +724,62 @@ async fn child_task_updates_reconcile_onto_the_original_turn_after_session_repla
 }
 
 #[tokio::test]
+async fn child_start_reannounced_after_session_replacement_reconciles_onto_the_original_turn() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let turn_id = Uuid::now_v7();
+    let (outgoing, _) = fixture.park(&thread, Instant::now()).await;
+    let parent = agent_task("reannounced-parent", None, None);
+    fixture.orchestrator.persist_runtime_task_start(thread.id, &outgoing, Some(turn_id), parent.clone()).await.unwrap();
+    let child = agent_task("reannounced-child", None, Some("reannounced-parent"));
+    fixture.orchestrator.persist_runtime_task_start(thread.id, &outgoing, Some(turn_id), child.clone()).await.unwrap();
+
+    // A replacement session replays the roster, child first, under a newer
+    // turn. Both starts reconcile onto the stored tasks and their first
+    // turn instead of aliasing to new tasks.
+    let (incoming, _) = fixture.park(&thread, Instant::now()).await;
+    let newer_turn = Uuid::now_v7();
+    let mut replayed_child = child;
+    replayed_child.detail = Some("still working".into());
+    let merged = fixture.orchestrator.persist_runtime_task_start(thread.id, &incoming, Some(newer_turn), replayed_child).await.unwrap();
+    assert_eq!(merged.id, "reannounced-child");
+    assert_eq!(merged.origin_turn_id, turn_id);
+    assert_eq!(merged.parent_id.as_deref(), Some("reannounced-parent"));
+    let merged_parent = fixture.orchestrator.persist_runtime_task_start(thread.id, &incoming, Some(newer_turn), parent).await.unwrap();
+    assert_eq!(merged_parent.id, "reannounced-parent");
+    assert_eq!(merged_parent.origin_turn_id, turn_id);
+
+    let stored = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+    assert_eq!(stored.len(), 2);
+    let stored_child = stored.iter().find(|task| task.id == "reannounced-child").unwrap();
+    assert_eq!(stored_child.origin_turn_id, turn_id);
+    assert_eq!(stored_child.parent_id.as_deref(), Some("reannounced-parent"));
+    assert_eq!(stored_child.detail.as_deref(), Some("still working"));
+    assert!(incoming.task_aliases.lock().await.is_empty());
+
+    // Once that child has finished, the same native id starting again is
+    // new work. It aliases apart instead of reopening the finished task.
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &incoming,
+            DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("reannounced-child", RuntimeTaskStatus::Completed)),
+        )
+        .await
+        .unwrap();
+    let (next, _) = fixture.park(&thread, Instant::now()).await;
+    let reused = fixture
+        .orchestrator
+        .persist_runtime_task_start(thread.id, &next, Some(newer_turn), agent_task("reannounced-child", None, None))
+        .await
+        .unwrap();
+    assert_ne!(reused.id, "reannounced-child");
+    assert_eq!(reused.origin_turn_id, newer_turn);
+    assert_eq!(fixture.store.runtime_tasks_for_thread(thread.id).unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn stale_quota_failure_cannot_switch_a_newer_turn() {
     let fixture = Fixture::new();
     let thread = fixture.thread(ThreadStatus::Running);
@@ -958,6 +1014,13 @@ async fn retained_child_output_keeps_its_owner_when_native_child_keys_are_reused
     let old = fixture.orchestrator.persist_runtime_task_start(thread.id, &outgoing, Some(Uuid::now_v7()), native.clone()).await.unwrap();
     let old_child = child_of(&fixture, thread.id, &old.id);
     outgoing.retained.store(true, Ordering::Relaxed);
+    fixture
+        .orchestrator
+        .inner
+        .retained_sessions
+        .lock()
+        .await
+        .insert((thread.id, "retained".into()), (thread.provider.clone(), outgoing.clone()));
     let (incoming, _) = fixture.park(&thread, Instant::now()).await;
     let new = fixture.orchestrator.persist_runtime_task_start(thread.id, &incoming, Some(Uuid::now_v7()), native).await.unwrap();
     let new_child = child_of(&fixture, thread.id, &new.id);

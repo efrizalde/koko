@@ -9,6 +9,8 @@ const keyboard = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" wi
 
 export function ComposerShortcuts({ running, steer, canSteer, launch }: { running: boolean; steer: boolean; canSteer: boolean; launch: boolean }) {
   const t = useTheme()
+  const stashChord = useCommandChord('stash-draft')
+  const editQueuedChord = useCommandChord('edit-newest-queued')
   const sendOldestChord = useCommandChord('send-oldest-queued')
   const rows: [string, string[]][] = [
     [running ? steer ? 'Steer now' : 'Queue follow-up' : 'Send', ['↵']],
@@ -17,9 +19,9 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   rows.push(['New line', ['⇧', '↵']])
   if (running) rows.push(['Stop when menus are closed', ['Esc']])
   rows.push(['Paste inline', ['⌘', '⇧', 'V']])
-  rows.push(['Stash prompt', ['⌘', '⇧', 'S']])
+  if (stashChord) rows.push(['Stash prompt', chordCaps(stashChord)])
   if (!launch) {
-    rows.push(['Edit last queued message', ['⌘', '⇧', 'E']])
+    if (editQueuedChord) rows.push(['Edit last queued message', chordCaps(editQueuedChord)])
     if (canSteer && sendOldestChord) rows.push(['Send oldest queued now', chordCaps(sendOldestChord)])
     rows.push(['Move focused queued message', ['⌥', '↑', '↓']], ['Recall prompt', ['↑', '↓']])
   }

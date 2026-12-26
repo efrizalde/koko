@@ -104,7 +104,7 @@ export function PalModelControl({
         accounts={accounts}
         accountInstance={provider.instance}
         onAccountChange={async (instance) => {
-          onChange({ ...model, provider: { ...provider, instance: instance ?? 'default' }, model: model.model ?? current?.id ?? models[0]?.id ?? null })
+          onChange({ ...model, provider: { ...provider, instance: instance ?? 'default' } })
           return true
         }}
         onModelChange={async (next, effort) => {
@@ -112,13 +112,12 @@ export function PalModelControl({
           return true
         }}
         onEffortChange={async (effort) => {
-          onChange({ provider, model: model.model ?? current?.id ?? models.find((m) => m.is_default)?.id ?? null, effort })
+          onChange({ ...model, provider, effort })
           return true
         }}
         onProviderChange={async (next: ProviderInstance, choice) => {
-          const nextStatus = available.find((p) => p.kind === next.kind)
-          const nextDefault = nextStatus?.models?.find((m) => m.is_default)?.id ?? nextStatus?.models?.[0]?.id ?? null
-          const picked = modelAfterAgentPick(provider.kind, next.kind, model.model ?? null, choice?.model) ?? nextDefault
+          // Picking an agent alone never picks a model for the person.
+          const picked = modelAfterAgentPick(provider.kind, next.kind, model.model ?? null, choice?.model)
           onChange({ provider: next, model: picked, effort: picked ? (choice?.effort ?? model.effort ?? null) : null })
           return true
         }}

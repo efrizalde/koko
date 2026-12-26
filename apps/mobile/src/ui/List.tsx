@@ -451,10 +451,18 @@ export type ListRowProps = {
   checked?: boolean;
   /** A push row: trailing chevron. */
   chevron?: boolean;
-  /** Any trailing control (a Toggle). */
+  /** Any trailing node drawn inside the row (a status dot, a spinner). */
   trailing?: ReactNode;
+  /**
+   * A trailing control of its own (a checkbox, a remove button). It renders
+   * beside the row pressable, never inside it, so screen readers reach it as
+   * a separate control. Replaces the trailing slot inside the row.
+   */
+  trailingControl?: ReactNode;
   /** Selected in a sidebar or rail: `accentSoft` fill. */
   selected?: boolean;
+  /** One choice in a radiogroup: radio role, checked state from `selected`. */
+  radio?: boolean;
   destructive?: boolean;
   disabled?: boolean;
   /** Greyed but still pressable: a machine that is offline and shown from its cache. */
@@ -492,7 +500,9 @@ export function ListRow(props: ListRowProps) {
     checked,
     chevron,
     trailing,
+    trailingControl,
     selected,
+    radio,
     destructive,
     disabled,
     dimmed,
@@ -538,7 +548,7 @@ export function ListRow(props: ListRowProps) {
       ) : null}
     </View>
   ) : null;
-  const end =
+  const end = trailingControl ? null :
     trailing ??
     (checked ? (
       <Icon name="checkmark" size={17} color={colors.accent} />
@@ -627,7 +637,9 @@ export function ListRow(props: ListRowProps) {
         {({ onLongPress }) => (
           <Tap
             label={a11y}
-            selected={checked || selected}
+            role={radio ? "radio" : "button"}
+            checked={radio ? !!selected : undefined}
+            selected={radio ? undefined : checked || selected}
             disabled={disabled}
             feedback={compact ? "opacity" : "highlight"}
             onPress={onPress}
@@ -644,7 +656,9 @@ export function ListRow(props: ListRowProps) {
     row = (
       <Tap
         label={a11y}
-        selected={checked || selected}
+        role={radio ? "radio" : "button"}
+        checked={radio ? !!selected : undefined}
+        selected={radio ? undefined : checked || selected}
         disabled={disabled}
         feedback={compact ? "opacity" : "highlight"}
         onPress={onPress}
@@ -661,6 +675,13 @@ export function ListRow(props: ListRowProps) {
       </View>
     );
   }
+  if (trailingControl)
+    row = (
+      <View style={{ flexDirection: "row", alignItems: "stretch", backgroundColor: background }}>
+        <View style={{ flex: 1 }}>{row}</View>
+        <View style={{ justifyContent: "center", paddingEnd: space.lg }}>{trailingControl}</View>
+      </View>
+    );
   if (swipe && (swipe.leading?.length || swipe.trailing?.length))
     row = (
       <Swipeable leading={swipe.leading} trailing={swipe.trailing} background={background}>

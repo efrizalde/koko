@@ -11,6 +11,7 @@ import { clampSplitRatioForWidth, shouldStackHorizontalSplit } from '../shared/s
 import { PaneProvider, focusPane, getPane, selectPaneThread, useApp } from '../state.ts'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { useGlass } from '../platform/glass.ts'
 import { Para, alpha } from '../transcript/kit.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -207,6 +208,7 @@ function LeafContent({ id, split, children }: { id: string; split: boolean; chil
   const threads = useApp(s => s.threads)
   const [draft, showDraft] = useState(false)
   const t = useTheme()
+  const palAvatar = useThreadPalAvatar()
   if (!split || selected || draft) return children
   const openIds = new Set(collectThreadPanes(getSplitRoot()).map(p => p.threadId))
   const recent = threads.filter(thread => !thread.subagent && !thread.delegation && thread.status !== 'archived' && !openIds.has(thread.id)).slice(0, 6)
@@ -216,7 +218,7 @@ function LeafContent({ id, split, children }: { id: string; split: boolean; chil
     <div style={{ display: 'flex', maxWidth: 216, marginTop: 4, justifyContent: 'center' }}><Para color={t.textSecondary} size={13} lineHeight={19} style={{ textAlign: 'center' }}>Start a new thread, choose a recent one, or drag one here.</Para></div>
     <Button testId={`pane-new-${id}`} variant="primary" style={{ marginTop: 16 }} onClick={() => { focusPane(id); newThread(); showDraft(true) }}>New thread</Button>
     {recent.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', marginTop: 16 }}>
-      {recent.map(thread => <Button key={thread.id} testId={`pane-recent-${id}-${thread.id}`} variant="ghost" block label={thread.title || 'Untitled'} style={{ justifyContent: 'flex-start', paddingLeft: 8, paddingRight: 8 }} onClick={() => { focusPane(id); void selectPaneThread(id, thread.id) }}><ProviderMark kind={thread.provider.kind} size={14} /><Label color={t.text} size={14} lineHeight={20} truncate style={{ pointerEvents: 'none' }}>{thread.title || 'Untitled'}</Label></Button>)}
+      {recent.map(thread => <Button key={thread.id} testId={`pane-recent-${id}-${thread.id}`} variant="ghost" block label={thread.title || 'Untitled'} style={{ justifyContent: 'flex-start', paddingLeft: 8, paddingRight: 8 }} onClick={() => { focusPane(id); void selectPaneThread(id, thread.id) }}>{palAvatar(thread.id) ?? <ProviderMark kind={thread.provider.kind} size={14} />}<Label color={t.text} size={14} lineHeight={20} truncate style={{ pointerEvents: 'none' }}>{thread.title || 'Untitled'}</Label></Button>)}
     </div>}
     <Button size="sm" icon={N.x} style={{ marginTop: 16 }} onClick={() => closePane(id)}>Close pane</Button>
   </div></div>
