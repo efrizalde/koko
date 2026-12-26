@@ -612,31 +612,44 @@ test("write throttles expire and never survive a thread, machine or profile rese
   assert.equal(cache.lastWrite.size, 0);
 });
 
-test("closed-client reconciliation forgets only archived copies of that machine", async () => {
+test("closed-client reconciliation forgets archived and deleted copies of that machine", async () => {
   const store = memoryTranscriptCacheStore();
   const cache = new TranscriptCache(store, { schema: 1 });
-  for (const [machine, id] of [["remove", "shared"], ["remove", "child"], ["remove", "live"], ["keep", "shared"]])
+  for (const [machine, id] of [["remove", "shared"], ["remove", "child"], ["remove", "live"], ["remove", "deleted"], ["keep", "shared"], ["keep", "deleted"]])
     cache.schedule(machine, id, () => ({ lastSeq: 1, data: page(1) }));
   await cache.flush();
   let reads = 0;
+  // A read the daemon does not mark complete (restricted caller, bounded, or
+  // an older daemon) removes archived copies only: absence proves nothing.
   const gone = await reconcileArchivedSavedCopies(cache, "remove", async () => {
     reads++;
-    return [
+    return { threads: [
       { id: "shared", status: "archived" },
       { id: "child", status: "archived" },
       { id: "live", status: "idle" },
       { id: "absent", status: "archived" },
-    ];
+    ] };
   });
   assert.deepEqual(gone.sort(), ["child", "shared"]);
   assert.equal(reads, 1);
   assert.equal(await cache.load("remove", "shared"), undefined);
   assert.equal(await cache.load("remove", "child"), undefined);
   assert.ok(await cache.load("remove", "live"), "a live thread keeps its copy");
+  assert.ok(await cache.load("remove", "deleted"), "absence from an incomplete read keeps the copy");
   assert.ok(await cache.load("keep", "shared"), "a same id thread on another machine keeps its copy");
+  // A complete read with no row for a saved copy means the thread was
+  // deleted while this client was closed: the copy goes, other machines keep theirs.
+  const deleted = await reconcileArchivedSavedCopies(cache, "remove", async () => {
+    reads++;
+    return { threads: [{ id: "live", status: "idle" }], complete: true };
+  });
+  assert.deepEqual(deleted, ["deleted"]);
+  assert.equal(await cache.load("remove", "deleted"), undefined);
+  assert.ok(await cache.load("remove", "live"), "a live thread keeps its copy");
+  assert.ok(await cache.load("keep", "deleted"), "a same id thread on another machine keeps its copy");
   // Nothing saved for a machine: no list read at all.
-  assert.deepEqual(await reconcileArchivedSavedCopies(cache, "empty", async () => { reads++; return []; }), []);
-  assert.equal(reads, 1);
+  assert.deepEqual(await reconcileArchivedSavedCopies(cache, "empty", async () => { reads++; return { threads: [] }; }), []);
+  assert.equal(reads, 2);
   // A failed read forgets nothing.
   await assert.rejects(reconcileArchivedSavedCopies(cache, "keep", async () => { throw new Error("away"); }));
   assert.ok(await cache.load("keep", "shared"));

@@ -243,7 +243,7 @@ test("closed-client reconciliation removes archived copies and keeps same id cop
   await disk.loadTranscriptCachePrivacy();
   const original = openCache(Date.now());
   try {
-    for (const [machine, thread] of [["remove", "shared"], ["remove", "child"], ["remove", "live"], ["keep", "shared"]])
+    for (const [machine, thread] of [["remove", "shared"], ["remove", "child"], ["remove", "live"], ["remove", "deleted"], ["keep", "shared"], ["keep", "deleted"]])
       original.cache.schedule(machine, thread, () => payload(marker));
     await original.cache.flush();
   } finally { await original.close(); }
@@ -252,20 +252,21 @@ test("closed-client reconciliation removes archived copies and keeps same id cop
   const owner = {
     call: async (method, params) => {
       calls.push([method, params]);
+      // Complete read: no row for "deleted" means it was deleted while closed.
       return { threads: [
         { id: "shared", status: "archived" },
         { id: "child", status: "archived" },
         { id: "live", status: "idle" },
-      ] };
+      ], complete: true };
     },
   };
   assert.equal(await runtime.reconcileArchivedSavedTranscripts(owner, "remove"), true);
   assert.deepEqual(calls, [["threads.list", { include_archived: true, include_subagents: true, include_inbound: true }]]);
-  assert.deepEqual(cachedRows(file), [["keep", "shared"], ["remove", "live"]]);
+  assert.deepEqual(cachedRows(file), [["keep", "deleted"], ["keep", "shared"], ["remove", "live"]]);
   // A failed read forgets nothing and answers false for a later retry.
   const away = { call: async () => { throw new Error("away"); } };
   assert.equal(await runtime.reconcileArchivedSavedTranscripts(away, "keep"), false);
-  assert.deepEqual(cachedRows(file), [["keep", "shared"], ["remove", "live"]]);
+  assert.deepEqual(cachedRows(file), [["keep", "deleted"], ["keep", "shared"], ["remove", "live"]]);
 });
 
 test("unavailable preferences, keys, or SQLite never cause a plaintext fallback", async (t) => {

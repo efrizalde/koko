@@ -112,15 +112,24 @@ describe('the bun:sqlite transcript cache', () => {
     }
     const live = stateOf('live', 1)
     cache.schedule('vps-1', 'live', () => ({ lastSeq: live.lastSeq, data: live }))
+    const deleted = stateOf('deleted', 1)
+    cache.schedule('vps-1', 'deleted', () => ({ lastSeq: deleted.lastSeq, data: deleted }))
+    cache.schedule('env:local', 'deleted', () => ({ lastSeq: deleted.lastSeq, data: deleted }))
     await cache.flush()
-    const gone = await reconcileArchivedSavedCopies(cache, 'vps-1', async () => [
-      { id: 'shared', status: 'archived' },
-      { id: 'live', status: 'idle' },
-    ])
-    expect(gone).toEqual(['shared'])
+    // Complete read: archived shared goes, absent deleted goes, live stays.
+    const gone = await reconcileArchivedSavedCopies(cache, 'vps-1', async () => ({
+      threads: [
+        { id: 'shared', status: 'archived' },
+        { id: 'live', status: 'idle' },
+      ],
+      complete: true,
+    }))
+    expect(gone.sort()).toEqual(['deleted', 'shared'])
     const fresh = createTranscriptCache(openStore(file))
     expect(await fresh.load('vps-1', 'shared')).toBeUndefined()
+    expect(await fresh.load('vps-1', 'deleted')).toBeUndefined()
     expect((await fresh.load('env:local', 'shared'))?.data.thread?.id).toBe('shared')
+    expect((await fresh.load('env:local', 'deleted'))?.data.thread?.id).toBe('deleted')
     expect((await fresh.load('vps-1', 'live'))?.data.thread?.id).toBe('live')
   })
 

@@ -110,46 +110,32 @@ export interface SavedTranscriptCache {
 }
 
 /**
- * Forget saved copies whose thread is archived on that machine. This is the
- * closed-client path: a fresh subscription is live-only, so on launch or
- * reconnect the client reads that machine's archived rows and intersects
- * them with the saved-copy keys. Absence from a live list proves nothing;
- * only an archived row removes a copy. A same id thread on another machine
- * is a different key and keeps its copy.
- */
-export async function forgetArchivedSavedCopies(
-  cache: SavedTranscriptCache,
-  machineId: string,
-  archivedThreadIds: Iterable<string>,
-): Promise<string[]> {
-  const archived = new Set(archivedThreadIds);
-  if (!archived.size) return [];
-  const saved = await cache.recent();
-  const gone = saved.filter((row) => row.machineId === machineId && archived.has(row.threadId));
-  await Promise.all(gone.map((row) => cache.forget(row.machineId, row.threadId)));
-  return gone.map((row) => row.threadId);
-}
-
-/**
- * Reconcile one machine's saved copies against its archived rows. The list
+ * Reconcile one machine's saved copies against its thread rows. The list
  * read is skipped when nothing is saved for that machine, and it must be the
- * complete archived read (archived, subagent, and inbound rows, unbounded):
- * a bounded live list cannot prove a thread was archived. A failed read
- * forgets nothing; the caller retries on the next launch or reconnect.
+ * complete read (archived, subagent, and inbound rows, unbounded). Archived
+ * rows always remove their copy. A copy absent from the rows is removed only
+ * when the daemon marks the read complete, meaning unrestricted and holding
+ * every thread on the machine: that is the delete-while-closed case, where
+ * the row is gone entirely. A restricted or bounded read proves nothing by
+ * absence. A failed read forgets nothing; the caller retries later.
  */
 export async function reconcileArchivedSavedCopies(
   cache: SavedTranscriptCache,
   cacheMachineId: string,
-  listThreads: () => Promise<readonly { id: string; status?: string }[]>,
+  listThreads: () => Promise<{
+    threads: readonly { id: string; status?: string }[];
+    complete?: boolean;
+  }>,
 ): Promise<string[]> {
   const saved = await cache.recent();
-  if (!saved.some((row) => row.machineId === cacheMachineId)) return [];
-  const rows = await listThreads();
-  return forgetArchivedSavedCopies(
-    cache,
-    cacheMachineId,
-    rows.filter((row) => row.status === "archived").map((row) => row.id),
-  );
+  const mine = saved.filter((row) => row.machineId === cacheMachineId);
+  if (!mine.length) return [];
+  const { threads, complete } = await listThreads();
+  const present = new Set(threads.map((row) => row.id));
+  const archived = new Set(threads.filter((row) => row.status === "archived").map((row) => row.id));
+  const gone = mine.filter((row) => archived.has(row.threadId) || (complete === true && !present.has(row.threadId)));
+  await Promise.all(gone.map((row) => cache.forget(row.machineId, row.threadId)));
+  return gone.map((row) => row.threadId);
 }
 
 interface Pending<T> {

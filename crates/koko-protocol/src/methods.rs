@@ -2192,6 +2192,12 @@ pub struct ThreadsListResult {
     /// one parent's children and leaves archived threads out. Projects with none are left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived: Vec<ProjectThreadCount>,
+    /// True only when `threads` holds every thread on this machine: all projects, archived, subagent, and
+    /// inbound rows included, no cursor or settled limit, and the caller is not restricted to some projects.
+    /// Absent means absence from `threads` proves nothing, so a client must not drop saved state for a
+    /// thread this result does not name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub complete: bool,
 }
 
 /// How many threads of one project a `threads.list` result left out.

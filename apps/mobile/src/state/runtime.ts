@@ -334,9 +334,10 @@ export function noteArchiveEvent(machineId: MachineId | undefined, event: Thread
 /**
  * Closed-client reconciliation for one machine: a fresh subscription is
  * live-only, so a thread archived while this app was closed is never
- * replayed. Read that machine's archived rows (subagent and inbound rows
- * included, unbounded) and forget the saved copies they name. Absence from
- * a bounded live list proves nothing. The saved-key check and the forgetting
+ * replayed. Read that machine's rows (archived, subagent, and inbound rows
+ * included, unbounded) and forget copies they name archived, plus copies
+ * absent from a read the daemon marks complete, a thread deleted while
+ * closed. Absence from any other list proves nothing. The saved-key check and the forgetting
  * order with other disk changes; the list read itself runs outside that
  * queue so it never blocks a save or a removal. A failed read forgets
  * nothing and answers false, so the next launch or reconnect retries.
@@ -352,8 +353,8 @@ export async function reconcileArchivedSavedTranscripts(
       recent: () => changeTranscriptDisk(() => cache.recent()),
       forget: (machine: string, thread: string) => changeTranscriptDisk(() => cache.forget(machine, thread)),
     };
-    const gone = await reconcileArchivedSavedCopies(ordered, machineId, async () =>
-      (await owner.call("threads.list", { include_archived: true, include_subagents: true, include_inbound: true })).threads);
+    const gone = await reconcileArchivedSavedCopies(ordered, machineId, () =>
+      owner.call("threads.list", { include_archived: true, include_subagents: true, include_inbound: true }));
     for (const id of gone) diskSeqs.delete(cacheKey(machineId, id));
     return true;
   } catch {

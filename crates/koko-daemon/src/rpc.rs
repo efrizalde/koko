@@ -3686,6 +3686,17 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     if let Some(pid) = p.project_id {
         require_project(principal, pid)?;
     }
+    // Only an unrestricted, unbounded, all-kinds read proves a missing thread is gone (deleted while a
+    // client was closed). A project-restricted caller never sees other projects' rows, so absence in
+    // their list must not read as deletion.
+    let complete = principal.allowed_projects.is_none()
+        && p.project_id.is_none()
+        && p.parent_thread_id.is_none()
+        && p.include_archived
+        && p.include_subagents
+        && p.include_inbound
+        && p.since_seq.is_none()
+        && p.settled_limit.is_none();
     let head_seq = state.store.events_head_seq().map_err(internal)?;
     let mut threads = match p.since_seq {
         // Archived rows come back too: the client drops them.
@@ -3775,7 +3786,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     if principal.allowed_projects.is_some() {
         archived.retain(|count| principal.allows_project(count.project_id));
     }
-    Ok(ThreadsListResult { threads, activity, head_seq: Some(head_seq), omitted, archived })
+    Ok(ThreadsListResult { threads, activity, head_seq: Some(head_seq), omitted, archived, complete })
 }
 
 /// `settled_limit`: per project keep every active thread (pinned, running, awaiting approval, or with an activity

@@ -460,14 +460,15 @@ export function forgetThreadTranscript(id: ThreadId, machineId?: MachineId) {
 /**
  * Closed-client reconciliation for one machine: a fresh subscription is
  * live-only, so a thread archived while this app was closed is never
- * replayed. Read that machine's archived rows (subagent and inbound rows
- * included, unbounded) and forget the saved copies they name. Absence from
- * the bounded live list proves nothing and removes nothing. A failed read
+ * replayed. Read that machine's rows (archived, subagent, and inbound rows
+ * included, unbounded) and forget copies they name archived, plus copies
+ * absent from a read the daemon marks complete, which is a thread deleted
+ * while closed. Absence from any other list removes nothing. A failed read
  * forgets nothing; the next launch or reconnect tries again.
  */
 export async function reconcileArchivedTranscripts(owner: KokoClient, machineId?: MachineId): Promise<void> {
-  const gone = await reconcileArchivedSavedCopies(cache(), cacheMachine(machineId), async () =>
-    (await owner.call('threads.list', { include_archived: true, include_subagents: true, include_inbound: true })).threads)
+  const gone = await reconcileArchivedSavedCopies(cache(), cacheMachine(machineId), () =>
+    owner.call('threads.list', { include_archived: true, include_subagents: true, include_inbound: true }))
   for (const id of gone) forgetWarm(sessionKey(id, machineId))
 }
 /** Local clients whose saved copies were reconciled against archived rows this launch. */
