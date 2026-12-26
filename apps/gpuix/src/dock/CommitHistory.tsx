@@ -15,7 +15,7 @@ import { Button } from '../kit/Button.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
-import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, HISTORY_PAGE, HISTORY_ROW_HEIGHT } from './commitHistory.ts'
+import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, historySpoken, HISTORY_PAGE, HISTORY_ROW_HEIGHT } from './commitHistory.ts'
 
 type Scope = 'current' | 'all'
 
@@ -37,6 +37,7 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
   const [commits, setCommits] = useState<GitLogEntry[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [paging, setPaging] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const listRef = useRef<PublicInstance | null>(null)
   const request = useRef(0)
@@ -57,6 +58,7 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
     if (!client) return
     const mine = ++request.current
     setLoading(true)
+    setPaging(append)
     try {
       const result = await client.call('git.log', {
         thread_id: threadId,
@@ -91,7 +93,7 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
     } catch (e) {
       if (request.current === mine) setError(e ?? new Error('Unknown failure'))
     } finally {
-      if (request.current === mine) setLoading(false)
+      if (request.current === mine) { setLoading(false); setPaging(false) }
     }
   }, [threadId, rootId, onSelect])
 
@@ -167,7 +169,12 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
     if (next) { onSelect(next); scrollTo(from + delta) }
   }, [onSelect, scrollTo])
 
+  // One shared empty line, so the spoken form cannot drift from the visible one.
+  const emptyText = debounced ? `No commits match “${debounced}”.` : 'No commits yet.'
+  const spoken = historySpoken({ query, debounced, allBranches: scope === 'all', count: commits.length, hasMore, loading, paging, failed: error != null, emptyText })
+
   return <div testId="commit-history" style={{ display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+    <div testId="history-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
       <div style={{ flexGrow: 1, minWidth: 0 }}>
         <SearchField label="Search history" testId="history-search" value={query} onChange={setQuery} placeholder="Message, author, or hash" size="sm" width="100%" />
@@ -179,12 +186,12 @@ export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey
     </div>
     {error != null
       ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height, justifyContent: 'center' }}>
-          <Label color={t.textSecondary} size={12}>{errorMessage(error)}</Label>
+          <div role="alert"><Label color={t.textSecondary} size={12}>{errorMessage(error)}</Label></div>
           <Button size="sm" variant="ghost" testId="history-retry" onClick={() => void load(0, HISTORY_PAGE, false)}>Retry</Button>
         </div>
       : commits.length === 0
         ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height }}>
-            {loading ? <Working size={12} label="Loading history" /> : <Label color={t.textSecondary} size={12} style={{ opacity: 0.7 }}>{debounced ? `No commits match “${debounced}”.` : 'No commits yet.'}</Label>}
+            {loading ? <Working size={12} label="Loading history" /> : <Label color={t.textSecondary} size={12} style={{ opacity: 0.7 }}>{emptyText}</Label>}
           </div>
         : <virtual-list {...PR_SCROLL_LAYOUT} overdraw={0} ref={listRef} testId="history-list" estimatedItemHeight={HISTORY_ROW_HEIGHT} onVisibleRange={onVisibleRange} style={{ height, width: '100%' }}>
             {commits.map((commit, index) => <HistoryRow key={commit.hash} commit={commit} index={index} width={width} selected={commit.hash === selected} onSelect={onSelect} onMove={move} />)}

@@ -83,3 +83,35 @@ export function commitBody(commit: GitLogEntry): string {
   if (!message || message === commit.subject.trim()) return ''
   return message.startsWith(commit.subject.trim()) ? message.slice(commit.subject.trim().length).trim() : message
 }
+
+/**
+ * What a screen reader hears from the history search and scope
+ * (`CommitHistory.tsx`). Browsing the current branch stays silent: the
+ * rows themselves are the announcement. A query, or the All scope, speaks
+ * its count and whether more pages remain; no matches speaks the visible
+ * empty line word for word. Searching is marked at the keystroke, before
+ * the debounce lands, and while a fresh walk loads, so a stale count is
+ * never spoken for the new query. Paging older commits keeps the count:
+ * the footer Working row already announces that wait, and the grown count
+ * speaks when the page lands. A failed load stays silent here because
+ * the error line carries an alert role.
+ */
+export function historySpoken(state: {
+  query: string
+  debounced: string
+  allBranches: boolean
+  count: number
+  hasMore: boolean
+  loading: boolean
+  paging: boolean
+  failed: boolean
+  emptyText: string
+}): string {
+  if (state.failed) return ''
+  if (state.query.trim() !== state.debounced) return 'Searching history.'
+  if (!state.debounced && !state.allBranches) return ''
+  if (state.loading && !state.paging) return 'Searching history.'
+  if (!state.count) return state.emptyText
+  const count = `${state.count} ${state.count === 1 ? 'commit' : 'commits'}.`
+  return state.hasMore ? `${count} More available.` : count
+}
