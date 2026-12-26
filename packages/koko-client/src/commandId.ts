@@ -37,7 +37,7 @@ export const READ_METHODS: readonly string[] = [
   "threads.messages.list", "threads.notes.get", "threads.pdfs.get", "threads.read", "threads.recap.get",
   "threads.search", "threads.target.get", "threads.tool_output", "threads.unread.list",
   "threads.videos.get", "threads.visuals.frame", "threads.visuals.preview", "threads.visuals.read",
-  "threads.visuals.snapshot", "threads.worktree.inspect", "usage.limits", "usage.quota_sources.get",
+  "threads.visuals.snapshot", "threads.worktree.inspect", "threads.worktree.merge_preview", "usage.limits", "usage.quota_sources.get",
   "usage.summary",
 ];
 

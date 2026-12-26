@@ -14,7 +14,7 @@ const pauseCalls: { thread_id: string; id: string; paused: boolean }[] = []
 let serverQueue: { id: string; thread_id: string; message: unknown; paused?: boolean }[] = []
 const client = {
   endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
-  info: { features: ['queue.pause.v1'] },
+  info: { features: ['queue.pause.v1', 'pals.queue.join.v1'] },
   call: (method: string, params: Record<string, string> = {}) => {
     if (method === 'queue.move') {
       moveCalls.push({ thread_id: params.thread_id, id: params.id, anchor_id: params.anchor_id })
@@ -58,6 +58,7 @@ const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(e
 
 /** Records the element tree and props, and delivers events to one element (no bubbling, as GPUIX focus events). */
 function harness() {
+  const texts = new Map<number, string>()
   const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), styles = new Map<number, Record<string, unknown>>(), parent = new Map<number, number>()
   let rootId = 0
   const detach = (id: number) => { for (const list of children.values()) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
@@ -68,6 +69,7 @@ function harness() {
       for (const [op, id, a, b] of JSON.parse(json) as [string, number, any, any][]) {
         if (op === 'createElement') { children.set(id, []); custom.set(id, {}) }
         else if (op === 'setCustomProp') custom.get(id)![a] = b
+        else if (op === 'setText') texts.set(id, String(a))
         else if (op === 'setStyle') styles.set(id, a ?? {})
         else if (op === 'appendChild') { detach(a); children.get(id)!.push(a); parent.set(a, id) }
         else if (op === 'insertBefore') { detach(a); const list = children.get(id)!; const at = list.indexOf(b); list.splice(at < 0 ? list.length : at, 0, a); parent.set(a, id) }
@@ -87,6 +89,8 @@ function harness() {
   return {
     render: (node: React.ReactNode) => { flushSync(() => root.render(node)) },
     find,
+    /** All text in the tree, joined. */
+    text: () => walk(rootId).map(id => texts.get(id) ?? '').join(' '),
     /** Every test id in tree (paint) order. */
     testIds: () => walk(rootId).map(id => custom.get(id)?.testId).filter((id): id is string => typeof id === 'string'),
     /** The nearest ancestor of `id` (itself included) with a paint transform. */
@@ -513,4 +517,29 @@ test('Pause holds one follow-up, labels it, and Resume releases it', async () =>
   again.fire(again.find('queued-pause-q2')!, 'click')
   await tick()
   expect(pauseCalls[1]).toEqual({ thread_id: 'parent', id: 'q2', paused: false })
+})
+
+test('a Pal chat offers no Steer, and a queued row says why only when it has to wait', async () => {
+  const { getState, set } = await import('../state.ts')
+  const { getPals, setPalsState } = await import('../pals/store.ts')
+  const before = { pals: getPals().pals, threads: getState().threads }
+  setPalsState({ pals: [{ id: 'pal', profile: { name: 'Vega' }, canonical_thread_id: 'parent', thread_ids: ['parent'] }] as never })
+  const show = (status: string, kind: string) => {
+    set({ threads: [{ id: 'parent', status, provider: { kind, instance: 'default' } }] as never })
+    const h = harness()
+    h.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('q1', 'one more thing')])} /></ThemeProvider>)
+    return { text: h.text(), ids: h.testIds() }
+  }
+  try {
+    const joining = show('running', 'claude-code')
+    expect(joining.ids).not.toContain('queued-steer-q1')
+    expect(joining.text).not.toContain('reads this')
+    expect(joining.ids).toContain('queued-edit-q1')
+    expect(joining.ids).toContain('queued-remove-q1')
+    expect(show('running', 'opencode').text).toContain('Vega reads this next')
+    expect(show('awaiting-approval', 'claude-code').text).toContain('Answer above and Vega reads this')
+  } finally {
+    setPalsState({ pals: before.pals })
+    set({ threads: before.threads })
+  }
 })
