@@ -256,7 +256,7 @@ export function threadLink(title: string, threadId: ThreadId, seq?: number): str
 
 /** A selection excerpt, as opposed to a whole message: bounded, and code stays code (#312). */
 export interface SavedExcerpt {
-  /** Set when the selection came from a fenced code block: its language, "" when unnamed. */
+  /** Set when the selection came from a code block: its language, "" when unnamed or indented. */
   codeLanguage?: string
 }
 
