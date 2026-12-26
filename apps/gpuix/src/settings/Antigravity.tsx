@@ -14,6 +14,7 @@ import { useNav } from '../nav/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { toast } from '../shell/toasts.tsx'
 import { updateProviderSettings, useAccounts } from '../usage/accounts.ts'
+import { antigravitySpoken } from './antigravitySpoken.ts'
 import { Row, Section } from './controls.tsx'
 import { latestError, latestSettings, updateSettings, useSettings } from './store.ts'
 
@@ -22,15 +23,15 @@ export function AntigravitySetup() {
   const { settings } = useSettings()
   const accounts = useAccounts('antigravity')
   const [key, setKey] = useState('')
-  const [busy, setBusy] = useState(false)
-  if (!available) return null
+  const [busy, setBusy] = useState<'save' | 'remove' | null>(null)
   const hasKey = !!settings?.providers.antigravity?.env?.[GEMINI_API_KEY_ENV]
   const own = accounts.find((a) => a.provider.instance === 'default' && a.status === 'signed_in')
   const email = own?.identity?.email
   const signedIn = !!own
+  const announcer = <div testId="antigravity-announcer" role="status" aria-live="polite" aria-label={antigravitySpoken({ available, busy, signedIn, email })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
 
   const writeKey = async (value: string | null) => {
-    setBusy(true)
+    setBusy(value ? 'save' : 'remove')
     try {
       await updateProviderSettings('antigravity', (current) => {
         const env = { ...current.env }
@@ -43,7 +44,7 @@ export function AntigravitySetup() {
     } catch (error) {
       toastProblem(error, { action: 'update the Gemini API key' })
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
@@ -55,15 +56,16 @@ export function AntigravitySetup() {
     if (failed) toastProblem(failed.error, { action: 'change Koko tools', id: 'settings-save' })
   }
 
-  return (
-    <Section id="antigravity" title="Antigravity">
+  return (<>
+    {announcer}
+    {available && <Section id="antigravity" title="Antigravity">
       <Row title="Use a Gemini API key" description={hasKey ? 'A key is saved on this machine. Antigravity uses it for every chat.' : 'Paste a key from Google AI Studio. It stays on this machine.'}>
         {hasKey ? (
-          <Button testId="antigravity-key-remove" disabled={busy} onClick={() => void writeKey(null)}>Remove key</Button>
+          <Button testId="antigravity-key-remove" disabled={busy !== null} onClick={() => void writeKey(null)}>Remove key</Button>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <TextField testId="antigravity-key" label="Gemini API key" secure placeholder="AIza…" value={key} onChange={setKey} onSubmit={() => { if (key.trim() && !busy) void writeKey(key.trim()) }} width={200} />
-            <Button testId="antigravity-key-save" variant="primary" busy={busy} disabled={busy || !key.trim()} onClick={() => void writeKey(key.trim())}>Save key</Button>
+            <Button testId="antigravity-key-save" variant="primary" busy={busy === 'save'} disabled={busy !== null || !key.trim()} onClick={() => void writeKey(key.trim())}>Save key</Button>
           </div>
         )}
       </Row>
@@ -75,6 +77,6 @@ export function AntigravitySetup() {
       <Row title="Koko tools" description="Lets Antigravity use Koko's notes, tasks and agents. Koko adds one MCP server to Antigravity.">
         <Switch aria-label="Koko tools" testId="antigravity-koko-tools" checked={toolsOn} onCheckedChange={(on) => void setTools(on)} />
       </Row>
-    </Section>
-  )
+    </Section>}
+  </>)
 }
