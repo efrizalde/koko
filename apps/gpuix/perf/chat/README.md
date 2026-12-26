@@ -45,3 +45,11 @@ Automation tree counts approximate mounted content. Frame intervals come from re
 Run `bun scripts/bench-chat-native.ts --inner terminal` from `apps/gpuix` for a narrow window with 32 lines of command output. The other cases are `--inner command`, `--inner edit` and `--inner read`. These cases default to normal motion. Each cycle opens the group, opens and closes its first preview, then closes the group. The next header's position relative to the first tracks layout changes even when scrolling shifts both headers. The last changed sample excludes the 150 ms confirmation interval.
 
 With the Koko 0.2.5 Windows renderer and app fonts, median terminal preview layout times across six cycles were 773 ms to open and 404 ms to close on the earlier local control. The branch based on 3bea4435 measured 24 ms and 17 ms. The fixtures use local synthetic output and exclude daemon reads.
+
+## Cost of one arriving tool call
+
+Run `bun perf/chat/append-call.tsx` from `apps/gpuix`. It opens a 30-call run, appends one call 400 times and prints the rows re-rendered per append with the React commit time. Native layout and paint are stubbed.
+
+For a baseline, export a clean copy (`git archive <commit> apps/gpuix packages scripts | tar -x -C <dir>`), link `apps/gpuix/node_modules` into it, and pass `--root <dir>/apps/gpuix`.
+
+On Windows with Bun 1.4.5, rows per append went from 31 to 2 across five paired runs. Median commit times of 1.1 to 2.6 ms overlapped between the two, so treat this as less render work and not a measured speedup.

@@ -34,7 +34,10 @@ import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { SideChatBar } from "../../src/features/SideChatBar";
 import { CompareBar } from "../../src/features/CompareBar";
+import { DamagedBanner } from "../../src/features/DamagedBanner";
+import { THREAD_PROBLEM_TITLE, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { InboundBanner } from "../../src/features/InboundBanner";
+import { SnoozeBanner } from "../../src/features/SnoozeBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
 import { clearQuestionRestore, usePendingQuestionRestore } from "../../src/state/questionDrafts";
@@ -56,8 +59,12 @@ import {
   useThread,
   useThreadConnection,
   listedThread,
+  supportsPalJoin,
   warmPressedThread,
 } from "../../src/state/runtime";
+import { usePalForThread } from "../../src/state/pals";
+import { modelChosen, palPlaceholder } from "../../src/state/palsModel";
+import { PalAvatar } from "../../src/features/Pals";
 import type { ProblemModel } from "../../src/state/problems";
 import { ProblemState } from "../../src/ui/Problem";
 import { useLists } from "../../src/state/useLists";
@@ -84,11 +91,13 @@ import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../../src/ui/ChromeBar";
 import { usePageSettled } from "../../src/ui/usePageSettled";
+import { PalHeartbeatCard } from "../../src/features/Heartbeat";
 import { ThreadHeader } from "../../src/features/ThreadHeader";
 import {
   Empty,
   ErrorBanner,
   Icon,
+  Button,
   IconButton,
   T,
   Tap,
@@ -437,6 +446,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   }, [id]);
   const lists = useLists(null);
   const thread = app.threads.find((t) => t.id === id) ?? snapshot.thread ?? lists.ownerOf(id)?.thread;
+  const pal = usePalForThread(id);
   // The thread's own machine: its connection drives loading, paging, the banner and the composer (#245).
   const connection = useThreadConnection(id);
   // Find in thread: the panel searches the whole history on the thread's own
@@ -804,8 +814,13 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // The spoken blocked reason stays separate from the visual placeholder:
   // a working subagent placeholder invites a message, so it must not ride
   // the input name as if it explained a block.
-  const composerBlockedReason =
-    thread?.read_only && !thread?.subagent
+  // The computer refuses a Pal with no model; say so and open its setting. The composer's picker stays hidden.
+  const palNeedsModel = !!pal && !modelChosen(pal.profile.capabilities?.model);
+  const composerBlockedReason = threadHasProblem(thread)
+    ? THREAD_PROBLEM_TITLE
+    : palNeedsModel
+      ? "Choose a model first"
+      : thread?.read_only && !thread?.subagent
       ? "This thread is read-only. It can no longer be continued."
       : thread?.inbound
         ? "This thread only records tool calls from another machine"
@@ -814,9 +829,14 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
           : subagent && !subagentWorking
             ? "This subagent has finished"
             : undefined;
+  const palJoins = !!pal && supportsPalJoin(id);
   const composerPlaceholder =
     composerBlockedReason ??
-    (subagentWorking ? "Message this subagent…" : undefined);
+    (subagentWorking
+      ? "Message this subagent…"
+      : pal
+        ? palPlaceholder(pal.profile.name, !palJoins && (thread?.status === "running" || thread?.status === "awaiting-approval"))
+        : undefined);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
@@ -1284,10 +1304,20 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               ) : null
             }
             ListEmptyComponent={
-              <Empty
-                title="A clean slate."
-                detail="Tell your agent what you want to work on."
-              />
+              pal ? (
+                <View style={{ alignItems: "center", gap: space.sm, padding: space.xl }}>
+                  <PalAvatar pal={pal} size={72} />
+                  <T variant="title" style={{ textAlign: "center" }}>{pal.profile.name}</T>
+                  {pal.profile.description.trim() ? (
+                    <T variant="subhead" tone="secondary" style={{ textAlign: "center" }}>{pal.profile.description.trim()}</T>
+                  ) : null}
+                </View>
+              ) : (
+                <Empty
+                  title="A clean slate."
+                  detail="Tell your agent what you want to work on."
+                />
+              )
             }
             ListFooterComponent={
               <View style={{ gap: 16 }}>
@@ -1409,12 +1439,19 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                   ))}
                 </QuestionSheet>
               )}
+              {palNeedsModel && pal && (
+                <Button role="prominent" onPress={() => router.push({ pathname: "/pal-model", params: { palId: pal.id } })}>
+                  {`Choose a model for ${pal.profile.name}`}
+                </Button>
+              )}
               <ChildThreadBar thread={thread} />
               <SideChatBar thread={thread} />
               <CompareBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
+              <DamagedBanner thread={thread} />
+              <SnoozeBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {capsule && (
@@ -1422,14 +1459,14 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                       label={capsule}
                       running={agents.runningAgents + agents.runningProcesses > 0}
                       waiting={held.length}
-                      onPress={() => (wide ? openInspector("tasks") : openAgents(id, held.length ? "agents" : undefined))}
+                      onPress={() => (wide && !pal ? openInspector("tasks") : openAgents(id, held.length ? "agents" : undefined))}
                     />
                   )}
                   <View style={{ flex: 1 }} />
                   {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} pausedCount={queued.filter((q) => q.paused).length} />}
                 </View>
               )}
-              {thread && threadRunning && (
+              {!pal && thread && threadRunning && (
                 <ProjectContextRow
                   project={lists.projectLabelOf(thread)}
                   workspace={thread.worktree?.branch || (lists.projectOf(thread)?.is_git ? "This checkout" : undefined)}
@@ -1437,19 +1474,23 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                 />
               )}
             </View>
+            {!threadHasProblem(thread) && thread?.status === "idle" && <PalHeartbeatCard threadId={id} />}
             {thread?.status === "archived" && !isChildThread(thread) && !thread.moved ? (
               <ArchivedBar threadId={id} disabled={!connection.open} />
             ) : (
               <Composer
                 thread={thread}
-                onSteer={thread && !subagent && canSteer(thread.provider) ? steer : undefined}
+                onSteer={thread && !subagent && !pal && canSteer(thread.provider) ? steer : undefined}
+                chatOnly={!!pal}
                 disabled={
                   !connection.open ||
                   !snapshot.loaded ||
                   thread?.status === "archived" ||
+                  threadHasProblem(thread) ||
                   !!thread?.moved ||
                   !!thread?.inbound ||
                   !!thread?.read_only ||
+                  palNeedsModel ||
                   (subagent && !subagentWorking)
                 }
                 placeholder={composerPlaceholder}
@@ -1469,7 +1510,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
           </View>
         </ChromeBar>
       </View>
-      <InspectorColumn threadId={id} />
+      {!pal && <InspectorColumn threadId={id} />}
     </KeyboardAvoidingView></HoistedQuestionsContext></ChatFileContext>
   );
 }

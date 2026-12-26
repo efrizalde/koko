@@ -261,6 +261,8 @@ expression: names
 - github.star
 - threads.worktree.inspect
 - threads.worktree.remove
+- threads.worktree.merge_preview
+- threads.worktree.merge
 - files.search
 - files.search_content
 - files.list
@@ -483,6 +485,7 @@ expression: names
 - pals.groups.continue
 - pals.groups.stop
 - pals.drafts.create
+- pals.heartbeat
 - pals.learning.get
 - pals.learning.set
 - pals.learning.run

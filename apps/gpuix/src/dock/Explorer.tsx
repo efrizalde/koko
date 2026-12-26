@@ -10,6 +10,7 @@ import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFil
 import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
 import { contentSearchSpoken } from './contentSearchStatus.ts'
+import { FILE_SEARCH_LIMIT, fileSearchSpoken } from './fileSearchStatus.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { FileQuoteBar, type FileLineSelection } from './FileQuoteBar.tsx'
@@ -57,7 +58,8 @@ import { MotionFileTreeRows, type TreeRow } from './MotionFileTree.tsx'
 import { TREE_ROW_HEIGHT, TREE_WINDOW_THRESHOLD, treeWindowRange } from './fileTreeMotion.ts'
 import { osLabels, revealQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
-import { isOtherCommand, isPrimary, SHORTCUT } from '../platform/keys.ts'
+import { isOtherCommand, isPrimary } from '../platform/keys.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { listScrollTop } from '../native/listScroll.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -119,6 +121,10 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<string[] | null>(null)
+  // Which query the rows on screen belong to, so the spoken count never
+  // names the previous search while the next one is still out.
+  const [resultsQuery, setResultsQuery] = useState('')
+  const [searchFailed, setSearchFailed] = useState(false)
   // Text mode searches file contents on the daemon, streamed in batches.
   // An older daemon without the feature keeps the plain file search.
   const canText = !!threadClientOrNull(thread.id)?.info?.features?.includes(FILES_SEARCH_CONTENT_FEATURE)
@@ -216,8 +222,8 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
         }
         if (searching.trim() && found && ticks % DISK_POLL_SEARCH_TICKS === 0) {
           try {
-            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: 80, ...scope })
-            if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) setResults(result.files)
+            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: FILE_SEARCH_LIMIT, ...scope })
+            if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) { setResults(result.files); setResultsQuery(searching.trim()) }
           } catch { /* keep the old results */ }
         }
       })().finally(() => { busy = false })
@@ -258,9 +264,10 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   }, [selectionRequest, threadId, projectId, fetchDir])
   useEffect(() => {
     let current = true
-    if (textMode || !query.trim()) { setResults(null); return }
+    if (textMode || !query.trim()) { setResults(null); setSearchFailed(false); return }
+    setSearchFailed(false)
     const timer = setTimeout(() => {
-      void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: 80, ...scope }).then((result) => { if (current) setResults(result.files) }, (e) => { if (current) setError(asError(e)) })
+      void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: FILE_SEARCH_LIMIT, ...scope }).then((result) => { if (current) { setResults(result.files); setResultsQuery(query.trim()) } }, (e) => { if (current) { setSearchFailed(true); setError(asError(e)) } })
     }, 200)
     return () => { current = false; clearTimeout(timer) }
   }, [query, textMode, thread.id, ownProjectId(thread), rootKind])
@@ -379,6 +386,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
           <SearchToggle testId="dock-search-word" label="Word" title="Whole word" active={wholeWord} onClick={() => setWholeWord((value) => !value)} />
         </>}
       </div>}
+      {!textMode && <div testId="dock-file-search-announcer" role="status" aria-live="polite" aria-label={fileSearchSpoken({ query, settledQuery: resultsQuery, count: results?.length ?? null, failed: searchFailed })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />}
       <ErrorLine error={error} action="read the project files" retry={() => { setError(null); load('', true) }} projectId={ownProjectId(thread)} />
       {textMode && query.trim() ? <ContentResults
         content={content}
@@ -436,6 +444,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
  */
 export const FileViewer = memo(function FileViewer({ projectId, threadId, path, line, instant = false }: { projectId?: string; threadId?: string; path: string; line?: number; instant?: boolean }) {
   const t = useTheme()
+  const copySurfaceChord = useCommandChord('copy-surface')
   const owner = projectId ? `p:${projectId}` : `t:${threadId}`
   // Decided when the viewer mounts: the loaded file enters as `t-pane` unless it was opened from the keyboard or is cached.
   const [play] = useState(() => !instant && !cachedRead(owner, path))
@@ -626,7 +635,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         <SendToMenu thread={projectId && !path.startsWith('/') ? thread : undefined} path={path} separated />
         <MenuItem id="copy-file" testId="file-action-copy-file" label="Copy file" disabled={!threadId || !!buffer?.gone} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'copy') }} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(path)} />
-        <MenuItem id="absolute" label="Copy absolute path" shortcut={SHORTCUT.copySurface} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
+        <MenuItem id="absolute" label="Copy absolute path" shortcut={copySurfaceChord ? chordCaps(copySurfaceChord).join('') : undefined} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
         {!isPdf && <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />}
       </Menu>
     </div>

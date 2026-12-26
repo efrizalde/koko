@@ -1,5 +1,689 @@
 [
   {
+    "version": "0.5.1",
+    "channel": "Stable",
+    "date": "2026-12-27",
+    "summary": "Pals can take a message at any time, with queued messages joining the running turn or waiting with a clear reason, and a Pal with no chosen model runs on the computer default. Pal avatars show in thread lists, pinned messages live in the Work tab, hourly Pal heartbeats are opt in, and the Pals and Groups sidebar sections collapse. Desktop results are spoken for screen readers across search, pickers, panes, and settings, more keyboard shortcuts can be rebound, worktree branches can be previewed and merged, Arabic and Hebrew transcript prose reads right to left, and notes, math, mobile projects, and startup reliability get fixes across 169 updates.",
+    "links": [
+      {
+        "label": "Keep repository hooks out of internal ref writes",
+        "url": "https://github.com/efrizalde/koko/pull/1868"
+      },
+      {
+        "label": "Pick several folders at once",
+        "url": "https://github.com/efrizalde/koko/pull/1869"
+      },
+      {
+        "label": "Preview and fast-forward merge a task branch",
+        "url": "https://github.com/efrizalde/koko/pull/1870"
+      },
+      {
+        "label": "Collapse the Pals and Groups sections",
+        "url": "https://github.com/efrizalde/koko/pull/1872"
+      },
+      {
+        "label": "Bound Quote part excerpts and mark code",
+        "url": "https://github.com/efrizalde/koko/pull/1873"
+      },
+      {
+        "label": "Mark turn comments stale when later turns change their lines",
+        "url": "https://github.com/efrizalde/koko/pull/1874"
+      },
+      {
+        "label": "Lay Arabic and Hebrew prose right to left",
+        "url": "https://github.com/efrizalde/koko/pull/1875"
+      },
+      {
+        "label": "Mark restored composer attachments as borrowed from their thread",
+        "url": "https://github.com/efrizalde/koko/pull/1878"
+      },
+      {
+        "label": "Settle delegated rows whose result arrived omitted",
+        "url": "https://github.com/efrizalde/koko/pull/1879"
+      },
+      {
+        "label": "Give the Pals and Groups section toggles a full header target",
+        "url": "https://github.com/efrizalde/koko/pull/1880"
+      },
+      {
+        "label": "Send to a Pal at any time, queued messages join the running turn",
+        "url": "https://github.com/efrizalde/koko/pull/1881"
+      },
+      {
+        "label": "Mark indented code excerpts as code",
+        "url": "https://github.com/efrizalde/koko/pull/1882"
+      },
+      {
+        "label": "Read inline environments as their rows",
+        "url": "https://github.com/efrizalde/koko/pull/1883"
+      },
+      {
+        "label": "Speak the scrollback search counter",
+        "url": "https://github.com/efrizalde/koko/pull/1884"
+      },
+      {
+        "label": "Undo a discarded stashed draft",
+        "url": "https://github.com/efrizalde/koko/pull/1885"
+      },
+      {
+        "label": "Make the New chat shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1886"
+      },
+      {
+        "label": "Recheck mixed diff comment quotes against later turns",
+        "url": "https://github.com/efrizalde/koko/pull/1887"
+      },
+      {
+        "label": "Label comparison runs in thread rows",
+        "url": "https://github.com/efrizalde/koko/pull/1888"
+      },
+      {
+        "label": "Regenerate the draft for the picked set",
+        "url": "https://github.com/efrizalde/koko/pull/1889"
+      },
+      {
+        "label": "Reconcile re-announced child starts after session replacement",
+        "url": "https://github.com/efrizalde/koko/pull/1890"
+      },
+      {
+        "label": "Name Plan and Debug turns under the bubble",
+        "url": "https://github.com/efrizalde/koko/pull/1891"
+      },
+      {
+        "label": "Answer malformed JSON bodies without echoing content",
+        "url": "https://github.com/efrizalde/koko/pull/1892"
+      },
+      {
+        "label": "Add an optional comment when saving an excerpt",
+        "url": "https://github.com/efrizalde/koko/pull/1893"
+      },
+      {
+        "label": "Read inline font and labelled arrow commands",
+        "url": "https://github.com/efrizalde/koko/pull/1894"
+      },
+      {
+        "label": "Keep a newer restart record from a late clear",
+        "url": "https://github.com/efrizalde/koko/pull/1895"
+      },
+      {
+        "label": "Move thread title text into its own module",
+        "url": "https://github.com/efrizalde/koko/pull/1896"
+      },
+      {
+        "label": "Rename a project folder",
+        "url": "https://github.com/efrizalde/koko/pull/1897"
+      },
+      {
+        "label": "Close a silent session that ignores the interrupt",
+        "url": "https://github.com/efrizalde/koko/pull/1898"
+      },
+      {
+        "label": "Remove clean comparison worktrees together",
+        "url": "https://github.com/efrizalde/koko/pull/1899"
+      },
+      {
+        "label": "Answer malformed path and query parts without echoing content",
+        "url": "https://github.com/efrizalde/koko/pull/1900"
+      },
+      {
+        "label": "Recheck mixed diff comment quotes against later turns",
+        "url": "https://github.com/efrizalde/koko/pull/1901"
+      },
+      {
+        "label": "Make the Snooze shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1903"
+      },
+      {
+        "label": "Resolve vendor repo URLs to their origin project",
+        "url": "https://github.com/efrizalde/koko/pull/1904"
+      },
+      {
+        "label": "Show the snooze strip above the composer",
+        "url": "https://github.com/efrizalde/koko/pull/1905"
+      },
+      {
+        "label": "Mark inline code excerpts as code",
+        "url": "https://github.com/efrizalde/koko/pull/1906"
+      },
+      {
+        "label": "Route tapped prompt links through the prompt route",
+        "url": "https://github.com/efrizalde/koko/pull/1907"
+      },
+      {
+        "label": "Show the Pal's avatar wherever its thread is listed",
+        "url": "https://github.com/efrizalde/koko/pull/1909"
+      },
+      {
+        "label": "Stop work tree branches at the last visible step",
+        "url": "https://github.com/efrizalde/koko/pull/1910"
+      },
+      {
+        "label": "List pinned messages in the Work tab instead of the message rail",
+        "url": "https://github.com/efrizalde/koko/pull/1911"
+      },
+      {
+        "label": "Draw a full rail ring when a provider has one limit",
+        "url": "https://github.com/efrizalde/koko/pull/1912"
+      },
+      {
+        "label": "Keep selected button labels visible",
+        "url": "https://github.com/efrizalde/koko/pull/1913"
+      },
+      {
+        "label": "Reduce sidebar lag and speed up Telegram connections",
+        "url": "https://github.com/efrizalde/koko/pull/1914"
+      },
+      {
+        "label": "Add opt-in hourly heartbeats with shared token limits",
+        "url": "https://github.com/efrizalde/koko/pull/1916"
+      },
+      {
+        "label": "Update Researcher and Writing partner portraits",
+        "url": "https://github.com/efrizalde/koko/pull/1917"
+      },
+      {
+        "label": "Remove saved transcript copies on every device",
+        "url": "https://github.com/efrizalde/koko/pull/1918"
+      },
+      {
+        "label": "One damaged thread no longer blocks startup",
+        "url": "https://github.com/efrizalde/koko/pull/1919"
+      },
+      {
+        "label": "Run mobile checks for shared package changes",
+        "url": "https://github.com/efrizalde/koko/pull/1920"
+      },
+      {
+        "label": "Make the Search shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1921"
+      },
+      {
+        "label": "Make the Find shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1922"
+      },
+      {
+        "label": "Add an optional comment when saving an excerpt",
+        "url": "https://github.com/efrizalde/koko/pull/1923"
+      },
+      {
+        "label": "Speak shortcut search and press-to-find results",
+        "url": "https://github.com/efrizalde/koko/pull/1924"
+      },
+      {
+        "label": "Make the Mark unread shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1925"
+      },
+      {
+        "label": "Speak Resume session results",
+        "url": "https://github.com/efrizalde/koko/pull/1926"
+      },
+      {
+        "label": "Speak Settings search results",
+        "url": "https://github.com/efrizalde/koko/pull/1927"
+      },
+      {
+        "label": "Make the Next attention shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1928"
+      },
+      {
+        "label": "Speak Archived search results",
+        "url": "https://github.com/efrizalde/koko/pull/1929"
+      },
+      {
+        "label": "Make the Reopen tab shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1930"
+      },
+      {
+        "label": "Speak Notes search results",
+        "url": "https://github.com/efrizalde/koko/pull/1931"
+      },
+      {
+        "label": "Wrap the intro row at narrow widths",
+        "url": "https://github.com/efrizalde/koko/pull/1932"
+      },
+      {
+        "label": "Make the Close pane shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1933"
+      },
+      {
+        "label": "Speak Skills search results",
+        "url": "https://github.com/efrizalde/koko/pull/1934"
+      },
+      {
+        "label": "Speak Integrations search results",
+        "url": "https://github.com/efrizalde/koko/pull/1935"
+      },
+      {
+        "label": "Make the Copy link or path shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1936"
+      },
+      {
+        "label": "Speak Tools search results",
+        "url": "https://github.com/efrizalde/koko/pull/1937"
+      },
+      {
+        "label": "Speak model picker search results",
+        "url": "https://github.com/efrizalde/koko/pull/1938"
+      },
+      {
+        "label": "Speak Migrate project search results",
+        "url": "https://github.com/efrizalde/koko/pull/1939"
+      },
+      {
+        "label": "Speak Plugins search results",
+        "url": "https://github.com/efrizalde/koko/pull/1940"
+      },
+      {
+        "label": "Speak saved memories search results",
+        "url": "https://github.com/efrizalde/koko/pull/1941"
+      },
+      {
+        "label": "Make the Stash draft shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1942"
+      },
+      {
+        "label": "Make the Open parent thread shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1943"
+      },
+      {
+        "label": "Make the Edit newest queued shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1947"
+      },
+      {
+        "label": "Make the Split shortcuts rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1948"
+      },
+      {
+        "label": "Speak agent search results",
+        "url": "https://github.com/efrizalde/koko/pull/1950"
+      },
+      {
+        "label": "Speak linked item search results",
+        "url": "https://github.com/efrizalde/koko/pull/1951"
+      },
+      {
+        "label": "Speak commit history search results",
+        "url": "https://github.com/efrizalde/koko/pull/1953"
+      },
+      {
+        "label": "Make the Send oldest queued shortcut rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1954"
+      },
+      {
+        "label": "Speak pull requests search results",
+        "url": "https://github.com/efrizalde/koko/pull/1955"
+      },
+      {
+        "label": "Speak Issues search and filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1956"
+      },
+      {
+        "label": "Speak Actions filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1957"
+      },
+      {
+        "label": "Speak tasks search results",
+        "url": "https://github.com/efrizalde/koko/pull/1958"
+      },
+      {
+        "label": "Speak branch picker search results",
+        "url": "https://github.com/efrizalde/koko/pull/1959"
+      },
+      {
+        "label": "Speak Explorer file search results",
+        "url": "https://github.com/efrizalde/koko/pull/1960"
+      },
+      {
+        "label": "Speak Save to note search results",
+        "url": "https://github.com/efrizalde/koko/pull/1961"
+      },
+      {
+        "label": "Speak pull request Changes file filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1962"
+      },
+      {
+        "label": "Speak Open pull request picker results",
+        "url": "https://github.com/efrizalde/koko/pull/1963"
+      },
+      {
+        "label": "Speak file and folder pick filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1964"
+      },
+      {
+        "label": "Speak environment branch filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1966"
+      },
+      {
+        "label": "Speak terminal command history results",
+        "url": "https://github.com/efrizalde/koko/pull/1967"
+      },
+      {
+        "label": "Speak settings picker search results",
+        "url": "https://github.com/efrizalde/koko/pull/1968"
+      },
+      {
+        "label": "Speak timeline filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1969"
+      },
+      {
+        "label": "Speak composer completion results",
+        "url": "https://github.com/efrizalde/koko/pull/1970"
+      },
+      {
+        "label": "Speak repository scan results",
+        "url": "https://github.com/efrizalde/koko/pull/1971"
+      },
+      {
+        "label": "Speak Changes repository filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1972"
+      },
+      {
+        "label": "Make back and forward shortcuts rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/1973"
+      },
+      {
+        "label": "Speak theme category filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1974"
+      },
+      {
+        "label": "Speak folder browser listings",
+        "url": "https://github.com/efrizalde/koko/pull/1975"
+      },
+      {
+        "label": "Speak editor slash menu results",
+        "url": "https://github.com/efrizalde/koko/pull/1976"
+      },
+      {
+        "label": "Speak preview console filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1977"
+      },
+      {
+        "label": "Speak device picker results",
+        "url": "https://github.com/efrizalde/koko/pull/1978"
+      },
+      {
+        "label": "Speak saved SSH host suggestions",
+        "url": "https://github.com/efrizalde/koko/pull/1979"
+      },
+      {
+        "label": "Speak group mention picker results",
+        "url": "https://github.com/efrizalde/koko/pull/1980"
+      },
+      {
+        "label": "Speak sidebar thread filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1981"
+      },
+      {
+        "label": "Speak group branch submenu results",
+        "url": "https://github.com/efrizalde/koko/pull/1982"
+      },
+      {
+        "label": "Speak Usage filter results",
+        "url": "https://github.com/efrizalde/koko/pull/1983"
+      },
+      {
+        "label": "Speak plugin copy results",
+        "url": "https://github.com/efrizalde/koko/pull/1984"
+      },
+      {
+        "label": "Speak project folder picker listings",
+        "url": "https://github.com/efrizalde/koko/pull/1985"
+      },
+      {
+        "label": "Speak skill copy results",
+        "url": "https://github.com/efrizalde/koko/pull/1986"
+      },
+      {
+        "label": "Speak machine setup results",
+        "url": "https://github.com/efrizalde/koko/pull/1987"
+      },
+      {
+        "label": "Speak the highlighted recent thread",
+        "url": "https://github.com/efrizalde/koko/pull/1988"
+      },
+      {
+        "label": "Speak Artifacts pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1989"
+      },
+      {
+        "label": "Speak recap pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1990"
+      },
+      {
+        "label": "Speak Activity pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1991"
+      },
+      {
+        "label": "Speak Review pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1992"
+      },
+      {
+        "label": "Speak Map pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1993"
+      },
+      {
+        "label": "Speak Project pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1994"
+      },
+      {
+        "label": "Speak Agents pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1995"
+      },
+      {
+        "label": "Speak Tasks pane results",
+        "url": "https://github.com/efrizalde/koko/pull/1996"
+      },
+      {
+        "label": "Speak Paired devices list results",
+        "url": "https://github.com/efrizalde/koko/pull/1997"
+      },
+      {
+        "label": "Speak project worktrees list results",
+        "url": "https://github.com/efrizalde/koko/pull/1998"
+      },
+      {
+        "label": "Speak Storage section results",
+        "url": "https://github.com/efrizalde/koko/pull/1999"
+      },
+      {
+        "label": "Speak Terminal command history results",
+        "url": "https://github.com/efrizalde/koko/pull/2000"
+      },
+      {
+        "label": "Speak Diagnostics section results",
+        "url": "https://github.com/efrizalde/koko/pull/2002"
+      },
+      {
+        "label": "Guard stash actions by stash identity",
+        "url": "https://github.com/efrizalde/koko/pull/2003"
+      },
+      {
+        "label": "Speak Installed agents results",
+        "url": "https://github.com/efrizalde/koko/pull/2004"
+      },
+      {
+        "label": "Speak helper health results",
+        "url": "https://github.com/efrizalde/koko/pull/2005"
+      },
+      {
+        "label": "Speak machine Updates results",
+        "url": "https://github.com/efrizalde/koko/pull/2006"
+      },
+      {
+        "label": "Speak notification access results",
+        "url": "https://github.com/efrizalde/koko/pull/2007"
+      },
+      {
+        "label": "Speak Terminal command results",
+        "url": "https://github.com/efrizalde/koko/pull/2008"
+      },
+      {
+        "label": "Speak Memory scope results",
+        "url": "https://github.com/efrizalde/koko/pull/2009"
+      },
+      {
+        "label": "Speak Reset Koko progress and failure",
+        "url": "https://github.com/efrizalde/koko/pull/2010"
+      },
+      {
+        "label": "Speak Computer use setup results",
+        "url": "https://github.com/efrizalde/koko/pull/2011"
+      },
+      {
+        "label": "Speak icon pack downloads",
+        "url": "https://github.com/efrizalde/koko/pull/2012"
+      },
+      {
+        "label": "Speak worktree clean results",
+        "url": "https://github.com/efrizalde/koko/pull/2013"
+      },
+      {
+        "label": "Speak Cursor account results",
+        "url": "https://github.com/efrizalde/koko/pull/2014"
+      },
+      {
+        "label": "Speak background action failures",
+        "url": "https://github.com/efrizalde/koko/pull/2015"
+      },
+      {
+        "label": "Speak Antigravity account results",
+        "url": "https://github.com/efrizalde/koko/pull/2016"
+      },
+      {
+        "label": "Speak Theme Studio failures and detected imports",
+        "url": "https://github.com/efrizalde/koko/pull/2017"
+      },
+      {
+        "label": "Speak daemon update results",
+        "url": "https://github.com/efrizalde/koko/pull/2018"
+      },
+      {
+        "label": "Speak app update results",
+        "url": "https://github.com/efrizalde/koko/pull/2019"
+      },
+      {
+        "label": "Speak added agent actions",
+        "url": "https://github.com/efrizalde/koko/pull/2020"
+      },
+      {
+        "label": "Speak Accounts page results",
+        "url": "https://github.com/efrizalde/koko/pull/2021"
+      },
+      {
+        "label": "Speak registry agent installs",
+        "url": "https://github.com/efrizalde/koko/pull/2022"
+      },
+      {
+        "label": "Speak Background activity results",
+        "url": "https://github.com/efrizalde/koko/pull/2023"
+      },
+      {
+        "label": "Speak Integrations action results",
+        "url": "https://github.com/efrizalde/koko/pull/2024"
+      },
+      {
+        "label": "Speak Tools action results",
+        "url": "https://github.com/efrizalde/koko/pull/2025"
+      },
+      {
+        "label": "Speak Add by code results",
+        "url": "https://github.com/efrizalde/koko/pull/2026"
+      },
+      {
+        "label": "Speak agent panel actions",
+        "url": "https://github.com/efrizalde/koko/pull/2027"
+      },
+      {
+        "label": "Speak schedule action results",
+        "url": "https://github.com/efrizalde/koko/pull/2028"
+      },
+      {
+        "label": "Speak network check results",
+        "url": "https://github.com/efrizalde/koko/pull/2029"
+      },
+      {
+        "label": "Speak schedule editor actions",
+        "url": "https://github.com/efrizalde/koko/pull/2030"
+      },
+      {
+        "label": "Speak Tools server sheet results",
+        "url": "https://github.com/efrizalde/koko/pull/2031"
+      },
+      {
+        "label": "Speak Appearance save failures",
+        "url": "https://github.com/efrizalde/koko/pull/2032"
+      },
+      {
+        "label": "Speak Export thread results",
+        "url": "https://github.com/efrizalde/koko/pull/2033"
+      },
+      {
+        "label": "Speak Add a secret results",
+        "url": "https://github.com/efrizalde/koko/pull/2034"
+      },
+      {
+        "label": "Speak Thread goal dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2035"
+      },
+      {
+        "label": "Speak Snooze dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2036"
+      },
+      {
+        "label": "Speak New group project results",
+        "url": "https://github.com/efrizalde/koko/pull/2037"
+      },
+      {
+        "label": "Speak New project creation",
+        "url": "https://github.com/efrizalde/koko/pull/2038"
+      },
+      {
+        "label": "Speak Remove worktree results",
+        "url": "https://github.com/efrizalde/koko/pull/2039"
+      },
+      {
+        "label": "Speak Report a problem results",
+        "url": "https://github.com/efrizalde/koko/pull/2040"
+      },
+      {
+        "label": "Speak Folders dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2041"
+      },
+      {
+        "label": "Speak Repositories dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2042"
+      },
+      {
+        "label": "Speak Fork sheet results",
+        "url": "https://github.com/efrizalde/koko/pull/2043"
+      },
+      {
+        "label": "Speak Share as image results",
+        "url": "https://github.com/efrizalde/koko/pull/2044"
+      },
+      {
+        "label": "Speak Fork from here results",
+        "url": "https://github.com/efrizalde/koko/pull/2045"
+      },
+      {
+        "label": "Speak Add to another machine results",
+        "url": "https://github.com/efrizalde/koko/pull/2046"
+      },
+      {
+        "label": "Speak Edit from here results",
+        "url": "https://github.com/efrizalde/koko/pull/2047"
+      },
+      {
+        "label": "Speak Pal transfer results",
+        "url": "https://github.com/efrizalde/koko/pull/2048"
+      },
+      {
+        "label": "Speak unsaved-file close results",
+        "url": "https://github.com/efrizalde/koko/pull/2049"
+      }
+    ]
+  },
+  {
     "version": "0.5.0",
     "channel": "Stable",
     "date": "2026-12-26",

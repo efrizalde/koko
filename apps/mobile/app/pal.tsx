@@ -7,6 +7,7 @@ import { confirmDeletePal, PalAvatar } from "../src/features/Pals";
 import { palLifecycle, usePal, usePals } from "../src/state/pals";
 import type { Pal, PalLifecycleAction } from "../src/state/protocol";
 import { problemFor, useApp } from "../src/state/runtime";
+import { PalHeartbeatSettings } from "../src/features/Heartbeat";
 import { Alert } from "../src/ui/Alert";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import { Empty, T } from "../src/ui/primitives";
@@ -48,7 +49,7 @@ export default function PalPanel() {
   const capabilities = pal.profile.capabilities;
   const model = capabilities?.model;
   const provider = model?.provider ? app.providers.find((item) => item.kind === model.provider!.kind) : undefined;
-  const modelName = model?.model ? (findModel(provider?.models ?? [], model.model)?.display_name ?? model.model) : "Default";
+  const modelName = model?.model ? (findModel(provider?.models ?? [], model.model)?.display_name ?? model.model) : "Choose a model";
   const edit = (page: "profile" | "soul" | "user_context") => router.push({ pathname: "/pal-edit", params: { palId: pal.id, page } });
   const paused = pal.status === "paused";
 
@@ -87,6 +88,7 @@ export default function PalPanel() {
           </View>
         ) : null}
 
+        <PalHeartbeatSettings pal={pal} />
         <SectionHeader title="Pal" inset first={!pal.attention && pal.status !== "error"} />
         <InsetGroup>
           <ListRow title="Profile" leading="person.crop.circle" subtitle="Name, introduction and avatar" chevron onPress={() => edit("profile")} />

@@ -483,8 +483,16 @@ async fn rejected_prompt_and_steer_leave_the_active_turn_unchanged() {
     let generation = harness.session.state.lock().await.generation;
 
     assert!(matches!(harness.handle.send_message("m2", &text_message("second prompt")).await.unwrap_err(), DriverError::Protocol(_)));
+    // Settling and a manual compaction pass, so the refusal is worth another try.
     harness.session.state.lock().await.settling = true;
-    assert!(matches!(harness.handle.steer("m3", &text_message("late steer")).await.unwrap_err(), DriverError::Unsupported(_)));
+    assert!(matches!(harness.handle.steer("m3", &text_message("late steer")).await.unwrap_err(), DriverError::Other(_)));
+    harness.session.state.lock().await.settling = false;
+    harness.session.state.lock().await.manual_compacting = true;
+    assert!(matches!(harness.handle.steer("m4", &text_message("late steer")).await.unwrap_err(), DriverError::Other(_)));
+    harness.session.state.lock().await.manual_compacting = false;
+    harness.session.state.lock().await.aborted = true;
+    assert!(matches!(harness.handle.steer("m5", &text_message("late steer")).await.unwrap_err(), DriverError::Unsupported(_)));
+    harness.session.state.lock().await.aborted = false;
 
     let state = harness.session.state.lock().await;
     assert!(state.active);

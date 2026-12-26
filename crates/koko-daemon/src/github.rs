@@ -1627,7 +1627,7 @@ fn clear_readonly_tree(root: &Path) -> std::io::Result<()> {
                 permissions = std::fs::Permissions::from_mode(mode);
             }
             #[cfg(not(unix))]
-            #[allow(clippy::permissions_set_readonly_false, reason = "Unix uses owner-only permission changes above")]
+            #[allow(clippy::permissions_set_readonly_false, reason = "Unix uses owner-only PermissionsExt above")]
             permissions.set_readonly(false);
             std::fs::set_permissions(&path, permissions)?;
         }
@@ -1742,9 +1742,28 @@ async fn discard_one(cwd: &Path, path: &str, entry: Option<&GitFileStatus>) -> R
     }
 }
 
+/// One stash write at a time per repository, so a Koko create, pop or drop
+/// cannot shift the list between another action's identity check and the
+/// action itself. Worktrees share one stash list, so the key is the common
+/// git directory, not the checkout path.
+async fn stash_write_guard(cwd: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    let key = match run(cwd, "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await {
+        Ok(dir) => PathBuf::from(dir),
+        Err(_) => cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()),
+    };
+    static LOCKS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let lock = {
+        let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.entry(key).or_default().clone()
+    };
+    lock.lock_owned().await
+}
+
 /// Stash the working tree (staged and unstaged), optionally with untracked
 /// files. Nothing to stash is named, not a silent success.
 pub async fn stash_create(cwd: &Path, message: Option<&str>, include_untracked: bool) -> Result<GitStatus> {
+    let _guard = stash_write_guard(cwd).await;
     if let Some(blocker) = staging_blocker(cwd, true).await {
         bail!(blocker);
     }
@@ -1767,35 +1786,48 @@ pub async fn stash_list(cwd: &Path) -> Result<Vec<GitStash>> {
     if let Some(blocker) = staging_blocker(cwd, false).await {
         bail!(blocker);
     }
-    let out = run(cwd, "git", &["stash", "list", "--format=%gd%x1f%ct%x1f%gs"]).await?;
+    let out = run(cwd, "git", &["stash", "list", "--format=%gd%x1f%H%x1f%ct%x1f%gs"]).await?;
     Ok(parse_stash_list(&out))
 }
 
 pub(crate) fn parse_stash_list(out: &str) -> Vec<GitStash> {
     out.lines()
         .filter_map(|line| {
-            let mut parts = line.splitn(3, '\u{1f}');
+            let mut parts = line.splitn(4, '\u{1f}');
             let reference = parts.next()?;
             let index: u32 = reference.strip_prefix("stash@{")?.strip_suffix('}')?.parse().ok()?;
+            let id = parts.next()?.to_string();
             let created_at: i64 = parts.next()?.parse().ok()?;
             let message = parts.next().unwrap_or_default().to_string();
-            Some(GitStash { index, message, created_at })
+            Some(GitStash { index, id, message, created_at })
         })
         .collect()
 }
 
-/// Apply, pop or drop one stash. A conflicted apply/pop is reported in plain
-/// language with the conflicted files named, and the entry is kept (git
-/// keeps it on a conflicted pop too), so nothing is lost silently.
-pub async fn stash_action(cwd: &Path, action: &str, index: u32) -> Result<GitStatus> {
+/// Apply, pop or drop the stash the reader picked. The number alone is not
+/// identity: entries shift as stashes are created, popped or dropped, so the
+/// picked commit id must still sit at that number or nothing runs. Apply
+/// acts on the commit id itself; pop and drop need the numbered reference,
+/// checked here under the per-repository stash write guard. A conflicted
+/// apply/pop is reported in plain language with the conflicted files named,
+/// and the entry is kept (git keeps it on a conflicted pop too), so nothing
+/// is lost silently.
+pub async fn stash_action(cwd: &Path, action: &str, index: u32, expected_id: Option<&str>) -> Result<GitStatus> {
+    let Some(expected_id) = expected_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        bail!("Update Koko to apply, pop or drop a stash safely. Nothing was changed.");
+    };
+    let _guard = stash_write_guard(cwd).await;
     if let Some(blocker) = staging_blocker(cwd, true).await {
         bail!(blocker);
     }
     let reference = format!("stash@{{{index}}}");
-    if !stash_list(cwd).await?.iter().any(|stash| stash.index == index) {
-        bail!("There is no {reference}. It may already have been dropped or popped.");
+    let picked = stash_list(cwd).await?.into_iter().find(|stash| stash.index == index);
+    match picked {
+        Some(stash) if stash.id == expected_id => {}
+        _ => bail!("The stash list changed. Nothing was applied, popped or dropped. Pick again from the refreshed list."),
     }
-    if let Err(error) = run(cwd, "git", &["stash", action, &reference]).await {
+    let target = if action == "apply" { expected_id } else { &reference };
+    if let Err(error) = run(cwd, "git", &["stash", action, target]).await {
         let after = status(cwd).await.ok();
         let conflicted: Vec<String> =
             after.as_ref().map(|s| s.files.iter().filter(|f| f.conflicted).map(|f| f.path.clone()).collect()).unwrap_or_default();
@@ -2667,10 +2699,12 @@ mod commit_push_tests {
         assert!(files[2].untracked);
         assert_eq!(files[3].old_path.as_deref(), Some("old.txt"));
         assert!(files[4].conflicted && !files[4].staged);
-        assert_eq!(
-            parse_stash_list("stash@{0}\u{1f}1700000000\u{1f}On main: work\nstash@{2}\u{1f}1699999999\u{1f}WIP on main: abc init\n").len(),
-            2
+        let stashes = parse_stash_list(
+            "stash@{0}\u{1f}abc123\u{1f}1700000000\u{1f}On main: work\nstash@{2}\u{1f}def456\u{1f}1699999999\u{1f}WIP on main: abc init\n",
         );
+        assert_eq!(stashes.len(), 2);
+        assert_eq!((stashes[0].index, stashes[0].id.as_str()), (0, "abc123"));
+        assert_eq!((stashes[1].index, stashes[1].id.as_str()), (2, "def456"));
     }
 
     #[tokio::test]
@@ -2903,21 +2937,58 @@ mod commit_push_tests {
         assert_eq!(stashes.len(), 1);
         assert!(stashes[0].message.contains("work in progress"), "{}", stashes[0].message);
         assert!(stashes[0].created_at > 0);
+        assert!(!stashes[0].id.is_empty());
         // Apply keeps the entry; dropping then removes it.
-        stash_action(&dir, "apply", 0).await.unwrap();
+        stash_action(&dir, "apply", 0, Some(&stashes[0].id)).await.unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
         assert_eq!(stash_list(&dir).await.unwrap().len(), 1);
-        stash_action(&dir, "drop", 0).await.unwrap();
+        stash_action(&dir, "drop", 0, Some(&stashes[0].id)).await.unwrap();
         assert!(stash_list(&dir).await.unwrap().is_empty());
         // Including untracked takes b.txt too; pop restores and drops.
         stash_create(&dir, None, true).await.unwrap();
         assert!(!dir.join("b.txt").exists());
-        stash_action(&dir, "pop", 0).await.unwrap();
+        let stashes = stash_list(&dir).await.unwrap();
+        stash_action(&dir, "pop", 0, Some(&stashes[0].id)).await.unwrap();
         assert!(dir.join("b.txt").exists());
         assert!(stash_list(&dir).await.unwrap().is_empty());
-        // Clean tree and a missing entry are named, not silent.
-        let error = stash_action(&dir, "apply", 0).await.unwrap_err().to_string();
-        assert!(error.contains("no stash@{0}"), "{error}");
+        // A missing entry and a pick without identity are named, not silent.
+        let error = stash_action(&dir, "apply", 0, Some("gone")).await.unwrap_err().to_string();
+        assert!(error.contains("stash list changed"), "{error}");
+        let error = stash_action(&dir, "apply", 0, None).await.unwrap_err().to_string();
+        assert!(error.contains("Update Koko"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_shifted_stash_list_refuses_the_old_pick() {
+        let dir = repo("stash-shifted");
+        for (content, message) in [("two\n", "first"), ("three\n", "second")] {
+            std::fs::write(dir.join("a.txt"), content).unwrap();
+            stash_create(&dir, Some(message), false).await.unwrap();
+        }
+        let picked = stash_list(&dir).await.unwrap().into_iter().find(|stash| stash.message.contains("first")).unwrap();
+        assert_eq!(picked.index, 1);
+        // A third stash shifts the picked entry from 1 to 2.
+        std::fs::write(dir.join("a.txt"), "four\n").unwrap();
+        stash_create(&dir, Some("third"), false).await.unwrap();
+        let before = stash_list(&dir).await.unwrap();
+        assert_eq!(before.len(), 3);
+        for action in ["apply", "pop", "drop"] {
+            let error = stash_action(&dir, action, picked.index, Some(&picked.id)).await.unwrap_err().to_string();
+            assert!(error.contains("stash list changed"), "{action}: {error}");
+            assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n", "{action} applied nothing");
+            let after = stash_list(&dir).await.unwrap();
+            assert_eq!(
+                after.iter().map(|stash| stash.id.as_str()).collect::<Vec<_>>(),
+                before.iter().map(|stash| stash.id.as_str()).collect::<Vec<_>>(),
+                "{action} dropped nothing"
+            );
+        }
+        // The same pick at its current number still drops exactly that entry.
+        stash_action(&dir, "drop", 2, Some(&picked.id)).await.unwrap();
+        let after = stash_list(&dir).await.unwrap();
+        assert_eq!(after.len(), 2);
+        assert!(after.iter().all(|stash| stash.id != picked.id));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2926,10 +2997,11 @@ mod commit_push_tests {
         let dir = repo("stash-conflict");
         std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
         stash_create(&dir, Some("clash"), false).await.unwrap();
+        let stashes = stash_list(&dir).await.unwrap();
         std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-q", "-m", "other"]);
-        let error = stash_action(&dir, "pop", 0).await.unwrap_err().to_string();
+        let error = stash_action(&dir, "pop", 0, Some(&stashes[0].id)).await.unwrap_err().to_string();
         assert!(error.contains("conflicted in a.txt") && error.contains("kept"), "{error}");
         assert_eq!(stash_list(&dir).await.unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();

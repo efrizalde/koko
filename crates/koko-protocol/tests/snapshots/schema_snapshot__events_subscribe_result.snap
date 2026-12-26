@@ -467,6 +467,17 @@ expression: schema_for!(EventsSubscribeResult)
         "status": {
           "$ref": "#/$defs/ThreadStatus"
         },
+        "problem": {
+          "description": "Set when startup recovery found this thread's stored events\nunreadable. Only recovery writes it and a thread upsert never\ntouches it, so a stale copy cannot clear the problem state.\nStatus stays Failed, or Archived for an archived thread.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "worktree": {
           "anyOf": [
             {
@@ -788,6 +799,16 @@ expression: schema_for!(EventsSubscribeResult)
         "awaiting-approval",
         "failed",
         "archived"
+      ]
+    },
+    "ThreadProblem": {
+      "description": "A durable problem that keeps a thread from being read normally. The\nvalue names the failure class only, never stored content, so clients\ncan say why the thread cannot be read without quoting its data.",
+      "oneOf": [
+        {
+          "description": "A stored event this build cannot decode. The rows stay untouched;\nthe thread can be archived or deleted, and a later build may read\nit again.",
+          "type": "string",
+          "const": "stored_event_unreadable"
+        }
       ]
     },
     "WorktreeInfo": {

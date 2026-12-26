@@ -86,12 +86,12 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 }
 
 export function shortenPath(p: string, keep = 3): string {
-  const parts = p.split("/").filter(Boolean)
+  const parts = p.split(/[\\/]/).filter(Boolean)
   return parts.length <= keep ? p : `…/${parts.slice(-keep).join("/")}`
 }
 
 export function basename(p: string): string {
-  const parts = p.split("/").filter(Boolean)
+  const parts = p.split(/[\\/]/).filter(Boolean)
   return parts[parts.length - 1] ?? p
 }
 

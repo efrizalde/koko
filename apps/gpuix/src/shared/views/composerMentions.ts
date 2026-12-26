@@ -108,9 +108,12 @@ export function fuzzyScore(value: string, query: string): number | null {
   if (!needle) return 0
   if (haystack === needle) return 0
   if (haystack.startsWith(needle)) return 1
-  const boundary = haystack.search(new RegExp(`(?:^|[\\s:_-])${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
-  if (boundary >= 0) return 2 + boundary / 100
   const included = haystack.indexOf(needle)
+  // A later word start outranks an earlier substring. Score the separator's
+  // offset as before, without building a regular expression per candidate.
+  for (let hit = included; hit >= 0; hit = haystack.indexOf(needle, hit + 1)) {
+    if (/[\s:_-]/.test(haystack[hit - 1]!)) return 2 + (hit - 1) / 100
+  }
   if (included >= 0) return 4 + included / 100
   let at = 0
   for (const character of needle) {
