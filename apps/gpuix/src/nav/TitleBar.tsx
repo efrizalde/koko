@@ -137,6 +137,8 @@ export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: bo
   const { canBack, canForward } = useNavigationAvailability()
   const sidebarWidth = useSidebarWidth()
   const panelChord = useCommandChord('toggle-thread-panel')
+  const backChord = useCommandChord('go-back')
+  const forwardChord = useCommandChord('go-forward')
   const resizing = useSidebarDragging()
   const { leading, trailing } = useWindowControlsLayout()
   // The title column rides the panel slide, so it follows the slide's start (a frame after the panel's
@@ -166,8 +168,8 @@ export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: bo
           <NavSwap panelOpen={panelOpen} instant={instant}>
             {panelOpen ? (
               <>
-                <ChromeIcon icon={N.arrowLeft} motion="back" label="Back" tooltip={`Back (${SHORTCUT.back})`} disabled={!canBack} onClick={() => goBack()} testId="nav-back" />
-                <ChromeIcon icon={N.arrowRight} motion="forward" label="Forward" tooltip={`Forward (${SHORTCUT.forward})`} disabled={!canForward} onClick={() => goForward()} testId="nav-forward" />
+                <ChromeIcon icon={N.arrowLeft} motion="back" label="Back" tooltip={`Back${backChord ? ` (${chordCaps(backChord).join('')})` : ''}`} disabled={!canBack} onClick={() => goBack()} testId="nav-back" />
+                <ChromeIcon icon={N.arrowRight} motion="forward" label="Forward" tooltip={`Forward${forwardChord ? ` (${chordCaps(forwardChord).join('')})` : ''}`} disabled={!canForward} onClick={() => goForward()} testId="nav-forward" />
               </>
             ) : (
               <ChromeIcon icon={N.newThread} motion="newThread" label="New thread" tooltip="New thread" onClick={() => newThread()} testId="titlebar-new-thread" />

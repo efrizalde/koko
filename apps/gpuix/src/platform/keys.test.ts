@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { isAltGrText, isAltOnly, isBackKey, isEmacsCtrl, isFocusGroupModifier, isForwardKey, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord, isPrimaryNotAltGr, isSpaceModifier, keyCaps, setKeyPlatform, SHORTCUT, shortcutCaps, shortcutLabel } from './keys.ts'
+import { isAltGrText, isAltOnly, isEmacsCtrl, isFocusGroupModifier, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord, isPrimaryNotAltGr, isSpaceModifier, keyCaps, setKeyPlatform, SHORTCUT, shortcutCaps, shortcutLabel } from './keys.ts'
 
 let restore: (() => void) | null = null
 const on = (platform: NodeJS.Platform) => { restore?.(); restore = setKeyPlatform(platform) }
@@ -24,15 +24,12 @@ describe('macOS', () => {
     for (const label of ['⌘⇧S', '⌘↵', '⌘,', '⌃Tab', '⌥-click', 'Toggle sidebar (⌘B)', 'Send ↵', '⌘+Enter']) expect(shortcutLabel(label)).toBe(label)
     expect(keyCaps(['⇧', '⌘', '↵'])).toEqual(['⇧', '⌘', '↵'])
   })
-  test('history, parent, spaces and terminal shortcuts keep their ⌘ and ⌃ keys', () => {
+  test('parent, spaces and terminal shortcuts keep their ⌘ and ⌃ keys', () => {
     on('darwin')
-    expect(isBackKey({ key: '[', modifiers: { cmd: true } })).toBe(true)
-    expect(isBackKey({ key: 'left', modifiers: { alt: true } })).toBe(false)
-    expect(isForwardKey({ key: ']', modifiers: { cmd: true } })).toBe(true)
     expect(isOpenParentKey({ key: 'up', modifiers: { cmd: true } })).toBe(true)
     expect(isSpaceModifier({ ctrl: true })).toBe(true)
     expect(isSpaceModifier({ alt: true })).toBe(false)
-    expect([SHORTCUT.back, SHORTCUT.forward, SHORTCUT.openParent, SHORTCUT.space, SHORTCUT.terminalCopy, SHORTCUT.terminalLatest]).toEqual(['⌘[', '⌘]', '⌘↑', '⌃', '⌘C', '⌘End'])
+    expect([SHORTCUT.openParent, SHORTCUT.space, SHORTCUT.terminalCopy, SHORTCUT.terminalLatest]).toEqual(['⌘↑', '⌃', '⌘C', '⌘End'])
   })
 })
 
@@ -82,14 +79,10 @@ for (const platform of ['win32', 'linux'] as const) describe(platform, () => {
     expect(keyCaps(['⌥', '⌘', 'N'])).toEqual(['Ctrl', 'Alt', 'N'])
     expect(keyCaps(['↑', '↓'])).toEqual(['↑', '↓'])
     expect(keyCaps(['esc'])).toEqual(['esc'])
-    expect(keyCaps(shortcutCaps(SHORTCUT.back))).toEqual(['Alt', '←'])
+    expect(keyCaps(shortcutCaps('⌥←'))).toEqual(['Alt', '←'])
   })
-  test('back, forward and parent are Alt+arrows; spaces take Alt; the terminal takes Ctrl+Shift', () => {
+  test('parent is Alt+up; spaces take Alt; the terminal takes Ctrl+Shift', () => {
     on(platform)
-    expect(isBackKey({ key: 'left', modifiers: { alt: true } })).toBe(true)
-    expect(isBackKey({ key: '[', modifiers: { ctrl: true } })).toBe(false)
-    expect(isBackKey({ key: 'left', modifiers: { alt: true, ctrl: true } })).toBe(false)
-    expect(isForwardKey({ key: 'right', modifiers: { alt: true } })).toBe(true)
     expect(isOpenParentKey({ key: 'up', modifiers: { alt: true } })).toBe(true)
     expect(isOpenParentKey({ key: 'up', modifiers: { ctrl: true } })).toBe(false)
     expect(isSpaceModifier({ alt: true })).toBe(true)

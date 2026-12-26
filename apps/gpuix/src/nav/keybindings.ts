@@ -30,6 +30,8 @@ export interface BindableCommand {
   label: string
   /** The shipped chord, or null when the command is unbound until the person binds it. */
   defaultChord: string | null
+  /** The shipped chord off macOS, when it differs there. */
+  defaultChordOffMac?: string
   /** Where the command acts, shown beside it in Settings › Keyboard. */
   context: string
   /** Context clause (`evaluateWhen`); the binding only fires while it holds. */
@@ -67,6 +69,12 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // History (#35): mod+[ and mod+] ship on macOS; Alt+left and Alt+right
+  // ship elsewhere, where Ctrl+[ is Escape in a terminal. A focused
+  // terminal off macOS keeps the shipped Alt chords for its shell; an
+  // explicit binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'go-back', label: 'Go back', defaultChord: 'mod+[', defaultChordOffMac: 'alt+left', context: 'Everywhere' },
+  { id: 'go-forward', label: 'Go forward', defaultChord: 'mod+]', defaultChordOffMac: 'alt+right', context: 'Everywhere' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -195,7 +203,7 @@ export function chordCaps(chord: Chord): string[] {
     ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
-    chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key,
+    ({ up: '↑', down: '↓', left: '←', right: '→' } as Record<string, string>)[chord.key] ?? (chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key),
   ]
 }
 
@@ -204,8 +212,8 @@ export function chordCaps(chord: Chord): string[] {
  * chords, find, zoom). A binding that lands on one wins while its command's
  * surface is showing and yields everywhere else; the recorder (#35) uses
  * this to warn before saving. Chords whose spelling differs per platform
- * (back and forward, focus-group arrows) stay out until a row can name
- * both spellings, so no platform gets a warning for a chord it does not use.
+ * (focus-group arrows) stay out until a row can name both spellings, so no
+ * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+n', label: 'New chat' },
@@ -219,8 +227,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+c', label: 'Copy link or path' },
   { chord: 'mod+\\', label: 'Split' },
   { chord: 'mod+shift+\\', label: 'Split vertically' },
-  { chord: 'mod+[', label: 'Back' },
-  { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+up', label: 'Open parent thread' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
   { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
@@ -402,7 +408,8 @@ const parseCached = (text: string | null | undefined): Chord | null => {
 export function commandChord(id: string): Chord | null {
   const bound = bindings[id]
   if (bound !== undefined) return parseCached(bound)
-  return parseCached(COMMANDS.get(id)?.defaultChord)
+  const command = COMMANDS.get(id)
+  return parseCached(!isMacKeys() && command?.defaultChordOffMac ? command.defaultChordOffMac : command?.defaultChord)
 }
 
 /** Bind (or, with null, explicitly unbind) a command. The recorder (#35) writes through here. */
