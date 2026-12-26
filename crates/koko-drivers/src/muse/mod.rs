@@ -11,7 +11,7 @@
 //! - `session/fork` copies a session through a completed turn, loaded or not.
 //! - `view/subscribe` follows a subagent's own session.
 //!
-//! What was learned from T3 Code's Muse provider and not from that binary is marked "(T3 Code)".
+//! Notes marked "(recorded)" come from recorded protocol frames, not from that binary.
 
 pub mod account;
 mod items;
@@ -39,7 +39,7 @@ use crate::{AgentDriver, AgentSession, DriverError, DriverEvent, NativeToolBridg
 pub use state::TASK_PREFIX;
 use state::{Action, State};
 
-/// The oldest release whose protocol frames were checked (T3 Code's recordings).
+/// The oldest release whose protocol frames were checked (recorded protocol frames).
 const MIN_VERSION: (u64, u64, u64) = (1, 4, 3);
 /// Koko updates Muse when asked; a launcher that updates on its own would do it under a running session.
 pub const DISABLE_AUTOUPDATER: (&str, &str) = ("MUSE_NO_AUTO_UPDATE", "1");
@@ -931,7 +931,7 @@ impl AgentSession for Handle {
             "sessionId": native,
             "input": input,
             "ifBusy": "queue",
-            // A resumed session remembers its old folder; this thread's may have moved (T3 Code).
+            // A resumed session remembers its old folder; this thread's may have moved (recorded).
             "workspaceRoots": [session.root],
         });
         if let Some(effort) = &session.wanted.lock().await.effort {
