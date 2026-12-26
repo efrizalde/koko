@@ -302,7 +302,7 @@ function PaletteDialog() {
         keywords: 'new thread create',
         group: 'Suggested',
         icon: <Icon source={N.newThread} size={15} color={muted(t, 1)} />,
-        meta: page === 'notes' ? undefined : kbd(['⌘', 'N']),
+        meta: page === 'notes' || !commandChord('new-chat') ? undefined : kbd(chordCaps(commandChord('new-chat')!)),
         run: () => newThread(),
       },
       // Notes and Tasks have no dock.

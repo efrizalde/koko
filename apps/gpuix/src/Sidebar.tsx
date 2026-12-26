@@ -7,6 +7,7 @@ import { iconGap, markSlot, rowIndent } from './sidebar/marks.tsx'
 import { Icon } from './icons.tsx'
 import { N } from './nav/glyphs.ts'
 import { newThread, openThread } from './nav/history.ts'
+import { chordCaps, useCommandChord } from './nav/keybindings.ts'
 import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { highlightRing } from './kit/highlightRing.ts'
@@ -471,6 +472,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   }, [entries, listNode, renderer])
   const activeRegion = useActiveRegion()
   const keyboardNav = useNav((s) => s.keyboardNav)
+  const newChatChord = useCommandChord('new-chat')
   const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
   // After Settings the panel is already at full width. Include the header and
@@ -537,7 +539,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
           icon={N.newThread}
           motion="newThread"
           label="New chat"
-          shortcut={['⌘', 'N']}
+          shortcut={newChatChord ? chordCaps(newChatChord) : undefined}
           active={freeDraftSelected}
           draft={!!composerDrafts['free:main']}
           onClick={() => newThread()}
