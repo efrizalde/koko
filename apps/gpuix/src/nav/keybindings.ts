@@ -76,6 +76,13 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
 export const TAB_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-tab', label: 'Next tab', defaultChord: 'ctrl+tab', context: 'Thread tabs' },
   { id: 'previous-tab', label: 'Previous tab', defaultChord: 'ctrl+shift+tab', context: 'Thread tabs' },
+  // Split right and down (#35): mod+\ and mod+shift+\ ship as defaults, so
+  // a person whose terminal or window manager owns them can move or
+  // unassign them. Off macOS a focused terminal keeps the shipped
+  // Ctrl+\ for its shell, Ctrl+Shift+\ still reaches the app, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'split-right', label: 'Split right', defaultChord: 'mod+\\', context: 'Thread tabs' },
+  { id: 'split-down', label: 'Split down', defaultChord: 'mod+shift+\\', context: 'Thread tabs' },
 ]
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
@@ -217,8 +224,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
-  { chord: 'mod+\\', label: 'Split' },
-  { chord: 'mod+shift+\\', label: 'Split vertically' },
   { chord: 'mod+[', label: 'Back' },
   { chord: 'mod+]', label: 'Forward' },
   { chord: 'mod+up', label: 'Open parent thread' },

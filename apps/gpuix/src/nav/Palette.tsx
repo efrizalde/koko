@@ -310,7 +310,7 @@ function PaletteDialog() {
         ? []
         : [{ id: 'dock', label: 'Toggle right sidebar', keywords: 'panel dock changes terminal', group: 'Suggested' as const, icon: <Icon source={N.panelRight} size={15} color={muted(t, 1)} />, meta: commandChord('toggle-dock') ? kbd(chordCaps(commandChord('toggle-dock')!)) : undefined, run: () => toggleDock() }]),
       ...(selectedId && page === 'home'
-        ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '\\']), run: () => void splitFocusedPane('horizontal') }]
+        ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: commandChord('split-right') ? kbd(chordCaps(commandChord('split-right')!)) : undefined, run: () => void splitFocusedPane('horizontal') }]
         : []),
       // Runs after the palette closes, so the pane closes while the tabs are on screen.
       ...(inSplit && page === 'home' && !settingsOpen

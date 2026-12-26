@@ -239,7 +239,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
-  expect(searchCommands('')).toHaveLength(19)
+  expect(searchCommands('')).toHaveLength(21)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -424,7 +424,7 @@ test('a shipped effort default yields to an explicit binding on the same chord',
 
 test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   resetAllBindings()
-  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab'])
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'split-right', 'split-down'])
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
   expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
   expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
@@ -435,4 +435,28 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('split right and down ship on mod+\\ and mod+shift+\\, listed and rebindable', () => {
+  resetAllBindings()
+  const right = TAB_COMMANDS.find(command => command.id === 'split-right')!
+  const down = TAB_COMMANDS.find(command => command.id === 'split-down')!
+  expect([right.label, right.defaultChord, right.context]).toEqual(['Split right', 'mod+\\', 'Thread tabs'])
+  expect([down.label, down.defaultChord, down.context]).toEqual(['Split down', 'mod+shift+\\', 'Thread tabs'])
+  expect(formatChord(commandChord('split-right')!)).toBe('mod+\\')
+  expect(formatChord(commandChord('split-down')!)).toBe('mod+shift+\\')
+  expect(builtinCollision(parseChord('mod+\\')!)).toBeNull()
+  expect(builtinCollision(parseChord('mod+shift+\\')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+\\')!).commands.map((owner) => owner.command.id)).toEqual(['split-right'])
+  expect(chordOwners(parseChord('mod+shift+\\')!).commands.map((owner) => owner.command.id)).toEqual(['split-down'])
+  expect(searchCommands('split').map(command => command.id)).toEqual(['split-right', 'split-down'])
+  expect(searchCommands('mod+\\').map(command => command.id)).toEqual(['split-right'])
+  expect(searchCommands('mod+shift+\\').map(command => command.id)).toEqual(['split-down'])
+  setCommandBinding('split-right', 'alt+\\')
+  expect(formatChord(commandChord('split-right')!)).toBe('alt+\\')
+  setCommandBinding('split-down', null)
+  expect(commandChord('split-down')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('split-right')!)).toBe('mod+\\')
+  expect(formatChord(commandChord('split-down')!)).toBe('mod+shift+\\')
 })

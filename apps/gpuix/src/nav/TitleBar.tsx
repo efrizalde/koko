@@ -460,6 +460,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const pal = usePalForThread(thread?.id)
   const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
   const openGroupRecord = usePalGroup(openGroupId)
+  const splitRightChord = useCommandChord('split-right')
+  const splitDownChord = useCommandChord('split-down')
   if (openGroupRecord && !inSplit) {
     const box = size === 'md' ? 28 : 24
     return (
@@ -593,8 +595,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               trigger={(open) => <ChromeIcon decorative icon={A.threadActions} motion="threadActions" label="Thread actions" pressed={open} size={box} />}
             >
 
-              <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} motion="splitRight" label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
-              <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} motion="splitDown" label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
+              <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} motion="splitRight" label="Split right" shortcut={splitRightChord ? chordCaps(splitRightChord).join('') : undefined} onSelect={() => split('horizontal')} />
+              <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} motion="splitDown" label="Split down" shortcut={splitDownChord ? chordCaps(splitDownChord).join('') : undefined} onSelect={() => split('vertical')} />
               {paneId && <><MenuItem id="expand-pane" icon={A.openDiagram} motion="openDiagram" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={A.closePane} motion="closePane" shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
               <MenuSeparator />
               <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.recap} motion="recap" label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />

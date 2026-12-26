@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { EventPayload } from '@gpuix/react'
 import { setKeyPlatform } from '../platform/keys.ts'
 import { getFocusedPaneId, getState, set, setPane } from '../state.ts'
-import { getGroup, startSplitView } from '../split/store.ts'
+import { getGroup, getSplitRoot, maximizePane, startSplitView } from '../split/store.ts'
 import { openTab } from '../tabs/open.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
@@ -11,6 +11,7 @@ import { getNav, setNav } from './store.ts'
 import { resetAllBindings, setCommandBinding } from './keybindings.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
+import { noteEditableFocus } from '../platform/editableFocus.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -300,6 +301,81 @@ describe('rebindable tab cycling', () => {
     } finally {
       resetAllBindings()
       setNav({ paletteOpen: false })
+    }
+  })
+})
+
+describe('bindable split right and down', () => {
+  const resetSplit = () => {
+    startSplitView()
+    maximizePane(getFocusedPaneId())
+    expect(getSplitRoot().kind).toBe('leaf')
+  }
+  const direction = () => getSplitRoot().kind === 'split' ? getSplitRoot().direction : null
+  test('the shipped pair splits, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    resetSplit()
+    press('\\', { cmd: true })
+    expect(direction()).toBe('horizontal')
+    expect(getNav().keyboardNav).toBe(true)
+    resetSplit()
+    press('\\', { cmd: true, shift: true })
+    expect(direction()).toBe('vertical')
+    resetSplit()
+    setCommandBinding('split-right', 'mod+shift+y')
+    press('\\', { cmd: true })
+    expect(direction()).toBeNull()
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(direction()).toBeNull()
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(direction()).toBeNull()
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(direction()).toBe('horizontal')
+    resetSplit()
+    setCommandBinding('split-down', null)
+    press('\\', { cmd: true, shift: true })
+    expect(direction()).toBeNull()
+    resetAllBindings()
+    press('\\', { cmd: true, shift: true })
+    expect(direction()).toBe('vertical')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('split-right', 'y')
+    resetSplit()
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(direction()).toBeNull()
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('y', {})
+    expect(direction()).toBe('horizontal')
+    resetAllBindings()
+  })
+  test('off macOS a terminal keeps shipped Ctrl+\\, shipped Ctrl+Shift+\\ reaches the app, and a recorded chord does too', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    resetSplit()
+    noteTerminalFocus(true)
+    try {
+      press('\\', { ctrl: true })
+      expect(direction()).toBeNull()
+      press('\\', { ctrl: true, shift: true })
+      expect(direction()).toBe('vertical')
+      resetSplit()
+      setCommandBinding('split-right', 'ctrl+\\')
+      press('\\', { ctrl: true })
+      expect(direction()).toBe('horizontal')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
     }
   })
 })
