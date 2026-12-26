@@ -55,6 +55,8 @@ struct ScriptedClaude {
     /// How a fresh session (no `--resume`) answers; `None`: [`ScriptedAnswer::Answer`].
     fresh: Option<ScriptedAnswer>,
     target: TargetScript,
+    /// The provider has no cut at the point a rewind asks for.
+    refuse_rewind: bool,
     /// Closing a session that resumed waits for this, holding the gap between two sessions open.
     hold_close: Option<Arc<tokio::sync::Semaphore>>,
     /// Closing a session that resumed panics.
@@ -219,6 +221,9 @@ impl koko_drivers::AgentDriver for ScriptedClaude {
     }
 
     async fn spawn(&self, config: koko_drivers::SessionConfig) -> koko_drivers::Result<koko_drivers::SpawnedSession> {
+        if self.refuse_rewind && config.rewind.is_some() {
+            return Err(koko_drivers::DriverError::Unsupported("no cut here".into()));
+        }
         let (tx, events) = tokio::sync::mpsc::channel(16);
         let inner = TestSession { reject_target: self.target == TargetScript::RejectAll, ..Default::default() };
         let resumes = config.resume_session_id.is_some();

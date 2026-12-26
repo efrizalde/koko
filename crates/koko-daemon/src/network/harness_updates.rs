@@ -76,11 +76,16 @@ fn kinds_for(kinds: &[ProviderKind], features: Option<&[String]>) -> Option<Vec<
     (kinds.is_empty() || !named.is_empty()).then_some(named)
 }
 
+/// Whether a member has said it can read the `muse` kind.
+pub(super) fn reads_muse(state: &AppState, member: &str) -> bool {
+    let presence = state.network.peers.status(member).presence;
+    presence.is_some_and(|presence| presence.features.iter().any(|feature| feature == features::MUSE_V1))
+}
+
 /// `peer.harness_updates.run`: this machine's own updates, answered in kinds the member that asked can read.
 pub fn serve(state: &AppState, asker: &str, kinds: &[ProviderKind]) -> PeerHarnessUpdatesRunResult {
     let mut answer = crate::harness_updates::start_local(state, kinds);
-    let presence = state.network.peers.status(asker).presence;
-    if !presence.is_some_and(|presence| presence.features.iter().any(|feature| feature == features::MUSE_V1)) {
+    if !reads_muse(state, asker) {
         answer.started.retain(|kind| kind.older_peers_read());
         if answer.started.is_empty() && answer.reason.is_none() {
             answer.reason = Some("Updating an agent your Koko doesn't know yet. Update Koko to see it".into());

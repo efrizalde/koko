@@ -252,7 +252,7 @@ curl -fsSL https://dev.meta.ai/install.sh | bash
 
 On Windows, run `irm https://dev.meta.ai/install.ps1 | iex` in PowerShell, then `muse sandbox windows setup` once. Until that is done, Muse refuses every command outside Full access.
 
-Sign in under **Settings → Accounts → Add account → Muse Code**. The page shows a code: check that it matches the one Koko shows. Each account keeps its own login and shares your skills and conversations. To pay by API key instead, set `META_API_KEY` in Muse Code's environment under **Settings → Agent providers**. A key that is only in your shell is ignored, so it is never billed by accident.
+Sign in under **Settings → Accounts → Add account → Muse Code**. The page shows a code: check that it matches the one Koko shows. Each account keeps its own login and shares your skills and conversations. Muse finds a second account's login through `XDG_CONFIG_HOME`, so commands it runs there, such as `gh`, look for their settings in that account's folder too. To pay by API key instead, set `META_API_KEY` in Muse Code's environment under **Settings → Agent providers**. A key that is only in your shell is ignored, so it is never billed by accident.
 
 None of Muse's permission profiles ask before it edits a file in the project, so Koko does not offer Ask for approval:
 

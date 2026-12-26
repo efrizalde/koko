@@ -30,7 +30,7 @@ fn summary(value: &Value) -> Option<SavedSession> {
         provider: ProviderKind::Muse,
         id: id.into(),
         title: title(named.unwrap_or("Untitled session")),
-        cwd: cwd.strip_prefix(r"\\?\").unwrap_or(cwd).into(),
+        cwd: crate::muse::plain(cwd),
         updated_at: timestamp(&value["updatedAt"]).unwrap_or_else(Utc::now),
         model: value["modelId"].as_str().map(str::to_string),
         thread_id: None,
