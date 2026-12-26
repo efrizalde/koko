@@ -302,10 +302,13 @@ pub(super) fn command_part(message: &UserMessage) -> Option<usize> {
     texts.enumerate().find(|(_, text)| text.trim_start().starts_with('/')).map(|(at, _)| at)
 }
 
-/// Whether a part Koko put ahead of a message holds for that turn only. Koko sends these again with every turn they
-/// hold for.
+/// How the texts start that Koko puts ahead of a message for that turn only: its mode, the chat's goal, how late a
+/// scheduled run is, and what `@Computer` asks for.
+const ONE_TURN: [&str; 4] = ["[Koko interaction mode:", "[Koko thread goal]", "Timing note: this scheduled run", "[@Computer]"];
+
+/// Whether a part Koko put ahead of a message says nothing about later ones.
 pub(super) fn of_one_turn(part: &ContentPart) -> bool {
-    matches!(part, ContentPart::Text { text } if ["[Koko interaction mode:", "[Koko thread goal]"].iter().any(|start| text.starts_with(start)))
+    matches!(part, ContentPart::Text { text } if ONE_TURN.iter().any(|start| text.starts_with(start)))
 }
 
 /// The name and the rest of a message that starts with a slash command.
