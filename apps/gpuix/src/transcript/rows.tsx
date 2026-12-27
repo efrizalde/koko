@@ -735,8 +735,8 @@ const lineCountBefore = (text: string, at: number) => { let n = 0; for (let i = 
 function ToolResult({ block, threadId, view: { surface, item, screenshots, activity, visual, label } }: { block: ToolBlock; threadId: ThreadId; view: ReturnType<typeof toolView> }) {
   const t = useTheme()
   const [all, setAll] = useRowState(`result:${block.id}`, false)
-  const [raw, setRaw] = useState(false)
-  const [terminal, setTerminal] = useState(false)
+  const [raw, setRaw] = useRowState(`result-raw:${block.id}`, false)
+  const [terminal, setTerminal] = useRowState(`result-terminal:${block.id}`, false)
   useEffect(() => {
     if (block.outputOmitted || block.streamOmitted) void hydrateToolOutput(threadId, block)
   }, [threadId, block])
@@ -814,7 +814,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
             <IconButton size="sm" icon={A.expandOutput} motion="expandOutput" label="Expand output" onClick={() => setAll(true)} />
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
-            <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
+            <ToolPreviewBody stateKey={block.id} preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
           </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap numbered={numberedDiff} /> : <code
             showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
             code={path && !target && rich?.kind === 'read' && rich.startLine > 1
