@@ -36,7 +36,7 @@ import { useWebOcclusion } from '../native/web-occlusion.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { useZoomController, useZoomSnapshot, ZoomHud, ZoomSurface } from './ZoomSurface.tsx'
 import { burnedImage, MarkupOverlay, MarkupToolbar, type MarkupTool } from './ImageMarkup.tsx'
-import { addMark, EMPTY_MARKS, MARK_COLORS, MARK_WIDTHS, redoMark, replaceMarks, undoMark, type MarkHistory } from './imageMarkup.ts'
+import { addMark, EMPTY_MARKS, MARK_COLORS, MARK_WIDTHS, markedRegion, redoMark, replaceMarks, undoMark, type CropFrame, type MarkHistory } from './imageMarkup.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { Tip } from '../nav/overlay.tsx'
 import type { ZoomController } from './zoomController.ts'
@@ -213,6 +213,10 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
   const [inkWidth, setInkWidth] = useState<number>(MARK_WIDTHS[1])
   const [history, setHistory] = useState<MarkHistory>(EMPTY_MARKS)
   const [marksHidden, setMarksHidden] = useState(false)
+  // A hand adjusted crop frame; null auto frames the marks. Any mark change
+  // clears it, so the region never silently excludes a newer mark.
+  const [cropFrame, setCropFrame] = useState<CropFrame | null>(null)
+  const region = cropFrame ?? (size ? markedRegion(history.marks, size) : null)
   useEffect(() => {
     if (galleryIndex === undefined || shownGalleryIndex.current === galleryIndex) return
     shownGalleryIndex.current = galleryIndex
@@ -221,6 +225,7 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
     setHistory(EMPTY_MARKS)
     setMarksHidden(false)
     setSelectedMark(null)
+    setCropFrame(null)
   }, [galleryIndex, zoom])
   const clip = canClip(renderer)
   // Every picture opens whole, so the thumbnail always matches it: a pointer open morphs (Reduce Motion fades).
@@ -292,12 +297,13 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
           if (e.key === 'escape' && marking && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); setMarking(false); setSelectedMark(null) }
           else if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); close(true) }
           // Undo and redo marks while marking; elsewhere the keys stay the window's.
-          else if (marking && e.key === 'z' && isPrimary(e.modifiers)) { e.preventDefault(); e.stopPropagation?.(); setSelectedMark(null); setHistory(h => e.modifiers?.shift ? redoMark(h) : undoMark(h)) }
+          else if (marking && e.key === 'z' && isPrimary(e.modifiers)) { e.preventDefault(); e.stopPropagation?.(); setSelectedMark(null); setCropFrame(null); setHistory(h => e.modifiers?.shift ? redoMark(h) : undoMark(h)) }
           // Delete the selected mark (select tool only, so a text label being typed keeps its backspace).
           else if (marking && tool === 'select' && selectedMark !== null && (e.key === 'delete' || e.key === 'backspace')) {
             e.preventDefault(); e.stopPropagation?.()
             setHistory(h => replaceMarks(h, h.marks.filter((_, i) => i !== selectedMark)))
             setSelectedMark(null)
+            setCropFrame(null)
           }
           // Gallery navigation (#173): ←/→ move between the group's images and stop here, like the zoom keys.
           else if (gallery && (e.key === 'left' || e.key === 'right')) { e.preventDefault(); e.stopPropagation?.(); if (e.key === 'left') gallery.onPrevious(); else gallery.onNext() }
@@ -325,9 +331,9 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
       </div>
       {size && !closing && <MarkupOverlay controller={zoom} area={area} size={size} marks={history.marks}
         marking={marking} hidden={marksHidden} tool={tool} color={ink} width={inkWidth}
-        selected={selectedMark} onSelect={setSelectedMark}
-        onAdd={mark => setHistory(h => addMark(h, mark))}
-        onReplace={marks => setHistory(h => replaceMarks(h, marks))} />}
+        selected={selectedMark} crop={region} onCrop={setCropFrame} onSelect={setSelectedMark}
+        onAdd={mark => { setCropFrame(null); setHistory(h => addMark(h, mark)) }}
+        onReplace={marks => { setCropFrame(null); setHistory(h => replaceMarks(h, marks)) }} />}
       {/* After the image: the zoom room spans the whole area under the toolbar's top, so a toolbar drawn before it sat under
         its backdrop, and every button press closed the preview. Later siblings paint and take the pointer first. */}
       <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: size ? (onOpenInTab ? 180 : 148) : (onOpenInTab ? 148 : 116), borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
@@ -364,14 +370,15 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
       {marking && size && !closing && <div paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y + BAR + GAP, width: bar.width, display: 'flex', justifyContent: 'center' }}>
         <MarkupToolbar src={src} size={size} marks={history.marks} tool={tool} color={ink} width={inkWidth} hidden={marksHidden}
           canUndo={history.past.length > 0} canRedo={history.future.length > 0}
-          canDelete={selectedMark !== null}
+          canDelete={selectedMark !== null} crop={region}
           onTool={next => { setTool(next); if (next !== 'select') setSelectedMark(null) }} onColor={setInk} onWidth={setInkWidth}
-          onUndo={() => { setSelectedMark(null); setHistory(undoMark) }} onRedo={() => { setSelectedMark(null); setHistory(redoMark) }}
+          onUndo={() => { setSelectedMark(null); setCropFrame(null); setHistory(undoMark) }} onRedo={() => { setSelectedMark(null); setCropFrame(null); setHistory(redoMark) }}
           onHidden={setMarksHidden}
           onDelete={() => {
             if (selectedMark === null) return
             setHistory(h => replaceMarks(h, h.marks.filter((_, i) => i !== selectedMark)))
             setSelectedMark(null)
+            setCropFrame(null)
           }} />
       </div>}
       </div>
