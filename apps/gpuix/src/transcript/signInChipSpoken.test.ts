@@ -134,4 +134,52 @@ describe('sign-in chip spoken results', () => {
     expect(claimSignInChipLine(paneB, after)?.text).toBe('Asked Codex to sign in to GitLab.')
     unmountB()
   })
+
+  test('a new machine chip beside the old one inherits busy when the old chip leaves', () => {
+    const before = at('thread-g', 'machine-1')
+    const after = at('thread-g', 'machine-2')
+    const unmountA = mountSignInChip(Symbol('a'), before)
+    const attempt = beginSignInChip(before, 'Claude', 'GitHub')!
+    const paneB = Symbol('b')
+    const unmountB = mountSignInChip(paneB, after)
+    expect(signInChipPhase(after)).toBe('idle')
+    expect(claimSignInChipLine(paneB, after)).toBeNull()
+
+    unmountA()
+    const busy = claimSignInChipLine(paneB, after)!
+    expect(busy.text).toBe('Asking Claude to sign in to GitHub.')
+    expect(signInChipPhase(after)).toBe('busy')
+    expect(beginSignInChip(after, 'Claude', 'GitHub')).toBeNull()
+    expect(markSignInChipDelivered(paneB, busy.id)).toBe(true)
+    finishSignInChipLine(paneB, busy.id)
+    expect(succeedSignInChip(before, attempt, 'Claude', 'GitHub')).toBe(true)
+    expect(claimSignInChipLine(paneB, after)?.text).toBe('Asked Claude to sign in to GitHub.')
+    unmountB()
+  })
+
+  test('a new machine chip beside the old one inherits done when the old chip leaves', () => {
+    const before = at('thread-h', 'machine-1')
+    const after = at('thread-h', 'machine-2')
+    const paneA = Symbol('a')
+    const unmountA = mountSignInChip(paneA, before)
+    const attempt = beginSignInChip(before, 'Codex', 'GitLab')!
+    const busy = claimSignInChipLine(paneA, before)!
+    expect(markSignInChipDelivered(paneA, busy.id)).toBe(true)
+    finishSignInChipLine(paneA, busy.id)
+    const paneB = Symbol('b')
+    const unmountB = mountSignInChip(paneB, after)
+    expect(succeedSignInChip(before, attempt, 'Codex', 'GitLab')).toBe(true)
+    expect(signInChipPhase(after)).toBe('idle')
+    expect(claimSignInChipLine(paneB, after)).toBeNull()
+
+    unmountA()
+    const done = claimSignInChipLine(paneB, after)!
+    expect(done.text).toBe('Asked Codex to sign in to GitLab.')
+    expect(signInChipPhase(after)).toBe('done')
+    expect(beginSignInChip(after, 'Codex', 'GitLab')).toBeNull()
+    expect(markSignInChipDelivered(paneB, done.id)).toBe(true)
+    finishSignInChipLine(paneB, done.id)
+    expect(claimSignInChipLine(paneB, after)).toBeNull()
+    unmountB()
+  })
 })

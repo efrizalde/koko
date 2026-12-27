@@ -7,9 +7,10 @@
 // repeated. Failure stays with its problem toast, the single spoken source.
 // A thread that moves machines remounts its chip under the new machine: the
 // claim and its queued lines follow when no chip is left mounted under the
-// old machine, so the returning chip still shows busy or done and cannot
-// queue the sign-in twice. Identical ids mounted on both machines at once
-// are separate rows and never steal each other's claim.
+// old machine, including a new chip that mounted beside the old one and
+// inherits only when the old one leaves, so it still shows busy or done and
+// cannot queue the sign-in twice. Identical ids mounted on both machines at
+// once are separate rows and never steal each other's claim.
 export type SignInChipPhase = 'idle' | 'busy' | 'done'
 export type SignInChipLine = { id: number; text: string }
 
@@ -85,6 +86,9 @@ export function mountSignInChip(owner: symbol, identity: Identity): () => void {
   return () => {
     owners.delete(owner)
     if (!owners.size) mounted.delete(key)
+    // Wake a chip already mounted under the new machine so its claim effect
+    // can inherit now that no chip remains under the old one.
+    publish()
   }
 }
 
@@ -133,8 +137,11 @@ export function failSignInChip(identity: Identity, attempt: number): boolean {
   return true
 }
 
-/** The head line for this chip, claimed on first read. */
+/** The head line for this chip, claimed on first read. Migration is
+ * rechecked here so a chip mounted beside the old machine inherits the
+ * claim and queued line once the old chip leaves, with no press needed. */
 export function claimSignInChipLine(owner: symbol, identity: Identity): SignInChipLine | null {
+  migrateSignInChip(identity)
   const key = keyOf(identity)
   const head = queue.find((line) => line.key === key)
   if (!head || (head.owner && head.owner !== owner)) return null
