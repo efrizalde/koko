@@ -18,6 +18,7 @@ import { useControls } from '../kit/controls.ts'
 import { Segmented } from '../kit/Segmented.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { setIconAnimation, useIconAnimation } from '../motion/iconMotion.ts'
+import { setNav, useNav } from '../nav/store.ts'
 import { DESKTOP_MATERIAL } from '../platform/desktopMaterial.ts'
 import { setAppearance, setWindowMaterial, useAppearance, type Appearance } from '../settings/appearance.ts'
 import { toast } from '../shell/toasts.tsx'
@@ -33,6 +34,11 @@ import { STEP_FOOTER_H, StepFooter } from './StepFooter.tsx'
 import { STEP_BAR_H } from './Welcome.tsx'
 
 const CURATED_THEME_IDS = ['koko', 'koko-pitch', 'koko-lime', 'catppuccin', 'tokyo-night', 'nord', 'dracula', 'linear'] as const
+
+const SIDEBAR_OPTIONS = [
+  { value: 'projects', label: 'Projects' },
+  { value: 'activity', label: 'Activity' },
+] as const
 
 const COMPOSER_OPTIONS = [
   { value: 'attached', label: 'Attached' },
@@ -65,6 +71,7 @@ export function StyleScene() {
   const studio = useThemeStudio()
   const iconSetId = useIconSet()
   const iconAnim = useIconAnimation()
+  const sidebarView = useNav(s => s.sidebarView)
   const composerShape = useComposerShape()
   const density = useTranscriptDensity()
   const diff = useDiffSettings()
@@ -412,6 +419,20 @@ export function StyleScene() {
               {/* 5. Workbench comfort */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 12, backgroundColor: panelBg, borderWidth: 1, borderColor: t.cardEdge }}>
                 <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Sidebar view</Label>
+                  <Segmented
+                    testId="onboarding-sidebar-view"
+                    aria-label="Sidebar view"
+                    size="sm"
+                    options={SIDEBAR_OPTIONS}
+                    value={sidebarView}
+                    onChange={(value) => setNav({ sidebarView: value as typeof sidebarView })}
+                  />
+                </div>
+
+                <div style={{ height: 1, backgroundColor: t.borderLight }} />
+
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <Label color={t.text} size={12.5} lineHeight={18} weight={500}>Composer</Label>
                   <Segmented
                     testId="onboarding-composer-style"
@@ -493,6 +514,7 @@ function LiveWorkbenchPreview({
   diffLayout: DiffLayout
 }) {
   const t = useTheme()
+  const activity = useNav(s => s.sidebarView === 'activity')
   const c = useControls()
   const dark = t.variant === 'dark'
   const studio = useThemeStudio()
@@ -588,16 +610,16 @@ function LiveWorkbenchPreview({
             flexShrink: 0,
           }}
         >
-          <Label color={t.textTertiary} size={9.5} lineHeight={13} weight={700}>PROJECTS</Label>
+          <Label color={t.textTertiary} size={9.5} lineHeight={13} weight={700}>{activity ? 'ACTIVITY' : 'PROJECTS'}</Label>
           <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, height: 24, paddingLeft: 8, borderRadius: 7, backgroundColor: c.acc(0.14) }}>
             <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: themeDef.seed.accent }} />
-            <Label color={t.text} size={11.5} lineHeight={16} weight={600}>koko</Label>
+            <Label color={t.text} size={11.5} lineHeight={16} weight={600}>{activity ? 'Working' : 'koko'}</Label>
           </div>
           <Label color={t.text} size={11} lineHeight={15} weight={500} style={{ paddingLeft: 14 }}>Onboarding overhaul</Label>
           <Label color={t.textSecondary} size={11} lineHeight={15} style={{ paddingLeft: 14 }}>Gargantua ASCII LUT</Label>
           <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, paddingLeft: 8 }}>
             <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#60A5FA' }} />
-            <Label color={t.textSecondary} size={11.5} lineHeight={16} weight={500}>toco-app-v2</Label>
+            <Label color={t.textSecondary} size={11.5} lineHeight={16} weight={500}>{activity ? 'Settled' : 'toco-app-v2'}</Label>
           </div>
           <Label color={t.textTertiary} size={11} lineHeight={15} style={{ paddingLeft: 14 }}>Checkout promo copy</Label>
         </div>
