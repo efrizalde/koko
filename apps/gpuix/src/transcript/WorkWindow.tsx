@@ -53,8 +53,10 @@ function WorkPage({ start, count, gap, estimate, render, initial, finding, rende
       setVisible(near)
     })
   }, [renderer, viewport])
+  // Keep paint bounds available for focus reveal and jumping to a find match.
+  const clipWorkPage = mounted && !finding && !focused
   return (
-    <div ref={node} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+    <div ref={node} {...{ clipWorkPage }} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       style={{ width: '100%', display: 'flex', flexDirection: 'column', flexShrink: 0, gap, height: mounted ? undefined : height.current }}>
       {mounted && Array.from({ length: count }, (_, i) => render(start + i))}
     </div>
