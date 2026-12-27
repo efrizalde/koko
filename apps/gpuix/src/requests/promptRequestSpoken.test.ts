@@ -121,7 +121,7 @@ test('notices coalesce by key, highlight moves speak once across panes and again
   offerPromptRequestNotice('approval-a', 'highlight', 'Trust and connect highlighted.')
 })
 
-test('expanding the command well during a busy press speaks after the busy line, a failure speaks before it', async () => {
+test('expanding the command well during a busy press speaks after the busy line, a failure speaks before it, a retry supersedes it', async () => {
   offerPromptRequestBusy('approval-a', send)
   claimPromptRequestSpoken('approval-a', 'pane-a')
   const busy = promptRequestHead('approval-a')!
@@ -151,6 +151,18 @@ test('expanding the command well during a busy press speaks after the busy line,
   deliverPromptRequestSpoken('approval-b', failed.id, 'pane-b')
   await Bun.sleep(650)
   expect(promptRequestHead('approval-b')?.text).toBe('Showing all lines.')
+  // A retry before the queued well line lands supersedes it and the failure.
+  offerPromptRequestBusy('approval-c', send)
+  offerPromptRequestNotice('approval-c', 'expand:pane-a', 'Showing all lines.')
+  offerPromptRequestError('approval-c', failure)
+  expect(offerPromptRequestBusy('approval-c', cancel)).toBe(true)
+  expect(promptRequestHead('approval-c')?.text).toBe(cancel.line)
+  // Expanding after a failure queues behind it until the same retry.
+  offerPromptRequestBusy('approval-d', send)
+  offerPromptRequestError('approval-d', failure)
+  offerPromptRequestNotice('approval-d', 'expand:pane-a', 'Showing less.')
+  expect(offerPromptRequestBusy('approval-d', cancel)).toBe(true)
+  expect(promptRequestHead('approval-d')?.text).toBe(cancel.line)
 })
 
 test('typing clears the visible failure in every pane, the spoken line still lands', () => {
