@@ -17,6 +17,21 @@ import { dirtyBufferKeys, getBuffer, overwriteBuffer, saveBuffer } from '../dock
 import { bulkSavePrimary } from '../dock/leaveGuard.ts'
 import { flushAutosaves } from '../dock/autosave.ts'
 import { lapseArmedSwitchesOnWindowClose } from '../composer/store.ts'
+import { closeGuardSpoken } from './closeGuardSpoken.ts'
+
+/** The one spoken source for the guard: mounts empty and fills after a
+ *  beat, clearing before each new line, so the opening question and a
+ *  repeat failure land as changes. Leaving before a line fills cancels
+ *  it, which is the person already answering. */
+function CloseGuardAnnouncer({ line }: { line: string }) {
+  const [label, setLabel] = useState('')
+  useEffect(() => {
+    setLabel('')
+    const timer = setTimeout(() => setLabel(line), 50)
+    return () => clearTimeout(timer)
+  }, [line])
+  return <div testId="close-guard-announcer" role="status" aria-live="polite" aria-label={label} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+}
 
 /** Threads still working or waiting, when the reader wants to be asked about them before the window closes. */
 function busyThreads(): Thread[] | null {
@@ -35,6 +50,9 @@ export function CloseGuard() {
   const [askAgain, setAskAgain] = useState(true)
   const [error, setError] = useState('')
   const resolve = useRef<((allow: boolean) => void) | null>(null)
+  // Synchronous busy guard: the disabled state alone lets a same-tick
+  // second press, or a cancel beside the press, run before a rerender.
+  const busyRef = useRef(false)
   useEffect(() => {
     if (!renderer.setCloseGuard || !renderer.resolveCloseRequest) return
     const off = setWindowCloseHandler(renderer, () => {
@@ -92,10 +110,15 @@ export function CloseGuard() {
     const primary = bulkSavePrimary(plan.map(({ action }) => ({ conflict: action === 'overwrite' ? {} : null, gone: action === 'gone' })))
     const changed = plan.filter(({ action }) => action === 'overwrite').map(({ name }) => name).filter(Boolean)
     const deleted = plan.filter(({ action }) => action === 'gone').map(({ name }) => name).filter(Boolean)
+    const title = names.length === 1 ? `Save changes to ${names[0]}?` : `Save changes to ${names.length} files?`
+    const body = `${names.length > 1 ? `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}. ` : ''}${changed.length ? `${changed.join(', ')} changed on disk; overwriting replaces ${changed.length === 1 ? 'it' : 'them'} with your edits. ` : ''}${deleted.length ? `${deleted.join(', ')} ${deleted.length === 1 ? 'was' : 'were'} deleted on disk; ${deleted.length === 1 ? 'its' : 'their'} edits cannot be saved. ` : ''}Your edits are lost if you close without saving.`
     const saveAll = async () => {
+      if (busyRef.current) return
+      busyRef.current = true
       setStopping(true); setError('')
       const saved = await Promise.all(plan.map(({ key, action }) => action === 'gone' ? Promise.resolve(false) : action === 'overwrite' ? overwriteBuffer(key) : saveBuffer(key)))
-      if (!resolve.current) return
+      if (!resolve.current) { busyRef.current = false; return }
+      busyRef.current = false
       setStopping(false)
       const remaining = unsaved.filter((key) => getBuffer(key)?.dirty)
       if (!remaining.length && !dirtyBufferKeys().length) afterFiles()
@@ -107,54 +130,59 @@ export function CloseGuard() {
         setError(failed.length ? `Failed to save ${failed.join(', ')}. Your edits are kept; save again, or close without saving.` : '')
       }
     }
-    return <Dialog testId="close-guard-files" width={448} onClose={() => { if (!stopping) finish(false) }}>
+    return <Dialog testId="close-guard-files" width={448} onClose={() => { if (!busyRef.current) finish(false) }}>
+      <CloseGuardAnnouncer line={closeGuardSpoken({ title, body, busy: stopping ? 'Saving your changes.' : null, error })} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: 8 }}>
-        <Label color={theme.text} size={18} weight={600} lineHeight={22}>{names.length === 1 ? `Save changes to ${names[0]}?` : `Save changes to ${names.length} files?`}</Label>
-        <Label color={theme.textSecondary} size={14} lineHeight={19}>{names.length > 1 ? `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}. ` : ''}{changed.length ? `${changed.join(', ')} changed on disk; overwriting replaces ${changed.length === 1 ? 'it' : 'them'} with your edits. ` : ''}{deleted.length ? `${deleted.join(', ')} ${deleted.length === 1 ? 'was' : 'were'} deleted on disk; ${deleted.length === 1 ? 'its' : 'their'} edits cannot be saved. ` : ''}Your edits are lost if you close without saving.</Label>
+        <Label color={theme.text} size={18} weight={600} lineHeight={22}>{title}</Label>
+        <Label color={theme.textSecondary} size={14} lineHeight={19}>{body}</Label>
       </div>
       {error && <div style={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8 }}><Label color={theme.red} size={12}>{error}</Label></div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>
-        <Button size="lg" variant="secondary" danger testId="close-guard-files-discard" disabled={stopping} onClick={afterFiles}>Don't save</Button>
+        <Button size="lg" variant="secondary" danger testId="close-guard-files-discard" disabled={stopping} onClick={() => { if (!busyRef.current) afterFiles() }}>Don't save</Button>
         <div style={{ flexGrow: 1 }} />
-        <Button size="lg" variant="secondary" testId="close-guard-files-cancel" disabled={stopping} onClick={() => finish(false)}>Cancel</Button>
+        <Button size="lg" variant="secondary" testId="close-guard-files-cancel" disabled={stopping} onClick={() => { if (!busyRef.current) finish(false) }}>Cancel</Button>
         {primary && <Button size="lg" variant="primary" testId="close-guard-files-save" disabled={stopping} onClick={() => void saveAll()}>{stopping ? 'Saving…' : primary}</Button>}
       </div>
     </Dialog>
   }
   if (!pending) return null
-  const cancel = () => { if (!stopping) finish(false) }
+  const cancel = () => { if (!busyRef.current) finish(false) }
   const stop = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
     setStopping(true); setError('')
     // The list holds other machines' threads too: each is stopped on the machine that runs it.
     const results = await Promise.allSettled(pending.map((thread) => callThread(thread.id, 'threads.interrupt', { thread_id: thread.id }, (thread as StateThread).machineId)))
-    if (!resolve.current) return
+    if (!resolve.current) { busyRef.current = false; return }
     const failed = results.find((result) => result.status === 'rejected')
-    if (failed?.status === 'rejected') { setStopping(false); setError(problemSentence(failed.reason, { action: 'stop every thread' })) }
+    if (failed?.status === 'rejected') { busyRef.current = false; setStopping(false); setError(problemSentence(failed.reason, { action: 'stop every thread' })) }
     else finish(true)
   }
   const waiting = pending.filter((thread) => thread.status === 'awaiting-approval').length
   const title = waiting === pending.length
     ? `${pending.length} ${pending.length === 1 ? 'thread is' : 'threads are'} waiting for your approval`
     : `${pending.length} ${pending.length === 1 ? 'thread is' : 'threads are'} still working`
+  const body = `Agents keep working after the window closes. Open Koko again to see what they did.${waiting ? ' Threads waiting for approval stay paused until you answer.' : ''}`
   return <Dialog testId="close-guard" width={448} onClose={cancel}>
+    <CloseGuardAnnouncer line={closeGuardSpoken({ title, body, busy: stopping ? `Stopping ${pending.length} ${pending.length === 1 ? 'thread' : 'threads'}.` : null, error })} />
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: 8 }}>
       <Label color={theme.text} size={18} weight={600} lineHeight={22}>{title}</Label>
-      <Label color={theme.textSecondary} size={14} lineHeight={19}>{`Agents keep working after the window closes. Open Koko again to see what they did.${waiting ? ' Threads waiting for approval stay paused until you answer.' : ''}`}</Label>
+      <Label color={theme.textSecondary} size={14} lineHeight={19}>{body}</Label>
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 12 }}>
       {pending.slice(0, 4).map((thread) => <div key={thread.id} style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>{palAvatar(thread.id, 16) ?? <ProviderMark kind={thread.provider.kind} size={16} />}<Label color={theme.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{thread.title || 'Untitled'}</Label><Label color={theme.textSecondary} size={13}>{thread.status === 'awaiting-approval' ? 'Waiting for approval' : 'Working'}</Label></div>)}
       {pending.length > 4 && <div style={{ paddingLeft: 10, paddingTop: 4, paddingBottom: 4 }}><Label color={theme.textSecondary} size={12}>{`and ${pending.length - 4} more`}</Label></div>}
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 4 }}>
-      <Checkbox testId="close-guard-remember" aria-label="Ask again next time" checked={askAgain} onCheckedChange={setAskAgain} disabled={stopping} />
-      <div onClick={() => { if (!stopping) setAskAgain(!askAgain) }} style={{ display: 'flex', cursor: stopping ? 'default' : 'pointer' }}><Label color={theme.textSecondary} size={14} lineHeight={20}>Ask again next time</Label></div>
+      <Checkbox testId="close-guard-remember" aria-label="Ask again next time" checked={askAgain} onCheckedChange={(next) => { if (!busyRef.current) setAskAgain(next) }} disabled={stopping} />
+      <div onClick={() => { if (!busyRef.current) setAskAgain(!askAgain) }} style={{ display: 'flex', cursor: stopping ? 'default' : 'pointer' }}><Label color={theme.textSecondary} size={14} lineHeight={20}>Ask again next time</Label></div>
     </div>
     {error && <div style={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8 }}><Label color={theme.red} size={12}>{error}</Label></div>}
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>
       <Button size="lg" variant="secondary" danger testId="close-guard-stop" disabled={stopping} onClick={() => void stop()}>{stopping ? 'Stopping…' : 'Stop threads and close'}</Button>
       <div style={{ flexGrow: 1 }} />
       <Button size="lg" variant="secondary" testId="close-guard-cancel" disabled={stopping} onClick={cancel}>Cancel</Button>
-      <Button size="lg" variant="primary" testId="close-guard-close" disabled={stopping} onClick={() => finish(true)}>Close window</Button>
+      <Button size="lg" variant="primary" testId="close-guard-close" disabled={stopping} onClick={() => { if (!busyRef.current) finish(true) }}>Close window</Button>
     </div>
   </Dialog>
 }
