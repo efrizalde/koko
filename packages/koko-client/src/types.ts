@@ -4368,6 +4368,8 @@ export interface Settings {
   background: BackgroundSettings;
   access: AccessSettings;
   computer_use: ComputerUseSettings;
+  /** Absent from daemons without browser use. */
+  browser_use?: BrowserUseSettings;
   /** Antigravity's link to Koko's tools. Absent from older daemons (off). */
   antigravity?: AntigravitySettings;
   /** Limits on agents delegating work to other agents. */
@@ -4525,6 +4527,135 @@ export interface ComputerUseSettings {
   always_allowed_apps?: string[];
   /** Unset means the OS default (CuaDriver on macOS, agent-desktop elsewhere). Per machine. */
   driver?: ComputerDriver | null;
+}
+
+/** Agents open and use web pages in a private browser Koko runs, one per chat. */
+export interface BrowserUseSettings {
+  enabled: boolean;
+  /** Sites agents may open without asking: `example.com`, `*.example.com`, or `localhost` for this machine's own pages. */
+  allowed_sites?: string[];
+  /** Sites, with their subdomains, no page may open or load from. */
+  blocked_sites?: string[];
+}
+
+export type BrowserInstall = "unsupported" | "missing" | "installing" | "installed" | "failed";
+
+/** The browser agents use on a machine: Koko's own pinned headless Chrome, never the user's. */
+export interface BrowserStatus {
+  enabled: boolean;
+  install: BrowserInstall;
+  /** While installing: how much of the download arrived, from 0 to 100. */
+  progress?: number | null;
+  /** Why the last install failed. */
+  error?: string | null;
+  /** The pinned Chrome for Testing version. */
+  version: string;
+  /** Size of its download in bytes. */
+  download_bytes: number;
+  /** Agents can use the browser tools now. */
+  ready: boolean;
+  /** Chats that have a browser open. */
+  open_chats: number;
+}
+
+export interface BrowserSetupParams {
+  action: "install";
+}
+
+export interface BrowserTab {
+  id: number;
+  url: string;
+  title: string;
+  loading: boolean;
+}
+
+/** A question the page put up, which stops it until someone answers. */
+export interface BrowserDialog {
+  /** `confirm` or `prompt`. */
+  kind: string;
+  message: string;
+}
+
+/** A chat's browser as a live view shows it. Transient: never stored in the transcript. */
+export interface BrowserView {
+  /** Changes whenever anything here does. */
+  rev: number;
+  tabs: BrowserTab[];
+  /** The tab in front. */
+  active?: number | null;
+  driver: "agent" | "user";
+  /** An agent's call is running now. */
+  busy: boolean;
+  /** The user pressed Stop: the agent may not use the browser until their next message. */
+  stopped: boolean;
+  /** What the agent wants the user to do in the browser themselves. */
+  hand_over?: string | null;
+  /** The agent's latest step, e.g. `Pressed “Search”`. */
+  action?: string | null;
+  /** Where that step acted, from 0 to 1 across and down the page. */
+  point?: [number, number] | null;
+  /** The tab's page size in CSS pixels. */
+  width: number;
+  height: number;
+  /** Drawn as a phone or tablet with touch. */
+  touch: boolean;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  /** Why the tab in front shows no page. */
+  problem?: string | null;
+  dialog?: BrowserDialog | null;
+  /** What the text box in focus takes, so a phone can bring up the right keyboard. */
+  typing?: "text" | "secret" | null;
+}
+
+export interface BrowserPicture {
+  seq: number;
+  media_type: string;
+  data: string;
+  captured_at: string;
+}
+
+export interface BrowserFrameParams {
+  thread_id: ThreadId;
+  /** Return a picture only if it is newer than this `seq`. */
+  after?: number | null;
+  /** The `rev` the caller has. */
+  rev?: number | null;
+  /** Hold the answer up to this long (10 s at most) until there is something newer. */
+  wait_ms?: number | null;
+  /** Longest edge of the picture in pixels, 0 for no pictures. */
+  edge?: number | null;
+}
+
+export interface BrowserFrameResult {
+  /** Absent when the chat has no browser open. */
+  view?: BrowserView | null;
+  picture?: BrowserPicture | null;
+}
+
+/** What a person does with a chat's browser from the live view. */
+export type BrowserCommand =
+  | { type: "take" | "release" | "stop" | "close" | "new_tab" | "back" | "forward" | "reload" }
+  | { type: "tab" | "close_tab"; id: number }
+  | { type: "go"; url: string }
+  | { type: "dialog"; accept: boolean; text?: string | null };
+
+export interface BrowserCommandParams {
+  thread_id: ThreadId;
+  command: BrowserCommand;
+}
+
+/** One gesture of a person who has control. Places go from 0 to 1 across and down the picture. */
+export type BrowserInput =
+  | { type: "pointer"; phase: "move" | "down" | "up"; x: number; y: number; button?: "left" | "right" | "middle"; count?: number }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number }
+  | { type: "text"; text: string }
+  /** A key or chord by name, e.g. `Enter` or `shift+Tab`. */
+  | { type: "key"; key: string };
+
+export interface BrowserInputParams {
+  thread_id: ThreadId;
+  events: BrowserInput[];
 }
 
 /** One `koko` entry in this machine's `agy` MCP servers, managed through `agy mcp`. */
@@ -8283,6 +8414,11 @@ export interface Methods {
   "settings.update": [SettingsUpdateParams, Settings];
   "computer.status": [Empty, ComputerStatus];
   "computer.setup": [ComputerSetupParams, ComputerStatus];
+  "browser.status": [Empty, BrowserStatus];
+  "browser.setup": [BrowserSetupParams, BrowserStatus];
+  "browser.frame": [BrowserFrameParams, BrowserFrameResult];
+  "browser.command": [BrowserCommandParams, BrowserFrameResult];
+  "browser.input": [BrowserInputParams, Empty];
   "cursor.status": [Empty, CursorSetupStatus];
   "cursor.setup": [CursorSetupParams, CursorSetupStatus];
   "acp.registry.list": [AcpRegistryListParams, AcpRegistryList];

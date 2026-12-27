@@ -37,6 +37,7 @@ mod background_compaction;
 mod base_branch;
 pub(crate) mod branch_switch;
 mod browser_open;
+mod browser_use;
 mod change_report;
 mod child_questions;
 mod claude_sessions;
@@ -565,6 +566,9 @@ impl Orchestrator {
                 };
                 return self.inner.computer.execute(ctx, name, arguments).await;
             }
+            if crate::browser_use::BrowserUse::is_tool(name) {
+                return self.execute_browser_tool(thread, turn_id, session_instance_id, &live, name, arguments).await;
+            }
             if crate::secrets::is_tool(name) {
                 return self.execute_request_secret(thread, turn_id, &live, arguments).await;
             }
@@ -756,6 +760,7 @@ struct Inner {
     /// MCP servers configured on this machine for its threads (#201).
     mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
+    browser: crate::browser_use::BrowserUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     /// Draft sessions started before their first message was sent
     /// (`prewarm.rs`), by the client-chosen thread id they predict.
@@ -915,6 +920,8 @@ struct LiveSession {
     session: Box<dyn AgentSession>,
     /// Whether this process was spawned with the computer-use tools.
     computer_tools: bool,
+    /// The process was started with the browser tools.
+    browser_tools: bool,
     /// Last moment the user or the provider touched this session. Idle
     /// release is measured from here.
     last_activity: std::sync::Mutex<SessionActivityTime>,
@@ -1139,6 +1146,10 @@ impl Orchestrator {
         // The tools are in this session but not set up on this machine: they reach another one.
         let remote_only = live.computer_tools && !self.inner.computer.locally_offerable();
         let computer = crate::computer::ComputerUse::expand_mention(message, live.computer_tools, remote_only);
+        let remote_only = live.browser_tools && !self.inner.browser.locally_offerable();
+        let computer =
+            crate::browser_use::BrowserUse::expand_mention(computer.as_ref().unwrap_or(message), live.browser_tools, remote_only)
+                .or(computer);
         let items = match self.expand_item_mentions(computer.as_ref().unwrap_or(message)) {
             Some(expanded) => std::borrow::Cow::Owned(expanded),
             None => match computer {
@@ -1674,6 +1685,12 @@ impl Drop for AgentUpdateWaitAnnouncer {
     }
 }
 
+/// Whether a session with these restrictions sees this bridge tool.
+fn restrictions_allow(restrictions: &koko_drivers::NativeToolRestrictions, probe: &str) -> bool {
+    (restrictions.allowed_tools.is_empty() || restrictions.allowed_tools.iter().any(|tool| tool == probe))
+        && !restrictions.denied_tools.iter().any(|tool| tool == probe)
+}
+
 /// Computer-use consent for one tool call, bound to its owning turn.
 struct ComputerConsent<'a> {
     orchestrator: &'a Orchestrator,
@@ -2017,6 +2034,7 @@ impl Orchestrator {
     ) -> Self {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
+        let browser = crate::browser_use::BrowserUse::new(settings.clone(), &paths.root);
         let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
         mcp_gateway.spawn_idle_stops();
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
@@ -2048,6 +2066,7 @@ impl Orchestrator {
                 native_tools: None,
                 mcp_gateway,
                 computer,
+                browser,
                 sessions: Mutex::new(HashMap::new()),
                 prewarms: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
@@ -2622,6 +2641,7 @@ impl Orchestrator {
         }
         let _ = futures::future::join_all(sessions.iter().map(|(_, live)| live.session.close())).await;
         self.inner.computer.shutdown().await;
+        self.inner.browser.shutdown().await;
         self.inner.mcp_gateway.shutdown().await;
     }
 
@@ -3799,6 +3819,7 @@ impl Orchestrator {
         }
         // Machines this thread ran tools on archive their inbound threads for it.
         self.archive_forwarded(thread_id);
+        self.inner.browser.close(thread_id).await;
         let retained = self.close_retained_sessions(thread_id).await;
         if let Some(live) = self.inner.sessions.lock().await.remove(&thread_id) {
             live.mark_released();
@@ -3839,6 +3860,7 @@ impl Orchestrator {
             self.ensure_account_available(params.thread_id)?;
         }
         self.ensure_attachments_here(&params.message)?;
+        self.inner.browser.user_spoke(params.thread_id);
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
         Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued })
@@ -4669,6 +4691,7 @@ impl Orchestrator {
         // the turn it would steer finishes (#305).
         self.inner.drain.refuse_if_closed()?;
         self.ensure_attachments_here(&params.message)?;
+        self.inner.browser.user_spoke(params.thread_id);
         let expected_turn_id = params.expected_turn_id;
         self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
     }
@@ -5512,7 +5535,7 @@ impl Orchestrator {
         let thread = self.switch_to_background_copy(thread, turn_id, &message).await;
         // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
         let thread = self.check_native_transcript(thread, turn_id).await;
-        self.prepare_for_computer(&thread, &message).await;
+        self.prepare_for_mentioned_tools(&thread, &message).await;
         let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread).await {
             Ok(live) => live,
             Err(error) => {
@@ -6708,10 +6731,10 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Refuse an answer to a computer use consent card that arrives inside its answer floor (#219): the card stays
+    /// Refuse an answer to a computer or browser use consent card that arrives inside its answer floor (#219): the card stays
     /// open, and the error says when it can be answered. Every answerer is held to it, whatever the decision.
     fn check_answer_floor(&self, approval: &ApprovalRequest) -> Result<()> {
-        if approval.tool_name != crate::computer::APPROVAL_TOOL {
+        if ![crate::computer::APPROVAL_TOOL, crate::browser_use::APPROVAL_TOOL].contains(&approval.tool_name.as_str()) {
             return Ok(());
         }
         let floor = chrono::Duration::milliseconds(self.inner.computer_answer_floor_ms.load(Ordering::Relaxed) as i64);
@@ -6719,7 +6742,7 @@ impl Orchestrator {
         let early = answerable_at - Utc::now();
         if early > chrono::Duration::zero() {
             return Err(anyhow!(
-                "This card can't be answered yet: computer use cards ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
+                "This card can't be answered yet: cards like this ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
                 floor.num_milliseconds(),
                 early.num_milliseconds().max(1)
             ));
@@ -7924,22 +7947,29 @@ impl Orchestrator {
         Ok(thread)
     }
 
-    /// `@Computer`: warm the driver, and in a chat whose process started before
-    /// computer use was available, close the idle process so this turn resumes
-    /// with the tools.
+    /// `@Computer` and `@Browser`: warm the driver or the browser, and in a chat whose process started before the tools
+    /// were available, close the idle process so this turn resumes with them.
     /// The thread is already Running for this turn, so only the process's own
     /// work counts as busy.
-    async fn prepare_for_computer(&self, thread: &Thread, message: &UserMessage) {
-        if !crate::computer::ComputerUse::mentions(message)
-            || !self.native_tool_restrictions(thread).is_ok_and(|restrictions| self.computer_tools_offered(thread, &restrictions))
-        {
+    async fn prepare_for_mentioned_tools(&self, thread: &Thread, message: &UserMessage) {
+        let mentions = (crate::computer::ComputerUse::mentions(message), crate::browser_use::BrowserUse::mentions(message));
+        if mentions == (false, false) {
             return;
         }
-        self.inner.computer.prewarm();
+        let Ok(restrictions) = self.native_tool_restrictions(thread) else { return };
+        let computer = mentions.0 && self.computer_tools_offered(thread, &restrictions);
+        let browser = mentions.1 && self.browser_tools_offered(thread, &restrictions);
+        if computer {
+            self.inner.computer.prewarm();
+        }
+        if browser && self.inner.browser.locally_offerable() {
+            self.inner.browser.prewarm();
+        }
         let (live, barrier) = {
             let mut sessions = self.inner.sessions.lock().await;
             let Some(live) = sessions.get(&thread.id).cloned() else { return };
-            if live.computer_tools
+            let missing = (computer && !live.computer_tools) || (browser && !live.browser_tools);
+            if !missing
                 || live.turn.lock().await.is_some()
                 || live.tasks.lock().await.values().any(|task| task.status.is_active())
                 || !live.pending.lock().await.is_empty()
@@ -7960,7 +7990,7 @@ impl Orchestrator {
             thread.id,
             vec![live],
             barrier,
-            "closing a session without computer tools failed",
+            "closing a session without the mentioned tools failed",
             Some(SessionReleaseReason::Manual),
         );
     }
@@ -8294,6 +8324,7 @@ impl Orchestrator {
         let lead_settings = instructions.as_ref().and_then(|instructions| instructions.lead_settings.clone());
         let coordinator_instructions = instructions.map(|instructions| instructions.text);
         let computer_tools = self.computer_tools_offered(thread, &restrictions);
+        let browser_tools = self.browser_tools_offered(thread, &restrictions);
         // Antigravity reaches the gateway through the one global `koko` MCP entry (`koko
         // mcp-bridge`), which reads this session's endpoint and credential from the environment
         // of each turn. Without that entry, or with the setting off, it gets no tools and no
@@ -8338,6 +8369,9 @@ impl Orchestrator {
                     }
                     if self.computer_available(thread) {
                         tools.extend(crate::computer::ComputerUse::tool_definitions());
+                    }
+                    if self.browser_available(thread) {
+                        tools.extend(crate::browser_use::BrowserUse::tool_definitions());
                     }
                     if thread.coordinator_project_id.is_some() {
                         tools.extend(lead_proposals::tool_definitions());
@@ -8468,6 +8502,7 @@ impl Orchestrator {
             native_session_id: std::sync::Mutex::new(if fork { None } else { thread.provider_session_id.clone() }),
             session,
             computer_tools,
+            browser_tools,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -8599,9 +8634,13 @@ impl Orchestrator {
     /// paused, and listing `computer.use.v1`. Empty for a thread another machine
     /// started, which may not reach a third one.
     fn computer_machines(&self, thread: &Thread) -> Vec<String> {
+        self.machines_with(thread, koko_protocol::features::COMPUTER_USE_V1)
+    }
+
+    fn machines_with(&self, thread: &Thread, feature: &str) -> Vec<String> {
         let Some(hub) = self.remote_hub() else { return Vec::new() };
         let may_forward = !fork_machine::second_hop(thread) && thread.inbound.is_none();
-        crate::network::forward::computer_ready_machines(&hub.targets(), may_forward)
+        crate::network::forward::ready_machines(&hub.targets(), feature, may_forward)
     }
 
     /// The computer tools belong in this thread's sessions: this machine's are
@@ -8614,11 +8653,12 @@ impl Orchestrator {
 
     /// Whether a session spawned now would expose the computer-use tools.
     fn computer_tools_offered(&self, thread: &Thread, restrictions: &koko_drivers::NativeToolRestrictions) -> bool {
-        const PROBE: &str = "koko_computer_act";
-        self.inner.native_tools.is_some()
-            && self.computer_available(thread)
-            && (restrictions.allowed_tools.is_empty() || restrictions.allowed_tools.iter().any(|tool| tool == PROBE))
-            && !restrictions.denied_tools.iter().any(|tool| tool == PROBE)
+        self.inner.native_tools.is_some() && self.computer_available(thread) && restrictions_allow(restrictions, "koko_computer_act")
+    }
+
+    /// Whether a session spawned now would expose the browser tools.
+    fn browser_tools_offered(&self, thread: &Thread, restrictions: &koko_drivers::NativeToolRestrictions) -> bool {
+        self.inner.native_tools.is_some() && self.browser_available(thread) && restrictions_allow(restrictions, "koko_browser_open")
     }
 
     /// Whether an Antigravity session can use Koko's tools: the setting is on and the
@@ -9415,6 +9455,7 @@ impl Orchestrator {
                     || (name == "koko_thread_send" && arguments.get("wait_for_reply").and_then(serde_json::Value::as_bool) == Some(true))
                     || matches!(name.as_str(), "koko_html_preview" | "koko_html_publish")
                     || crate::computer::ComputerUse::is_tool(&name)
+                    || crate::browser_use::BrowserUse::is_tool(&name)
                     || agent_items::WRITE_TOOLS.contains(&name.as_str())
                 {
                     Duration::from_secs(65)
@@ -12350,6 +12391,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession::default()),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -12820,6 +12862,7 @@ mod tests {
                 native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
+                browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
@@ -12865,6 +12908,7 @@ mod tests {
                 native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
+                browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
@@ -13014,6 +13058,72 @@ mod tests {
             ApprovalOutcome::Settled
         );
         assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
+    }
+
+    /// The open card of the daemon's own questions, once there is one that `skip` does not name.
+    async fn next_card(live: &LiveSession, skip: &[ApprovalId]) -> ApprovalId {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(id) = live.daemon_approvals.lock().await.keys().find(|id| !skip.contains(id)).copied() {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a card")
+    }
+
+    #[tokio::test]
+    async fn browser_consent_cards_carry_the_site_and_the_live_view_settles_a_hand_over() {
+        use crate::browser_use::{APPROVAL_TOOL, Ask, ConsentRequest};
+        use crate::computer::ConsentAnswer;
+        use koko_protocol::methods::BrowserCommand;
+        let fixture = Fixture::new();
+        fixture.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let ask = |ask: Ask, key: &str, action: &str| {
+            let request = ConsentRequest { ask, site: "example.com".into(), on_network: false, action: action.into(), key: key.into() };
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move { orchestrator.ask_browser_consent(thread_id, turn_id, &live, request).await })
+        };
+        let asking = ask(Ask::Site, "example.com", "Open example.com");
+        let site_card = next_card(&live, &[]).await;
+        let shown = fixture.store.approvals_pending(Some(thread.id)).unwrap().remove(0);
+        assert_eq!((shown.tool_name.as_str(), shown.summary.as_str()), (APPROVAL_TOOL, "Let this chat open example.com"));
+        assert_eq!(shown.input, json!({ "ask": "site", "site": "example.com", "on_network": false, "action": "Open example.com" }));
+        fixture
+            .orchestrator
+            .respond_approval(site_card, ApprovalDecision::Submit { response: json!({ "scope": "always" }) })
+            .await
+            .unwrap();
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Always);
+
+        // Taking control from the live view is the answer to "your turn"; stopping there declines it.
+        let asking = ask(Ask::HandOver, "one", "Sign in");
+        let first = next_card(&live, &[site_card]).await;
+        fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::AllowOnce).await.unwrap();
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
+        let asking = ask(Ask::HandOver, "two", "Sign in again");
+        next_card(&live, &[site_card, first]).await;
+        assert!(fixture.orchestrator.browser_command(thread.id, BrowserCommand::Take).await.is_err(), "there is no browser to take");
+        fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), ConsentAnswer::Denied(_)));
+        assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_tools_are_offered_only_where_they_work_and_reach_only_the_threads_files() {
+        let fixture = Fixture::new();
+        let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+        assert!(!fixture.orchestrator.browser_available(&thread), "off until the user turns it on");
+        let error =
+            fixture.tool(&thread, &live, "one", "koko_browser_open", json!({ "address": "example.com" })).await.unwrap_err().to_string();
+        assert!(error.contains("Settings"), "{error}");
+        let error = fixture.tool(&thread, &live, "two", "koko_browser_nothing", json!({})).await.unwrap_err().to_string();
+        assert!(!error.is_empty());
     }
 
     impl Fixture {
@@ -14771,6 +14881,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -14873,6 +14984,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -18160,6 +18272,7 @@ for line in sys.stdin:
             native_session_id: Default::default(),
             session: Box::new(TestSession { stopped_tasks: stopped.clone(), ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),

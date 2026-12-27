@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 /// Bumped with every wording change so a changed guide is a deliberate act.
-pub(crate) const GUIDE_VERSION: u32 = 31;
+pub(crate) const GUIDE_VERSION: u32 = 32;
 
 /// Hard ceiling for the rendered guide (about 1.5k tokens at 4 bytes a token).
 #[cfg(test)]
@@ -103,8 +103,14 @@ pub(crate) fn render(tools: &GuideTools) -> String {
              For a choice before going on, publish with `await_answer` and `answer_schema`: the call waits, the page calls `koko.answer.draft(value, {label})`, Koko draws the send button, and you get answered, replied, skipped, cancelled or timed_out.\n",
         );
     }
+    if tools.has("koko_preview_open") || tools.has("koko_browser_open") {
+        out.push_str("\n## Previews\n");
+    }
     if tools.has("koko_preview_open") {
-        out.push_str("\n## Previews\nShow a running web app or HTML mockup beside the chat with `koko_preview_open` (URL or path), with relative asset paths in mockups. Files outside your working folder ask the user first; pages outside localhost open in their browser.\n");
+        out.push_str("Show a running web app or HTML mockup beside the chat with `koko_preview_open` (URL or path); mockups use relative asset paths. Files outside your working folder ask the user first; pages outside localhost open in their browser.\n");
+    }
+    if tools.has("koko_browser_open") {
+        out.push_str("Test web apps you change with `koko_browser_open`.\n");
     }
     if tools.any(&NOTE_TASK_TOOLS) {
         out.push_str(
@@ -203,13 +209,11 @@ pub(crate) fn render(tools: &GuideTools) -> String {
     if tools.has("koko_computer_act") {
         out.push_str(
             "\n## The user's computer\n\
-             Use and open apps with the `koko_computer_*` tools (start with `koko_computer_apps`), not shell commands. Koko asks the user to approve each app.\n",
+             Use and open apps with the `koko_computer_*` tools (start with `koko_computer_apps`), not shell commands. The user approves each app.\n",
         );
         if tools.has("koko_machines") {
             // The text never names a machine: it must stay byte-identical across turns.
-            out.push_str(
-                "If computer use is not set up here, pass `machine` to each `koko_computer_*` call; the error names the machines where it is.\n",
-            );
+            out.push_str("If computer use is not set up here, pass `machine` to each call; the error names where it is.\n");
         }
     }
     out
@@ -219,11 +223,13 @@ pub(crate) fn render(tools: &GuideTools) -> String {
 mod tests {
     use super::*;
     use crate::app_tools::native_tool_definitions;
+    use crate::browser_use::BrowserUse;
     use crate::computer::ComputerUse;
 
     fn all_names() -> Vec<String> {
         let mut names: Vec<String> = native_tool_definitions().into_iter().map(|tool| tool.name).collect();
         names.extend(ComputerUse::tool_definitions().into_iter().map(|tool| tool.name));
+        names.extend(BrowserUse::tool_definitions().into_iter().map(|tool| tool.name));
         names.push(crate::network::forward::MACHINES_TOOL.to_string());
         names.push(crate::orchestrator::provision::ADD_TOOL.to_string());
         names
@@ -246,7 +252,7 @@ mod tests {
             include_str!("agent_guide_full.golden.txt").replace("\r\n", "\n"),
             "guide wording changed: bump GUIDE_VERSION and update the golden file (KOKO_UPDATE_GOLDEN=1)"
         );
-        assert_eq!(GUIDE_VERSION, 31);
+        assert_eq!(GUIDE_VERSION, 32);
     }
 
     #[test]
@@ -327,6 +333,7 @@ mod tests {
         let computer = guide_for(&["koko_computer_act"]);
         assert!(computer.contains("koko_computer_apps") && !computer.contains("## Notes and tasks"));
         assert!(computer.contains("## The user's computer") && !computer.contains("pass `machine`"), "no machines, no forwarding advice");
+        assert!(guide_for(&["koko_browser_open"]).contains("## Previews\nTest web apps"));
         let remote = guide_for(&["koko_computer_act", "koko_machines"]);
         assert!(remote.contains("If computer use is not set up here, pass `machine`"));
     }

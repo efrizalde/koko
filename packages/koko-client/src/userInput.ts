@@ -168,7 +168,20 @@ export const COMPUTER_MENTION_SKILL = {
   enabled: true,
 } as const
 
-/** A `{ type: "mention" }` content part: plugins, `@Computer`, and Koko notes and tasks. */
+/** `@Browser`: Koko's own browser, offered in the plugin catalog. */
+export const BROWSER_MENTION_PATH = "koko://browser"
+
+/** The same catalog entry the daemon lists for project chats, for chats without a project. */
+export const BROWSER_MENTION_SKILL = {
+  name: "browser",
+  display_name: "Browser",
+  description: "Open and use web pages for this request",
+  path: BROWSER_MENTION_PATH,
+  scope: "plugin",
+  enabled: true,
+} as const
+
+/** A `{ type: "mention" }` content part: plugins, `@Computer`, `@Browser`, and Koko notes and tasks. */
 export type MentionPart = Extract<ContentPart, { type: "mention" }>
 
 /** Notes mentioned in a prompt: the daemon expands `koko://note/<id>` to the note's text in the provider's copy. */
@@ -200,9 +213,10 @@ export const modelMentionPath = (reference: ModelReference): string =>
 /** What a Koko mention path points at, or null for a plugin or any other path. */
 export function parseKokoMention(
   path: string,
-): { kind: "note" | "task" | "project"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "folder"; path: string } | { kind: "computer" } | null {
+): { kind: "note" | "task" | "project"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "folder"; path: string } | { kind: "computer" } | { kind: "browser" } | null {
   path = path.replace(/^koko:\/\//, "koko://")
   if (path === COMPUTER_MENTION_PATH) return { kind: "computer" }
+  if (path === BROWSER_MENTION_PATH) return { kind: "browser" }
   if (path.startsWith(FOLDER_MENTION_PREFIX)) {
     try {
       const folder = decodeURIComponent(path.slice(FOLDER_MENTION_PREFIX.length))

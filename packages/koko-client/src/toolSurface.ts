@@ -72,7 +72,7 @@ const string = (value: unknown): string => (typeof value === "string" ? value : 
 function surfaceFromName(name: string): ToolSurfaceKind | null {
   const lower = name.toLowerCase()
   if (/(^|[:/_])cua([_:/]|$)|computer[_ -]?use|koko_computer_/.test(lower)) return "computer"
-  if (/browser[_ -]?use/.test(lower)) return "browser"
+  if (/browser[_ -]?use|koko_browser_/.test(lower)) return "browser"
   return null
 }
 

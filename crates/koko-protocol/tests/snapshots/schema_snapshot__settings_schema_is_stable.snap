@@ -158,6 +158,13 @@ expression: schema_for!(Settings)
         "show_cursor": false
       }
     },
+    "browser_use": {
+      "description": "Web pages agents open in Koko's own browser. Per machine.",
+      "$ref": "#/$defs/BrowserUseSettings",
+      "default": {
+        "enabled": false
+      }
+    },
     "antigravity": {
       "description": "Antigravity's link to Koko's tools. Per machine: it is one entry in this machine's `agy` MCP servers.",
       "$ref": "#/$defs/AntigravitySettings",
@@ -742,6 +749,31 @@ expression: schema_for!(Settings)
           "const": "agent_desktop"
         }
       ]
+    },
+    "BrowserUseSettings": {
+      "description": "Agents open and use web pages in a private browser Koko runs on this machine, one per chat.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Offer the browser tools to new agent sessions, and keep the browser they need installed.",
+          "type": "boolean",
+          "default": false
+        },
+        "allowed_sites": {
+          "description": "Sites (`example.com`, `*.example.com`, or `localhost` for this machine's own pages) agents may\nopen without asking. Filled by \"Always allow\" on the approval card.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blocked_sites": {
+          "description": "Sites, with their subdomains, no page may open or load from.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "AntigravitySettings": {
       "description": "Antigravity has no per-session MCP configuration, so Koko keeps one entry,\n`koko`, in `agy`'s own MCP servers (added and removed with `agy mcp`).",

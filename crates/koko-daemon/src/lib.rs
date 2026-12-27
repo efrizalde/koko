@@ -13,6 +13,7 @@ mod auth;
 mod bitbucket;
 mod bounded_broadcast;
 mod browser_open;
+mod browser_use;
 mod chips;
 mod cli_login;
 mod command_ledger;
@@ -33,6 +34,7 @@ mod github_issues;
 mod github_review;
 mod gitlab;
 mod harness_updates;
+mod headless_browser;
 mod helper_health;
 mod http;
 mod integrations;
@@ -428,6 +430,14 @@ async fn serve() -> Result<()> {
     state.port.store(addr.port(), std::sync::atomic::Ordering::Relaxed);
     *state.listen_addr.write().unwrap() = Some(addr);
     state.native_tools.set_endpoint(addr);
+    let own = std::sync::Arc::downgrade(&state.inner);
+    state.orchestrator.browser().set_own_ports(move || {
+        let Some(inner) = own.upgrade() else { return Default::default() };
+        browser_use::OwnPorts {
+            ports: network::ports::own_ports(&state::AppState { inner }),
+            files: Some((addr.port(), "/preview-files/")),
+        }
+    });
     if let Some(url) = args.advertise_url {
         *state.advertised_urls.write().unwrap() = vec![koko_client::address::normalize(&url)?];
     }

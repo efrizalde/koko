@@ -7,12 +7,12 @@
 //!
 //! **Narrowing.** The caller's permission mode travels with the call. On the target it maps per class:
 //!
-//! | mode | read | operate (send, interrupt, rename, preview) | note and task writes | terminal commands | computer use |
+//! | mode | read | operate (send, interrupt, rename, preview) | note and task writes | terminal commands | computer and browser use |
 //! | --- | --- | --- | --- | --- | --- |
-//! | supervised | run | ask | ask | ask | ask per app |
-//! | accept-edits | run | ask | ask | ask | ask per app |
-//! | auto | run | run | run | ask | ask per app |
-//! | full-access | run | run | run | run | ask per app |
+//! | supervised | run | ask | ask | ask | ask per app or site |
+//! | accept-edits | run | ask | ask | ask | ask per app or site |
+//! | auto | run | run | run | ask | ask per app or site |
+//! | full-access | run | run | run | run | ask per app or site |
 //!
 //! The design says accept-edits "runs file and note writes". No forwarded tool writes files, and the
 //! existing rule that notes and tasks ask for consent outside Full access/Auto applies on the target in
@@ -26,24 +26,21 @@
 use std::collections::BTreeMap;
 
 use koko_drivers::NativeToolDefinition;
-use koko_protocol::{PermissionMode, Scope, ThreadId, features};
+use koko_protocol::{PermissionMode, Scope, ThreadId};
 
 use crate::orchestrator::remote_delegation::RemoteTarget;
 use serde_json::{Value, json};
 
-/// The names of the machines where `koko_computer_*` can run for this thread: online, not paused,
-/// and listing [`features::COMPUTER_USE_V1`] (set up and ready). Empty when the thread may not
-/// forward (another machine started it: hops == 1).
-pub fn computer_ready_machines(targets: &[RemoteTarget], may_forward: bool) -> Vec<String> {
+/// The names of the machines where a set of tools can run for this thread: online, not paused, and
+/// listing its feature (such as [`koko_protocol::features::COMPUTER_USE_V1`]: set up and ready). Empty when the thread may not forward (another machine started it: hops == 1).
+pub fn ready_machines(targets: &[RemoteTarget], feature: &str, may_forward: bool) -> Vec<String> {
     if !may_forward {
         return Vec::new();
     }
     targets
         .iter()
         .filter(|target| {
-            target.online
-                && !target.paused
-                && target.features.as_ref().is_some_and(|list| list.iter().any(|feature| feature == features::COMPUTER_USE_V1))
+            target.online && !target.paused && target.features.as_ref().is_some_and(|list| list.iter().any(|listed| listed == feature))
         })
         .map(|target| target.name.clone())
         .collect()
@@ -72,7 +69,7 @@ pub enum ToolClass {
     NoteWrite,
     /// Messages, interrupts or renames a thread, opens a preview.
     Operate,
-    /// `koko_computer_*`. Per-app consent is always asked on the target.
+    /// `koko_computer_*` and `koko_browser_*`. Consent per app or site is always asked on the target.
     Computer,
     /// `koko_machines`.
     Machines,
@@ -120,7 +117,7 @@ pub fn classify(tool: &str) -> ToolClass {
         }
         MACHINES_TOOL => ToolClass::Machines,
         "koko_agent_delegate" | "koko_agent_status" | "koko_agent_cancel" | "koko_agent_wait" => ToolClass::Delegation,
-        name if name.starts_with("koko_computer_") => ToolClass::Computer,
+        name if name.starts_with("koko_computer_") || name.starts_with("koko_browser_") => ToolClass::Computer,
         _ => ToolClass::NotForwarded,
     }
 }
@@ -163,7 +160,7 @@ pub fn decide(cap: PermissionMode, class: ToolClass) -> Decision {
             FullAccess => Decision::Run,
             _ => Decision::Ask,
         },
-        // Per-app consent is asked on the target in every mode.
+        // Consent per app or site is asked on the target in every mode.
         ToolClass::Computer => Decision::Ask,
         ToolClass::Delegation | ToolClass::NotForwarded => Decision::Ask,
     }
@@ -273,6 +270,7 @@ pub fn add_to_machine_tool_definition() -> NativeToolDefinition {
 mod tests {
     use super::*;
     use PermissionMode::*;
+    use koko_protocol::features;
 
     const MODES: [PermissionMode; 4] = [Supervised, AcceptEdits, Auto, FullAccess];
 
@@ -330,10 +328,11 @@ mod tests {
             target("Unheard", true, false, None),
             target("Linux Box", true, false, Some(&ready)),
         ];
-        assert_eq!(computer_ready_machines(&targets, true), ["Studio Mac", "Linux Box"]);
+        assert_eq!(ready_machines(&targets, features::COMPUTER_USE_V1, true), ["Studio Mac", "Linux Box"]);
         // A thread another machine started may not use a third machine.
-        assert!(computer_ready_machines(&targets, false).is_empty());
-        assert!(computer_ready_machines(&[], true).is_empty());
+        assert!(ready_machines(&targets, features::COMPUTER_USE_V1, false).is_empty());
+        assert!(ready_machines(&[], features::COMPUTER_USE_V1, true).is_empty());
+        assert!(ready_machines(&targets, features::BROWSER_USE_V1, true).is_empty(), "each set of tools has its own feature");
     }
 
     #[test]
@@ -354,6 +353,7 @@ mod tests {
         assert_eq!(classify("koko_read_file"), ToolClass::FileRead);
         assert_eq!(classify("koko_run_in_terminal"), ToolClass::TerminalRun);
         assert_eq!(classify("koko_computer_act"), ToolClass::Computer);
+        assert_eq!(classify("koko_browser_act"), ToolClass::Computer);
     }
 
     #[test]

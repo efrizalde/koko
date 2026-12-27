@@ -808,6 +808,7 @@ impl Orchestrator {
             native_session_id: Default::default(),
             session: Box::new(InertSession),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: std::sync::atomic::AtomicBool::new(false),
             retained: std::sync::atomic::AtomicBool::new(false),

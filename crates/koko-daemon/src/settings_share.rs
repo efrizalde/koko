@@ -87,6 +87,7 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     background => PerMachine,
     access => PerMachine,
     computer_use => PerMachine,
+    browser_use => PerMachine,
     antigravity => PerMachine,
     coordinator_mcp_servers => PerMachine,
     orchestration => Shared,
@@ -633,8 +634,16 @@ mod tests {
         ] {
             assert_eq!(class(shared), Sharing::Shared, "{shared}");
         }
-        for own in ["background", "access", "computer_use", "antigravity", "coordinator_mcp_servers", "preview_allowed_folders", "network"]
-        {
+        for own in [
+            "background",
+            "access",
+            "computer_use",
+            "browser_use",
+            "antigravity",
+            "coordinator_mcp_servers",
+            "preview_allowed_folders",
+            "network",
+        ] {
             assert_eq!(class(own), Sharing::PerMachine, "{own}");
         }
         assert_eq!(class("providers"), Sharing::PerProvider);
@@ -691,6 +700,7 @@ mod tests {
             "network",
             "background",
             "computer_use",
+            "browser_use",
             "nonsense",
         ] {
             let patch = SettingsPatch { stamp: stamp.clone(), fields: BTreeMap::from([(path.to_string(), serde_json::json!(true))]) };

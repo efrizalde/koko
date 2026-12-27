@@ -34,4 +34,16 @@ A fresh phone pairing normally gets the `agent` role. It can supervise threads a
 
 Koko’s project scopes protect RPC access. Processes still run with the host user’s applicable permissions. For host isolation, use a dedicated user, VM, container, or firewall. Treat connected machines and full-access provider processes as trusted for the data they can see, and revoke access when a device changes hands.
 
+### Pages in the agents' browser
+
+[Browser use](GUIDE.md#let-agents-use-a-browser) is off by default. What a page says reaches the agent marked as untrusted information, and these limits hold in every permission mode, whatever a page or an agent asks for:
+
+- A page from the internet cannot reach this computer, its network, link-local or cloud metadata addresses. Each chat's traffic passes a guard that checks the address it really connects to, so a DNS answer that changes does not get around it.
+- Koko's own ports and common service ports (databases, SSH and the like) are never opened.
+- Agents cannot type into password, one-time code or card fields, or press a payment, on any site that is not on this computer. Those steps are handed to you in the live view.
+- Each chat has its own cookies, held in memory. Only the addresses of its open tabs are kept on disk, in Koko's data folder, until the browser is closed. Nothing comes from your own browser, and downloads are refused.
+- Agents can run JavaScript only on pages of this computer.
+
+The guard protects against web pages, not against an agent with a shell: a process the agent starts can still use the network as your user.
+
 Read [permission boundaries](GUIDE.md#security-boundaries-and-untrusted-inputs), [network destinations](NETWORK.md), [credential lending](CREDENTIAL-LENDING.md), and [release verification](RELEASING.md#update-behavior-and-installers) for the separate controls.

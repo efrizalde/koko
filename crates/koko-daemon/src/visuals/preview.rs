@@ -1,4 +1,4 @@
-//! Koko-owned, checksum-pinned Chrome for Testing. Never discovers user browsers.
+//! Pages rendered in Koko's own headless browser (`headless_browser.rs`).
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{SinkExt, StreamExt};
 use koko_protocol::process::NoWindow;
@@ -7,11 +7,8 @@ use koko_protocol::{
     methods::{HtmlConsoleMessage, HtmlPreviewResult},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -21,122 +18,20 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
-const VERSION: &str = "154.0.8037.92";
-/// Pin and SHA-256s reviewed against T3 611132c; a bump must update all hashes.
-fn release() -> Result<(&'static str, u64, &'static str)> {
-    Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => ("mac-arm64", 99_221_129, "77da14e75d7f2568e6f7898d3df7cdc6faac74b15e903b2c9d486ebb6ca9b929"),
-        ("macos", "x86_64") => ("mac-x64", 104_748_425, "a54292aaacbb77f76f6ef47558e7c51ab884044e0adacca315567f83c060bcc4"),
-        ("linux", "x86_64") => ("linux64", 120_477_194, "636aa5c79f2693632e9921b8bbb050038ba11672e02346c06c20f991aed096f9"),
-        ("linux", "aarch64") => ("linux-arm64", 121_182_296, "0ed0e47d9e9f639197f508d62ada09e5c6b4c4c60edab3160a9312a733091df6"),
-        ("windows", "x86_64" | "aarch64") => ("win64", 120_822_223, "3ac2561f02d9d87aadc0399d00b9002d718a4c365624fa67db9e7bfaf6b1a568"),
-        ("windows", "x86") => ("win32", 114_295_943, "56b30d2d6c35775ebf8dc3618680f6529e1c38c87f7feb28a16e9904273d51f7"),
-        _ => bail!("The HTML preview browser is unavailable on this platform. Publish still works."),
-    })
-}
-fn installations() -> &'static Mutex<HashMap<PathBuf, Option<String>>> {
-    static INSTALLS: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    INSTALLS.get_or_init(Default::default)
-}
-fn executable_name() -> &'static str {
-    if cfg!(windows) { "chrome-headless-shell.exe" } else { "chrome-headless-shell" }
-}
 async fn executable(root: &Path) -> Result<PathBuf> {
-    let (platform, bytes, hash) = release()?;
-    let cache = root.join("cache/html-preview");
-    let destination = cache.join(VERSION);
-    let executable = destination.join(format!("chrome-headless-shell-{platform}")).join(executable_name());
-    if tokio::fs::try_exists(&executable).await? {
-        return Ok(executable);
+    use crate::headless_browser::State;
+    match crate::headless_browser::state(root) {
+        State::Installed(path) => Ok(path),
+        State::Unsupported => bail!("The HTML preview browser is unavailable on this platform. Publish still works."),
+        State::Failed(error) => {
+            crate::headless_browser::forget_failure(root);
+            bail!("The preview browser could not install: {error}. Retry preview to install again. Publication still works.")
+        }
+        State::Missing | State::Installing { .. } => {
+            crate::headless_browser::ensure(root);
+            bail!("Koko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.")
+        }
     }
-    let mut installs = installations().lock().map_err(|_| anyhow!("Preview installation is unavailable. Retry."))?;
-    if let Some(status) = installs.get(&cache) {
-        if let Some(error) = status {
-            let error = error.clone();
-            installs.remove(&cache);
-            bail!("The preview browser could not install: {error}. Retry preview to install again. Publication still works.");
-        }
-        bail!("Koko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.");
-    }
-    installs.insert(cache.clone(), None);
-    drop(installs);
-    tokio::spawn(async move {
-        tracing::info!(version = VERSION, platform, "installing the preview browser");
-        let result = install(&cache, &destination, platform, bytes, hash).await;
-        if let Ok(mut installs) = installations().lock() {
-            match result {
-                Ok(()) => {
-                    tracing::info!("the preview browser is installed");
-                    installs.remove(&cache);
-                }
-                Err(error) => {
-                    tracing::warn!(error = format!("{error:#}"), "the preview browser could not install");
-                    installs.insert(cache, Some(error.to_string()));
-                }
-            }
-        }
-    });
-    bail!("Koko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.")
-}
-async fn install(cache: &Path, destination: &Path, platform: &str, size: u64, hash: &str) -> Result<()> {
-    tokio::fs::create_dir_all(cache).await?;
-    let staging = cache.join(format!("install-{}", uuid::Uuid::new_v4()));
-    tokio::fs::create_dir(&staging).await?;
-    let result = tokio::time::timeout(Duration::from_secs(900), async {
-        let archive = staging.join("browser.zip");
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(900)).build()?;
-        let url =
-            format!("https://storage.googleapis.com/chrome-for-testing-public/{VERSION}/{platform}/chrome-headless-shell-{platform}.zip");
-        let mut response = client.get(url).send().await?.error_for_status()?;
-        ensure!(response.content_length().is_none_or(|n| n == size), "The browser archive size does not match its pin.");
-        let mut output = tokio::fs::File::create(&archive).await?;
-        let mut digest = Sha256::new();
-        let mut received = 0;
-        while let Some(chunk) = response.chunk().await? {
-            received += chunk.len() as u64;
-            ensure!(received <= size, "The browser archive exceeds its pin.");
-            digest.update(&chunk);
-            output.write_all(&chunk).await?;
-        }
-        output.flush().await?;
-        drop(output);
-        ensure!(
-            received == size && digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>() == hash,
-            "The browser archive failed its SHA-256 or size check."
-        );
-        tracing::debug!(bytes = received, "preview browser downloaded; extracting");
-        let unpack = staging.join("unpacked");
-        tokio::fs::create_dir(&unpack).await?;
-        // Only an exact hash-verified archive reaches the system extractor.
-        #[cfg(not(windows))]
-        let status = Command::new("unzip").no_window().arg("-q").arg(&archive).arg("-d").arg(&unpack).status().await?;
-        // `-Command` joins every later argument into the script text, so `$args` would be empty: the paths go
-        // through the environment instead.
-        #[cfg(windows)]
-        let status = Command::new("powershell")
-            .no_window()
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Expand-Archive -LiteralPath $env:KOKO_PREVIEW_ARCHIVE -DestinationPath $env:KOKO_PREVIEW_UNPACK",
-            ])
-            .env("KOKO_PREVIEW_ARCHIVE", &archive)
-            .env("KOKO_PREVIEW_UNPACK", &unpack)
-            .status()
-            .await?;
-        tracing::debug!(%status, "preview browser extractor exited");
-        ensure!(status.success(), "Install an archive extractor and retry preview.");
-        ensure!(
-            tokio::fs::try_exists(unpack.join(format!("chrome-headless-shell-{platform}")).join(executable_name())).await?,
-            "The browser archive is incomplete."
-        );
-        tokio::fs::rename(unpack, destination).await?;
-        Ok::<_, anyhow::Error>(())
-    })
-    .await;
-    let _ = tokio::fs::remove_dir_all(staging).await;
-    result.context("The browser installation took longer than 15 minutes")?
 }
 
 struct Scratch {
@@ -166,12 +61,7 @@ pub(super) async fn capture(root: &Path, html: String, width: u32, appearance: &
 /// Content height of a page at each width. Never installs the browser: publishing
 /// must not depend on it, so an absent browser yields no heights.
 pub(super) async fn measure(root: &Path, html: &str, widths: &[u32], fragment: &str) -> Result<Vec<VisualHeight>> {
-    let Ok((platform, ..)) = release() else { return Ok(Vec::new()) };
-    let executable =
-        root.join("cache/html-preview").join(VERSION).join(format!("chrome-headless-shell-{platform}")).join(executable_name());
-    if !tokio::fs::try_exists(&executable).await.unwrap_or(false) {
-        return Ok(Vec::new());
-    }
+    let crate::headless_browser::State::Installed(executable) = crate::headless_browser::state(root) else { return Ok(Vec::new()) };
     let _permit = browser_permits().acquire().await?;
     let mut session = Session::start(root, &executable, html.to_owned(), widths.len()).await?;
     let mut heights = Vec::with_capacity(widths.len());

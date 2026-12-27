@@ -118,6 +118,8 @@ const CONTROL: &[&str] = &[
     "threads.release",
     "subagents.send",
     "subagents.send_to_parent",
+    "browser.command",
+    "browser.input",
     "approvals.respond",
     "approvals.list",
     "requests.act",

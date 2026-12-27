@@ -65,6 +65,12 @@ impl NativeToolsGateway {
         *self.endpoint.write().unwrap_or_else(|error| error.into_inner()) = Some(format!("http://{addr}/native-tools/mcp"));
     }
 
+    /// Where this daemon answers on its own machine, e.g. `http://127.0.0.1:4199`.
+    pub(crate) fn origin(&self) -> Option<String> {
+        let endpoint = self.endpoint.read().unwrap_or_else(|error| error.into_inner()).clone()?;
+        endpoint.strip_suffix("/native-tools/mcp").map(str::to_owned)
+    }
+
     #[cfg(test)]
     pub(crate) fn register(
         &self,
@@ -192,6 +198,9 @@ fn mcp_instructions(bridge: &NativeToolBridge) -> Option<String> {
     }
     if bridge.has_tool("koko_computer_act") {
         parts.push("Use and open apps on the user's Mac with koko_computer_apps, observe and act, not shell commands.");
+    }
+    if bridge.has_tool("koko_browser_open") {
+        parts.push("Open and use web pages in a real browser with koko_browser_open, read and act, not shell commands.");
     }
     parts.push("See individual tool descriptions for details. Respect explicit plugin or provider-native choices.");
     Some(parts.join(" "))
@@ -418,6 +427,9 @@ async fn handle(State(state): State<AppState>, extensions: axum::http::Extension
                 let mut definition = json!({"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema});
                 if matches!(tool.name.as_str(), "koko_html_preview" | "koko_html_publish") {
                     definition["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":tool.name == "koko_html_preview","openWorldHint":true});
+                }
+                if matches!(tool.name.as_str(), "koko_browser_read" | "koko_browser_screenshot") {
+                    definition["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true});
                 }
                 if tool.name == "koko_preview_open" {
                     definition["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false});

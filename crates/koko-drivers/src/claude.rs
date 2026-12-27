@@ -288,12 +288,13 @@ impl AgentDriver for ClaudeDriver {
                 let provider_name = claude_tool_name(bridge, tool);
                 cmd.args(["--disallowedTools", &provider_name]);
             }
-            // Koko asks per-app consent for computer use, and approves note
+            // Koko asks its own consent for computer and browser use, and approves note
             // and task writes, itself, so a second harness prompt for the same
             // call would only add noise. Note and task reads are harmless.
             for tool in bridge.tools().filter(|tool| {
                 tool.name.starts_with("koko_html_")
                     || tool.name.starts_with("koko_computer_")
+                    || tool.name.starts_with("koko_browser_")
                     || tool.name.starts_with("koko_note")
                     || tool.name.starts_with("koko_task")
             }) {

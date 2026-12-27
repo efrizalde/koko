@@ -4107,6 +4107,253 @@ method!(ComputerFrameGet, "computer.frame", Some(Scope::OrchestrationRead), Comp
 // Installs software on the daemon machine, so paired devices cannot call it.
 method!(ComputerSetup, "computer.setup", Some(Scope::AccessWrite), ComputerSetupParams, ComputerStatus);
 
+// ---- browser use ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserInstall {
+    /// This machine's OS or architecture has no pinned browser.
+    Unsupported,
+    Missing,
+    Installing,
+    Installed,
+    Failed,
+}
+
+/// The browser agents use on this machine: Koko's own pinned headless Chrome, never the user's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserStatus {
+    pub enabled: bool,
+    pub install: BrowserInstall,
+    /// While installing: how much of the download arrived, from 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    /// Why the last install failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The pinned Chrome for Testing version.
+    pub version: String,
+    /// Size of its download in bytes.
+    pub download_bytes: u64,
+    /// Agents can use the browser tools now.
+    pub ready: bool,
+    /// Chats that have a browser open.
+    pub open_chats: u32,
+}
+method!(BrowserStatusGet, "browser.status", Some(Scope::OrchestrationRead), Empty, BrowserStatus);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserSetupAction {
+    /// Download the pinned browser, or try again after a failure.
+    Install,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserSetupParams {
+    pub action: BrowserSetupAction,
+}
+// Installs software on the daemon machine, so paired devices cannot call it.
+method!(BrowserSetup, "browser.setup", Some(Scope::AccessWrite), BrowserSetupParams, BrowserStatus);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserTab {
+    pub id: u32,
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+}
+
+/// Who acts in a chat's browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserDriver {
+    #[default]
+    Agent,
+    /// The user took control; the agent waits.
+    User,
+}
+
+/// A question the page put up, which stops it until someone answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserDialog {
+    /// `confirm` or `prompt`.
+    pub kind: String,
+    pub message: String,
+}
+
+/// A chat's browser as a live view shows it. Transient, never written to the transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserView {
+    /// Changes whenever anything here does.
+    pub rev: u64,
+    pub tabs: Vec<BrowserTab>,
+    /// The tab in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<u32>,
+    pub driver: BrowserDriver,
+    /// An agent's call is running now.
+    pub busy: bool,
+    /// The user pressed Stop: the agent may not use the browser until their next message.
+    pub stopped: bool,
+    /// What the agent wants the user to do in the browser themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_over: Option<String>,
+    /// The agent's latest step, e.g. `Pressed “Search”`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Where that step acted, from 0 to 1 across and down the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 2]>,
+    /// The tab's page size in CSS pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Drawn as a phone or tablet with touch.
+    pub touch: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// Why the tab in front shows no page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<BrowserDialog>,
+    /// What the text box in focus takes, so a phone can bring up the right keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing: Option<BrowserTyping>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserTyping {
+    Text,
+    /// A password: hide what is typed.
+    Secret,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserPicture {
+    /// Increases with every new picture across the daemon.
+    pub seq: u64,
+    pub media_type: String,
+    /// Base64 image bytes.
+    pub data: String,
+    pub captured_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserFrameParams {
+    pub thread_id: ThreadId,
+    /// Return a picture only if it is newer than this `seq`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    /// The `rev` the caller has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    /// Hold the answer up to this long (10 s at most) until there is something newer. Unset answers at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u32>,
+    /// Longest edge of the picture in pixels: 720 for a corner view, up to 1600, 0 for no pictures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserFrameResult {
+    /// Absent when the chat has no browser open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<BrowserView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BrowserPicture>,
+}
+// Polling also tells the daemon someone is watching, which turns the pictures on.
+method!(BrowserFrameGet, "browser.frame", Some(Scope::OrchestrationRead), BrowserFrameParams, BrowserFrameResult);
+
+/// What a person does with a chat's browser from the live view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BrowserCommand {
+    /// Take control. The agent's running call ends and later ones wait.
+    Take,
+    /// Hand control back to the agent.
+    Release,
+    /// End the agent's running call and keep it out until the user's next message.
+    Stop,
+    /// Close the chat's browser with its tabs and sign-ins.
+    Close,
+    Tab {
+        id: u32,
+    },
+    CloseTab {
+        id: u32,
+    },
+    NewTab,
+    /// Open an address typed by the user.
+    Go {
+        url: String,
+    },
+    Back,
+    Forward,
+    Reload,
+    /// Answer the page's question.
+    Dialog {
+        accept: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserCommandParams {
+    pub thread_id: ThreadId,
+    pub command: BrowserCommand,
+}
+method!(BrowserCommandRun, "browser.command", Some(Scope::OrchestrationOperate), BrowserCommandParams, BrowserFrameResult);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserPointer {
+    Move,
+    Down,
+    Up,
+}
+
+/// One gesture of a person who has control. Places go from 0 to 1 across and down the picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BrowserInput {
+    Pointer {
+        phase: BrowserPointer,
+        x: f64,
+        y: f64,
+        /// `left` (the default), `right` or `middle`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        button: Option<String>,
+        /// 2 for the second press of a double click.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u8>,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    },
+    Text {
+        text: String,
+    },
+    /// A key or chord by name, e.g. `Enter` or `shift+Tab`.
+    Key {
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BrowserInputParams {
+    pub thread_id: ThreadId,
+    pub events: Vec<BrowserInput>,
+}
+method!(BrowserInputSend, "browser.input", Some(Scope::OrchestrationOperate), BrowserInputParams, Empty);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorAccount {
@@ -9477,6 +9724,11 @@ registry!(
     AcpAgentsSetSecret,
     AcpAgentsRemove,
     ComputerFrameGet,
+    BrowserStatusGet,
+    BrowserSetup,
+    BrowserFrameGet,
+    BrowserCommandRun,
+    BrowserInputSend,
     ComputerNotesList,
     ComputerNoteSet,
     SecretsTarget,

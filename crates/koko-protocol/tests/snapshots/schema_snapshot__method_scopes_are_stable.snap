@@ -398,6 +398,16 @@ expression: scopes
   - "access:write"
 - - computer.frame
   - "orchestration:read"
+- - browser.status
+  - "orchestration:read"
+- - browser.setup
+  - "access:write"
+- - browser.frame
+  - "orchestration:read"
+- - browser.command
+  - "orchestration:operate"
+- - browser.input
+  - "orchestration:operate"
 - - computer.notes.list
   - "orchestration:read"
 - - computer.notes.set

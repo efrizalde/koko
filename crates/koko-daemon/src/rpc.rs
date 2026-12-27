@@ -1865,6 +1865,27 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: ComputerSetupParams = parse(params)?;
             ok(crate::computer::setup(state.orchestrator.computer(), p.action).await.map_err(internal)?)
         }
+        BrowserStatusGet::NAME => ok(state.orchestrator.browser().status().await),
+        BrowserSetup::NAME => {
+            let BrowserSetupParams { action: BrowserSetupAction::Install } = parse(params)?;
+            ok(state.orchestrator.browser().install().await)
+        }
+        BrowserFrameGet::NAME => {
+            let p: BrowserFrameParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.browser().frame(p).await)
+        }
+        BrowserCommandRun::NAME => {
+            let p: BrowserCommandParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.browser_command(p.thread_id, p.command).await.map_err(bad)?)
+        }
+        BrowserInputSend::NAME => {
+            let p: BrowserInputParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.browser().input(p.thread_id, p.events).await.map_err(bad)?;
+            ok(Empty {})
+        }
         CursorStatusGet::NAME => ok(crate::cursor_setup::status(state).await),
         CursorSetup::NAME => {
             let p: CursorSetupParams = parse(params)?;
@@ -2682,6 +2703,9 @@ async fn list_skills_uncached(
     }
     if state.orchestrator.computer().offered_to(p.provider) {
         skills.insert(0, crate::computer::ComputerUse::mention_skill());
+    }
+    if state.orchestrator.browser().locally_offerable() {
+        skills.insert(0, crate::browser_use::BrowserUse::mention_skill());
     }
     Ok(skills)
 }

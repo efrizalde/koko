@@ -21,7 +21,8 @@ Koko’s reviewed desktop, daemon, and mobile source contains no product analyti
 | Icon packs | `cdn.jsdelivr.net` serves the SVG files for a downloadable desktop icon pack. | Only for a pack you choose. Versions are pinned in the [pack list](apps/gpuix/src/icons/iconPacks.ts). |
 | Mermaid and math on the phone | `cdn.jsdelivr.net` serves the renderer libraries. | Only for content that needs them. |
 | Suggested replies from a model | `openrouter.ai` receives up to the last 600 characters of a reply. | Off by default. Replies are written on the device unless you choose a model and, for OpenRouter, add your own key. |
-| HTML screenshots | `storage.googleapis.com` serves a pinned Chrome for Testing headless shell. | Downloaded once, when an agent first needs a screenshot. |
+| HTML screenshots and browser use | `storage.googleapis.com` serves a pinned Chrome for Testing headless shell. | Downloaded once, when an agent first needs a screenshot or you turn browser use on. |
+| Agents' browser | The sites an agent opens, and what their pages load, in a private browser with none of your sign-ins. It follows the daemon's `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. | Off by default. Permission modes that ask do so once per site. Public pages cannot reach this computer or its network, and Chrome's own background requests are off. |
 | Preview browser | The sites you open. A search typed in the address bar goes to Google. | Only what you open or type. |
 | Windows WebView2 setup | Microsoft's bootstrapper downloads the runtime. | Only when the runtime is missing. |
 | Mobile OTA | The checked-in Expo configuration disables OTA traffic. | Native distribution and an EAS-enabled configuration are separate choices. |

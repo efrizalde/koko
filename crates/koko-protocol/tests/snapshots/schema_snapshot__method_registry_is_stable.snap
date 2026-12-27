@@ -200,6 +200,11 @@ expression: names
 - acp.agents.set_secret
 - acp.agents.remove
 - computer.frame
+- browser.status
+- browser.setup
+- browser.frame
+- browser.command
+- browser.input
 - computer.notes.list
 - computer.notes.set
 - secrets.target

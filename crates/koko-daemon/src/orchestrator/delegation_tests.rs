@@ -1270,7 +1270,8 @@ fn delegation_tools_are_declared_and_bridge_sized() {
     }
     assert!(delegate.input_schema["properties"].get("request_key").is_some(), "retryable like the other mutating tools");
     assert_eq!(delegate.input_schema["required"], json!(["task"]));
-    assert!(definitions.len() + crate::computer::ComputerUse::tool_definitions().len() <= 64, "native bridges carry at most 64 tools");
+    let optional = crate::computer::ComputerUse::tool_definitions().len() + crate::browser_use::BrowserUse::tool_definitions().len();
+    assert!(definitions.len() + optional <= 64, "native bridges carry at most 64 tools");
     let source = include_str!("../../../koko-drivers/src/pi/extension.ts");
     for name in super::delegation::TOOL_NAMES {
         assert!(source.contains(&format!("\"{name}\"")), "{name} must be allow-listed in extension.ts");

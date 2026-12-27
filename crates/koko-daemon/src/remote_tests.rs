@@ -4039,6 +4039,9 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
     // Restricted RPC methods reject disallowed projects, global task moves, cross-project note links, federation, and unscoped scan/outbox.
     for (method, params) in [
         (ComputerFrameGet::NAME, json!({ "thread_id": thread_b.id })),
+        (BrowserFrameGet::NAME, json!({ "thread_id": thread_b.id })),
+        (BrowserCommandRun::NAME, json!({ "thread_id": thread_b.id, "command": { "type": "take" } })),
+        (BrowserInputSend::NAME, json!({ "thread_id": thread_b.id, "events": [] })),
         (FilesSend::NAME, json!({ "project_id": proj_b.id, "path": "b.txt", "machine": "m2" })),
         (ThreadsBrowserResolve::NAME, json!({ "thread_id": thread_b.id, "request_id": Uuid::now_v7(), "outcome": "dismissed" })),
         (

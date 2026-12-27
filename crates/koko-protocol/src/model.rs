@@ -3005,8 +3005,8 @@ impl ApprovalRequest {
                     return Err(invalid());
                 }
             }
-            // Koko's computer-use consent: `{"scope":"always"}` remembers the app.
-            "koko_computer_use" => {
+            // Koko's computer-use and browser-use consent: `{"scope":"always"}` remembers the app or site.
+            "koko_computer_use" | "koko_browser_use" => {
                 if response.get("scope").and_then(Value::as_str) != Some("always") {
                     return Err(invalid());
                 }
@@ -4332,6 +4332,8 @@ pub struct Settings {
     pub access: AccessSettings,
     /// Desktop control through CuaDriver for non-Codex harnesses.
     pub computer_use: ComputerUseSettings,
+    /// Web pages agents open in Koko's own browser. Per machine.
+    pub browser_use: BrowserUseSettings,
     /// Antigravity's link to Koko's tools. Per machine: it is one entry in this machine's `agy` MCP servers.
     pub antigravity: AntigravitySettings,
     /// Limits on agents delegating work to other agents.
@@ -5148,6 +5150,21 @@ pub struct ComputerUseSettings {
     pub driver: Option<ComputerDriver>,
 }
 
+/// Agents open and use web pages in a private browser Koko runs on this machine, one per chat.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct BrowserUseSettings {
+    /// Offer the browser tools to new agent sessions, and keep the browser they need installed.
+    pub enabled: bool,
+    /// Sites (`example.com`, `*.example.com`, or `localhost` for this machine's own pages) agents may
+    /// open without asking. Filled by "Always allow" on the approval card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_sites: Vec<String>,
+    /// Sites, with their subdomains, no page may open or load from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked_sites: Vec<String>,
+}
+
 /// A program that reads and drives apps for the computer tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -5235,6 +5252,7 @@ impl Default for Settings {
             background: BackgroundSettings::default(),
             access: AccessSettings::default(),
             computer_use: ComputerUseSettings::default(),
+            browser_use: BrowserUseSettings::default(),
             antigravity: AntigravitySettings::default(),
             orchestration: OrchestrationSettings::default(),
             coordinator_mcp_servers: BTreeMap::new(),

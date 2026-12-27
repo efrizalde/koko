@@ -202,11 +202,11 @@ Fail-closed rules, in order of how badly breaking them hurts:
 
 The allowlist is fixed in both halves and must match exactly
 (`rust_and_typescript_allow_lists_match_and_daemon_owns_app_tool_deadlines`):
-48 names, from `koko_thread_context` through
+54 names, from `koko_thread_context` through
 `koko_coordinator_propose_settings`, covering thread context and diff, file
 and terminal reads, HTML preview and publish, thread search/read/send/rename,
 schedule proposal, agent delegation and status, pending questions, computer
-use, notes, tasks, secret and login requests, asking the user, permission
+and browser use, notes, tasks, secret and login requests, asking the user, permission
 requests, terminal runs, picks, Git, and coordinator proposals. The full
 list is `APP_TOOL_NAMES` in `extension.rs`; adding a tool means adding it in
 both files and in the daemon bridge, or it will not register.

@@ -63,6 +63,30 @@ byte cap: it forwards a dev server page to a ticket holder, and buffering or cap
 it would break large pages and uploads to that dev server. Its cost is bandwidth and
 an open stream, not daemon memory.
 
+## Agents' browser (`crates/koko-daemon/src/browser_use/`)
+
+One headless Chrome serves the whole daemon, with a private context per chat. It starts at the first use and
+leaves when no chat has used it for 10 minutes.
+
+| Surface | Budget | Past the budget |
+| :--- | :--- | :--- |
+| Chats with a live browser | 6 | The chat idle longest is put away; its tabs reopen when it is used again |
+| Idle chat browser | 10 min | Put away; cookies stay in daemon memory until the chat closes |
+| Chats remembered | 64 | The oldest is forgotten with its cookies |
+| Tabs in one chat | 10 | A new tab is refused, a pop-up is closed |
+| One tool call | 55 s | Ends with what it has done; the agent repeats the call to go on |
+| Page text in one answer | 20,000 characters; 120 lines by default, 500 at most | Cut, with the offset to read on |
+| Console and network log | 200 entries each a tab | Oldest is dropped |
+| Proxy connections of one chat | 256 | New one is refused |
+| Live view | One held request a viewer, 10 s; pictures only while someone watches, each sent after the last one arrived | A slow viewer gets fewer pictures, never a backlog |
+| Downloads | None | Refused |
+
+Measured on a 4-core Linux VM with a debug build (`browser_use::live_tests::measures`), median and worst: the
+first open 323 ms with the browser's start, later opens 178 and 187 ms, reading a page of 800 controls 76 and
+92 ms, a press with its report 169 and 193 ms, a screenshot 133 and 137 ms. A page that never stops painting
+sends a viewer 23 pictures a second of 14 kB each. The browser holds 282 MB with one such chat, and nothing once
+it is put away.
+
 ## Verification
 
 - Deterministic mutation stress over the client-frame parsers runs in the daemon test suite

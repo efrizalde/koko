@@ -297,6 +297,11 @@ fn main() {
     method::<AcpAgentsSetSecret>(&mut methods);
     method::<AcpAgentsRemove>(&mut methods);
     method::<ComputerFrameGet>(&mut methods);
+    method::<BrowserStatusGet>(&mut methods);
+    method::<BrowserSetup>(&mut methods);
+    method::<BrowserFrameGet>(&mut methods);
+    method::<BrowserCommandRun>(&mut methods);
+    method::<BrowserInputSend>(&mut methods);
     method::<ComputerNotesList>(&mut methods);
     method::<ComputerNoteSet>(&mut methods);
     method::<SecretsTarget>(&mut methods);
