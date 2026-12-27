@@ -55,13 +55,14 @@ interface InstructionsOfferState {
   entries: ReadonlyMap<string, InstructionsSpokenEntry>
   actions: ReadonlyMap<string, InstructionsAction>
   attempts: ReadonlyMap<string, number>
+  dismissed: ReadonlySet<string>
 }
 
 /** How long a filled line stays at the head before the next one clears it. */
 export const INSTRUCTIONS_SPOKEN_HOLD_MS = 600
 const MAX_ENTRIES = 64
 
-let state: InstructionsOfferState = { entries: new Map(), actions: new Map(), attempts: new Map() }
+let state: InstructionsOfferState = { entries: new Map(), actions: new Map(), attempts: new Map(), dismissed: new Set() }
 const holdTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const listeners = new Set<() => void>()
 const notify = () => { for (const listener of listeners) listener() }
@@ -96,6 +97,7 @@ function trimEntries(entries: Map<string, InstructionsSpokenEntry>): void {
 
 /** Queue a line once. A pending line follows updated words, a delivered or suppressed one stays settled. */
 export function queueInstructionsSpoken(event: InstructionsSpokenEvent): void {
+  if (event.id.startsWith('offer:') && state.dismissed.has(event.projectId)) return
   const entry = state.entries.get(event.id)
   if (entry) {
     if (!entry.delivered && !entry.suppressed && entry.line !== event.line) {
@@ -162,35 +164,25 @@ export function releaseInstructionsSpoken(id: string, instance: string): void {
 }
 
 /**
- * Dismissing the offer for the project suppresses its line in every pane.
- * The other pane still shows the card until the dismissed flag lands, and
- * releasing the claim alone would let it speak the offer the person just
- * dismissed. A tombstone for the current missing set also stops a pane
- * that queues the offer only after the dismiss.
+ * Dismissing the offer for the project suppresses its line in every pane
+ * for the session. The other pane still shows the card until the dismissed
+ * flag lands, and releasing the claim alone would let it speak the offer
+ * the person just dismissed. The dismissal is project scoped, not missing
+ * set scoped: a file appearing before the flag lands changes the set, and
+ * a pane queueing that changed offer later must stay silent too.
  */
-export function dismissInstructionsOffer(projectId: string, missing: readonly string[]): void {
+export function dismissInstructionsOffer(projectId: string): void {
   const entries = new Map(state.entries)
-  let changed = false
   for (const [id, entry] of entries) {
     if (entry.projectId === projectId && id.startsWith('offer:') && !entry.suppressed) {
       const timer = holdTimers.get(id)
       if (timer) clearTimeout(timer)
       holdTimers.delete(id)
       entries.set(id, { ...entry, owner: null, suppressed: true, holdUntil: 0 })
-      changed = true
     }
   }
-  if (missing.length) {
-    const id = instructionsOfferEventId(projectId, missing)
-    if (!entries.has(id)) {
-      entries.set(id, { id, projectId, line: '', owner: null, delivered: false, suppressed: true, holdUntil: 0 })
-      changed = true
-    }
-  }
-  if (changed) {
-    trimEntries(entries)
-    setState({ entries })
-  }
+  trimEntries(entries)
+  setState({ entries, dismissed: new Set(state.dismissed).add(projectId) })
 }
 
 /** A superseded or dismissed line speaks nothing, and queueing it again stays silent. */
@@ -296,7 +288,7 @@ export function clearDismissedInstructionsDone(projectId: string): void {
 export function resetInstructionsOfferSpoken(): void {
   for (const timer of holdTimers.values()) clearTimeout(timer)
   holdTimers.clear()
-  state = { entries: new Map(), actions: new Map(), attempts: new Map() }
+  state = { entries: new Map(), actions: new Map(), attempts: new Map(), dismissed: new Set() }
   notify()
 }
 

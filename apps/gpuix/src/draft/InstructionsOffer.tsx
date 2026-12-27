@@ -100,7 +100,7 @@ export function InstructionsOffer({ project }: { project: Project | undefined })
     silence()
     // A persisted dismiss answers the offer for the project, so its line
     // must not speak from another pane still showing the card.
-    if (persist) dismissInstructionsOffer(group.id, missing)
+    if (persist) dismissInstructionsOffer(group.id)
     if (done) dismissInstructionsDone(group.id)
     else clearFailedInstructionsCreate(group.id)
     setHidden(group.id)

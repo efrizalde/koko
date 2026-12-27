@@ -53,17 +53,29 @@ test('dismissing the offer suppresses its line in every pane, even one that queu
   const event = offer()
   queueInstructionsSpoken(event)
   expect(claimInstructionsSpoken(event.id, event.line, 'pane-a')).toBe('pending')
-  dismissInstructionsOffer('group-a', ['AGENTS.md', 'CLAUDE.md'])
+  dismissInstructionsOffer('group-a')
   expect(instructionsSpokenHead('group-a')).toBeNull()
   expect(claimInstructionsSpoken(event.id, event.line, 'pane-b')).toBe('other')
   expect(deliverInstructionsSpoken(event.id, event.line, 'pane-a')).toBe(false)
   queueInstructionsSpoken(event)
   expect(instructionsSpokenHead('group-a')).toBeNull()
 
-  // Dismissed before any pane queued the line: the tombstone still holds.
-  dismissInstructionsOffer('group-b', ['AGENTS.md'])
+  // A file appears before the dismissed flag lands, so a later pane queues
+  // a changed missing set. The project dismissal still holds.
+  queueInstructionsSpoken(offer('group-a', ['CLAUDE.md'], 'Title. One missing.'))
+  expect(instructionsSpokenHead('group-a')).toBeNull()
+
+  // Dismissed before any pane queued the line: the tombstone still holds,
+  // in the reverse direction too.
+  dismissInstructionsOffer('group-b')
   queueInstructionsSpoken(offer('group-b', ['AGENTS.md']))
   expect(instructionsSpokenHead('group-b')).toBeNull()
+  queueInstructionsSpoken(offer('group-b', ['AGENTS.md', 'CLAUDE.md']))
+  expect(instructionsSpokenHead('group-b')).toBeNull()
+
+  // Another project is untouched.
+  queueInstructionsSpoken(offer('group-c'))
+  expect(instructionsSpokenHead('group-c')?.projectId).toBe('group-c')
 })
 
 test('updated offer words replace a pending line and never revive a delivered one', () => {
