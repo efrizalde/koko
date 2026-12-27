@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { notesPaneSpoken } from './notesPaneSpoken.ts'
+import { notesPaneSpoken, notesPaneSpokenSections } from './notesPaneSpoken.ts'
 
 describe('notesPaneSpoken', () => {
   test('loading and a failed empty load stay silent beside their own sources', () => {
@@ -24,5 +24,25 @@ describe('notesPaneSpoken', () => {
       { label: 'Recent', count: 52, shown: 42 },
     ])).toBe('62 other notes for Koko. Showing 50 of 62. Pinned 10, Recent 52.')
     expect(notesPaneSpoken(true, true, 'Koko', [{ label: 'Recent', count: 2, shown: 2 }])).toBe('2 other notes for Koko. Recent 2.')
+  })
+
+  test('a category entirely past the cap still names its count in the true total', () => {
+    const sections = notesPaneSpokenSections({ count: 0, shown: 0 }, [
+      { key: 'decision', label: 'Decisions', count: 5 },
+      { key: 'other', label: 'Other', count: 55 },
+    ], new Map([['other', 50]]))
+    expect(sections).toEqual([
+      { label: 'Pinned', count: 0, shown: 0 },
+      { label: 'Decisions', count: 5, shown: 0 },
+      { label: 'Other', count: 55, shown: 50 },
+    ])
+    expect(notesPaneSpoken(true, false, 'Koko', sections)).toBe('60 other notes for Koko. Showing 50 of 60. Decisions 5, Other 55.')
+  })
+
+  test('uncategorized notes alone keep the Recent label, pinned counts stay whole past its cap', () => {
+    const sections = notesPaneSpokenSections({ count: 10, shown: 8 }, [
+      { key: 'other', label: 'Other', count: 52 },
+    ], new Map([['other', 42]]))
+    expect(notesPaneSpoken(true, false, 'Koko', sections)).toBe('62 other notes for Koko. Showing 50 of 62. Pinned 10, Recent 52.')
   })
 })

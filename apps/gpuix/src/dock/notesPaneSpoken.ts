@@ -6,14 +6,34 @@ export interface NotesPaneSection {
   shown: number
 }
 
+export interface NotesPaneGroup {
+  key: string
+  label: string
+  count: number
+}
+
+/**
+ * Spoken sections from every note, with shown rows taken from the
+ * capped list. A category entirely past the cap still names its count
+ * with zero shown, so the spoken total never drops it.
+ */
+export function notesPaneSpokenSections(pinned: { count: number; shown: number }, all: NotesPaneGroup[], shown: ReadonlyMap<string, number>): NotesPaneSection[] {
+  const recentOnly = all.length === 1 && all[0]?.key === 'other'
+  return [
+    { label: 'Pinned', count: pinned.count, shown: pinned.shown },
+    ...all.map((group) => ({ label: recentOnly ? 'Recent' : group.label, count: group.count, shown: shown.get(group.key) ?? 0 })),
+  ]
+}
+
 /**
  * Spoken summary for the Notes dock pane. Loading stays silent beside
  * the Working row and a failed load with no rows stays silent beside
  * its alert. Settled rows speak counts by section, so a note pinning,
  * moving category, or leaving re-announces, while titles, previews,
  * and relative times stay browsable and cannot re-announce on a poll.
- * The scope name is in the line so switching threads re-announces even
- * when the counts happen to match.
+ * The scope name is in the line, and the pane refills it on a thread
+ * change, so switching threads re-announces even when the counts and
+ * scope happen to match.
  */
 export function notesPaneSpoken(loaded: boolean, failed: boolean, scope: string, sections: NotesPaneSection[]): string {
   if (!loaded) return ''
