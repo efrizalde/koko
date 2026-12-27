@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { clockLabel, countdown, daysCaption, fitWords, listLine, outcomeLabel, presetOf, proposalReview, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
+import { cleanupNote, clockLabel, countdown, daysCaption, fitWords, listLine, outcomeLabel, presetOf, proposalReview, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -194,5 +194,16 @@ describe('proposalReview', () => {
     const approved = proposed({ ...waiting, approved_hash: 'a' })
     expect(listLine({ ...approved, unseen_failed_runs: 3 })).toEqual({ text: '3 failed runs since you looked', tone: 'danger' })
     expect(listLine({ ...approved, unseen_failed_runs: 1, last_run: { outcome: 'failed', thread_id: 't' } as Schedule['last_run'] }).text).toBe('Last run failed')
+  })
+})
+
+describe('finished one-time schedules (#1523)', () => {
+  const done = { timing: { kind: 'once', at: '2026-11-01T09:00:00Z' }, enabled: true, next_run_at: null, machine: { kind: 'home' } } as unknown as Schedule
+  test('the list line and the page give the cleanup date, and say nothing without one', () => {
+    expect(listLine(done)).toEqual({ text: 'Done', tone: 'muted' })
+    expect(cleanupNote(done)).toBeNull()
+    const expiring = { ...done, cleanup_at: '2026-11-08T09:00:00Z' }
+    expect(listLine(expiring).text.startsWith('Done · removed ')).toBe(true)
+    expect(cleanupNote(expiring)!.body).toContain('Its threads and files are kept.')
   })
 })
