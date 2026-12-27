@@ -1,14 +1,14 @@
 // The spoken label for one locked composer bar (`lockedBarSpoken.ts`):
 // empty until this bar claims the line and the fill lands, empty in every
-// other pane showing the same thread. The label is keyed to the thread it
-// was delivered for, so switching away and back cannot re-announce it.
+// other pane showing the same thread. Switching this bar to another
+// thread consumes the delivered label, so switching back stays silent.
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { claimLockedBar, deliverLockedBar, lockedBarEntries, releaseLockedBar, subscribeLockedBar } from './lockedBarSpoken.ts'
+import { claimLockedBar, deliverLockedBar, lockedBarEntries, lockedBarLabelFor, releaseLockedBar, subscribeLockedBar, type LockedBarLabel } from './lockedBarSpoken.ts'
 
 export function useLockedBarSpoken(key: string, line: string): string {
   const instance = useId()
   const snapshot = useSyncExternalStore(subscribeLockedBar, lockedBarEntries, lockedBarEntries)
-  const [label, setLabel] = useState<{ key: string; line: string } | null>(null)
+  const [label, setLabel] = useState<LockedBarLabel | null>(null)
   const shownKey = useRef(key)
   useEffect(() => {
     if (shownKey.current !== key) {
@@ -32,5 +32,7 @@ export function useLockedBarSpoken(key: string, line: string): string {
     return () => clearTimeout(timer)
   }, [key, line, instance, snapshot])
   useEffect(() => () => releaseLockedBar(shownKey.current, instance), [instance])
-  return label?.key === key ? label.line : ''
+  const current = lockedBarLabelFor(label, key)
+  if (current !== label) setLabel(current)
+  return current?.line ?? ''
 }

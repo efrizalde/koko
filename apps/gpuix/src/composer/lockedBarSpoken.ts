@@ -43,6 +43,15 @@ function setEntry(key: string, entry: LockedBarEntry): void {
 
 export type LockedBarClaim = 'pending' | 'delivered' | 'other'
 
+export interface LockedBarLabel { key: string; line: string }
+
+/** The label a mounted bar may still show. Switching the bar to another
+ * thread consumes the delivered label, so switching back cannot speak it
+ * again through the stale local state. */
+export function lockedBarLabelFor(label: LockedBarLabel | null, key: string): LockedBarLabel | null {
+  return label?.key === key ? label : null
+}
+
 /** Claim the line for one mounted bar. Idempotent for the current owner. */
 export function claimLockedBar(key: string, line: string, instance: string): LockedBarClaim {
   const entry = entries.get(key)
