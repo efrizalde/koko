@@ -42,13 +42,14 @@ async function open(projectId: string, title: string, command: string, done: () 
   const { client, local } = machineFor(projectId, machine)
   if (!client) return
   owner = client
-  ghSheet.set({ sheet: { title, info: null, exited: false, error: null, done } })
+  const sheet: GhSheet = { title, info: null, exited: false, error: null, done }
+  ghSheet.set({ sheet })
   try {
-    const wanted = (info: TerminalInfo) => { const live = ghSheet.get().sheet; return !!live && live.title === title && (!live.info || live.info.id === info.id) }
+    const wanted = (info: TerminalInfo) => { const live = ghSheet.get().sheet; return live === sheet || live?.info?.id === info.id }
     const info = await openTypedTerminal(client, command, { cwd: local ? homedir() : '/', wanted, later })
-    if (info) ghSheet.set((s) => ({ sheet: s.sheet ? { ...s.sheet, info } : s.sheet }))
+    if (info) ghSheet.set((s) => ({ sheet: s.sheet === sheet ? { ...sheet, info } : s.sheet }))
   } catch (error) {
-    ghSheet.set((s) => ({ sheet: s.sheet ? { ...s.sheet, error: describe(error, { action: 'open a terminal' }).body } : s.sheet }))
+    ghSheet.set((s) => ({ sheet: s.sheet === sheet ? { ...sheet, error: describe(error, { action: 'open a terminal' }).body } : s.sheet }))
   }
 }
 

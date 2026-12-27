@@ -35,3 +35,5 @@ be8f39a65dffbbd63ed24707d8fde10578fe0c59:crates/koko-daemon/src/pal_memory/tool_
 1ee7a9c03754bdb41834b9a14479bbb42282b50b:crates/koko-daemon/src/pal_memory/tool_tests.rs:generic-api-key:149
 # Generated xterm bundle identifier in the mobile terminal explain change; not a credential.
 6ff4059da77b9aa9bc37b039310a83a84ed87199:apps/mobile/src/generated/terminal.json:generic-api-key:1
+# Keyboard chord name in the agent browser key test, not a credential; the history scan reads every branch, so it blocks unrelated PRs until recorded here.
+62bfdc2fc7d9b956545ac1a45cc605dba7c01d5b:apps/gpuix/src/agentBrowser/keys.test.ts:generic-api-key:18

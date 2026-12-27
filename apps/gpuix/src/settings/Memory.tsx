@@ -7,6 +7,7 @@ import { SavedMemories } from '../pals/SavedMemories.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { PageBlock, Row, Section, SectionHeading, Select } from './controls.tsx'
+import { SkeletonSection } from './skeletons.tsx'
 import { MEMORY_NOTHING_SAVED, MEMORY_UNSUPPORTED, memoryScopeSpoken } from './memoryScopeSpoken.ts'
 
 const counts = new Intl.NumberFormat()
@@ -23,8 +24,32 @@ export function Memory() {
   if (unsupported) {
     return <>{announcer}<PageBlock><Label color={muted(t, 0.75)}>{MEMORY_UNSUPPORTED}</Label></PageBlock></>
   }
-  if (!loaded || !current) {
-    return <>{announcer}<PageBlock><Label color={muted(t, 0.75)}>{loaded ? MEMORY_NOTHING_SAVED : 'Reading memories…'}</Label></PageBlock></>
+  if (!loaded) {
+    return (
+      <>
+        {announcer}
+        <SkeletonSection
+          blockKey="memory-loading-scope"
+          testId="memory-loading"
+          title="Whose memories"
+          label="Loading memory scopes"
+          rows={[{ titleWidth: 104, descWidth: 236, control: 'select' }]}
+        />
+        <SkeletonSection
+          blockKey="memory-loading-entries"
+          title="Saved memories"
+          label="Loading saved memories"
+          rows={[
+            { titleWidth: 152, descWidth: 296 },
+            { titleWidth: 124, descWidth: 260 },
+            { titleWidth: 168, descWidth: 280 },
+          ]}
+        />
+      </>
+    )
+  }
+  if (!current) {
+    return <>{announcer}<PageBlock><Label color={muted(t, 0.75)}>{MEMORY_NOTHING_SAVED}</Label></PageBlock></>
   }
   const options = scopes.map((info) => ({ value: memoryScopeKey(info.scope), label: info.scope.kind === 'user' ? 'About you' : info.label }))
   return (

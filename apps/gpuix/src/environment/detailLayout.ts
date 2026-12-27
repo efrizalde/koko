@@ -7,7 +7,13 @@ export const sections = {
 }
 export type Section = keyof typeof sections
 export type Hidden = Partial<Record<Section, boolean>>
-export const defaults: Hidden = { usage: true, machineLoad: true }
+/**
+ * Rows that start hidden until the person turns them on. Git actions is here
+ * because most commits and pushes come from agents, so the row is clutter for
+ * most people; Pull requests then offers create from its own menu (see the
+ * pull request row in Panel.tsx), so hiding the row never strands that path.
+ */
+export const defaults: Hidden = { usage: true, machineLoad: true, gitActions: true }
 export const defaultOrder = Object.keys(sections) as Section[]
 
 /** The combined row this pair replaced; saved layouts still name it. */
@@ -33,6 +39,15 @@ export function sectionHidden(saved: unknown): Hidden {
     hidden.worktree ??= combined
   }
   return hidden
+}
+
+/**
+ * The hidden map a panel starts with: the defaults, overridden by every row the
+ * saved layout names. A layout saved before a default changed names no choice
+ * for that row, so it takes the new default; a saved choice either way wins.
+ */
+export function resolveHidden(saved: unknown): Hidden {
+  return { ...defaults, ...sectionHidden(saved) }
 }
 
 /** What the checkout row calls the folder: the worktree folder's own name, or the local checkout. */

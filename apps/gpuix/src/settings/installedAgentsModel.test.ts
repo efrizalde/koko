@@ -1,7 +1,7 @@
 // Installed agents: each line says only what Koko has read, and the update button appears only where an updater can run.
 import { describe, expect, test } from 'bun:test'
 import type { CursorSetupStatus, HarnessUpdate, ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
-import { canCheckForUpdates, canUpdateNow, checkedPhrase, cursorSdkLine, discoveryNote, failureDetail, installedAgentsSpoken, updateLine } from './installedAgentsModel.ts'
+import { canCheckForUpdates, canUpdateNow, checkedPhrase, cursorSdkLine, discoveryNote, failureDetail, installedAgentsOwnedKinds, installedAgentsSpoken, updateLine } from './installedAgentsModel.ts'
 
 const now = Date.parse('2026-11-02T12:00:00Z')
 const record = (status: HarnessUpdate['status'], message = '', checked_at: string | null = '2026-11-02T09:00:00Z'): HarnessUpdate =>
@@ -145,5 +145,22 @@ describe('installed agents spoken results', () => {
   test('a disabled or unavailable agent names no update event, matching its row', () => {
     const rec: HarnessUpdate = { kind: 'codex' as ProviderKind, status: 'failed', message: 'x', version: '1.0.0', checked_at: null }
     expect(installedAgentsSpoken({ ...base, disabled: ['codex'], records: [rec] })).not.toContain("didn't finish")
+  })
+
+  test('owned kinds mirror the clauses the summary actually speaks', () => {
+    const rec = (kind: string, status: HarnessUpdate['status'], patch: Partial<HarnessUpdate> = {}): HarnessUpdate =>
+      ({ kind: kind as HarnessUpdate['kind'], status, message: '', version: '1.0.0', checked_at: null, ...patch })
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('claude', 'updated'), rec('codex', 'failed')] })).toEqual(['claude', 'codex'] as ProviderKind[])
+    // A newer version still out replaces the updated and failed clauses.
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('claude', 'updated', { update_available: true, latest_version: '2.0.0' })] })).toEqual([])
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('claude', 'failed', { update_available: true, latest_version: '2.0.0' })] })).toEqual([])
+    // A local check failure and a checking state replace them too.
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('claude', 'updated')], failure: { kind: 'claude', text: 'Could not check Claude for updates.' } })).toEqual([])
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('claude', 'failed')], starting: ['claude'] })).toEqual([])
+    // Disabled, unavailable, busy, and automatic updates own nothing here.
+    expect(installedAgentsOwnedKinds({ ...base, disabled: ['claude'], records: [rec('claude', 'updated')] })).toEqual([])
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('pi', 'updated')] })).toEqual([])
+    expect(installedAgentsOwnedKinds({ ...base, records: [rec('claude', 'updating')] })).toEqual([])
+    expect(installedAgentsOwnedKinds({ ...base, auto_update_harnesses: true, records: [rec('claude', 'updated')] })).toEqual([])
   })
 })

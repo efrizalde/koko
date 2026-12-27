@@ -2,6 +2,7 @@
 // history, in transcript order; these helpers step through them, say which block and which of its matches a hit is, and
 // whether the block still has to be paged in through the older-history paging.
 import { expandRangesToGraphemes } from '../../../../packages/koko-client/src/searchText.ts'
+import { bloodMatch } from '../transcript/blood.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadFindHit, ThreadFindPart } from '../../../../packages/koko-client/src/types.ts'
 
@@ -158,10 +159,51 @@ export function findRanges(text: string, query: string, caseSensitive: boolean):
 
 /** Where the nth match of `query` in `text` starts (the last one when the daemon counted more than the text shows), or -1. */
 export function nthMatch(text: string, query: string, caseSensitive: boolean, occurrence: number): number {
-  if (!query) return -1
-  const ranges = findRanges(text, query, caseSensitive)
-  if (!ranges.length) return -1
-  return ranges[Math.min(occurrence, ranges.length - 1)]![0]
+  if (!query || query.includes('\n') || query.includes('\r')) return -1
+  if (!caseSensitive && text.length >= 8192) {
+    const at = bloodMatch(text, query, occurrence)
+    if (at !== undefined) return at
+  }
+  if (!/[^\x00-\x7f]/.test(query) && !/[^\x00-\x7f]/.test(text)) {
+    const haystack = caseSensitive ? text : text.toLowerCase()
+    const needle = caseSensitive ? query : query.toLowerCase()
+    let last = -1
+    for (let i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + needle.length)) {
+      last = i
+      if (occurrence-- === 0) break
+    }
+    return last
+  }
+  // A query cannot span a newline. Bound the Unicode character map to
+  // complete lines and stop once the requested occurrence is known. Keep
+  // the LF at the start of the next slice: a leading combining mark there
+  // is not the first character of the document.
+  // A non-ASCII needle after folding cannot occur in ASCII-only lines.
+  // Some non-ASCII queries (e.g. the Kelvin sign) do fold to ASCII.
+  const requiresUnicode = /[^\x00-\x7f]/.test(query) && decompose(query, caseSensitive).some(part => part.ch.charCodeAt(0) > 127)
+  let last = -1
+  for (let start = 0; start < text.length;) {
+    const newline = text.indexOf('\n', start + Math.max(1024, query.length))
+    const end = newline < 0 ? text.length : newline
+    const slice = text.slice(start, end)
+    const ranges = requiresUnicode && !/[^\x00-\x7f]/.test(slice) ? [] : findRanges(slice, query, caseSensitive)
+    if (occurrence < ranges.length) return start + ranges[occurrence]![0]
+    if (ranges.length) last = start + ranges[ranges.length - 1]![0]
+    occurrence -= ranges.length
+    start = end
+  }
+  return last
+}
+
+// The jump and every mounted piece of the answer ask for this same offset.
+// Keep one result per live target. A streaming edit must invalidate it.
+const answerMatches = new WeakMap<FindTarget, { text: string; query: string; occurrence: number; at: number }>()
+export function answerMatch(target: FindTarget, text: string, query: string): number {
+  const hit = answerMatches.get(target)
+  if (hit && hit.occurrence === target.occurrence && hit.text === text && hit.query === query) return hit.at
+  const at = nthMatch(text, query, false, target.occurrence)
+  answerMatches.set(target, { text, query, occurrence: target.occurrence, at })
+  return at
 }
 
 /** How many matches of `query` start before `offset` in `text` (the active index inside a piece that starts at 0). */

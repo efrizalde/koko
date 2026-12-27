@@ -52,6 +52,8 @@ struct ProposeArgs {
     #[serde(default)]
     thread_policy: Option<ScheduleThreadPolicy>,
     #[serde(default)]
+    delivery: Option<ScheduleDelivery>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
@@ -87,7 +89,7 @@ impl Orchestrator {
             timing: args.timing,
             time_zone: args.time_zone.unwrap_or_default(),
             thread_policy: args.thread_policy.unwrap_or_default(),
-            delivery: ScheduleDelivery::Queue,
+            delivery: args.delivery.unwrap_or_default(),
             missed: ScheduleMissed::default(),
             enabled: false,
         };
@@ -95,6 +97,11 @@ impl Orchestrator {
         // as the upstream persistent-session routines do.
         let pal_routine = self.pals().link_of(caller.id).is_some();
         let draft = if pal_routine { ScheduleDraft { thread_policy: ScheduleThreadPolicy::Continue, ..draft } } else { draft };
+        // Steering joins a turn in the one thread the runs share, so it means something only there (#531): the
+        // editors offer it for that mode alone, and a fresh-session run never steers.
+        if !draft.delivery.is_queue() && draft.thread_policy != ScheduleThreadPolicy::Continue {
+            bail!("delivery steer_or_start needs thread_policy continue: only runs that share one thread can join its running turn.");
+        }
         let now = Utc::now();
         let schedule = match args.schedule_id {
             Some(id) => self.revise_proposal(caller, id, draft, now)?,
@@ -166,6 +173,7 @@ impl Orchestrator {
             timing: draft.timing.clone(),
             time_zone: draft.time_zone.clone(),
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             enabled: false,
             next_run_at: Self::first_due(&draft, &zone, now)?,
             proposal: Some(proposal),
@@ -232,6 +240,7 @@ impl Orchestrator {
             next_run_at: Self::first_due(&draft, &zone, now)?,
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: Some(proposal),
             updated_at: now,
             ..schedule
@@ -247,8 +256,14 @@ impl Orchestrator {
 
     /// `schedules.mark_seen`: a person opened the schedule, so its failed runs are no longer news.
     pub fn schedule_mark_seen(&self, params: ScheduleRef) -> Result<Schedule> {
-        if !self.inner.store.schedule_mark_seen(params.id, Utc::now())? {
+        let now = Utc::now();
+        if !self.inner.store.schedule_mark_seen(params.id, now)? {
             return Err(ScheduleError::NotFound.into());
+        }
+        // Seeing the last unseen failure can make a finished schedule eligible: start its full grace now and
+        // return the persisted date, instead of leaving it dateless until the next sweep.
+        if let Some(schedule) = self.inner.store.schedule_get(params.id)? {
+            self.schedule_cleanup_anchor(&schedule, now)?;
         }
         self.publish_schedule(params.id);
         Ok(self.stamp(self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?))

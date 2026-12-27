@@ -259,9 +259,9 @@ mod tests {
     #[test]
     fn the_scrub_migration_masks_rows_recorded_with_raw_secret_text() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        // The scrub is the second-newest migration; the thread problem
-        // column landed after it.
-        crate::schema::migrate_to(&conn, crate::schema::migration_count() - 2).unwrap();
+        // Stop just before the scrub, found by its text so later migrations do not move it.
+        let before_scrub = crate::schema::migrations_before("SET command = display_command").unwrap();
+        crate::schema::migrate_to(&conn, before_scrub).unwrap();
         conn.execute(
             "INSERT INTO terminal_command_history(terminal_id, cwd, command, display_command, secret_like, started_at)
              VALUES (?1, '/work', 'API_TOKEN=sample-value make', 'API_TOKEN=•••• make', 1, '2026-12-25T00:00:00Z')",

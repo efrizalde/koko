@@ -82,7 +82,7 @@ import { loadedTurnDiff, loadEarlier, readRowState, useEarlierError, usePacedBlo
 import { FindBar } from './find/FindBar.tsx'
 import { setFindReadingPosition, useFind } from './find/store.ts'
 import { findWash, useFindMark, useFindTarget, type FindHighlight } from './find/mark.ts'
-import { matchesBefore, nthMatch } from './find/model.ts'
+import { answerMatch, matchesBefore } from './find/model.ts'
 import { turnHolds, type FindRowInfo } from './find/jump.ts'
 import { useFindJump } from './find/useFindJump.ts'
 import { usePinJump, turnHoldsPin } from './transcript/pinJump.ts'
@@ -511,7 +511,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           const partStart = locate(part.text, cursor)
           cursor = partStart + part.text.length
           const diff = isDiffLanguage(part.language)
-          const offsets = diff && state.expanded ? patchOffsets(chunks) : undefined
+          const offsets = diff && state.expanded && !state.collapsed ? patchOffsets(chunks) : undefined
           const controls = { ...state, onWrap: () => update({ wrap: !state.wrap }), onExpand: chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined }
           result.push({ key: partKey, turn, estimate: diff ? 40 : 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row>{diff
             ? <InlineDiffHeader {...controls} text={part.text} chunks={chunks} collapsed={!!state.collapsed} onCollapse={() => update({ collapsed: !state.collapsed })} />
@@ -1190,7 +1190,7 @@ const lineCount = (text: string) => { let n = 0; for (let i = text.indexOf('\n')
 const AnswerPiece = memo(function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq: number; answer: string; start: number; text: string; code?: boolean; children: React.ReactNode }) {
   const target = useFindTarget(seq, 'message')
   const query = useFind((session) => (target ? session?.searched ?? '' : ''))
-  const at = target ? nthMatch(answer, query, false, target.occurrence) : -1
+  const at = target ? answerMatch(target, answer, query) : -1
   const inside = at >= start && at < start + text.length
   // In a code piece the match is on its own line, up to a chunk of lines down.
   const dy = inside && code ? lineCount(text.slice(0, at - start)) * CODE.lineHeight : 0

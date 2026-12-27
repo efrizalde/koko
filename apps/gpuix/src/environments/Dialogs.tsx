@@ -43,6 +43,7 @@ import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { listSshHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
 import { sshHostSpoken } from './sshHostSpoken.ts'
+import { addMachineSpoken } from './addMachineSpoken.ts'
 import { FONT_MONO } from '../theme.ts'
 import { relativeTime } from '../shared/lib/format.ts'
 import { DialogBody, DialogFooter, DialogHeader, Disclosure, ErrorText, Field, Hint } from './kit.tsx'
@@ -94,11 +95,12 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
   useEffect(() => () => controller.current?.abort(), [])
   const [steps, setSteps] = useState<Partial<Record<BootstrapStep, BootstrapProgress>>>({})
   const [error, setError] = useState<Error | null>(null)
+  const [submitted, setSubmitted] = useState<string | null>(null)
   useEffect(() => { let live = true; void listSshHosts(process.env.KOKO_SSH_CONFIG).then(found => { if (live) setHosts(found) }); return () => { live = false } }, [])
   const ready = !!name.trim() && !!target.trim()
   const submit = async () => {
     if (busy || !ready) return
-    setBusy(true); setError(null); setSteps({}); controller.current = new AbortController()
+    setBusy(true); setError(null); setSteps({}); setSubmitted(name.trim()); controller.current = new AbortController()
     try {
       const saved = await setupSshEnvironment({ name, target, data_dir: dataDir }, progress => setSteps(old => ({ ...old, [progress.step]: progress })), controller.current.signal)
       toast.success(`Added ${saved.name}`); close()
@@ -110,6 +112,7 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
   const host = target.trim().replace(/^ssh:\/\//, '').replace(/^[^@]*@/, '')
   return <>
     <DialogHeader title="Add a machine" description="It joins your list of machines. Each keeps its own projects and threads, and you see them all together." onClose={close} />
+    <div testId="add-machine-announcer" role="status" aria-live="polite" aria-label={addMachineSpoken({ name: submitted, phase: busy ? 'ssh' : 'idle', step: BOOTSTRAP_STEPS.find((step) => steps[step.id]?.state === 'running')?.label })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <DialogBody footer>
       {chooser}
       <Field label="Name"><TextField size="lg" width="100%" testId="environment-name" label="Name" autoFocus value={name} onChange={setName} disabled={busy} placeholder="Dev server" onSubmit={() => void submit()} /></Field>
@@ -141,6 +144,7 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
   const [error, setError] = useState<Error | null>(null)
   const [addressError, setAddressError] = useState('')
   const [awaitingApproval, setAwaitingApproval] = useState(false)
+  const [submitted, setSubmitted] = useState<string | null>(null)
   const lanCleartext = useMemo(() => {
     try { return isPrivateCleartext(normalizeDaemonUrl(address)) } catch { return false }
   }, [address])
@@ -159,7 +163,7 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
   const ready = !!name.trim() && !!address.trim() && (code.length === 6 || !!token.trim()) && (!lanCleartext || allowLanCleartext)
   const submit = async () => {
     if (busy || !ready || !validateAddress()) return
-    setBusy(true); setError(null); setAwaitingApproval(false)
+    setBusy(true); setError(null); setAwaitingApproval(false); setSubmitted(name.trim())
     try {
       const saved = await saveMachine({ name, address, code: code || undefined, token: token || undefined, expectedIdentity, allowLanCleartext: lanCleartext && allowLanCleartext, onAwaitingApproval: () => setAwaitingApproval(true) })
       toast.success(`Added ${saved.name}`); close()
@@ -169,6 +173,7 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
   }
   return <>
     <DialogHeader title="Add a machine" description="It joins your list of machines. Each keeps its own projects and threads, and you see them all together." onClose={close} />
+    <div testId="add-machine-announcer" role="status" aria-live="polite" aria-label={addMachineSpoken({ name: submitted, phase: awaitingApproval ? 'waiting' : busy ? 'connecting' : 'idle' })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <DialogBody footer>
       {chooser}
       <Field label="Name"><TextField size="lg" width="100%" testId="environment-name" autoFocus label="Name" value={name} onChange={setName} disabled={busy} placeholder="Dev server" onSubmit={() => void submit()} /></Field>

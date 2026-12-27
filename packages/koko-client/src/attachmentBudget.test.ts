@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENT_BYTES_PER_MESSAGE,
+  MAX_ATTACHMENT_FILE_BYTES,
   budgetLabel,
   budgetUsage,
   checkBudget,
@@ -27,6 +28,20 @@ test("the size limit refuses with its reason, at the boundary", () => {
   const verdict = checkBudget(near, { count: 1, bytes: 11 });
   expect(verdict.ok).toBe(false);
   if (!verdict.ok) expect(verdict.reason).toContain("100 MB");
+});
+
+test("#53: one file over the upload limit is refused before upload, with the path to take instead", () => {
+  const empty = { count: 0, bytes: 0 };
+  expect(checkBudget(empty, { count: 1, bytes: MAX_ATTACHMENT_FILE_BYTES })).toEqual({ ok: true });
+  const verdict = checkBudget(empty, { count: 1, bytes: MAX_ATTACHMENT_FILE_BYTES + 1 });
+  expect(verdict.ok).toBe(false);
+  if (!verdict.ok) {
+    expect(verdict.reason).toBe("One file can be at most 50 MB. For a bigger file, give the agent its path on the computer this chat runs on.");
+    expect(verdict.reason).not.toMatch(/—|--/);
+  }
+  // The per-file refusal comes first, so a 60 MB file in a near-empty draft names the file limit, not the message total.
+  const big = checkBudget({ count: 1, bytes: 50 * 1024 * 1024 }, { count: 1, bytes: 60 * 1024 * 1024 });
+  if (!big.ok) expect(big.reason).toContain("One file");
 });
 
 test("the label shows count and size against the budget", () => {

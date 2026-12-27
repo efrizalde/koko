@@ -4,7 +4,7 @@ Koko distributes the assets and libraries described here under their applicable 
 
 ## Code and design work from other projects
 
-**[Blood 0.0.23](https://github.com/anomalyco/blood/tree/v0.0.23).** The desktop PNG decoder includes the Blood runtime compiled into WebAssembly.
+**[Blood 0.0.23](https://github.com/anomalyco/blood/tree/v0.0.23).** The desktop app includes the Blood runtime compiled into WebAssembly.
 
 ```text
 MIT License

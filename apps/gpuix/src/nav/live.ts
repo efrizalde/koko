@@ -403,6 +403,8 @@ interface Prefs {
   snoozeWokeSeen?: NavState['snoozeWokeSeen']
   sidebarView?: NavState['sidebarView']
   hideEmptyProjects?: boolean
+  groupByWorktree?: boolean
+  worktreeFolded?: NavState['worktreeFolded']
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
   palSectionsCollapsed?: NavState['palSectionsCollapsed']
@@ -438,6 +440,8 @@ function persistPrefs() {
     snoozeWokeSeen: getNav().snoozeWokeSeen,
     sidebarView: getNav().sidebarView,
     hideEmptyProjects: getNav().hideEmptyProjects,
+    groupByWorktree: getNav().groupByWorktree,
+    worktreeFolded: getNav().worktreeFolded,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
     palSectionsCollapsed: getNav().palSectionsCollapsed,
@@ -493,6 +497,8 @@ export function startLive() {
     automaticUnread: prefs.unread ?? {}, manualUnread: [], mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, snoozedOpen: prefs.snoozedOpen ?? {}, snoozeWokeSeen: prefs.snoozeWokeSeen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
     hideEmptyProjects: prefs.hideEmptyProjects === true,
+    groupByWorktree: prefs.groupByWorktree === true,
+    worktreeFolded: prefs.worktreeFolded ?? {},
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     palSectionsCollapsed: prefs.palSectionsCollapsed ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},

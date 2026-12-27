@@ -1,6 +1,12 @@
-import { useState, type ReactNode } from "react";
-import { Keyboard, Platform, Pressable, View } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Keyboard, Platform, Pressable, StyleSheet, View } from "react-native";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeOut,
+  Keyframe,
+  useReducedMotion,
+} from "react-native-reanimated";
 import { Stack, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Line } from "react-native-svg";
@@ -214,11 +220,30 @@ export function ComposerOptions({
   );
 }
 
+const sendGlyphIn = new Keyframe({
+  0: { opacity: 0, transform: [{ scale: 0.65 }] },
+  100: {
+    opacity: 1,
+    transform: [{ scale: 1 }],
+    easing: Easing.bezier(0.23, 1, 0.32, 1),
+  },
+}).duration(DURATION.state);
+
+const sendGlyphOut = new Keyframe({
+  0: { opacity: 1, transform: [{ scale: 1 }] },
+  100: {
+    opacity: 0,
+    transform: [{ scale: 0.65 }],
+    easing: Easing.bezier(0.23, 1, 0.32, 1),
+  },
+}).duration(DURATION.exit);
+
 /**
  * The composer's send control (ux-thread M4). Empty: a quiet `raised` disc with a
  * muted arrow (it is not a dimmed primary). Ready: `ink` with an `inverse` arrow.
- * Running with nothing typed: Stop; a stop already pending: disabled
- * "Stopping…" with the busy mark in the same disc. The fill cross-fades in 120 ms.
+ * Running with nothing typed: Stop; typing animates the stop glyph into Send in
+ * place. A stop already pending: disabled "Stopping…" with the busy mark in the
+ * same disc. The fill cross-fades in 120 ms.
  */
 export function SendButton({
   state,
@@ -236,6 +261,12 @@ export function SendButton({
   const { colors } = useTheme();
   const reduced = useReducedMotion();
   const on = state !== "empty";
+  const glyphKey = state === "stopping" ? "stopping" : state === "stop" ? "stop" : icon;
+  const seen = useRef(glyphKey);
+  const swapped = seen.current !== glyphKey;
+  useEffect(() => {
+    seen.current = glyphKey;
+  }, [glyphKey]);
   return (
     <Pressable
       accessibilityRole="button"
@@ -261,15 +292,31 @@ export function SendButton({
             transitionTimingFunction: CSS_EASE_OUT,
           }}
         >
-          {state === "stopping" ? (
-            <Busy color={colors.inverse} accessibilityLabel="Stopping…" />
-          ) : (
-            <Icon
-              name={state === "stop" ? "stop.fill" : icon}
-              size={state === "stop" ? 14 : 18}
-              color={on ? colors.inverse : colors.muted}
-            />
-          )}
+          <Animated.View
+            key={glyphKey}
+            entering={
+              swapped
+                ? reduced
+                  ? FadeIn.duration(DURATION.exit)
+                  : sendGlyphIn
+                : undefined
+            }
+            exiting={reduced ? FadeOut.duration(DURATION.exit) : sendGlyphOut}
+            style={[
+              StyleSheet.absoluteFill,
+              { alignItems: "center", justifyContent: "center" },
+            ]}
+          >
+            {state === "stopping" ? (
+              <Busy color={colors.inverse} accessibilityLabel="Stopping…" />
+            ) : (
+              <Icon
+                name={state === "stop" ? "stop.fill" : icon}
+                size={state === "stop" ? 14 : 18}
+                color={on ? colors.inverse : colors.muted}
+              />
+            )}
+          </Animated.View>
         </Animated.View>
       )}
     </Pressable>

@@ -871,11 +871,12 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     if (!next.send) return;
     stopPendingRef.current = next.pending;
     setStopPending(next.pending);
-    void rpc("threads.interrupt", { thread_id: id }).catch((e) => {
+    // The transcript this Stop was tapped on: a clear from another device after it makes the stop stale.
+    void rpc("threads.interrupt", { thread_id: id, seen_through: snapshot.loaded ? snapshot.lastSeq : undefined }).catch((e) => {
       if (stopPendingRef.current?.threadId === id) clearStopping();
       setError(problemFor(e, "stop the agent", { params: { thread_id: id } }));
     });
-  }, [id, threadRunning, clearStopping]);
+  }, [id, threadRunning, clearStopping, snapshot.loaded, snapshot.lastSeq]);
   const loadGap = useCallback(() => {
     setFollowing(false);
     setHistoryError("");

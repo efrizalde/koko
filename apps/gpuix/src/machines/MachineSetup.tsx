@@ -1,5 +1,5 @@
-import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
+import { SKELETON_FADE, SkeletonBar } from '../settings/skeletons.tsx'
 import { useEffect, useState } from 'react'
 import { Button } from '../kit/Button.tsx'
 import { Label, useTheme } from '../ui.tsx'
@@ -46,7 +46,16 @@ export function MachineSetupPanel({ state, onCheck, onRetry, onInstall, onCancel
         <Icon name="shield" size={18} color={t.iconSecondary} style={{ marginTop: 2 }} />
         <div style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}><Label color={t.textSecondary} size={13} lineHeight={20}>Connect through saved pairing or verified SSH access. Machines you switched off stay off.</Label></div>
       </div>
-      {!state.rows.length && (state.discovering ? <Working lineHeight={20} label="Checking saved connections" /> : <Label color={t.textSecondary} size={13} lineHeight={20}>{NO_SAVED_CONNECTIONS}</Label>)}
+      {!state.rows.length && (state.discovering ? (
+        <div testId="machine-setup-loading" aria-busy="true" paintTransform={SKELETON_FADE} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+          <SkeletonBar width={22} height={22} radius={6} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexGrow: 1, minWidth: 0 }}>
+            <SkeletonBar width={132} height={14} radius={5} />
+            <SkeletonBar width={248} height={12} radius={5} />
+          </div>
+          <SkeletonBar width={88} height={28} radius={8} />
+        </div>
+      ) : <Label color={t.textSecondary} size={13} lineHeight={20}>{NO_SAVED_CONNECTIONS}</Label>)}
       {state.rows.map(row => <div key={row.target.id} testId={`machine-setup-${row.target.id}`} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
         <MachineSymbol os={row.target.os} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}>

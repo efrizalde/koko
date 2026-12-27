@@ -4,6 +4,19 @@ import { Utf8ToUtf32 } from './utf8.ts'
 const bytes = (...b: number[]) => new Uint8Array(b)
 const enc = (s: string) => new TextEncoder().encode(s)
 
+test('complete and split chunks match the stateful decoder on the same byte views', () => {
+  const text = enc('x\uFEFF\u001b[32m漢🙂\uFEFF\u001b[0m\u0000y')
+  const decoded = new Uint32Array(text.length)
+  for (let i = 1; i < text.length; i++) {
+    const fast = new Utf8ToUtf32(), reference = new Utf8ToUtf32()
+    for (const chunk of [text.subarray(1, i), text.subarray(i, -1), bytes(0xf0), enc('ok'), bytes(0x80)]) {
+      const n = reference.decode(chunk, decoded)
+      expect(fast.decodeString(chunk)).toBe(String.fromCodePoint(...decoded.subarray(0, n)))
+      expect(fast.interim).toEqual(reference.interim)
+    }
+  }
+})
+
 test('valid UTF-8 decodes like TextDecoder', () => {
   const text = 'ascii 漢字 🙂 é ★'
   expect(new Utf8ToUtf32().decodeString(enc(text))).toBe(text)

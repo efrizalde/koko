@@ -129,7 +129,7 @@ function Agent({ owner, agent, depth, toggle, open }: { owner: Props; agent: Wor
     setBusy(action)
     try {
       const client = requireThreadClient(owner.thread.id, owner.machineId ?? machineHub().localMachineId)
-      if (thread?.delegation) await client.call('threads.interrupt', { thread_id: thread.id })
+      if (thread?.delegation) await client.call('threads.interrupt', { thread_id: thread.id, seen_through: thread.last_seq })
       else await client.call(action === 'stop' ? 'tasks.stop' : 'tasks.background', thread ? { thread_id: thread.id } : { thread_id: owner.thread.id, task_id: task!.id })
     } catch (e) { toastProblem(e, { action: action === 'stop' ? 'stop the agent' : 'move the agent to the background' }) }
     finally { setBusy(null) }

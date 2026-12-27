@@ -19,7 +19,7 @@ const client = {
 }
 const real = await import('../state.ts')
 mock.module('../state.ts', () => ({ ...real, getClient: () => client, localClient: () => client }))
-const { latestError, latestSettings, setProviderEnabled, setSettings, updateSettings } = await import('./store.ts')
+const { latestError, latestReadError, latestSettings, retrySettingsRead, setProviderEnabled, setSettings, updateSettings } = await import('./store.ts')
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 const doc = () => latestSettings() as unknown as Doc
 
@@ -101,6 +101,27 @@ test('a provider settings change can select an account added after Settings was 
     expect(daemon.providers['claude-code']).toEqual({ env: {}, accounts: { personal: existing, work: added }, default_account: 'work' })
     expect(daemon.generate_titles).toBe(true)
     expect(latestSettings()?.providers).toEqual(daemon.providers)
+  } finally {
+    accountSettingsCall = undefined
+  }
+})
+
+test('retrySettingsRead keeps readError separate from save error and recovers when settings.get succeeds', async () => {
+  const nextDoc: Doc = { generate_titles: true, worktrees_default: true, providers: {} }
+  let fail = true
+  accountSettingsCall = (method) => {
+    if (method !== 'settings.get') throw new Error(`Unexpected call ${method}`)
+    if (fail) throw new Error('daemon unreachable')
+    return nextDoc
+  }
+  try {
+    await retrySettingsRead()
+    expect(latestReadError()?.action).toBe('read the settings')
+    expect(latestError()).toBeNull()
+    fail = false
+    await retrySettingsRead()
+    expect(latestReadError()).toBeNull()
+    expect(doc()).toEqual(nextDoc)
   } finally {
     accountSettingsCall = undefined
   }

@@ -177,7 +177,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
           {branches.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={thread.forked_from ? 'Fork' : 'From a quote'} />)}
           {siblings.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation="Compare" />)}
           {rows.length > 0 && <Section label={`Agents · ${lineageSummary(counts) || counts.total}`}>
-            {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => client.call('threads.interrupt', { thread_id: th.id }))))}>Stop all</Button>}
+            {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => client.call('threads.interrupt', { thread_id: th.id, seen_through: th.last_seq }))))}>Stop all</Button>}
           </Section>}
           {rows.map((row, i) => <AgentRow key={row.thread.id} row={row} fresh={fresh.current.has(row.thread.id)} last={connectors[i]!.last} rails={railBits(connectors[i]!.continues)} detailOpen={!!detail[row.thread.id]} owner={owner} onToggleTree={toggleTree} onToggleDetail={toggleDetail} onRemove={setRemoving} />)}
         </virtual-list>
@@ -251,7 +251,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
     try {
       const client = requireThreadClient(owner.id, owner.machineId)
       if (thread.subagent) await client.call('tasks.stop', { thread_id: thread.id })
-      else await client.call('threads.interrupt', { thread_id: thread.id })
+      else await client.call('threads.interrupt', { thread_id: thread.id, seen_through: thread.last_seq })
     } catch (e) { setError(failure('stop the agent', e)) } finally { setBusy(false) }
   }
   return <Rise kind="row" play={fresh}><div style={{ position: 'relative', paddingLeft: 6, paddingRight: 6, paddingBottom: 1 }}>

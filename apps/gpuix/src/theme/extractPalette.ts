@@ -1,7 +1,8 @@
 // Extract balanced dark/light theme seeds from pixels, PNG/SVG files, gradients,
-// or live presets. Pure TypeScript using node:zlib only, zero new dependencies.
+// or live presets.
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
+import { unfilterRows } from '../pals/pngRows.ts'
 import type { ChromeTheme, ThemeVariant } from '../shared/lib/kit/theme/theme.logic.ts'
 import type { GradientBackground, LivePresetId } from '../background/model.ts'
 import { LIVE_PRESETS } from '../background/model.ts'
@@ -161,10 +162,19 @@ export function decodePngPixels(bytes: Uint8Array): { width: number; height: num
   const stride = width * bpp
   if (raw.length < height * (stride + 1)) return null
   const decoded = new Uint8Array(height * stride)
-  for (let y = 0; y < height; y++) {
+  let firstFiltered = 0
+  while (firstFiltered < height && raw[firstFiltered * (stride + 1)] === 0) firstFiltered++
+  // Retry from row zero if Wasm stops after writing a partial batch.
+  const complete = firstFiltered < height && bpp >= 3 && decoded.length >= 256 * 1024 &&
+    unfilterRows(raw, stride, bpp, height, (rows, first) => decoded.set(rows, first * stride))
+  for (let y = 0; !complete && y < height; y++) {
     const rowStart = y * (stride + 1)
     const filter = raw[rowStart]!
     const outRow = y * stride
+    if (filter === 0) {
+      decoded.set(raw.subarray(rowStart + 1, rowStart + 1 + stride), outRow)
+      continue
+    }
     for (let x = 0; x < stride; x++) {
       const val = raw[rowStart + 1 + x]!
       const a = x >= bpp ? decoded[outRow + x - bpp]! : 0
@@ -179,15 +189,11 @@ export function decodePngPixels(bytes: Uint8Array): { width: number; height: num
     }
   }
 
+  if (colorType === 6) return { width, height, pixels: decoded }
   const rgba = new Uint8Array(width * height * 4)
   for (let i = 0; i < width * height; i++) {
     const o = i * 4
-    if (colorType === 6) {
-      rgba[o] = decoded[o]!
-      rgba[o + 1] = decoded[o + 1]!
-      rgba[o + 2] = decoded[o + 2]!
-      rgba[o + 3] = decoded[o + 3]!
-    } else if (colorType === 2) {
+    if (colorType === 2) {
       const s = i * 3
       rgba[o] = decoded[s]!
       rgba[o + 1] = decoded[s + 1]!

@@ -856,7 +856,8 @@ export function ActivityCard({ thread, visible, sectionLabel, project, machineNa
     setStopPending(next.pending);
     setError("");
     try {
-      await rpc("threads.interrupt", { thread_id: thread.id }, threadMachine(thread.id));
+      // The row this Stop was tapped on: a clear from another device after it makes the stop stale (#869).
+      await rpc("threads.interrupt", { thread_id: thread.id, seen_through: latest.last_seq }, threadMachine(thread.id));
       haptics.commit();
     } catch (e) {
       if (stopRef.current?.threadId === thread.id) {

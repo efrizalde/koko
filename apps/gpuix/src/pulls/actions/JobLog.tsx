@@ -53,6 +53,7 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
   const [error, setError] = useState<Error | null>(null)
   const [paging, setPaging] = useState<'earlier' | 'later' | null>(null)
   const [fixOpen, setFixOpen] = useState(false)
+  const [fixBusy, setFixBusy] = useState(false)
   const [revision, retry] = useState(0)
   // The first read learns the length and the errors; a failure then opens on its last error.
   useEffect(() => {
@@ -113,8 +114,8 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
       {how && <Label color={t.textSecondary} size={13} lineHeight={20} style={{ flexShrink: 0 }}>{how}</Label>}
       <div style={{ flexGrow: 1 }} />
       {failed && !job.trigger && !external && <div style={{ position: 'relative', display: 'flex' }}>
-        <AgentAction testId="actions-fix" onClick={() => setFixOpen(!fixOpen)}>Fix with agent</AgentAction>
-        {fixOpen && <FixPopover target={target} run={run} job={job} close={() => setFixOpen(false)} />}
+        <AgentAction testId="actions-fix" disabled={fixBusy} onClick={() => setFixOpen(!fixOpen)}>Fix with agent</AgentAction>
+        {fixOpen && <FixPopover target={target} run={run} job={job} close={() => setFixOpen(false)} onBusyChange={setFixBusy} />}
       </div>}
       {canRetry && !bitbucket && <Button size="sm" variant="ghost" testId="actions-rerun-job" busy={rerunBusy} onClick={onRerun}>{gitlab ? 'Retry job' : 'Rerun job'}</Button>}
       {job.url && !external && <IconButton icon={A.openJob} motion="openJob" size="sm" label={`Open ${bitbucket ? 'step' : 'job'} on ${provider}`} onClick={() => openUrl(job.url)} />}

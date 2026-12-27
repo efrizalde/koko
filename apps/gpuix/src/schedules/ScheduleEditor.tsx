@@ -48,7 +48,7 @@ import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { localParts, timingFor } from './proposalTiming.ts'
-import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
+import { cleanupNote, clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, draftZone, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
@@ -408,6 +408,11 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             body={`Then it runs even while ${schedule?.holder ? holderName : 'this computer'} sleeps.`}
             primary={{ label: `Move to ${offerName}`, busy: moving, disabled: busy, testId: 'schedule-move', onClick: () => void move() }}
           />
+        </div>
+      )}
+      {schedule && !schedule.unavailable && cleanupNote(schedule) && (
+        <div style={{ paddingTop: 10 }}>
+          <ProblemRow testId="schedule-cleanup" tone="info" icon={N.clock} title={cleanupNote(schedule)!.title} body={cleanupNote(schedule)!.body} />
         </div>
       )}
       {schedule?.waiting_reason && !schedule.unavailable && (

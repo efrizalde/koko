@@ -1,6 +1,5 @@
 // Settings → Projects (#297): what happens when a project's threads settle, and its worktrees' disk use with
 // "Clean build output". Sizes load row by row after the list, so a large worktree never holds up the page.
-import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
 import { DEFAULT_BUILD_OUTPUT_FOLDERS, type CleanupWorktree, type CleanupWorktreeCleanResult, type CleanupWorktreeUsage, type OlderAfter, type SettleAfter, type ThreadCleanupSettings } from '../../../../packages/koko-client/src/types.ts'
 import { OLDER_AFTER_CHOICES } from '../../../../packages/koko-client/src/older.ts'
@@ -13,6 +12,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Row, Section, Select } from './controls.tsx'
 import { formatBytes } from './Storage.tsx'
 import { useResource } from './resource.ts'
+import { SkeletonRows } from './skeletons.tsx'
 import { projectWorktreesSpoken, WORKTREES_EMPTY_BODY, WORKTREES_EMPTY_TITLE, WORKTREES_FAILED_BODY, WORKTREES_FAILED_TITLE } from './projectWorktreesSpoken.ts'
 import { worktreeCleanSpoken } from './worktreeCleanSpoken.ts'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
@@ -105,7 +105,7 @@ function Worktrees({ projectId }: { projectId: string }) {
       {list.error
         ? <Row title={WORKTREES_FAILED_TITLE} description={WORKTREES_FAILED_BODY} />
         : !list.data
-          ? <Row title="" description={<Working size={14} label="Reading worktrees" />} />
+          ? <SkeletonRows testId="project-worktrees-loading" label="Reading worktrees" rows={[{ titleWidth: 176, descWidth: 248, control: 'button' }, { titleWidth: 148, descWidth: 212, control: 'button' }]} />
           : worktrees.length === 0
             ? <Row title={WORKTREES_EMPTY_TITLE} description={WORKTREES_EMPTY_BODY} />
             : worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}

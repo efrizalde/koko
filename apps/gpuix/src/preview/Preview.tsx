@@ -49,7 +49,7 @@ import { PreviewChrome } from './Chrome.tsx'
 import { PreviewFindBar } from './FindBar.tsx'
 import { PreviewConsolePanel } from './ConsolePanel.tsx'
 import { closePreviewFind, openPreviewFind, stepPreviewFind } from './controls.ts'
-import { PortForwardBar } from './PortForwardBar.tsx'
+import { PortForwardAnnouncer, PortForwardBar } from './PortForwardBar.tsx'
 import { SlowLoadStrip } from './SlowLoad.tsx'
 import { RecordStrip } from './RecordBar.tsx'
 import { recoverRecordings } from './recorder.ts'
@@ -118,6 +118,7 @@ export function PreviewPane({ threadId }: { threadId: string }) {
     removeBookmark(bookmark.id)
   }
   return <div testId="dock-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+    <PortForwardAnnouncer threadId={threadId} />
     <PreviewChrome threadId={threadId} addressRef={addressRef} />
     <PreviewFindBar threadId={threadId} />
     <PreviewConsolePanel threadId={threadId} />

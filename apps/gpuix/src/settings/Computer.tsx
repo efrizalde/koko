@@ -22,6 +22,7 @@ import { Switch } from '../kit/Switch.tsx'
 import { openSystemSettings, systemSettingsFailure } from './external.ts'
 import { COMPUTER_UNSUPPORTED, COMPUTER_UNSUPPORTED_TITLE, DRIVER_NAME, INSTALL_CHECKS, checkTitle, OWN_ROW_CHECKS, PANE_ACCESSIBILITY, PANE_SCREEN, activeDriver, computerOs, computerSpoken, driverHint, driverSetting, noteKey, offeredDrivers, readyHint, safetyNote, thisComputer } from './computerModel.ts'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from './store.ts'
+import { SkeletonRows } from './skeletons.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** Mirrors the daemon's per-app limit (`computer/notes.rs`). */
@@ -187,7 +188,18 @@ function AppNotes() {
       setBusy(false)
     }
   }
-  if (notes === null) return null
+  if (notes === null) {
+    if (!connected) return null
+    return (
+      <Section id="app-notes" title="App notes">
+        <SkeletonRows
+          testId="computer-notes-loading"
+          label="Loading app notes"
+          rows={[{ titleWidth: 132, descWidth: 288, control: 'button' }]}
+        />
+      </Section>
+    )
+  }
   return <Section id="app-notes" title="App notes">
     <Row title="" description="When an app needs a non-obvious approach, agents note what worked. A later conversation sees an app’s notes the first time it uses that app." />
     {notes.length === 0 && <Row title="" description="No notes yet." />}

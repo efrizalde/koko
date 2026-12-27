@@ -453,7 +453,7 @@ async fn abandoning_an_unsure_move_asks_the_target_first() {
     // b has nothing: the thread is released.
     let op = Uuid::now_v7();
     orchestrator.move_set(p.parent.id, Some(p.lease(op, None, true))).unwrap();
-    let result = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, force: false }).await.unwrap();
+    let result = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: None, force: false }).await.unwrap();
     assert_eq!(result.outcome, MoveAbandonOutcome::Released);
     assert!(p.parent_now().moved.is_none());
 
@@ -462,11 +462,11 @@ async fn abandoning_an_unsure_move_asks_the_target_first() {
     let _: PeerMovePrepareResult = p.b_peer(PeerMovePrepare::NAME, p.prepare_params(op).await).await.unwrap();
     let landed: PeerMoveCommitResult = p.b_peer(PeerMoveCommit::NAME, p.commit_params(op)).await.unwrap();
     orchestrator.move_set(p.parent.id, Some(p.lease(op, None, true))).unwrap();
-    let result = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, force: false }).await.unwrap();
+    let result = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: None, force: false }).await.unwrap();
     assert_eq!(result.outcome, MoveAbandonOutcome::Completed);
     let moved = p.parent_now().moved.unwrap();
     assert_eq!((moved.state, moved.peer_thread_id), (MoveState::Departed, Some(landed.thread_id)));
-    let nothing = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, force: false }).await.unwrap();
+    let nothing = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: None, force: false }).await.unwrap();
     assert_eq!(nothing.outcome, MoveAbandonOutcome::Nothing, "a departed thread has nothing to abandon");
 }
 
@@ -477,12 +477,41 @@ async fn abandoning_needs_force_when_the_target_cannot_be_asked() {
     let orchestrator = &p.a.state.orchestrator;
     p.b_offline().await;
     orchestrator.move_set(p.parent.id, Some(p.lease(Uuid::now_v7(), None, true))).unwrap();
-    let error = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, force: false }).await.unwrap_err();
+    let error = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: None, force: false }).await.unwrap_err();
     assert_eq!(error.code, codes::CONFLICT, "{}", error.message);
     assert!(p.parent_now().moved.is_some_and(|moved| moved.uncertain), "still unsure");
-    let result = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, force: true }).await.unwrap();
+    let result = orchestrator.move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: None, force: true }).await.unwrap();
     assert_eq!(result.outcome, MoveAbandonOutcome::Released);
     p.send_ok("mine again").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn abandoning_a_pinned_operation_leaves_a_newer_move_alone() {
+    // Move A failed to keep and left a force retry behind. A was released
+    // elsewhere and move B started while no client had the thread open, so
+    // no bar ever mounted for B. The stale A retry must not abandon B.
+    let Some(p) = Pair::new().await else { return };
+    p.idle_parent().await;
+    let orchestrator = &p.a.state.orchestrator;
+    let stale = Uuid::now_v7();
+    let current = Uuid::now_v7();
+    orchestrator.move_set(p.parent.id, Some(p.lease(current, None, true))).unwrap();
+
+    let result = orchestrator
+        .move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: Some(stale), force: true })
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, MoveAbandonOutcome::Stale);
+    let moved = p.parent_now().moved.expect("the newer move is untouched");
+    assert_eq!((moved.operation_id, moved.state, moved.uncertain), (current, MoveState::Departing, true));
+
+    // The pinned current operation still abandons normally.
+    let result = orchestrator
+        .move_abandon(ThreadsMoveAbandonParams { thread_id: p.parent.id, operation_id: Some(current), force: false })
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, MoveAbandonOutcome::Released);
+    assert!(p.parent_now().moved.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

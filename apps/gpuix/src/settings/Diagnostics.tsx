@@ -11,6 +11,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
 import { diagnosticsSpoken, NOTHING_CAPTURED, pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
 import { useResource } from './resource.ts'
+import { InlineSkeleton } from './skeletons.tsx'
 
 function lastSeen(seconds: number): string {
   return new Date(seconds * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -51,9 +52,11 @@ export function DiagnosticsSection() {
       <Row
         title="Unrecognized provider events"
         description={
-          entries.length
-            ? 'Event types from installed harnesses that Koko does not map yet. Samples are redacted before they are stored, stay on this computer, and expire after 48 hours.'
-            : `When a harness sends an event type Koko does not map yet, a bounded, redacted sample is kept here instead of being dropped silently. ${NOTHING_CAPTURED}`
+          !resource.data && resource.loading
+            ? <InlineSkeleton width={280} height={13} label="Loading diagnostics" />
+            : entries.length
+              ? 'Event types from installed harnesses that Koko does not map yet. Samples are redacted before they are stored, stay on this computer, and expire after 48 hours.'
+              : `When a harness sends an event type Koko does not map yet, a bounded, redacted sample is kept here instead of being dropped silently. ${NOTHING_CAPTURED}`
         }
       >
         {entries.length > 0 && (

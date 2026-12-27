@@ -18,6 +18,18 @@ test('numbering follows both sides through chunks, missing newlines and new hunk
   expect(patchLines('+snippet').rows[0]!.after).toBeNull()
 })
 
+test('chunk offsets agree with the full parser across file headers and metadata', () => {
+  const chunks = ['@@ -4 +9 @@\n', ' keep\n-old\n+new\n+extra\n', '--- comment\n', '\\ No newline\n', '--- a/f\n+++ b/g\n', '+untracked\n', 'end']
+  let cursor: ReturnType<typeof patchLines>['cursor']
+  expect(patchOffsets(chunks)).toEqual(chunks.map(chunk => {
+    const start = cursor
+    cursor = patchLines(chunk, cursor).cursor
+    return start
+  }))
+  expect(patchSummary('--- a/src/a.ts\told\r\n+++ /dev/null\tnew\r\n--- comment\r\n+line'))
+    .toEqual({ name: 'a.ts', directory: 'src', added: 1, removed: 1 })
+})
+
 test('OMP excerpts move provider numbers to the gutter without swallowing table pipes', () => {
   const patch = 'diff a.md\n 30|# Title\n 49|\n-50|old\n+50|\n+51|| A | B |\n 51|next'
   expect(numberedToolRows(patch)?.map(row => [row.kind, row.before, row.after, row.gap, row.text])).toEqual([

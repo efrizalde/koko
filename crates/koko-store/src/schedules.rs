@@ -65,7 +65,30 @@ pub struct ScheduleRunFinish {
 }
 
 const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, \
-     proposal, seen_at";
+     proposal, seen_at, cleanup_after";
+
+/// A finished one-time schedule that needs nobody (#1523), as SQL over a `schedules` row. Every run counts, not
+/// only the latest: an older run still going keeps the schedule, and an unseen failure does too.
+const CLEANUP_ELIGIBLE: &str = "enabled = 1 AND next_run_at IS NULL AND repo IS NULL
+     AND json_extract(config, '$.timing.kind') = 'once'
+     AND (proposal IS NULL OR (COALESCE(json_extract(proposal, '$.content_hash'), '') <> ''
+          AND json_extract(proposal, '$.approved_hash') = json_extract(proposal, '$.content_hash')))
+     AND NOT EXISTS (
+       SELECT 1 FROM schedule_runs active
+       WHERE active.schedule_id = schedules.id AND active.outcome NOT IN ('skipped', 'failed')
+         AND json_extract(active.run, '$.ended_at') IS NULL
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM schedule_runs f
+       WHERE f.schedule_id = schedules.id AND f.outcome = 'failed'
+         AND (schedules.seen_at IS NULL OR f.started_at > schedules.seen_at)
+         AND NOT EXISTS (
+           SELECT 1 FROM schedule_runs newer
+           WHERE newer.schedule_id = f.schedule_id AND newer.id != f.id
+             AND newer.outcome IN ('starting', 'started', 'succeeded', 'skipped')
+             AND (newer.started_at > f.started_at OR (newer.started_at = f.started_at AND newer.id > f.id))
+         )
+     )";
 
 fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
     let id: ScheduleId = parse_uuid(r.get(0)?)?;
@@ -123,6 +146,7 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         home_machine_id: String::new(),
         paused_reason: r.get(8)?,
         waiting_reason: None,
+        cleanup_at: r.get::<_, Option<String>>(13)?.map(parse_time).transpose()?,
         moved_thread: r
             .get::<_, Option<String>>(9)?
             .map(|json| serde_json::from_str::<MovedThreadTarget>(&json).map_err(other))
@@ -203,7 +227,7 @@ impl Store {
             let changed = tx.execute(
                 "UPDATE schedules SET project_id = ?2, config = ?3, enabled = ?4, next_run_at = ?5, thread_id = ?6,
                         thread_machine_id = ?7, updated_at = ?8, paused_reason = ?9, moved_thread = ?10, repo = ?11,
-                        repo_key = ?12, runnable = ?13, proposal = ?14
+                        repo_key = ?12, runnable = ?13, proposal = ?14, cleanup_after = NULL
                  WHERE id = ?1",
                 params![
                     schedule.id.to_string(),
@@ -329,6 +353,90 @@ impl Store {
         self.with(|c| Ok(c.execute("DELETE FROM schedules WHERE id = ?1", [id.to_string()])? == 1))
     }
 
+    /// Persist the cleanup date the first time a finished one-time schedule is eligible (#1523). The row must
+    /// still be the one the caller read (`expected_updated_at`) and still eligible in this transaction, so an
+    /// edit, pause, run claim or unseen failure that landed first leaves it unanchored for a later pass.
+    pub fn schedule_cleanup_anchor(
+        &self,
+        id: ScheduleId,
+        expected_updated_at: DateTime<Utc>,
+        cleanup_after: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let changed = tx.execute(
+                &format!(
+                    "UPDATE schedules SET cleanup_after = ?3
+                     WHERE id = ?1 AND updated_at = ?2 AND cleanup_after IS NULL AND {CLEANUP_ELIGIBLE}"
+                ),
+                params![id.to_string(), ts(expected_updated_at), ts(cleanup_after)],
+            )?;
+            if changed != 1 {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Remove a schedule whose cleanup date has passed (#1523), only while the row is exactly the one selected:
+    /// same `updated_at`, same persisted cleanup date, and still eligible, all checked in the deleting
+    /// transaction. Any edit, pause, run or new need for a person since selection aborts the delete cleanly.
+    /// Threads are untouched; run history goes with the schedule by cascade.
+    pub fn schedule_cleanup_delete(
+        &self,
+        id: ScheduleId,
+        expected_updated_at: DateTime<Utc>,
+        cleanup_after: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let changed = tx.execute(
+                &format!(
+                    "DELETE FROM schedules
+                     WHERE id = ?1 AND updated_at = ?2 AND cleanup_after = ?3 AND cleanup_after <= ?4
+                       AND {CLEANUP_ELIGIBLE}"
+                ),
+                params![id.to_string(), ts(expected_updated_at), ts(cleanup_after), ts(now)],
+            )?;
+            if changed != 1 {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Remove a schedule only while it is still the row the caller read and no run of it is still going. A
+    /// completed one-time schedule is spent this way, so an edit or an older run still going wins over the
+    /// delete instead of being removed under it.
+    pub fn schedule_delete_if_unchanged(
+        &self,
+        id: ScheduleId,
+        expected_updated_at: DateTime<Utc>,
+        expected_cleanup_after: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let changed = tx.execute(
+                "DELETE FROM schedules
+                 WHERE id = ?1 AND updated_at = ?2 AND cleanup_after IS ?3
+                   AND NOT EXISTS (
+                     SELECT 1 FROM schedule_runs active
+                     WHERE active.schedule_id = schedules.id AND active.outcome NOT IN ('skipped', 'failed')
+                       AND json_extract(active.run, '$.ended_at') IS NULL
+                   )",
+                params![id.to_string(), ts(expected_updated_at), expected_cleanup_after.map(ts)],
+            )?;
+            if changed != 1 {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
     /// Record a run and move the schedule to its next due time, in one transaction. Returns `false`, and
     /// writes nothing, when the schedule is gone, paused, has moved past `expected_due`, already has a run
     /// for that due time, or is a shared schedule not approved for its current content (#300; Run now too).
@@ -337,10 +445,10 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             let moved = match claim.expected_due {
                 Some(due) => tx.execute(
-                    "UPDATE schedules SET next_run_at = ?3 WHERE id = ?1 AND enabled = 1 AND runnable = 1 AND next_run_at = ?2",
+                    "UPDATE schedules SET next_run_at = ?3, cleanup_after = NULL WHERE id = ?1 AND enabled = 1 AND runnable = 1 AND next_run_at = ?2",
                     params![run.schedule_id.to_string(), ts(due), claim.next_run_at.map(ts)],
                 )?,
-                None => tx.execute("UPDATE schedules SET id = id WHERE id = ?1 AND runnable = 1", [run.schedule_id.to_string()])?,
+                None => tx.execute("UPDATE schedules SET cleanup_after = NULL WHERE id = ?1 AND runnable = 1", [run.schedule_id.to_string()])?,
             };
             if moved != 1 {
                 return Ok(false);
@@ -413,7 +521,7 @@ impl Store {
                         // is not overwritten. The schedule and its run history stay.
                         paused = tx.execute(
                             "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2,
-                                    moved_thread = NULL, updated_at = ?3
+                                    moved_thread = NULL, updated_at = ?3, cleanup_after = NULL
                              WHERE id = ?1 AND enabled = 1",
                             params![run.schedule_id.to_string(), paused_reason, ts(now)],
                         )? == 1;
@@ -447,7 +555,7 @@ impl Store {
     ) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3 WHERE id = ?1 AND updated_at = ?4",
+                "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3, cleanup_after = NULL WHERE id = ?1 AND updated_at = ?4",
                 params![id.to_string(), thread_id.map(|id| id.to_string()), machine_id, ts(read_at)],
             )? == 1)
         })
@@ -467,7 +575,8 @@ impl Store {
     ) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2, moved_thread = ?3, updated_at = ?5
+                "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2, moved_thread = ?3, updated_at = ?5,
+                        cleanup_after = NULL
                  WHERE id = ?1 AND updated_at = ?4",
                 params![id.to_string(), reason, moved_thread.map(serde_json::to_string).transpose()?, ts(read_at), ts(now),],
             )? == 1)
@@ -479,7 +588,8 @@ impl Store {
     pub fn schedule_repoint(&self, id: ScheduleId, thread_id: Option<ThreadId>, machine_id: &str, now: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3, paused_reason = NULL, moved_thread = NULL, updated_at = ?4
+                "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3, paused_reason = NULL, moved_thread = NULL, updated_at = ?4,
+                        cleanup_after = NULL
                  WHERE id = ?1",
                 params![id.to_string(), thread_id.map(|id| id.to_string()), machine_id, ts(now)],
             )? == 1)
@@ -526,7 +636,7 @@ impl Store {
     pub fn schedule_next_after_finish(&self, id: ScheduleId, next: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE schedules SET next_run_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
+                "UPDATE schedules SET next_run_at = ?2, cleanup_after = NULL WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
                 params![id.to_string(), ts(next)],
             )? == 1)
         })
@@ -577,6 +687,133 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_anchor_is_cleared_by_edit_pause_and_run_and_delete_aborts_when_the_row_changed() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-cleanup', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let old = at("2026-11-01T08:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Once".into(),
+            prompt: "Check once".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Once { at: at("2026-11-01T09:00:00Z") },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::Skip,
+            enabled: true,
+            next_run_at: None,
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: old,
+            updated_at: old,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            cleanup_at: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let cleanup = at("2026-12-08T00:00:00Z");
+        assert!(store.schedule_cleanup_anchor(schedule.id, old, cleanup).unwrap());
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().cleanup_at, Some(cleanup));
+
+        // An edit between selection and deletion clears the anchor and aborts the conditional delete.
+        let edited = Schedule { prompt: "Edited".into(), updated_at: at("2026-12-07T00:00:00Z"), ..schedule.clone() };
+        assert!(store.schedule_save(&edited).unwrap());
+        assert!(store.schedule_get(schedule.id).unwrap().unwrap().cleanup_at.is_none());
+        assert!(!store.schedule_cleanup_delete(schedule.id, old, cleanup, cleanup).unwrap());
+        assert!(store.schedule_get(schedule.id).unwrap().is_some());
+
+        // A pause clears it too, and a paused schedule cannot be anchored.
+        assert!(store.schedule_cleanup_anchor(schedule.id, edited.updated_at, cleanup).unwrap());
+        let paused = Schedule { enabled: false, updated_at: at("2026-12-07T01:00:00Z"), ..edited.clone() };
+        assert!(store.schedule_save(&paused).unwrap());
+        assert!(store.schedule_get(schedule.id).unwrap().unwrap().cleanup_at.is_none());
+        assert!(!store.schedule_cleanup_anchor(schedule.id, paused.updated_at, cleanup).unwrap());
+
+        // Resuming can anchor again; claiming a run clears the date before the run starts.
+        let resumed = Schedule { enabled: true, updated_at: at("2026-12-07T02:00:00Z"), ..paused.clone() };
+        assert!(store.schedule_save(&resumed).unwrap());
+        assert!(store.schedule_cleanup_anchor(schedule.id, resumed.updated_at, cleanup).unwrap());
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: None,
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Manual,
+            started_at: at("2026-12-07T03:00:00Z"),
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+        assert!(store.schedule_claim(&run, &claim).unwrap());
+        assert!(store.schedule_get(schedule.id).unwrap().unwrap().cleanup_at.is_none());
+        assert!(!store.schedule_cleanup_anchor(schedule.id, resumed.updated_at, cleanup).unwrap(), "a run is going");
+
+        // Even after that run ends, an older run still going blocks both cleanup and the spent delete.
+        let mut ended = run.clone();
+        ended.outcome = ScheduleRunOutcome::Succeeded;
+        ended.ended_at = Some(at("2026-12-07T03:30:00Z"));
+        assert!(store.schedule_run_update(&ended).unwrap());
+        let older = ScheduleRun {
+            id: Uuid::now_v7(),
+            started_at: at("2026-12-07T02:30:00Z"),
+            outcome: ScheduleRunOutcome::Started,
+            ended_at: None,
+            ..run.clone()
+        };
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO schedule_runs(id, schedule_id, due_at, message_id, outcome, started_at, run)
+                     VALUES (?1, ?2, NULL, ?3, 'started', ?4, ?5)",
+                    rusqlite::params![
+                        older.id.to_string(),
+                        schedule.id.to_string(),
+                        Uuid::now_v7().to_string(),
+                        ts(older.started_at),
+                        serde_json::to_string(&older)?
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!store.schedule_cleanup_anchor(schedule.id, resumed.updated_at, cleanup).unwrap());
+        assert!(!store.schedule_delete_if_unchanged(schedule.id, resumed.updated_at, None).unwrap());
+        assert!(store.schedule_get(schedule.id).unwrap().is_some());
+    }
+
+    #[test]
     fn a_due_time_is_claimed_once() {
         let store = Store::open_in_memory().unwrap();
         let project_id = Uuid::now_v7();
@@ -617,6 +854,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -715,6 +953,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -811,6 +1050,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: Some(ScheduleProposal { thread_id, proposed_at: due, revision: 1, content_hash: "aa".into(), approved_hash: None }),
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -899,6 +1139,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -992,6 +1233,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
