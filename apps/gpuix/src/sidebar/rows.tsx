@@ -6,6 +6,7 @@ import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
 import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { visibleTurnRecap } from '../../../../packages/koko-client/src/turnRecap.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
@@ -994,7 +995,13 @@ export const ThreadRow = memo(function ThreadRow({
   const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const problem = threadHasProblem(thread)
+  const snoozed = isSnoozed(thread)
+  // The latest turn's recap (#178), only while the thread needs attention for it: unseen, failed or waiting.
+  // The pending badge, the snooze wake time, damage and a running turn each name the state already, so they win.
+  const recapLine = visibleTurnRecap(thread.recap ?? undefined, unread || !!badge || thread.status === 'failed', !!badge || snoozed || problem || thread.status === 'running' || activity === 'working')
   const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
+  // Spoken once: a shown recap already says Failed or that the turn finished unseen.
+  const spokenStatus = recapLine && (statusLabel === 'Failed' || statusLabel === 'Unread') ? (thread.pinned ? 'Pinned' : null) : statusLabel
   const hasGlyph = thread.status !== 'idle' || problem || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
   const dim = settle === 'reopen' && !selected && !hover && !rowFocus.focused && !renaming
@@ -1025,8 +1032,8 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
-          aria-description={statusLabel ?? undefined}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', snoozed ? `Snoozed ${wakeLabel(thread)}` : '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-description={spokenStatus ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -1111,17 +1118,22 @@ export const ThreadRow = memo(function ThreadRow({
               </div>
             )}
             {!renaming && !tagging && <TagChips thread={thread} />}
-            {!renaming && !tagging && isSnoozed(thread) && (
-              <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
+            {!renaming && !tagging && snoozed && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
                 {`Snoozed ${wakeLabel(thread)}`}
+              </Label>
+            )}
+            {recapLine && !renaming && !tagging && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
+                {recapLine}
               </Label>
             )}
             {compareLabel && !renaming && !tagging && (
               <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
             )}
-            {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
+            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
             {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
+              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
                 {badge}
               </Label>
             )}
@@ -1182,7 +1194,7 @@ export const ThreadRow = memo(function ThreadRow({
                 testId={`pin-${thread.id}`}
                 onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
-              {isSnoozed(thread) ? (
+              {snoozed ? (
                 <SidebarIconButton icon={N.wake} motion="wake" size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
                   onClick={() => void wakeThread(thread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: thread.project_id }))} />
               ) : settleAction ? (
@@ -1399,9 +1411,9 @@ export const ChildRow = memo(function ChildRow({
           <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
             {/* A little quieter than its parent, so the parent stays dominant. */}
             <MarqueeLabel hover={hover} text={thread.title || (delegated ? 'Agent' : 'Subagent')} color={dim ? settledInk(t) : selected ? t.text : ink(t, 0.82)} />
-            {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
+            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
             {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
+              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
                 {badge}
               </Label>
             )}

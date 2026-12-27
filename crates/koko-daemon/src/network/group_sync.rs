@@ -802,8 +802,18 @@ async fn clone_member(
             });
         }
     });
-    let result =
-        clone_remote_with(dir, url, CloneOptions { shallow, progress: Some(progress), cancel: Some(cancel_rx), stall_timeout: None }).await;
+    let result = clone_remote_with(
+        dir,
+        url,
+        CloneOptions {
+            shallow,
+            progress: Some(progress),
+            cancel: Some(cancel_rx),
+            stall_timeout: None,
+            data_dir: Some(state.paths.root.clone()),
+        },
+    )
+    .await;
     state.network.group_sync.clones.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
     result
 }

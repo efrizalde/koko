@@ -1502,6 +1502,16 @@ impl Store {
         })
     }
 
+    /// Set or clear a thread's latest-turn recap (#178) and return the row. The only writer of the
+    /// column: a thread upsert leaves it alone.
+    pub fn thread_set_recap(&self, id: ThreadId, recap: Option<&koko_protocol::TurnRecap>) -> Result<Option<Thread>> {
+        let json = recap.map(serde_json::to_string).transpose()?;
+        self.with(|c| {
+            c.execute("UPDATE threads SET recap = ?2 WHERE id = ?1", params![id.to_string(), json])?;
+            Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
+        })
+    }
+
     /// Settle a thread by hand at `now`: settled until a new turn or reopening, whatever the
     /// auto-settle setting says, with any "Never auto-settle" exemption cleared.
     pub fn thread_settle_manually(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
@@ -3574,7 +3584,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention, problem FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention, problem, recap FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3733,6 +3743,8 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
         last_turn_attention: TurnAttentionPolicy::from_stored(r.get::<_, Option<String>>(39)?.as_deref()),
         problem: ThreadProblem::from_stored(r.get::<_, Option<String>>(40)?.as_deref()),
+        // A recap this build cannot read is none: it only ever describes a past turn.
+        recap: r.get::<_, Option<String>>(41)?.and_then(|json| serde_json::from_str(&json).ok()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
@@ -4636,6 +4648,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -4726,6 +4739,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -4880,6 +4894,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -5039,6 +5054,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -5943,6 +5959,7 @@ mod orchestration_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -6871,6 +6888,7 @@ mod coordinator_upgrade_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,

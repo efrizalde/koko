@@ -1294,6 +1294,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE turn_usage ADD COLUMN fast INTEGER NOT NULL DEFAULT 0;
     COMMIT;
     ",
+    // The latest turn's recap for the attention list (#178), as JSON. Written
+    // only by its own setter, never by a thread upsert.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN recap TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
