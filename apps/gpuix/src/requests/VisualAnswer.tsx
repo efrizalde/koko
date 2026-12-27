@@ -75,7 +75,7 @@ export interface VisualAsk {
   kind: AnswerKind
   agent: string
   draftLabel: string | null
-  state: 'idle' | 'sending' | 'error'
+  state: 'idle' | 'sending' | 'skipping' | 'error'
   approval: ApprovalRequest | null
   interacted: () => void
   draft: (value: unknown, label?: string) => void
@@ -90,12 +90,12 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
   const agent = agentName(provider)
   const kind = answerKind(visual.ask?.schema ?? null)
   const draft = drafts.get(visual.id) ?? null
-  const state = visualAnswerPressState(visual.id)
+  const state = visualAnswerPressState(identity)
   const waiting = !!visual.ask && !!approval && !record
   const late = !!visual.ask && record?.status === 'timed_out' && !!draft
   const send = async () => {
     const current = drafts.get(visual.id)
-    if (!current || !claimVisualAnswerPress(visual.id)) return
+    if (!current || !claimVisualAnswerPress(identity, 'send')) return
     changed()
     offerVisualAnswerLine(identity, 'busy', kind === 'settings' ? `Applying ${current.label}.` : `Sending ${current.label}.`)
     try {
@@ -106,8 +106,8 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
         drafts.delete(visual.id)
         offerVisualAnswerLine(identity, 'receipt', `Sent ${current.label} as a message in “${visual.title}”.`)
       }
-      finishVisualAnswerPress(visual.id)
-    } catch { failVisualAnswerPress(visual.id); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError) }
+      finishVisualAnswerPress(identity)
+    } catch { failVisualAnswerPress(identity); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError) }
     changed()
   }
   return {
@@ -126,16 +126,17 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
         if (record?.status === 'timed_out') offerVisualAnswerLine(identity, 'late', `${agent} went on without your choice. Send ${drafted} as a message.`)
         else if (!record) offerVisualAnswerLine(identity, 'draft', `${drafted} selected. Press Enter to send it.`)
       }
-      clearVisualAnswerPressError(visual.id)
+      clearVisualAnswerPressError(identity)
       changed()
     },
     submit: () => void send(),
     skip: () => {
-      if (!approval || !claimVisualAnswerPress(visual.id)) return
+      if (!approval || !claimVisualAnswerPress(identity, 'skip')) return
       changed()
+      offerVisualAnswerLine(identity, 'busy', 'Skipping this visual.')
       void respondApproval(approval.id, { decision: 'deny', reason: 'skipped' })
-        .then(() => { finishVisualAnswerPress(visual.id); changed() })
-        .catch(() => { failVisualAnswerPress(visual.id); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError); changed() })
+        .then(() => { finishVisualAnswerPress(identity); changed() })
+        .catch(() => { failVisualAnswerPress(identity); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError); changed() })
     },
   }
 }
@@ -166,7 +167,8 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
   const words = !webHost.available
   const copy = answerBarCopy(webHost.available, ask.kind, ask.agent, ask.draftLabel)
   const light = t.variant === 'light'
-  const sendingNow = ask.state === 'sending'
+  const sendingNow = ask.state === 'sending' || ask.state === 'skipping'
+  const busyLabel = ask.state === 'skipping' ? 'Skipping…' : ANSWER_COPY.sending
   const ready = !!ask.draftLabel && !sendingNow
   const hint = ask.state === 'error' ? ANSWER_COPY.sendError : ask.late ? `${ask.agent} stopped waiting. Send ${ask.draftLabel} as a message.` : copy.hint
   useEffect(() => {
@@ -191,13 +193,13 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
     {!sendingNow && !ask.late && <Button size="sm" variant="ghost" testId="visual-answer-skip" style={{ height: 28 }} onClick={ask.skip}>{ANSWER_COPY.skip}</Button>}
     {words && <Button size="sm" variant="primary" testId="visual-answer-reply" icon={REPLY} style={{ height: 28 }} onClick={onReply}>{copy.replyLabel}</Button>}
     {!words && <div paintTransform={{ initial: false, animate: { opacity: ready || sendingNow ? 1 : 0.45 }, transition: { duration: HOVER_FADE.duration, ease: [...EASE.out] as [number, number, number, number] }, retain: true }} style={{ display: 'flex', flexShrink: 0 }}>
-      <div testId="visual-answer-send" role="button" tabIndex={ready ? 0 : -1} aria-disabled={!ready || undefined} aria-label={sendingNow ? ANSWER_COPY.sending : answerAction(ask.kind, ask.draftLabel)}
+      <div testId="visual-answer-send" role="button" tabIndex={ready ? 0 : -1} aria-disabled={!ready || undefined} aria-label={sendingNow ? busyLabel : answerAction(ask.kind, ask.draftLabel)}
         onClick={ready ? ask.submit : undefined} onKeyDown={e => { if (ready && (e.key === 'enter' || e.key === 'space')) ask.submit() }}
         style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, paddingLeft: 10, paddingRight: 6, borderRadius: 8, cursor: ready ? 'pointer' : 'default',
           backgroundColor: c.acc(light ? 0.14 : 0.3), ...(ready ? { hover: { backgroundColor: c.acc(light ? 0.2 : 0.38) }, active: { backgroundColor: c.acc(light ? 0.24 : 0.24) } } : {}),
           focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 1 } }}>
         {sendingNow && <div aria-hidden style={{ display: 'flex' }}><Spinner size={12} color={c.accentFg} /></div>}
-        <Label color={c.accentFg} size={12} lineHeight={16} weight={600}>{sendingNow ? ANSWER_COPY.sending : answerAction(ask.kind, ask.draftLabel)}</Label>
+        <Label color={c.accentFg} size={12} lineHeight={16} weight={600}>{sendingNow ? busyLabel : answerAction(ask.kind, ask.draftLabel)}</Label>
         {!sendingNow && <div style={{ display: 'flex', borderRadius: 4, boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: c.acc(0.5), inset: true } }}><Kbd keys={['↵']} /></div>}
       </div>
     </div>}

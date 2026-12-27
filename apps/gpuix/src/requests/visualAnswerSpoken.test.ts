@@ -80,6 +80,9 @@ describe('visual answer spoken', () => {
     // Clearing mounts the timed out receipt. It speaks once, then the same choice can draft and send.
     offerVisualAnswerLine(k, 'draft', 'Choice cleared. Choose above, then send it.')
     offerVisualAnswerLine(k, 'timeout', 'Timed out, Claude went on without it in “Layout”.')
+    const cleared = claimVisualAnswerLine(k, 'bar')
+    expect(cleared?.text).toBe('Choice cleared. Choose above, then send it.')
+    advanceVisualAnswerLine(k, cleared!.id)
     const timeout = claimVisualAnswerLine(k, 'receipt')
     expect(timeout?.kind).toBe('timeout')
     advanceVisualAnswerLine(k, timeout!.id)
@@ -108,14 +111,29 @@ describe('visual answer spoken', () => {
     }
   })
 
+  test('a draft change while sending queues behind the failure', () => {
+    const k = key()
+    offerVisualAnswerLine(k, 'busy', 'Sending Layout B.')
+    offerVisualAnswerLine(k, 'draft', 'Layout A selected. Press Enter to send it.')
+    offerVisualAnswerLine(k, 'error', 'Unable to send your choice. Check the connection and send again.')
+    advanceVisualAnswerLine(k, claimVisualAnswerLine(k, 'bar')!.id)
+    const error = claimVisualAnswerLine(k, 'bar')
+    expect(error?.kind).toBe('error')
+    advanceVisualAnswerLine(k, error!.id)
+    expect(claimVisualAnswerLine(k, 'bar')?.text).toBe('Layout A selected. Press Enter to send it.')
+  })
+
   test('one press claim covers Skip and Send until it finishes or fails', () => {
-    const id = `visual-press-${++n}`
-    expect(claimVisualAnswerPress(id)).toBe(true)
-    expect(claimVisualAnswerPress(id)).toBe(false)
-    expect(visualAnswerPressState(id)).toBe('sending')
+    const id = `machine-1:thread:visual-press-${++n}`, otherMachine = `machine-2:thread:visual-press-${n}`
+    expect(claimVisualAnswerPress(id, 'skip')).toBe(true)
+    expect(claimVisualAnswerPress(id, 'send')).toBe(false)
+    expect(visualAnswerPressState(id)).toBe('skipping')
+    expect(claimVisualAnswerPress(otherMachine, 'send')).toBe(true)
+    finishVisualAnswerPress(otherMachine)
     failVisualAnswerPress(id)
     expect(visualAnswerPressState(id)).toBe('error')
-    expect(claimVisualAnswerPress(id)).toBe(true)
+    expect(claimVisualAnswerPress(id, 'send')).toBe(true)
+    expect(visualAnswerPressState(id)).toBe('sending')
     finishVisualAnswerPress(id)
     expect(visualAnswerPressState(id)).toBe('idle')
     failVisualAnswerPress(id)

@@ -48,17 +48,20 @@ const entryFor = (key: string): Entry => {
 
 /** Queue a line. Ask, timeout, and receipt speak once per visual; a draft replaces an undelivered draft,
  *  late line, or ask, so rapid adjustments coalesce to the latest choice, and it queues behind a busy or
- *  failure line still holding instead of dropping. Busy, error, timeout, and receipt supersede an
- *  undelivered ask, draft, or late line, so answering before the ask fills silences it. The timeout is not
- *  final: it never burns the receipt, so a late choice sent as a message still speaks its result. Repeat
- *  busy and error lines are fresh. A receipt or timeout for a visual never seen live creates no entry. */
+ *  failure line still holding instead of dropping. Busy and receipt supersede an undelivered ask, draft,
+ *  or late line, so answering before the ask fills silences it. A failure keeps a draft, late, or timeout
+ *  line behind it. The timeout is not final: it queues behind a late clear line and never burns the
+ *  receipt, so a late choice sent as a message still speaks its result. Repeat busy and error lines are
+ *  fresh. A receipt or timeout for a visual never seen live creates no entry. */
 export function offerVisualAnswerLine(key: string, kind: VisualAnswerLineKind, text: string) {
   if (kind === 'receipt' || kind === 'timeout') {
     const entry = entries.get(key)
     if (!entry?.seen || entry.receiptDone) return
     if (kind === 'timeout') { if (entry.timeoutDone) return; entry.timeoutDone = true }
     else entry.receiptDone = true
-    entry.queue = entry.queue.filter(line => line.kind === 'busy' || line.kind === 'error')
+    entry.queue = entry.queue.filter(line => kind === 'timeout'
+      ? line.kind !== 'ask'
+      : line.kind === 'busy' || line.kind === 'error')
     entry.queue.push({ id: nextId++, kind, text })
     changed()
     return
@@ -80,8 +83,15 @@ export function offerVisualAnswerLine(key: string, kind: VisualAnswerLineKind, t
     entry.queue = entry.queue.filter(line => line.kind !== 'draft' && line.kind !== 'late' && line.kind !== 'ask')
     if (entry.queue.some(line => line.kind === 'receipt')) return
   }
-  if (kind === 'busy' || kind === 'error')
+  if (kind === 'busy')
+    entry.queue = entry.queue.filter(line => line.kind === 'busy' || line.kind === 'error' || line.kind === 'timeout')
+  if (kind === 'error') {
+    const after = entry.queue.filter(line => line.kind === 'draft' || line.kind === 'late' || line.kind === 'timeout')
     entry.queue = entry.queue.filter(line => line.kind === 'busy' || line.kind === 'error')
+    entry.queue.push({ id: nextId++, kind, text }, ...after)
+    changed()
+    return
+  }
   entry.queue.push({ id: nextId++, kind, text })
   changed()
 }
@@ -116,14 +126,16 @@ export function advanceVisualAnswerLine(key: string, lineId: number) {
 
 // ---- one press claim for Send and Skip, so neither races itself or the other ----
 
-const presses = new Map<string, 'sending' | 'error'>()
-export const visualAnswerPressState = (visualId: string): 'idle' | 'sending' | 'error' => presses.get(visualId) ?? 'idle'
-/** Claim the press. False while a send or skip is already running; a failed press may claim again. */
-export function claimVisualAnswerPress(visualId: string): boolean {
-  if (presses.get(visualId) === 'sending') return false
-  presses.set(visualId, 'sending')
+const presses = new Map<string, 'sending' | 'skipping' | 'error'>()
+export const visualAnswerPressState = (identity: string): 'idle' | 'sending' | 'skipping' | 'error' => presses.get(identity) ?? 'idle'
+/** Claim the press for this machine, thread, and visual. False while a send or skip is already running;
+ *  a failed press may claim again. The pressed action mirrors in every mount. */
+export function claimVisualAnswerPress(identity: string, press: 'send' | 'skip'): boolean {
+  const state = presses.get(identity)
+  if (state === 'sending' || state === 'skipping') return false
+  presses.set(identity, press === 'skip' ? 'skipping' : 'sending')
   return true
 }
-export function finishVisualAnswerPress(visualId: string) { presses.delete(visualId) }
-export function failVisualAnswerPress(visualId: string) { presses.set(visualId, 'error') }
-export function clearVisualAnswerPressError(visualId: string) { if (presses.get(visualId) === 'error') presses.delete(visualId) }
+export function finishVisualAnswerPress(identity: string) { presses.delete(identity) }
+export function failVisualAnswerPress(identity: string) { presses.set(identity, 'error') }
+export function clearVisualAnswerPressError(identity: string) { if (presses.get(identity) === 'error') presses.delete(identity) }
