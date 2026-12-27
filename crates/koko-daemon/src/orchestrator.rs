@@ -1752,6 +1752,21 @@ fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
     order
 }
 
+/// Whether a native fork can cut between the last kept turn and the first
+/// dropped turn. Each harness cuts by a different anchor: Claude Code
+/// resumes at the kept turn's last entry, Muse Code cuts after the kept
+/// turn it can name, and the rest fork before the dropped turn. A kept
+/// `/compact` or failed turn records no Claude end anchor, so forking
+/// there would resume the whole session and keep the dropped turns; the
+/// portable handoff carries the kept turns instead.
+fn fork_cut_anchor(kind: ProviderKind, keep: Option<&Checkpoint>, drop: Option<&Checkpoint>) -> bool {
+    match kind {
+        ProviderKind::ClaudeCode => keep.is_some_and(|c| c.provider_turn_end.is_some()),
+        ProviderKind::Muse => keep.is_some_and(|c| c.provider_turn_id.is_some()),
+        _ => drop.is_some_and(|c| c.provider_turn_id.is_some()),
+    }
+}
+
 /// Whether two thread folders are the same directory, resolving symlinks
 /// where the filesystem allows.
 fn same_folder(a: &str, b: &str) -> bool {
@@ -7810,9 +7825,7 @@ impl Orchestrator {
         let driver_supports_fork = self.inner.drivers.get(t.provider.kind).is_some_and(|d| d.supports_fork());
         let anchors = |c: &Checkpoint| TurnAnchors { turn_id: c.provider_turn_id.clone(), previous_end: c.provider_turn_end.clone() };
         let fork_point = match (&target, &previous) {
-            // Muse cuts after a turn it can name. A failed turn or a `/compact` has no name, so the handoff below carries on.
-            (Some(_), Some(p)) if t.provider.kind == ProviderKind::Muse && p.provider_turn_id.is_none() => None,
-            (Some(c), Some(p)) if driver_supports_fork && (c.provider_turn_id.is_some() || p.provider_turn_end.is_some()) => {
+            (Some(c), Some(p)) if driver_supports_fork && fork_cut_anchor(t.provider.kind, Some(p), Some(c)) => {
                 Some(RewindPoint { drop_from: anchors(c), keep_through: Some(anchors(p)) })
             }
             _ => None,
