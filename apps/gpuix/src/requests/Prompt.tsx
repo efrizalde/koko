@@ -3,7 +3,7 @@
 // ignored, it is never answered automatically, and it rises in even right after a keyboard answer (`PanelEnter always`). The value
 // lives in a ref, is cleared after sending and on unmount, and never reaches React state. Spec: `cards/spec.md` §2.
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ApprovalRequest, PromptRequestInput, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { lockLine, passwordCopy, passwordMeta, passwordPurpose, wrongAnswerError } from '../../../../packages/koko-client/src/requestCards.ts'
 import { useApp } from '../state.ts'
@@ -22,6 +22,16 @@ import { agentName } from './model.ts'
 import { RG } from './glyphs.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { someoneIsTyping } from './ui.ts'
+import {
+  clearPromptRequestError,
+  forgetPromptRequestSpoken,
+  offerPromptRequestAsk,
+  offerPromptRequestBusy,
+  offerPromptRequestError,
+  offerPromptRequestNotice,
+  type PromptRequestAction,
+} from './promptRequestSpoken.ts'
+import { usePromptRequestSpoken } from './usePromptRequestSpoken.ts'
 
 /** The provider kind behind the harness's display name in the input ("Claude Code" → `claude-code`), for its mark. */
 export function harnessKind(harness: string): string | undefined {
@@ -39,17 +49,45 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
   const title = useApp((s) => s.threads.find((t) => t.id === approval.thread_id)?.title ?? (s.open.thread?.id === approval.thread_id ? s.open.thread.title : null))
   const provider = harnessKind(input.harness) ?? threadProvider(approval.thread_id)
   const [expanded, setExpanded] = useState(false)
+  const instance = useId()
+  const { spoken, busyAction, error } = usePromptRequestSpoken(approval.id)
+  const meta = passwordMeta(input, title ?? null)
+  const wrong = wrongAnswerError(input)
+  // The ask in the card's own words. The command, the prompt text, and
+  // the fingerprint stay browsable in their wells and never speak.
+  const ask = [
+    count > 1 ? `1 of ${count}.` : '',
+    /[.!?]$/.test(copy.title) ? copy.title : `${copy.title}.`,
+    meta,
+    wrong ?? '',
+    hostKey
+      ? 'Choices: 1 Trust and connect, 2 Don’t connect. Press 1 or 2 to choose. Enter is off for this choice.'
+      : [
+          copy.label ? `Field: ${copy.label}.` : '',
+          copy.hint,
+          input.secret ? lockLine(harnessAgent(input.harness) ?? agentFor(approval)) : '',
+          'Choices: Cancel, Send.',
+        ].filter(Boolean).join(' '),
+  ].filter(Boolean).join(' ')
+  useEffect(() => { offerPromptRequestAsk(approval.id, ask) }, [approval.id, ask])
+  const announcer = <div testId="prompt-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   const header = (
     <RequestHeader
       glyph={RG[copy.glyph]} title={copy.title} badge={count > 1 ? `1 of ${count}` : undefined}
       chip={{ label: input.harness }} chipMark={provider ? <ProviderMark kind={provider} size={12} /> : undefined}
-      meta={passwordMeta(input, title ?? null)}
+      meta={meta}
     />
   )
-  const command = input.command ? <CodeWell command={input.command} expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null
-  if (hostKey) return <HostKeyCard approval={approval} input={input} threadId={threadId} header={header} command={command} />
+  const toggleCommand = () => {
+    const next = !expanded
+    setExpanded(next)
+    offerPromptRequestNotice(approval.id, `expand:${instance}`, next ? 'Showing all lines.' : 'Showing less.')
+  }
+  const command = input.command ? <CodeWell command={input.command} expanded={expanded} onToggle={toggleCommand} /> : null
+  if (hostKey) return <HostKeyCard approval={approval} input={input} threadId={threadId} header={header} command={command} announcer={announcer} />
   return (
     <CardShell testId="prompt-panel" stealFocus={false}>
+      {announcer}
       {header}
       {command}
       {input.prompt && (
@@ -58,12 +96,12 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
           <text style={{ color: k.t.textSecondary, fontFamily: FONT_MONO, fontSize: 11.5, lineHeight: 17, minWidth: 0, userSelect: 'text' }}>{input.prompt.trim()}</text>
         </div>
       )}
-      <PromptField approval={approval} input={input} />
+      <PromptField approval={approval} input={input} busyAction={busyAction} error={error} />
     </CardShell>
   )
 }
 
-function PromptField({ approval, input }: { approval: ApprovalRequest; input: PromptRequestInput }) {
+function PromptField({ approval, input, busyAction, error }: { approval: ApprovalRequest; input: PromptRequestInput; busyAction: PromptRequestAction | null; error: string }) {
   const k = useCardTokens()
   const copy = passwordCopy(input)
   const value = useRef('')
@@ -75,25 +113,37 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
   const ownerRef = useKeyboardOwnerRef()
   const [focused, setFocused] = useState(false)
   const [hasValue, setHasValue] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const busy = busyAction !== null
+  const instance = useId()
   const wrong = wrongAnswerError(input)
   const { renderer } = useGpuix()
   const promptInput = useRef<PublicInstance | null>(null)
   const editMenu = useEditMenu({ value: () => value.current, disabled: busy, secure: input.secret && !revealed, testId: 'prompt-input', elementId: () => promptInput.current?.id ?? null, focus: () => { if (promptInput.current) renderer?.focusElement?.(promptInput.current.id) } })
   const respond = async (send: boolean) => {
-    if (busy || (send && !value.current)) return
-    setBusy(true); setError('')
+    if (send && !value.current) return
+    // The busy offer claims the answer across panes, so a second press
+    // cannot answer over this one, and it mirrors the pressed action.
+    // The value itself never enters the spoken model.
+    const action: PromptRequestAction = send
+      ? { kind: 'send', line: `Sending your ${copy.noun}.` }
+      : { kind: 'cancel', line: 'Cancelling this prompt.' }
+    if (!offerPromptRequestBusy(approval.id, action)) return
     try {
       await respondApproval(approval.id, send ? { decision: 'submit', response: input.secret ? { secret: value.current } : { value: value.current } } : { decision: 'deny' })
       value.current = ''; setHasValue(false)
-    } catch (e) { setError(`${actionFailed(e).replace(/\.$/, '')}. Check the connection and try again.`); setBusy(false) }
+      forgetPromptRequestSpoken(approval.id)
+    } catch (e) { offerPromptRequestError(approval.id, `${actionFailed(e).replace(/\.$/, '')}. Check the connection and try again.`) }
+  }
+  const toggleReveal = () => {
+    const next = !revealed
+    setRevealed(next)
+    offerPromptRequestNotice(approval.id, `reveal:${instance}`, next ? `${copy.noun[0].toUpperCase()}${copy.noun.slice(1)} shown.` : `${copy.noun[0].toUpperCase()}${copy.noun.slice(1)} hidden.`)
   }
   return (
     <>
       {copy.label && <Label color={k.t.textSecondary} size={12} lineHeight={16} weight={500} style={{ marginTop: 12, paddingLeft: 2 }}>{copy.label}</Label>}
       <FieldShell size="lg" focused={focused} style={{ marginTop: copy.label ? 6 : 12, paddingRight: canReveal ? 4 : undefined }} trailing={canReveal
-        ? <Button variant="ghost" size="sm" testId="prompt-reveal" label={revealed ? `Hide ${copy.noun}` : `Show ${copy.noun}`} onClick={() => setRevealed((v) => !v)}>{revealed ? 'Hide' : 'Show'}</Button>
+        ? <Button variant="ghost" size="sm" testId="prompt-reveal" disabled={busy} label={revealed ? `Hide ${copy.noun}` : `Show ${copy.noun}`} onClick={toggleReveal}>{revealed ? 'Hide' : 'Show'}</Button>
         : undefined}>
         <div onAuxClick={editMenu.onAuxClick} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
           {!hasValue && (
@@ -105,7 +155,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
             {...{ secure: input.secret && !revealed, spellcheck: false, autocomplete: 'off' }} autoFocus={autoFocus}
             ref={(el) => { ownerRef(el); promptInput.current = el }} testId="prompt-input" aria-label={copy.label ?? copy.placeholder} readOnly={busy}
             onFocus={() => { editableFocus.onFocus(); setFocused(true) }} onBlur={() => { editableFocus.onBlur(); setFocused(false) }}
-            onChange={(e) => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }}
+            onChange={(e) => { value.current = e.value ?? ''; setHasValue(!!value.current); clearPromptRequestError(approval.id) }}
             onSubmit={() => void respond(true)}
             style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontFamily: FONT_UI, fontSize: 14, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }}
           />
@@ -124,8 +174,8 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
         left={<HintText>{copy.hint}</HintText>}
         right={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <Button variant="ghost" size="sm" testId="prompt-cancel" disabled={busy} onKeyboard={keyboardAnswer} onClick={() => void respond(false)}>Cancel</Button>
-            <Button variant="primary" size="sm" swap kbd="↵" testId="prompt-send" disabled={busy || !hasValue} onKeyboard={keyboardAnswer} onClick={() => void respond(true)}>{busy ? 'Sending…' : 'Send'}</Button>
+            <Button variant="ghost" size="sm" testId="prompt-cancel" disabled={busy} onKeyboard={keyboardAnswer} onClick={() => void respond(false)}>{busyAction?.kind === 'cancel' ? 'Cancelling…' : 'Cancel'}</Button>
+            <Button variant="primary" size="sm" swap kbd="↵" testId="prompt-send" disabled={busy || !hasValue} onKeyboard={keyboardAnswer} onClick={() => void respond(true)}>{busyAction?.kind === 'send' ? 'Sending…' : 'Send'}</Button>
           </div>
         }
       />
@@ -134,15 +184,44 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
 }
 
 /** "Trust this server?": the fingerprint in a well and two rows, none highlighted. Trusting a host takes a digit or a click. */
-function HostKeyCard({ approval, input, threadId, header, command }: { approval: ApprovalRequest; input: PromptRequestInput; threadId: ThreadId; header: React.ReactNode; command: React.ReactNode }) {
+function HostKeyCard({ approval, input, threadId, header, command, announcer }: { approval: ApprovalRequest; input: PromptRequestInput; threadId: ThreadId; header: React.ReactNode; command: React.ReactNode; announcer: React.ReactNode }) {
   const answer = (confirmed: boolean) => respondApproval(approval.id, { decision: 'submit', response: { confirmed } })
   const choices: Choice[] = [
     { label: 'Trust and connect', testId: 'hostkey-trust', run: () => answer(true) },
     { label: 'Don’t connect', testId: 'hostkey-refuse', run: () => answer(false) },
   ]
   const state = useChoices(approval, threadId, choices, { initial: null, enterInert: true, onEscape: () => true })
+  const { sending, error, highlight } = state.ui
+  const previous = useRef({ sending, highlight })
+  // The rows' shared state already claims the press across panes. Mirror
+  // it into the spoken store: the busy line names the choice pressed,
+  // the failure speaks word for word, and a landed answer forgets the
+  // entry. The fingerprint never enters the model.
+  useEffect(() => {
+    const was = previous.current
+    previous.current = { sending, highlight }
+    if (sending !== null && was.sending !== sending) {
+      const choice = choices[sending]
+      if (choice) offerPromptRequestBusy(approval.id, {
+        kind: sending === 0 ? 'trust' : 'refuse',
+        line: `Sending your choice: ${choice.label}.`,
+      })
+    } else if (sending === null && was.sending !== null && !error) {
+      forgetPromptRequestSpoken(approval.id)
+    }
+    if (highlight >= 0 && highlight !== was.highlight && sending === null) {
+      const choice = choices[highlight]
+      if (choice) offerPromptRequestNotice(approval.id, 'highlight', `${choice.label} highlighted.`)
+    }
+    // choices is rebuilt each render with the same labels.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approval.id, sending, error, highlight])
+  useEffect(() => {
+    if (error) offerPromptRequestError(approval.id, error)
+  }, [approval.id, error])
   return (
     <CardShell testId="prompt-panel" onKey={(e) => (/^[1-9]$/.test(e.key ?? '') || e.key === 'enter' ? state.onKey(e.key!) : false)}>
+      {announcer}
       {header}
       {command}
       <KeyValueWell testId="hostkey-well" rows={[
@@ -150,7 +229,7 @@ function HostKeyCard({ approval, input, threadId, header, command }: { approval:
         ...(input.key_type ? [{ key: 'Key', value: input.key_type, mono: true }] : []),
         ...(input.fingerprint ? [{ key: 'Fingerprint', value: input.fingerprint, mono: true }] : []),
       ]} />
-      <ChoiceRows approval={approval} title="Trust this server?" choices={choices} state={state} />
+      <ChoiceRows approval={approval} title="Trust this server?" choices={choices} state={state} sendingLive={false} />
       <Hints
         error={state.ui.error}
         left={state.ui.sending !== null ? <HintText>Sending your choice…</HintText> : <><Kbd keys={['1']} /><HintText>or</HintText><Kbd keys={['2']} /><HintText>to choose</HintText><HintText>·</HintText><Kbd keys={['↵']} /><HintText>is off for this choice</HintText></>}

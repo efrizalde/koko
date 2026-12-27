@@ -457,7 +457,7 @@ export function DigitKey({ n, highlighted }: { n: number | string; highlighted: 
  * gutter, so the tint runs from x 8 with radius 10 (18 − 8); the lead (digit, checkbox) is centred in a 24 column at x 16, and the
  * label starts at x 50, the header title's edge; trailing glyphs end at W − 16.
  */
-export function OptionRow({ n, label, description, quiet = false, highlighted, dim, sending, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
+export function OptionRow({ n, label, description, quiet = false, highlighted, dim, sending, sendingLive = true, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
   n?: number
   label: Part[]
   /** A small capsule after the label ("Default"). */
@@ -467,6 +467,8 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
   quiet?: boolean
   dim?: boolean
   sending?: boolean
+  /** False when a card announcer already speaks this sending state. */
+  sendingLive?: boolean
   onClick: () => void
   testId?: string
   /** Under the label, inside the row (the decline note field). */
@@ -528,7 +530,7 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
         {children}
       </div>
       {sending
-        ? <Spinner size={14} color={k.highlightFg} />
+        ? <Spinner size={14} color={k.highlightFg} label={sendingLive ? undefined : null} />
         : highlighted && enterHint && !children && !editing ? <Label color={k.highlightFg} size={13} lineHeight={18}>↵</Label> : null}
     </div>
   )
