@@ -10,8 +10,9 @@
 // both or again on return. One mounted card claims each line, a claimant
 // leaving before delivery hands it to a remaining card, and a delivered
 // line never repeats. A busy offer also claims the answer itself, so the
-// second pane cannot submit or decline over the first press. Settling
-// forgets the entry, so nothing speaks after the card is answered.
+// second pane cannot submit or decline over the first press, and it
+// mirrors the pressed action as its busy state. Settling forgets the
+// entry, so nothing speaks after the card is answered.
 
 export type SecretRequestAction = 'save' | 'decline'
 
@@ -25,6 +26,7 @@ export const SECRET_REQUEST_ERROR = 'Unable to send your answer. Check the conne
 interface SecretRequestSpokenEntry {
   line: string
   phase: 'busy' | 'error'
+  action: SecretRequestAction | null
   owner: string | null
   delivered: boolean
   attempt: number
@@ -52,9 +54,15 @@ function setEntry(id: string, entry: SecretRequestSpokenEntry): void {
   notify()
 }
 
-function offer(id: string, line: string, phase: 'busy' | 'error'): void {
+function offer(id: string, line: string, phase: 'busy' | 'error', action: SecretRequestAction | null = null): void {
   const attempt = (entries.get(id)?.attempt ?? 0) + 1
-  setEntry(id, { line, phase, owner: null, delivered: false, attempt })
+  setEntry(id, { line, phase, action, owner: null, delivered: false, attempt })
+}
+
+/** The answer in flight for this card, in every pane showing it. */
+export function secretRequestBusyAction(id: string): SecretRequestAction | null {
+  const entry = entries.get(id)
+  return entry?.phase === 'busy' ? entry.action : null
 }
 
 /**
@@ -63,7 +71,7 @@ function offer(id: string, line: string, phase: 'busy' | 'error'): void {
  */
 export function offerSecretRequestBusy(id: string, action: SecretRequestAction): boolean {
   if (entries.get(id)?.phase === 'busy') return false
-  offer(id, secretRequestBusyLine(action), 'busy')
+  offer(id, secretRequestBusyLine(action), 'busy', action)
   return true
 }
 

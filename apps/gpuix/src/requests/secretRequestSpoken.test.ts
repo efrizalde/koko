@@ -8,6 +8,7 @@ import {
   offerSecretRequestError,
   releaseSecretRequestSpoken,
   resetSecretRequestSpoken,
+  secretRequestBusyAction,
   secretRequestBusyLine,
   secretRequestSpokenEntries,
 } from './secretRequestSpoken.ts'
@@ -35,12 +36,31 @@ test('one pane claims the line, a leaving owner hands it over, delivered never r
   expect(claimSecretRequestSpoken('approval-a', 'pane-b')).toBe('delivered')
 })
 
-test('a second press cannot submit or decline over the first, in either pane', () => {
-  expect(offerSecretRequestBusy('approval-a', 'save')).toBe(true)
+test('a press mirrors its busy action to the other pane and refuses a second press', () => {
+  // Press Decline in pane A: pane B reads the same busy action, so it
+  // disables its field and buttons and labels the primary Declining.
+  expect(secretRequestBusyAction('approval-a')).toBeNull()
+  expect(offerSecretRequestBusy('approval-a', 'decline')).toBe(true)
+  expect(secretRequestBusyAction('approval-a')).toBe('decline')
+  // A press in pane B is refused and cannot flip the mirrored action.
   expect(offerSecretRequestBusy('approval-a', 'save')).toBe(false)
   expect(offerSecretRequestBusy('approval-a', 'decline')).toBe(false)
+  expect(secretRequestBusyAction('approval-a')).toBe('decline')
   // A different card is its own answer.
-  expect(offerSecretRequestBusy('approval-b', 'decline')).toBe(true)
+  expect(offerSecretRequestBusy('approval-b', 'save')).toBe(true)
+  expect(secretRequestBusyAction('approval-b')).toBe('save')
+})
+
+test('a failure releases the mirrored busy action for retry in either pane', () => {
+  expect(offerSecretRequestBusy('approval-a', 'decline')).toBe(true)
+  expect(secretRequestBusyAction('approval-a')).toBe('decline')
+  offerSecretRequestError('approval-a')
+  expect(secretRequestBusyAction('approval-a')).toBeNull()
+  // Retry from the other pane mirrors the new action.
+  expect(offerSecretRequestBusy('approval-a', 'save')).toBe(true)
+  expect(secretRequestBusyAction('approval-a')).toBe('save')
+  forgetSecretRequestSpoken('approval-a')
+  expect(secretRequestBusyAction('approval-a')).toBeNull()
 })
 
 test('a failure releases the press, and a repeat failure is a fresh line', () => {
