@@ -647,7 +647,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         return client ? loadPickerRefusals(client, target, projectId ?? undefined) : {}
       }}
       onReloadModels={(force) => machine.machineId ? loadMachineLists(machine.machineId, force, machine.chosen?.projectId) : loadProviders(force, projectId ?? undefined).then(() => {})}
-      machinePicker={<>{machine.show && <MachinePicker target={machine} />}{extras.footer}</>}
+      machinePicker={<><MachinePicker target={machine} />{extras.footer}</>}
       uploadMachine={machine.remote ? machine.machineId : undefined}
       uploadWaits={machine.remote && !machine.reachable}
       agentsOn={machine.remote ? machine.chosen?.name : undefined}
