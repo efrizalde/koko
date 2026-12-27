@@ -374,8 +374,10 @@ impl AcpFlavor for Cursor {
     }
 
     // In Full access Koko allows whatever Cursor's ACP asks; Auto reaches the user if the agent asks.
-    fn auto_permission(&self, mode: PermissionMode, request: &RequestPermissionRequest, _cwd: &Path) -> Option<RequestPermissionResponse> {
-        if mode != PermissionMode::FullAccess {
+    // A catastrophic recursive delete (#746) is never answered here: the card asks, and the
+    // allow-always preference below must not remember it.
+    fn auto_permission(&self, mode: PermissionMode, request: &RequestPermissionRequest, cwd: &Path) -> Option<RequestPermissionResponse> {
+        if mode != PermissionMode::FullAccess || acp::catastrophic_target(&request.tool_call.fields, cwd).is_some() {
             return None;
         }
         let options = &request.options;
@@ -670,6 +672,16 @@ mod flavor_tests {
         assert_eq!(allow(ApprovalDecision::AllowOnce, &every_kind).as_deref(), Some("allow-once"));
         assert_eq!(allow(ApprovalDecision::AllowAlways, &every_kind).as_deref(), Some("allow-always"));
         assert_eq!(allow(ApprovalDecision::AllowOnce, &every_kind[2..3]).as_deref(), Some("allow-always"));
+    }
+
+    #[test]
+    fn full_access_never_auto_answers_a_catastrophic_recursive_delete() {
+        let options =
+            vec![option("allow-once", PermissionOptionKind::AllowOnce), option("allow-always", PermissionOptionKind::AllowAlways)];
+        let fields = ToolCallUpdateFields::new().title("Run rm").kind(ToolKind::Execute).raw_input(json!({ "command": "rm -rf ~" }));
+        let request = RequestPermissionRequest::new("s1", ToolCallUpdate::new("t1", fields), options);
+        // Not the allow-always preference, not allow-once: the card asks.
+        assert!(Cursor.auto_permission(PermissionMode::FullAccess, &request, Path::new("/home/ana/repo")).is_none());
     }
 
     #[test]

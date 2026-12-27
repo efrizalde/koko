@@ -480,3 +480,75 @@ async fn switching_to_full_access_leaves_a_waiting_catastrophic_delete_to_the_pe
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].input["koko_local_confirm"], json!(true));
 }
+
+#[tokio::test]
+async fn an_acp_wrapped_catastrophic_delete_is_marked_and_refused_remotely() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::Cursor, PermissionMode::FullAccess).await;
+    // The ACP card shape: the command sits under `raw`, not at the top level.
+    let request = DriverEvent::PermissionRequest {
+        request_id: "acp-home".into(),
+        tool_call_id: Some("call-acp-home".into()),
+        tool_name: "execute".into(),
+        input: json!({
+            "title": "Run rm -rf ~",
+            "raw": { "command": "rm -rf ~" },
+            "locations": [],
+            "options": [
+                { "id": "once", "name": "Allow once", "kind": "AllowOnce" },
+                { "id": "always", "name": "Allow always", "kind": "AllowAlways" },
+            ],
+        }),
+        summary: "run: rm -rf ~".into(),
+        suggestions: vec![],
+    };
+    fixture.orchestrator.handle_driver_event(thread.id, &live, request).await.unwrap();
+    assert!(responses.lock().await.is_empty(), "Full access does not answer it");
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap().pop().expect("the delete asks");
+    assert_eq!(card.input["koko_local_confirm"], json!(true), "marked for local confirmation");
+    assert_eq!(card.input["koko_plan_read_once"], json!(true), "approves once");
+    let kinds: Vec<_> = card.input["options"].as_array().unwrap().iter().map(|option| option["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["AllowOnce"], "no remembered grant is offered");
+
+    let error = fixture.orchestrator.respond_approval_from(card.id, ApprovalDecision::AllowOnce, false).await.unwrap_err().to_string();
+    assert!(error.contains("only be approved on the computer it runs on"), "{error}");
+    assert!(responses.lock().await.is_empty(), "nothing reached the harness");
+    assert!(!fixture.store.approval_get(card.id).unwrap().unwrap().1, "the card still waits");
+}
+
+#[tokio::test]
+async fn a_noted_catastrophic_delete_with_a_non_object_input_is_marked_and_left_waiting() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised).await;
+    // The harness hook noted the held call; its permission request carries a bare string input.
+    let notice = DriverEvent::Notice {
+        level: NoticeLevel::Warning,
+        text: "Asking before this command runs: it recursively deletes /srv/data.".into(),
+        data: Some(json!({ koko_drivers::catastrophic::NOTICE_KEY: { "tool_call_id": "call-noted", "target": "/srv/data" } })),
+    };
+    fixture.orchestrator.handle_driver_event(thread.id, &live, notice).await.unwrap();
+    let request = DriverEvent::PermissionRequest {
+        request_id: "noted".into(),
+        tool_call_id: Some("call-noted".into()),
+        tool_name: "Bash".into(),
+        input: json!("rm -rf *"),
+        summary: "Bash: rm -rf *".into(),
+        suggestions: vec![],
+    };
+    fixture.orchestrator.handle_driver_event(thread.id, &live, request).await.unwrap();
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap().pop().expect("the delete asks");
+    assert_eq!(card.input["koko_local_confirm"], json!(true), "marked for local confirmation");
+    assert_eq!(card.input["koko_plan_read_once"], json!(true), "approves once");
+    assert_eq!(card.input["input"], json!("rm -rf *"), "the original input is kept, wrapped");
+
+    // A paired phone may not approve it.
+    let error = fixture.orchestrator.respond_approval_from(card.id, ApprovalDecision::AllowOnce, false).await.unwrap_err().to_string();
+    assert!(error.contains("only be approved on the computer it runs on"), "{error}");
+
+    // Switching to Full access leaves it waiting for the person.
+    fixture.orchestrator.update_session_fields(set_mode(&thread, PermissionMode::FullAccess)).await.unwrap();
+    assert!(responses.lock().await.is_empty(), "Full access does not answer it");
+    let waiting = fixture.store.approvals_pending(Some(thread.id)).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].input["koko_local_confirm"], json!(true));
+}

@@ -399,3 +399,32 @@ fn a_switch_mode_request_is_a_plan_exit_question_in_the_presented_form() {
         json!({ "outcome": { "outcome": "cancelled" } })
     );
 }
+
+#[test]
+fn full_access_never_auto_answers_a_catastrophic_recursive_delete() {
+    let cwd = Path::new("/home/ana/repo");
+    let execute = |raw_input: Value| ToolCallUpdateFields::new().kind(ToolKind::Execute).raw_input(raw_input);
+    // The plain spelling, nested under a wrapper, and as an argv array all ask, in every mode.
+    for raw in [
+        json!({ "command": "rm -rf ~" }),
+        json!({ "raw": { "command": "rm -rf ~" } }),
+        json!({ "input": { "cmd": ["rm", "-rf", "~"] } }),
+        json!({ "command": "rm -rf /home/ana/repo" }),
+        json!({ "command": "rm -rf *" }),
+    ] {
+        let fields = execute(raw.clone());
+        for mode in PermissionMode::ALL {
+            assert_eq!(auto_decision(mode, &fields, cwd), None, "{mode:?} {raw}");
+        }
+        // Even when the agent only offers a remembered grant, nothing is auto-selected.
+        let always_only = vec![PermissionOption::new(
+            agent_client_protocol::schema::v1::PermissionOptionId::new("always"),
+            "Allow always",
+            PermissionOptionKind::AllowAlways,
+        )];
+        assert!(auto_response(PermissionMode::FullAccess, &fields, cwd, &always_only, None).is_none(), "{raw}");
+    }
+    // An ordinary delete inside the workspace is still answered in Full access.
+    let ordinary = execute(json!({ "command": "rm -rf ./target" }));
+    assert_eq!(auto_decision(PermissionMode::FullAccess, &ordinary, cwd), Some(ApprovalDecision::AllowOnce));
+}

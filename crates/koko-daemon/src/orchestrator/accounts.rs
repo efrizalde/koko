@@ -176,19 +176,10 @@ impl Orchestrator {
         {
             return Some(target);
         }
-        let command = match input.get("command")? {
-            serde_json::Value::String(command) => command.clone(),
-            // An argument vector (`["bash", "-lc", "rm -rf ~"]`): quoted back into one line.
-            serde_json::Value::Array(parts) => parts
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(
-                    |part| if part.contains(char::is_whitespace) { format!("'{}'", part.replace('\'', "'\\''")) } else { part.to_string() },
-                )
-                .collect::<Vec<_>>()
-                .join(" "),
-            _ => return None,
-        };
+        // The command may sit at the top level or nested under an ACP card's `raw` wrapper
+        // (`{title, raw, locations, options}`): read it the way the drivers do, or the card
+        // would carry no local-confirm marker and a phone could approve it.
+        let command = koko_drivers::catastrophic::command_from_input(input)?;
         let scope = koko_drivers::catastrophic::DeleteScope {
             cwd: thread.cwd.clone(),
             home: Some(crate::usage::user_home().to_string_lossy().into_owned()),

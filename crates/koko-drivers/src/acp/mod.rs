@@ -68,7 +68,7 @@ use crate::binary::resolve;
 use crate::{AgentSession, DriverError, DriverEvent, NativeToolBridge, Result, SessionConfig, SpawnedSession};
 
 pub(crate) use content::{blocks_with_guide, command_update, mcp_servers, merge_text_blocks, option_list, prompt_blocks, tool_name};
-pub(crate) use permission::{Ask, PlanExitAsk, auto_response, cancelled, card_summary, permission_response, selected};
+pub(crate) use permission::{Ask, PlanExitAsk, auto_response, cancelled, card_summary, catastrophic_target, permission_response, selected};
 pub(crate) use startup::{Startup, fail_startup, rejects_arguments, remember_stderr, stderr_text};
 pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_STALL, LOAD_TIMEOUT, SessionCommand};
 #[cfg(test)]

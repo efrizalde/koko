@@ -123,6 +123,14 @@ pub(super) fn option_kind_is(option: &serde_json::Value, wanted: &str) -> bool {
 /// harness's allow-always options removed so no client offers a grant the
 /// daemon would not honor.
 pub(super) fn plan_read_once_input(mut input: serde_json::Value) -> serde_json::Value {
+    // The marker must always land: a non-object input (a bare command string, an argv array)
+    // is wrapped so the stamp, and any marker stamped after it, has an object to sit in.
+    // An unmarked card could be approved remotely or answered by Full access (#746).
+    if !input.is_object() {
+        let mut object = serde_json::Map::new();
+        object.insert("input".into(), input);
+        input = serde_json::Value::Object(object);
+    }
     if let Some(object) = input.as_object_mut() {
         object.insert(PLAN_READ_ONCE.into(), serde_json::Value::Bool(true));
         if let Some(serde_json::Value::Array(options)) = object.get_mut("options") {

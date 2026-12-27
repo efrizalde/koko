@@ -51,6 +51,59 @@ pub fn confirmation_reason(target: &str) -> String {
     )
 }
 
+/// The command a tool's input runs: a `command`/`cmd` string, or an argv array quoted word by word, at
+/// the top level or one wrapper down (`raw`, `input`, `arguments`, ...), as agents spell it. An ACP
+/// permission card wraps the agent's raw input under `raw`, so the daemon reads the command through
+/// this same extraction instead of only a top-level `command`.
+pub fn command_from_input(input: &serde_json::Value) -> Option<String> {
+    fn command_in(record: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+        for key in ["command", "cmd"] {
+            match record.get(key) {
+                Some(serde_json::Value::String(text)) if !text.trim().is_empty() => return Some(text.clone()),
+                Some(serde_json::Value::Array(words)) if !words.is_empty() => {
+                    let words: Vec<String> = words.iter().map(|word| shell_quote(&word_text(word))).collect();
+                    return Some(words.join(" "));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    match input {
+        serde_json::Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+        serde_json::Value::Array(words) if !words.is_empty() => {
+            Some(words.iter().map(|word| shell_quote(&word_text(word))).collect::<Vec<_>>().join(" "))
+        }
+        serde_json::Value::Object(record) => command_in(record).or_else(|| {
+            ["raw", "raw_input", "rawInput", "input", "arguments", "args", "params", "parameters", "metadata", "tool_input", "toolInput"]
+                .iter()
+                .filter_map(|key| record.get(*key))
+                .find_map(command_from_input)
+        }),
+        _ => None,
+    }
+}
+
+fn word_text(word: &serde_json::Value) -> String {
+    match word {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// One argv word as the shell would need it typed: quoted when it holds a space or a shell character.
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '+' | '@' | '%' | ',' | '~' | '^'))
+    {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 /// System directories, by their path below the root, compared without case.
 const UNIX_SYSTEM: &[&str] = &[
     "bin",

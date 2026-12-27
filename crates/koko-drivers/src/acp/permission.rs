@@ -25,11 +25,29 @@ pub(crate) enum Ask {
 /// there), and an edit inside the workspace in Accept edits. Auto's requests are the agent's own
 /// classifier refusing something, so they always reach the user.
 pub(crate) fn auto_decision(mode: PermissionMode, fields: &ToolCallUpdateFields, cwd: &Path) -> Option<ApprovalDecision> {
+    // No mode waives a catastrophic recursive delete (#746): it falls through to a card, where the
+    // daemon marks it for confirmation on this computer only. Full access answering here would run
+    // it unasked, and an allow-always pick would remember it.
+    if catastrophic_target(fields, cwd).is_some() {
+        return None;
+    }
     match mode {
         PermissionMode::FullAccess => Some(ApprovalDecision::AllowOnce),
         PermissionMode::AcceptEdits if is_workspace_edit(fields, cwd) => Some(ApprovalDecision::AllowOnce),
         _ => None,
     }
+}
+
+/// The catastrophic target this request's command recursively deletes, if any (#746), resolved from
+/// the thread's folder as both the working directory and the workspace, with the user's home.
+pub(crate) fn catastrophic_target(fields: &ToolCallUpdateFields, cwd: &Path) -> Option<String> {
+    let command = fields.raw_input.as_ref().and_then(crate::catastrophic::command_from_input)?;
+    let scope = crate::catastrophic::DeleteScope {
+        cwd: cwd.to_string_lossy().into_owned(),
+        home: std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|home| !home.is_empty()),
+        workspace: Some(cwd.to_string_lossy().into_owned()),
+    };
+    crate::catastrophic::catastrophic_delete(&command, &scope)
 }
 
 /// An edit, delete or move whose every named path lies inside `cwd`: each of its `locations` and each
@@ -390,7 +408,7 @@ fn is_generic_title(title: &str, kind: Option<ToolKind>) -> bool {
 fn concrete_target(fields: &ToolCallUpdateFields, cwd: &Path) -> Option<String> {
     match fields.kind {
         Some(ToolKind::Execute) => {
-            let command = fields.raw_input.as_ref().and_then(input_command)?;
+            let command = fields.raw_input.as_ref().and_then(crate::catastrophic::command_from_input)?;
             let command = command.lines().map(str::trim).find(|line| !line.is_empty())?;
             Some(format!("run: {}", mask_secrets(command)))
         }
@@ -516,51 +534,6 @@ fn display_path(path: &Path, cwd: &Path) -> String {
 fn relative_to(path: &Path, cwd: &Path) -> Option<PathBuf> {
     let relative = |root: &Path| path.strip_prefix(root).ok().filter(|rest| rest.components().next().is_some()).map(Path::to_path_buf);
     relative(cwd).or_else(|| cwd.canonicalize().ok().and_then(|root| relative(&root)))
-}
-
-/// The command a tool's input runs: a `command`/`cmd` string, or an argv array quoted word by word, at
-/// the top level or one wrapper down (`raw`, `input`, `arguments`, …), as agents spell it.
-fn input_command(input: &Value) -> Option<String> {
-    fn command_in(record: &serde_json::Map<String, Value>) -> Option<String> {
-        for key in ["command", "cmd"] {
-            match record.get(key) {
-                Some(Value::String(text)) if !text.trim().is_empty() => return Some(text.clone()),
-                Some(Value::Array(words)) if !words.is_empty() => {
-                    let words: Vec<String> = words.iter().map(|word| shell_quote(&word_text(word))).collect();
-                    return Some(words.join(" "));
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-    let record = input.as_object()?;
-    command_in(record).or_else(|| {
-        ["raw", "raw_input", "rawInput", "input", "arguments", "args", "params", "metadata"]
-            .iter()
-            .filter_map(|key| record.get(*key).and_then(Value::as_object))
-            .find_map(command_in)
-    })
-}
-
-fn word_text(word: &Value) -> String {
-    match word {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
-
-/// One argv word as the shell would need it typed: quoted when it holds a space or a shell character.
-fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '+' | '@' | '%' | ',' | '~' | '^'))
-    {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
 }
 
 /// Display text with secret-looking values masked: the redaction diagnostics already use (query values
