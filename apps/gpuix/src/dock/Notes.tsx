@@ -27,6 +27,7 @@ import { TaskWindow, type TaskWindowEntry } from '../tasks/TaskWindow.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { ErrorLine, Section } from './parts.tsx'
 import { groupNotes, noteAuthor, noteSnippet } from '../../../../packages/koko-client/src/notesHistory.ts'
+import { notesPaneSpoken } from './notesPaneSpoken.ts'
 
 export function ScopeHeader({ thread, action }: { thread: Thread; action: React.ReactNode }) {
   const name = useApp(s => s.projects.find(p => p.id === thread.project_id)?.name)
@@ -65,7 +66,9 @@ export function NotesPane({ thread }: { thread: Thread }) {
     openQuickNote()
   }
   entries.push({ key: 'footer', height: 40, render: () => <DockFooter testId="dock-all-notes" onClick={all}>Show all in Notes</DockFooter> })
-  return <div testId="dock-notes" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+  const spoken = notesPaneSpoken(loaded, error != null, project ? projectName ?? 'this project' : 'Global', sections.map(({ label, notes: items, count }) => ({ label, count, shown: items.length })))
+  return <div testId="dock-notes" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
+    <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <ScopeHeader thread={thread} action={<IconButton icon={DOCK_ICONS.noteAdd} motion="newNote" size="sm" label="New note" testId="dock-new-note" onClick={quick} />} />
     <DockSection label="This thread">{own && !isEmptyThreadNote(own) && <Tip label="Open in Notes" side="top" size={24}><IconButton icon={ARROW_UP_RIGHT} motion="openNotes" size="sm" glyph={14} label="Open in Notes" onClick={() => openNote(own.id)} /></Tip>}</DockSection>
     <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 16 }}><ThreadNote key={thread.id} threadId={thread.id} noteId={own?.id} /></div>
