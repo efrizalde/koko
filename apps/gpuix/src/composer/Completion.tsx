@@ -706,12 +706,12 @@ export function useCompletion({
   }
 
   /**
-   * Shift+Enter on a skill row (#857): the trigger is replaced by the skill's instructions as plain text, front matter left
+   * Shift+Enter on a skill row (#857), a plugin row in the `@` list included: the trigger is replaced by the skill's instructions as plain text, front matter left
    * out, in one undoable edit, so the person edits exactly what the agent gets. The read goes through `skills.read`, which
    * opens only a skill that machine lists for this chat. If the typed trigger changed while it loaded, nothing is replaced.
    */
-  const insertSkillText = (item: Extract<Item, { type: 'skill' }>) => {
-    const trigger = skill ?? slash
+  const insertSkillText = (item: Extract<Item, { type: 'skill' | 'plugin' }>) => {
+    const trigger = skill ?? slash ?? mention
     const client = listClient()
     if (!trigger || !provider || skillText) return
     if (!client) {
@@ -798,7 +798,7 @@ export function useCompletion({
       return true
     }
     const highlighted = items[index]
-    if (key === 'enter' && shift && !ctrl && !alt && !cmd && highlighted?.type === 'skill') {
+    if (key === 'enter' && shift && !ctrl && !alt && !cmd && (highlighted?.type === 'skill' || (highlighted?.type === 'plugin' && highlighted.skill.path !== COMPUTER_MENTION_PATH))) {
       insertSkillText(highlighted)
       return true
     }
@@ -1114,6 +1114,7 @@ function CompletionList({
                 title: itemTitle(item),
                 preview: item.type === 'attachment' ? item.preview : null,
                 icon: <RowIcon item={item} active={i === index} />,
+                hint: item.type === 'plugin' && item.skill.path !== COMPUTER_MENTION_PATH && (skillText === item.skill.path || (i === index && !skillText)) ? <SkillTextHint loading={skillText === item.skill.path} /> : undefined,
                 trail: <Trailing item={item} projectName={projectName} scopeLabel={item.type === 'note' ? noteScopeLabel(item.note, lookups.projects as never, lookups.threads as never) : ''} />,
               }))}
               active={index}
@@ -1182,10 +1183,8 @@ function CompletionList({
                       </Label>
                     )}
                   </div>
-                  {item.type === 'skill' && (skillText === item.skill.path || (active && !skillText)) && (
-                    <div testId={skillText === item.skill.path ? 'completion-skill-text-loading' : 'completion-insert-text'} style={{ display: 'flex', flexShrink: 0 }}>
-                      <Label color={muted(t, 0.45)} size={13}>{skillText === item.skill.path ? 'Inserting text…' : '⇧↩ Insert as text'}</Label>
-                    </div>
+                  {(item.type === 'skill' || (item.type === 'plugin' && item.skill.path !== COMPUTER_MENTION_PATH)) && (skillText === item.skill.path || (active && !skillText)) && (
+                    <SkillTextHint loading={skillText === item.skill.path} />
                   )}
                   <Trailing item={item} projectName={projectName} scopeLabel={item.type === 'note' ? noteScopeLabel(item.note, lookups.projects as never, lookups.threads as never) : ''} />
                   {isAttached && <AttachedMark testId={`completion-attached-${i}`} />}
@@ -1230,6 +1229,14 @@ function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: 
     </div>
     default: return <Label color={muted(t, 0.55)} size={13} style={{ flexShrink: 0 }}>{skillSourceLabel(item.skill)}</Label>
   }
+}
+
+/** Shift+Enter on a skill row, named where the choice is made; the same slot reads as loading while the text loads. */
+function SkillTextHint({ loading }: { loading: boolean }) {
+  const t = useTheme()
+  return <div testId={loading ? 'completion-skill-text-loading' : 'completion-insert-text'} style={{ display: 'flex', flexShrink: 0 }}>
+    <Label color={muted(t, 0.45)} size={13}>{loading ? 'Inserting text…' : '⇧↩ Insert as text'}</Label>
+  </div>
 }
 
 /** The trailing action of a skill on another machine: "Copy here", then "Copying…" until it lands. The row is the button. */

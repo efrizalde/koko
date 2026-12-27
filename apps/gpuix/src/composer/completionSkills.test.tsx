@@ -314,3 +314,35 @@ test('Shift+Enter on a skill inserts its instructions without front matter, and 
   expect((api!.buildParts() as { type: string }[]).some((part) => part.type === 'skill')).toBe(false)
   h.root.unmount()
 })
+
+test('an attached plugin skill in the @ list shows the Shift+Enter hint and its loading state, and inserts as text', async () => {
+  catalogs.set('local:row-1', [{ ...skill('release-notes', 'Draft release notes'), scope: 'plugin', display_name: 'Release Notes' } as SkillInfo])
+  const h = harness()
+  const initial = '@Release Notes please @rel'
+  h.render(<Probe initial={initial} />)
+  await settle()
+  h.render(<Probe initial={initial} />)
+  expect(h.has('completion-attached-group')).toBe(true)
+  // Move the highlight onto the attached row (the first row) wherever it started.
+  for (let step = 0; step < 12 && !h.rows()[0]?.includes('Insert as text'); step++) {
+    flushSync(() => api!.onKey('down', false))
+    h.render(<Probe initial={initial} />)
+  }
+  expect(h.rows()[0]).toContain('Release Notes')
+  expect(h.rows()[0]).toContain('Insert as text')
+  expect(h.has('completion-insert-text')).toBe(true)
+  expect(h.has('completion-remove-0')).toBe(true)
+  flushSync(() => { expect(api!.onKey('enter', true)).toBe(true) })
+  await settle()
+  h.render(<Probe initial={initial} />)
+  expect(reads.at(-1)).toEqual({ path: '/skills/release-notes', project_id: 'row-1', provider: 'claude-code', instance: 'default', max_bytes: 64 * 1024 })
+  expect(api!.inserting).toBe(true)
+  expect(h.has('completion-skill-text-loading')).toBe(true)
+  expect(h.rows()[0]).toContain('Inserting text')
+  landRead({ content: SKILL_MD })
+  await settle()
+  h.render(<Probe initial={initial} />)
+  expect(api!.text).toBe('@Release Notes please # Release notes\n\nRead the merged pull requests and draft notes.')
+  expect(api!.inserting).toBe(false)
+  h.root.unmount()
+})

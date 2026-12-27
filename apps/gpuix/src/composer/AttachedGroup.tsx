@@ -18,6 +18,8 @@ export interface AttachedRow {
   icon: ReactNode
   /** What stands at the row's right edge while it is not the live row (a path, a project). */
   trail: ReactNode
+  /** A second action the live row offers (Shift+Enter on a skill), or its loading state; stands left of the ×. */
+  hint?: ReactNode
 }
 
 const MEDIA = 20
@@ -92,6 +94,7 @@ export function AttachedGroup({
                     {row.title}
                   </Label>
                 </div>
+                {row.hint}
                 {live ? (
                   <div testId={`completion-remove-${row.index}`} aria-label={`Remove ${row.title}`} style={{ display: 'flex', width: 20, height: 20, marginRight: -4, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: 5, hover: { backgroundColor: controls.ink(light ? 0.08 : 0.1) } }}>
                     <Icon source={G.x} size={12} color={t.textSecondary} />
