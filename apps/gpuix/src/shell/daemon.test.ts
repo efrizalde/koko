@@ -6,6 +6,7 @@ import type { ChildProcess } from 'node:child_process'
 import type { DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
 import { bundledCommand, createLocalDaemonResolver, daemonLaunchEnv, daemonNeedsRestart, daemonPlan, daemonRpc, mayRestartDaemon, preferredDaemonPort, type DaemonDependencies } from './daemon.ts'
 import { settingsRejection, setSettingsRejection } from './settingsRecovery.ts'
+import { lastStartedVersion, setStartupFailure, startupFailure } from './startupRecovery.ts'
 
 const info = { version: '0.9.1', protocol_version: 1, started_at: '2099-01-01T00:00:00Z' } as DaemonInfo
 const fakeChild = () => ({ exitCode: null, signalCode: null }) as ChildProcess
@@ -307,6 +308,26 @@ test('early daemon exit fails instead of reusing a dead startup endpoint', () =>
     launch: async () => ({ exitCode: 1, signalCode: null }) as ChildProcess,
   })
   await expect(resolver()).rejects.toThrow('exited before announcing')
+}))
+
+test('a failed start is kept for the recovery surface with the last version that started, and a later start clears it (#343)', () => fixture(async (root, binary) => {
+  setStartupFailure(null)
+  await writeFile(path.join(root, 'desktop-last-started.json'), JSON.stringify({ version: '0.9.0', at: 1 }))
+  const failing = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, {
+    launch: async () => ({ exitCode: 1, signalCode: null }) as ChildProcess,
+  })
+  await expect(failing()).rejects.toThrow('exited before announcing')
+  expect(startupFailure()).toMatchObject({ version: '0.9.1', lastStarted: '0.9.0' })
+  expect(startupFailure()?.error).toContain('exited before announcing')
+
+  await writeFile(path.join(root, 'daemon.port'), '4321'); await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  const working = createLocalDaemonResolver({ root, binary, version: info.version }, {
+    rpc: (async () => info) as typeof daemonRpc,
+    launch: async () => { throw Error('must never launch') },
+  })
+  await working()
+  expect(startupFailure()).toBeNull()
+  expect(lastStartedVersion(root)).toBe(info.version)
 }))
 
 test('a startup exit over a rejected settings file names the file and keeps the diagnosis for recovery', () => fixture(async (root, binary) => {

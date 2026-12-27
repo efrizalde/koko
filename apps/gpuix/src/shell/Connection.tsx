@@ -35,6 +35,12 @@ import { isCompleted, useFlow } from '../onboarding/flow.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { recoverSettings, settingsRejection, setSettingsRejection, subscribeSettingsRejection } from './settingsRecovery.ts'
+import { releasePage, startupDiagnostics, startupFailure, subscribeStartupFailure, type StartupFailure } from './startupRecovery.ts'
+import { compareVersions } from './platform.ts'
+import { canCheckForUpdates, checkForAppUpdate, installAppUpdate, useAppUpdate } from '../platform/update.ts'
+import { openExternal } from '../settings/external.ts'
+import { copyText } from '../transcript/store.ts'
+import { quitOtherWindows } from '../windows/registry.ts'
 
 
 
@@ -275,6 +281,8 @@ function Unavailable() {
   const [phase, setPhase] = useState<'idle' | 'confirming' | 'busy' | 'done'>('idle')
   const [backup, setBackup] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const failed = useSyncExternalStore(subscribeStartupFailure, startupFailure)
+  if (!rejection && failed) return <StartupFailed failure={failed} />
   if (!rejection) return (
     <Label color={t.textSecondary} size={14} lineHeight={20}>
       This environment is unavailable. Reconnect or choose another machine.
@@ -329,6 +337,38 @@ function Unavailable() {
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+/** Koko's background service didn't start on this computer (#343): the error, and four ways out that need no
+ * daemon. An update only ever moves forward, so a newer release is offered as an update and the last version that
+ * started as its release page. */
+function StartupFailed({ failure }: { failure: StartupFailure }) {
+  const t = useTheme()
+  const update = useAppUpdate((s) => s)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { if (canCheckForUpdates()) void checkForAppUpdate() }, [])
+  const newer = update.version && compareVersions(update.version, failure.version) > 0 ? update.version : null
+  const older = failure.lastStarted && compareVersions(failure.lastStarted, failure.version) < 0 ? failure.lastStarted : null
+  const installing = update.phase === 'installing' || update.downloading
+  const copy = () => { copyText(startupDiagnostics(failure)); setCopied(true) }
+  const quit = () => { void quitOtherWindows(2000).catch(() => []).finally(() => process.exit(0)) }
+  return (
+    <div testId="startup-failed" style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 480, maxWidth: '100%', paddingLeft: 20, paddingRight: 20, paddingTop: 18, paddingBottom: 16, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover }}>
+      <Label color={t.text} size={15} lineHeight={20} weight={600}>{`Koko ${failure.version} couldn’t start`}</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ overflowWrap: 'anywhere' } as never}>{failure.error}</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19}>
+        {newer ? `Koko ${newer} is out. Updating may fix this.` : older ? `Koko ${older} started on this computer. You can download it again.` : 'Try again, or copy the diagnostics for a report.'}
+      </Label>
+      {update.error && update.errorKind === 'install' && <Label color={t.red} size={13} lineHeight={19}>{update.error}</Label>}
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+        <Button testId="startup-quit" variant="ghost" onClick={quit}>Quit</Button>
+        <Button testId="startup-copy" variant="ghost" onClick={copy}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>
+        {older && <Button testId="startup-older" variant="secondary" onClick={() => void openExternal(releasePage(older)).catch(() => {})}>{`Get ${older}`}</Button>}
+        <Button testId="startup-retry" variant={newer ? 'secondary' : 'primary'} onClick={() => void reconnect()}>Try again</Button>
+        {newer && <Button testId="startup-update" variant="primary" busy={installing} onClick={() => void installAppUpdate()}>{`Update to ${newer}`}</Button>}
+      </div>
     </div>
   )
 }
