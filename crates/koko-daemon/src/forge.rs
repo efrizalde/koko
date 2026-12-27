@@ -2,7 +2,46 @@
 use crate::{bitbucket, github, gitlab};
 use anyhow::{Result, bail, ensure};
 use koko_protocol::methods::*;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How long a host's answer to "who is signed in" is reused. Detail reads poll
+/// (a followed pull request reads every minute), and the signed-in account
+/// changes only when its credential does, which also changes the cache key.
+const VIEWER_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// The signed-in account's id per host and credential, so a detail read asks
+/// the host once instead of on every read. Keyed by a hash of the credential,
+/// never the credential itself; a failed lookup is not cached.
+static VIEWERS: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(None);
+
+/// The cache key for one host and credential: the credential only as a hash.
+pub(crate) fn viewer_key(host: &str, credential: &str) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    credential.hash(&mut hasher);
+    format!("{host}:{:x}", hasher.finish())
+}
+
+pub(crate) fn cached_viewer(key: &str, now: Instant) -> Option<String> {
+    let guard = VIEWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.as_ref()?.get(key).filter(|(_, at)| now.duration_since(*at) < VIEWER_TTL).map(|(id, _)| id.clone())
+}
+
+pub(crate) fn remember_viewer(key: String, id: String, now: Instant) {
+    let mut guard = VIEWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    // Bounded: a handful of hosts and credentials in practice; drop stale ones first.
+    if map.len() >= 64 {
+        map.retain(|_, (_, at)| now.duration_since(*at) < VIEWER_TTL);
+        if map.len() >= 64 {
+            map.clear();
+        }
+    }
+    map.insert(key, (id, now));
+}
 
 /// A rename title the host will take: trimmed, non-empty, one line, within the
 /// host's character limit. The words never quote the title back.
@@ -100,6 +139,18 @@ impl Forge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_ids_are_cached_per_host_and_credential_and_expire() {
+        let now = Instant::now();
+        let key = viewer_key("gitlab.test-cache.example", "token-a");
+        assert!(!key.contains("token-a"), "the credential is only hashed into the key");
+        assert_ne!(key, viewer_key("gitlab.test-cache.example", "token-b"), "another credential is another account");
+        assert_eq!(cached_viewer(&key, now), None);
+        remember_viewer(key.clone(), "42".into(), now);
+        assert_eq!(cached_viewer(&key, now + Duration::from_secs(60)).as_deref(), Some("42"));
+        assert_eq!(cached_viewer(&key, now + VIEWER_TTL), None, "expired answers are asked again");
+    }
     #[test]
     fn rename_titles_are_trimmed_bounded_and_never_quoted() {
         assert_eq!(rename_title(Some("  Fix the thing  "), 256, "pull request").unwrap(), "Fix the thing");

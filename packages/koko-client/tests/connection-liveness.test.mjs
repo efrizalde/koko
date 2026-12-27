@@ -359,7 +359,9 @@ test("a resume probe bounds a silent open socket at a few seconds and retries at
   const daemon = fakeDaemon();
   const { client, logs, statuses } = connect(daemon, { probeTimeoutMs: 60_000 });
   const socket = await opened(client, daemon);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Date is mocked too: the probe deadline is read from the real clock, so a
+  // slow runner would shrink the 3s timer below the 2_999 tick and fire early.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   try {
     const probe = client.checkConnection("resume");
     await new Promise(setImmediate);

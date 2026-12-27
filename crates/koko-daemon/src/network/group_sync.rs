@@ -811,6 +811,7 @@ async fn clone_member(
             cancel: Some(cancel_rx),
             stall_timeout: None,
             data_dir: Some(state.paths.root.clone()),
+            claimed: false,
         },
     )
     .await;

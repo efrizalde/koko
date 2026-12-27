@@ -14,6 +14,8 @@ expression: scopes
   - "access:write"
 - - storage.stats
   - "orchestration:read"
+- - assets.pin
+  - "orchestration:operate"
 - - storage.reclaim
   - "orchestration:operate"
 - - diagnostics.unrecognized

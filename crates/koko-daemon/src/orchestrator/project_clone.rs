@@ -19,7 +19,7 @@ use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use uuid::Uuid;
 
 use super::Orchestrator;
-use super::provision::{CloneFailure, CloneFailureKind, CloneOptions, clone_remote_with, resolve_destination, strip_credentials};
+use super::provision::{CloneFailure, CloneFailureKind, CloneOptions, clone_remote_with, physical, resolve_destination, strip_credentials};
 
 /// Finished and failed clones kept for the list; the oldest settled ones go first.
 const KEPT_CLONES: usize = 20;
@@ -30,6 +30,9 @@ pub(super) struct CloneJob {
     url: String,
     space_id: Option<SpaceId>,
     name_given: bool,
+    /// The clone itself finished and only adding the project failed, so the folder is kept and
+    /// a retry tries the add again instead of cloning into a folder that now exists.
+    cloned: bool,
     cancel: Option<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -56,6 +59,31 @@ fn free_folder(wanted: &Path) -> Option<PathBuf> {
     (1..100)
         .map(|n| if n == 1 { wanted.to_path_buf() } else { wanted.with_file_name(format!("{stem}-{n}")) })
         .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
+}
+
+/// One folder, one key, however it is spelled: links in the parent resolved, no trailing slash,
+/// and no case difference on the filesystems that ignore case. Two listed clones never share it.
+fn folder_key(path: &Path) -> String {
+    let physical = physical(path).to_string_lossy().into_owned();
+    if cfg!(any(windows, target_os = "macos")) { physical.to_lowercase() } else { physical }
+}
+
+/// Claim `destination` for one clone by creating it empty. Creating a folder is atomic, so of two
+/// clones aimed at one folder, however spelled, exactly one gets it and the other is refused
+/// before git runs. The clone helper treats the claimed folder as its own (see `claimed`).
+fn claim_folder(destination: &Path) -> Result<()> {
+    match std::fs::create_dir(destination) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(anyhow!("{} already exists. Choose a new folder for the clone.", destination.display()))
+        }
+        Err(error) => Err(anyhow!("Koko couldn't create {}: {error}", destination.display())),
+    }
+}
+
+/// The clone worked and adding it as a project did not. The folder is kept either way.
+fn add_failure(error: anyhow::Error) -> CloneFailure {
+    CloneFailure { kind: CloneFailureKind::Other, detail: format!("The clone finished, but adding it as a project failed: {error:#}") }
 }
 
 /// What a failed clone means for the person, by its class.
@@ -107,6 +135,13 @@ impl Orchestrator {
         if !plain_remote(&url) {
             return Err(anyhow!("Enter a repository address, like https://github.com/org/repo or git@github.com:org/repo."));
         }
+        // Checked before git runs: a clone that finishes into a space that is not there could
+        // only fail at the add step, with its folder kept and nothing a retry could fix.
+        if let Some(space_id) = params.space_id
+            && self.inner.store.space_get(space_id)?.is_none()
+        {
+            return Err(anyhow!("That space no longer exists. Choose another space."));
+        }
         let destination = match params.path.as_deref().map(str::trim).filter(|path| !path.is_empty()) {
             Some(path) => {
                 let dir = resolve_destination(path, &self.inner.paths.root).map_err(|message| anyhow!(message))?;
@@ -124,8 +159,27 @@ impl Orchestrator {
                 free_folder(&wanted).ok_or_else(|| anyhow!("Every folder name for it is taken in {}.", parent.display()))?
             }
         };
+        // A free-chat folder can never become a project, so refuse it here instead of after
+        // the clone. The physical spelling is checked, so a linked parent cannot hide it.
+        if !matches!(self.classify_free_chat_path(&physical(&destination)), Ok(None)) {
+            return Err(anyhow!("Free-chat folders can't be added as a project. Choose another folder."));
+        }
         let parent = destination.parent().ok_or_else(|| anyhow!("That folder has no parent."))?;
         std::fs::create_dir_all(parent).map_err(|error| anyhow!("Koko couldn't create {}: {error}", parent.display()))?;
+        let key = folder_key(&destination);
+        {
+            let clones = self.project_clones();
+            if clones.jobs.values().any(|job| folder_key(Path::new(&job.view.path)) == key && job.view.status != ProjectCloneStatus::Done) {
+                return Err(anyhow!("A clone into {} is already listed. Try it again or dismiss it there.", destination.display()));
+            }
+        }
+        claim_folder(&destination)?;
+        // The claimed folder exists now, so this classification is exact. A refusal hands the
+        // claim back: the folder was empty and made by this start alone.
+        if !matches!(self.classify_free_chat_path(&destination), Ok(None)) {
+            let _ = std::fs::remove_dir(&destination);
+            return Err(anyhow!("Free-chat folders can't be added as a project. Choose another folder."));
+        }
         let name_given = params.name.as_deref().is_some_and(|name| !name.trim().is_empty());
         let name = params
             .name
@@ -147,10 +201,17 @@ impl Orchestrator {
         };
         {
             let mut clones = self.project_clones();
-            if clones.jobs.values().any(|job| job.view.path == view.path && job.view.status != ProjectCloneStatus::Done) {
+            // Rechecked under the lock: a clone listed while this start claimed its folder
+            // (a failed one whose folder was removed, spelled another way) still wins.
+            if clones.jobs.values().any(|job| folder_key(Path::new(&job.view.path)) == key && job.view.status != ProjectCloneStatus::Done) {
+                drop(clones);
+                let _ = std::fs::remove_dir(&destination);
                 return Err(anyhow!("A clone into {} is already listed. Try it again or dismiss it there.", view.path));
             }
-            clones.jobs.insert(id.clone(), CloneJob { view: view.clone(), url, space_id: params.space_id, name_given, cancel: None });
+            clones.jobs.insert(
+                id.clone(),
+                CloneJob { view: view.clone(), url, space_id: params.space_id, name_given, cloned: false, cancel: None },
+            );
             prune(&mut clones);
         }
         self.run_clone(id);
@@ -177,21 +238,66 @@ impl Orchestrator {
     }
 
     pub fn clone_retry(&self, clone_id: &str, shallow: bool) -> Result<ProjectClone> {
-        let view = {
+        // A clone that finished but could not be added keeps its folder: retrying tries the
+        // add again, never a second clone into the folder that is already there. Any other
+        // failed clone claims its folder again, atomically, before git runs.
+        let (view, add_only, problem) = {
             let mut clones = self.project_clones();
             let job = clones.jobs.get_mut(clone_id).ok_or_else(|| anyhow!("That clone is no longer listed."))?;
             if job.view.status != ProjectCloneStatus::Failed {
                 return Err(anyhow!("Only a failed or cancelled clone can be tried again."));
             }
-            if std::fs::symlink_metadata(&job.view.path).is_ok() {
-                return Err(anyhow!("{} exists now. Move it away, or start a new clone into another folder.", job.view.path));
+            let add_only = job.cloned && std::fs::symlink_metadata(&job.view.path).is_ok();
+            if !add_only {
+                // The kept folder is gone (moved away since), so this is a fresh clone.
+                job.cloned = false;
+                job.view.shallow = shallow;
             }
             job.view.status = ProjectCloneStatus::Cloning;
-            job.view.problem = None;
+            let problem = job.view.problem.take();
             job.view.progress = None;
-            job.view.shallow = shallow;
-            job.view.clone()
+            (job.view.clone(), add_only, problem)
         };
+        if add_only {
+            let added = self.add_cloned_project(clone_id, Path::new(&view.path));
+            let mut clones = self.project_clones();
+            let Some(job) = clones.jobs.get_mut(clone_id) else { return Ok(view) };
+            job.view.progress = None;
+            match added {
+                Ok(project_id) => {
+                    job.view.status = ProjectCloneStatus::Done;
+                    job.view.project_id = Some(project_id);
+                }
+                Err(error) => {
+                    job.view.status = ProjectCloneStatus::Failed;
+                    job.view.problem = Some(clone_problem(clone_id, &job.view.url, add_failure(error)));
+                }
+            }
+            return Ok(job.view.clone());
+        }
+        let destination = PathBuf::from(&view.path);
+        let claimed = destination
+            .parent()
+            .map(|parent| std::fs::create_dir_all(parent).map_err(|error| anyhow!("Koko couldn't create {}: {error}", parent.display())))
+            .transpose()
+            .and_then(|_| {
+                claim_folder(&destination).map_err(|error| {
+                    if std::fs::symlink_metadata(&destination).is_ok() {
+                        anyhow!("{} exists now. Move it away, or start a new clone into another folder.", view.path)
+                    } else {
+                        error
+                    }
+                })
+            });
+        if let Err(error) = claimed {
+            // Nothing started: the clone goes back to failed, with the problem it had.
+            let mut clones = self.project_clones();
+            if let Some(job) = clones.jobs.get_mut(clone_id) {
+                job.view.status = ProjectCloneStatus::Failed;
+                job.view.problem = problem;
+            }
+            return Err(error);
+        }
         self.run_clone(clone_id.to_string());
         Ok(view)
     }
@@ -242,18 +348,18 @@ impl Orchestrator {
                 cancel: Some(cancel_rx),
                 stall_timeout: None,
                 data_dir: Some(this.inner.paths.root.clone()),
+                // Start and retry claim the folder before spawning, so it is this clone's to remove.
+                claimed: true,
             };
             let result = clone_remote_with(&dir, &url, options).await;
-            let added = match result {
-                Ok(()) => this.add_cloned_project(&id, &dir).map_err(|error| CloneFailure {
-                    kind: CloneFailureKind::Other,
-                    detail: format!("The clone finished, but adding it as a project failed: {error:#}"),
-                }),
-                Err(failure) => Err(failure),
+            let (added, cloned) = match result {
+                Ok(()) => (this.add_cloned_project(&id, &dir).map_err(add_failure), true),
+                Err(failure) => (Err(failure), false),
             };
             let mut clones = this.project_clones();
             let Some(job) = clones.jobs.get_mut(&id) else { return };
             job.cancel = None;
+            job.cloned = cloned;
             job.view.progress = None;
             match added {
                 Ok(project_id) => {

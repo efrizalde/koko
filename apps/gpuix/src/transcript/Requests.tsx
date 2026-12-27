@@ -27,7 +27,7 @@ import { CoordinatorCard, TidyNotesCard } from '../coordinator/Cards.tsx'
 import { useTidyOffer } from '../coordinator/tidy.ts'
 import { ApprovalCard } from '../requests/ApprovalCard.tsx'
 import { AsyncQuestionPanel, UserInputPanel } from '../requests/Question.tsx'
-import { ExpiredAnswersNotice } from '../requests/ExpiredNotice.tsx'
+import { ExpiredAnswersAnnouncer, ExpiredAnswersNotice } from '../requests/ExpiredNotice.tsx'
 import { clearQuestionDraft, useQuestionDrafts } from '../requests/questionDrafts.ts'
 import { isRowCard } from '../requests/actions.ts'
 import { loginRequestInput, permissionRequestInput, promptRequestInput } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -77,12 +77,13 @@ const ownForm = (a: ApprovalRequest, phase?: string) =>
 export function ThreadRequests() {
   const threadId = useApp((s) => s.selectedId)
   const pane = usePaneAccess()
+  const machineId = useApp((s) => s.selectedMachineId)
   const holder = useApp(s => s.status === 'open' && s.selectedId ? s.selectedMachineId ?? '' : null)
   const ready = useProposalFeed(pane.frozen ? null : holder)
-  return threadId ? <RequestStack key={threadId} threadId={threadId} holder={ready ? holder : null} /> : null
+  return threadId ? <RequestStack key={`${machineId ?? ''}:${threadId}`} threadId={threadId} machineId={machineId} holder={ready ? holder : null} /> : null
 }
 
-function RequestStack({ threadId, holder }: { threadId: string; holder: string | null }) {
+function RequestStack({ threadId, machineId, holder }: { threadId: string; machineId?: string; holder: string | null }) {
   const pane = usePaneAccess()
   const pending = useApp((s) => s.open.pendingApprovals ?? EMPTY)
   const questions = useApp((s) => s.open.pendingQuestions ?? EMPTY)
@@ -132,7 +133,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const showPlan = !!steps && !request && !held && !waiting
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.
   const projectId = useApp((s) => s.open.thread?.id === threadId ? s.open.thread.coordinator_project_id : null)
-  const [tidy, setTidy] = useTidyOffer(projectId)
+  const [tidy, setTidy] = useTidyOffer(projectId, machineId)
   const showTidy = !!projectId && !!tidy?.offer && !request && !held && !waiting
   // Questions a restart cut off, in transcript order; saved typed answers get one restore notice.
   const drafts = useQuestionDrafts()
@@ -175,12 +176,12 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : proposal ? scheduleTitle : 'A question is waiting'
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
   return (
-    <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
+    <><ExpiredAnswersAnnouncer threadId={threadId} /><PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request || showPlan} /></PanelEnter></PanelPresence>
       <PanelPresence show={showPlan}><PanelEnter>{steps && <PlanStrip threadId={threadId} steps={steps} />}</PanelEnter></PanelPresence>
-      <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
+      <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} machineId={machineId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
       <PanelPresence show={showExpired}><PanelEnter><ExpiredAnswersNotice threadId={threadId} expiredKeys={expiredKeys} /></PanelEnter></PanelPresence>
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
@@ -195,7 +196,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
           <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} onHide={() => collapseRequest(questions[0]!.id)} />
         )}
       </PanelEnter></div>}
-    </StackedPanel></PanelPresence>
+    </StackedPanel></PanelPresence></>
   )
 }
 

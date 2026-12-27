@@ -1,12 +1,28 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
-import { splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
+import { createStreamingSplitter, splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
 import { renderMermaidSvg } from './mermaidWorker.ts'
 import { releaseMath, renderMath, formulaColor } from './math.ts'
+import { bloodIdentity } from './blood.ts'
 
 describe('bounded transcript Markdown', () => {
+  test('Blood preserves row identity over UTF-16 code units, including isolated surrogates', () => {
+    for (const text of ['a'.repeat(8192), 'é🪐\ud800\0\r\n'.repeat(4000), 'b'.repeat(262144)]) {
+      let expected = 0x811c9dc5
+      for (let i = 0; i < text.length; i++) expected = Math.imul(expected ^ text.charCodeAt(i), 0x01000193)
+      expect(bloodIdentity(text)).toBe(expected >>> 0)
+    }
+    expect(bloodIdentity('short')).toBeUndefined()
+    expect(bloodIdentity('x'.repeat(262145))).toBeUndefined()
+  })
+  test('line and character limits reset independently across cuts', () => {
+    const prefix = 'a\n'.repeat(31) + 'b'.repeat(8192 - 62)
+    const lines = '\n'.repeat(32)
+    expect(lineChunks(prefix + lines + 'tail')).toEqual([prefix, lines, 'tail'])
+    expect(lineChunks('')).toEqual([''])
+  })
   test('collapsed code counts hidden lines without counting a final newline twice', () => {
     const preview = 'SELECT 1;\n'.repeat(32)
     for (const [tail, expected] of [['COMMIT;', 'Show 1 more line'], ['\nCOMMIT;\n', 'Show 2 more lines']] as const) {
@@ -457,6 +473,26 @@ describe('specialFences & worker diagrams/math', () => {
       settled: '```mermaid\ngraph TD\nA-->B\n```',
       tail: '\nNow typing ```ts\nconst x',
     })
+  })
+  test('streaming skips ordinary lines but respects nesting, CRLF and unfinished fences', () => {
+    const nested = '~~~~md\n```diff\n+literal\n```\n~~~~'
+    const settled = nested + '\n  ```DiFf\r\n' + '+added\r\n'.repeat(300) + '   ````  \r'
+    expect(splitStreamingSettledTail(nested)).toBeNull()
+    expect(splitStreamingSettledTail(settled + '\n\n~~~svg\n<svg>')).toEqual({ settled, tail: '\n~~~svg\n<svg>' })
+    expect(splitStreamingSettledTail(settled + 'x')).toBeNull()
+    expect(splitStreamingSettledTail('$$x$$\r\n\nnext')).toEqual({ settled: '$$x$$\r', tail: '\nnext' })
+  })
+  test('incremental splits reconsider a provisional close and reset after an edit', () => {
+    const split = createStreamingSplitter()
+    const fence = '~~~diff\r\n+x\r\n~~~'
+    expect(split(fence)).toEqual({ settled: fence, tail: '' })
+    expect(split(fence + 'x')).toBeNull()
+    const closed = fence + 'x\n~~~'
+    expect(split(closed + '\nnext')).toEqual({ settled: closed, tail: 'next' })
+    expect(split(closed.replace('diff', 'text') + '\nnext')).toBeNull()
+    for (const text of ['$$a\n+b$$\nrest', '<details>\n~~~\n</details>\n~~~\n</details>\nend', 'a\n\\[x\\]\nmore']) {
+      for (let i = 0; i <= text.length; i++) expect(split(text.slice(0, i))).toEqual(splitStreamingSettledTail(text.slice(0, i)))
+    }
   })
   test('renderMermaid (pele) and renderMath (mathjax) produce valid SVG files with concrete dimensions', async () => {
     const flowSvg = renderMermaidSvg('flowchart LR\n  A[Start] --> B[End]', true)
