@@ -749,7 +749,10 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             return
           }
           // The create runs behind the page switch and can wait on uploads: retain the
-          // draft, persisted and listed, until it answers. A reload in that window
+          // draft, persisted and listed, until it answers. A remote machine that goes away
+          // mid-create gets the chat through this machine's outbox (`createOnMachine`), and the
+          // page already open turns to waiting; a failed queue write shows "This chat could not
+          // start" there with the message kept and Retry, rather than moving the person back. A reload in that window
           // restores it whole; a dispatched turn drops it, flushed, with no duplicate.
           clearQuotedFrom()
           drafts.retain(draftKey, sentToken)
