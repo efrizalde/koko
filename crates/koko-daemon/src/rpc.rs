@@ -131,6 +131,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
                     features.push(koko_protocol::features::FILES_SEARCH_CONTENT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECTS_CLONE_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());

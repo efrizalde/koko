@@ -5039,6 +5039,8 @@ export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
 export const FILES_SEARCH_CONTENT_FEATURE = "files.search_content.v1";
 /** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
+/** The daemon answers `projects.clone.*` (#461). */
+export const PROJECTS_CLONE_FEATURE = "projects.clone.v1";
 /** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 /** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
