@@ -21,7 +21,7 @@ import { threadProvider } from './actions.ts'
 import { agentName } from './model.ts'
 import { RG } from './glyphs.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { patchCardUi, releaseCardUi, retainCardUi, someoneIsTyping, useCardUi } from './ui.ts'
+import { patchCardUi, retainCardUi, someoneIsTyping, useCardUi } from './ui.ts'
 import {
   clearPromptRequestError,
   settlePromptRequestSpoken,
@@ -49,7 +49,7 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
   const title = useApp((s) => s.threads.find((t) => t.id === approval.thread_id)?.title ?? (s.open.thread?.id === approval.thread_id ? s.open.thread.title : null))
   const provider = harnessKind(input.harness) ?? threadProvider(approval.thread_id)
   const expanded = useCardUi(approval.id).expanded
-  useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
+  useEffect(() => retainCardUi(approval.id), [approval.id])
   const instance = useId()
   const { spoken, busyAction, error, landed } = usePromptRequestSpoken(approval.id)
   const meta = passwordMeta(input, title ?? null)

@@ -173,7 +173,7 @@ impl Orchestrator {
 
     /// Change a thread's Older columns with `write` and publish the row. Its place in the list says when it last
     /// changed (`updated_at`), so a move that the person did not ask for keeps that time.
-    fn publish_older(&self, thread_id: ThreadId, write: impl FnOnce(&koko_store::Store) -> Result<()>) -> Result<Thread> {
+    pub(super) fn publish_older(&self, thread_id: ThreadId, write: impl FnOnce(&koko_store::Store) -> Result<()>) -> Result<Thread> {
         let _updates = self.inner.thread_updates.lock().map_err(|_| anyhow!("thread update lock poisoned"))?;
         write(&self.inner.store)?;
         let mut thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
@@ -185,7 +185,8 @@ impl Orchestrator {
 
     /// A turn is starting: the thread reopens. The caller then writes the thread, which publishes it.
     pub(super) fn older_turn_started(&self, thread: &mut Thread) -> Result<()> {
-        // A new turn un-settles normally, quiet check or not.
+        // A new turn un-settles normally, quiet check or not, and its old recap goes (#178).
+        self.recap_turn_started(thread)?;
         self.inner.store.meta_delete_prefix(&format!("quiet_settled:{}", thread.id))?;
         if thread.older_at.take().is_some() {
             self.inner.store.thread_set_older(thread.id, None)?;

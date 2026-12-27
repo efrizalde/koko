@@ -185,13 +185,13 @@ export function RequestBody({ children, style }: { children: ReactNode; style?: 
 }
 
 /** The line that replaces the rows while Koko waits (spinner, what it waits for, the time left), or the green "continuing" line. */
-export function StatusRow({ tone = 'wait', label, trailing, testId }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string }) {
+export function StatusRow({ tone = 'wait', label, trailing, testId, live = true }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; /** False when another surface already speaks this status. */ live?: boolean }) {
   const k = useCardTokens()
   const done = tone === 'done'
   return (
-    <div testId={testId} role="status" aria-label={label} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
+    <div testId={testId} role={live ? 'status' : undefined} aria-label={live ? label : undefined} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} />}
+        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} label={null} />}
       </div>
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{label}</Label>
       {trailing}
@@ -229,12 +229,24 @@ export function Well({ children, indent = 0, style }: { children: ReactNode; ind
   )
 }
 
+/** Whether a well actually clamps at its current length, so a stray primary E on a short or plain well does nothing. */
+export function wellExpandable(well: WellSpec | null): boolean {
+  if (!well) return false
+  switch (well.kind) {
+    case 'command': return clampRows(commandRows(well.command), 6).clamped
+    case 'diff': return well.diff.lines.length > DIFF_LINES
+    case 'plan': return well.plan.split('\n').length > PLAN_LINES
+    case 'text': return well.text.split('\n').length > DIFF_LINES
+    case 'file': case 'notes': case 'grants': return false
+  }
+}
+
 /** "Show all 8 lines or press ⌘E" / "Show less": under a clamped well. */
 export function ExpandLink({ expanded, label, onClick, testId }: { expanded: boolean; label: string; onClick: () => void; testId?: string }) {
   const k = useCardTokens()
   return (
-    <div testId={testId} role="button" aria-label={expanded ? 'Show less' : label} tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
-      style={{ display: 'flex', alignItems: 'center', gap: 4, height: 22, marginTop: 4, alignSelf: 'flex-start', borderRadius: 6, cursor: 'pointer' }}>
+    <div testId={testId} role="button" aria-label={expanded ? 'Show less' : label} aria-expanded={expanded} tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
+      style={{ display: 'flex', alignItems: 'center', gap: 4, height: 22, marginTop: 4, alignSelf: 'flex-start', borderRadius: 6, cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: k.c.focus, outlineOffset: 0 } }}>
       <Icon source={expanded ? T.chevronDown : T.chevronRight} size={12} color={k.t.textTertiary} />
       <Label color={k.t.textSecondary} size={12} lineHeight={16} weight={500}>{expanded ? 'Show less' : label}</Label>
       <Label color={k.t.textTertiary} size={12} lineHeight={16} style={{ marginLeft: 4 }}>or press</Label>
@@ -537,15 +549,16 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
 }
 
 /** The note field inside the Decline row: Return sends, Esc goes back. */
-export function NoteField({ agent, value, onChange, onSend, onBack }: { agent: string; value: string; onChange: (value: string) => void; onSend: () => void; onBack: () => void }) {
+export function NoteField({ agent, value, onChange, onSend, onBack, disabled = false }: { agent: string; value: string; onChange: (value: string) => void; onSend: () => void; onBack: () => void; /** A cancel in flight locks the field in every pane, keys included. */ disabled?: boolean }) {
   return (
     <Collapse open height={37}>
       <div style={{ display: 'flex', marginTop: 7, paddingBottom: 0 }}>
         <TextField
-          label={`Tell ${agent} what to do instead`} testId="approval-note" autoFocus value={value} onChange={onChange}
+          label={`Tell ${agent} what to do instead`} testId="approval-note" autoFocus={!disabled} disabled={disabled} value={value} onChange={onChange}
           placeholder={`Tell ${agent} what to do instead`}
           interceptKeys={['enter', 'escape']}
           onKeyDown={(e) => {
+            if (disabled) { e.preventDefault(); return }
             if (e.key === 'escape') { e.preventDefault(); onBack() } else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); onSend() }
           }}
           shell={{ flexGrow: 1, height: 30, borderRadius: 8 }}
@@ -567,7 +580,7 @@ export function CancelLink({ onClick }: { onClick: () => void }) {
   const k = useCardTokens()
   return (
     <div testId="approval-cancel" role="button" aria-label="Cancel turn" tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 8, paddingRight: 6, borderRadius: 7, cursor: 'pointer', flexShrink: 0, hover: { backgroundColor: k.chipBg } }}>
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 8, paddingRight: 6, borderRadius: 7, cursor: 'pointer', flexShrink: 0, hover: { backgroundColor: k.chipBg }, focusVisible: { outlineWidth: 2, outlineColor: k.c.focus, outlineOffset: 0 } }}>
       <Label color={k.t.textSecondary} size={12} lineHeight={16} weight={500}>Cancel turn</Label>
       <Kbd keys={['esc']} />
     </div>

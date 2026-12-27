@@ -14,7 +14,8 @@ import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
 import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { getCardUi, patchCardUi, settleCardUi } from './ui.ts'
+import { releaseApprovalSilence, settleApprovalSpoken, silenceApprovalSpoken } from './approvalSpoken.ts'
+import { claimCardCancel, claimCardSend, getCardUi, patchCardUi, settleCardCancel, settleCardSend } from './ui.ts'
 
 /** The daemon's summoned cards (sign-in, password prompt, macOS permission): each draws and routes its own rows. */
 export const SUMMONED_TOOLS: ReadonlySet<string> = new Set([LOGIN_REQUEST_TOOL, PROMPT_REQUEST_TOOL, PERMISSION_REQUEST_TOOL])
@@ -45,16 +46,18 @@ export function cardFor(approval: ApprovalRequest): CardModel | null {
 export const SEND_ERROR = 'Unable to send your choice. Check the connection and pick again.'
 
 async function send(approval: ApprovalRequest, decision: ApprovalDecision, row: number, then?: () => void) {
-  const current = getCardUi(approval.id)
-  if (current.sending !== null || current.landed) return
-  patchCardUi(approval.id, { sending: row, error: '', note: false })
+  // One synchronous claim across panes: a decline note sent from both panes sends once.
+  if (!claimCardSend(approval.id, row)) return
   try {
     await respondApproval(approval.id, decision)
-    settleCardUi(approval.id)
+    // Landed: the row and spoken phase stay locked if the sole pane returns
+    // before the approval goes, then bounded idle cleanup takes both.
+    settleCardSend(approval.id)
+    settleApprovalSpoken(approval.id)
     then?.()
-  } catch (e) {
+  } catch {
+    // The card's exact error line is the one failure surface, spoken by its announcer. No toast repeats it.
     patchCardUi(approval.id, { sending: null, error: SEND_ERROR })
-    reportError('Unable to respond', e)
   }
 }
 
@@ -63,8 +66,8 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
   const card = cardFor(approval)
   const row = card?.rows[index]
   if (!card || !row) return false
-  const current = getCardUi(approval.id)
-  if (current.sending !== null || current.landed) return true
+  const ui = getCardUi(approval.id)
+  if (ui.sending !== null || ui.sent || ui.cancelling || ui.cancelled) return true
   if (row.action.kind === 'decline') {
     patchCardUi(approval.id, { note: true, highlight: index, error: '' })
     return true
@@ -77,8 +80,8 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
 /** The decline note went in (Return): a deny that carries the note; harnesses that drop it get it as the next message. */
 export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note: string, keyboard: boolean) {
   const card = cardFor(approval)
-  const current = getCardUi(approval.id)
-  if (!card || current.sending !== null || current.landed) return
+  const ui = getCardUi(approval.id)
+  if (!card || ui.sending !== null || ui.sent || ui.cancelling || ui.cancelled) return
   const reason = note.trim()
   if (keyboard) keyboardAnswer()
   const decision: ApprovalDecision = reason ? { decision: 'deny', reason } : { decision: 'deny' }
@@ -92,16 +95,32 @@ export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note:
     : undefined)
 }
 
-export function cancelTurn(threadId: ThreadId, keyboard = true) {
+/** Cancel the turn. The promise settles when the interrupt does: true when it landed, false after the failure toast. */
+export function cancelTurn(threadId: ThreadId, keyboard = true): Promise<boolean> {
   if (keyboard) keyboardAnswer()
-  interrupt(threadId).catch((e) => reportError('Unable to cancel the turn. Press Esc to try again', e))
+  return interrupt(threadId).then(() => true, (e) => { reportError('Unable to cancel the turn. Press Esc to try again', e); return false })
+}
+
+/**
+ * Cancel from an approval card: claim the shared card state first, so both panes mirror the lock
+ * and no choice, decline, or key starts over the interrupt. Undelivered lines silence while it
+ * runs. A landed cancel speaks nothing more; a failed one releases the silence and the lock, and
+ * the card re-offers its current phase for the retry, never the stale decline prompt.
+ */
+export async function cancelApprovalTurn(approval: ApprovalRequest, threadId: ThreadId, keyboard = true): Promise<void> {
+  if (!claimCardCancel(approval.id)) return
+  silenceApprovalSpoken(approval.id)
+  const landed = await cancelTurn(threadId, keyboard)
+  if (landed) settleApprovalSpoken(approval.id)
+  else releaseApprovalSilence(approval.id)
+  settleCardCancel(approval.id, landed)
 }
 
 export function moveHighlight(approval: ApprovalRequest, dir: 1 | -1): boolean {
   const card = cardFor(approval)
   if (!card) return false
   const ui = getCardUi(approval.id)
-  if (ui.sending !== null || ui.landed || ui.note) return true
+  if (ui.sending !== null || ui.sent || ui.cancelling || ui.cancelled || ui.note) return true
   patchCardUi(approval.id, { highlight: stepHighlight(ui.highlight, dir, card.rows.length) })
   return true
 }
@@ -117,7 +136,8 @@ const overlayOwnsEscape = () => kitOverlayOpen() || getNav().paletteOpen
 export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key: string): boolean {
   if (approval.thread_id !== threadId) return false
   const ui = getCardUi(approval.id)
-  if (ui.landed) return /^[1-9]$/.test(key) || key === 'up' || key === 'down' || key === 'enter' || key === 'escape'
+  // While a cancel runs or has landed the card takes no keys, and Escape must not stop the turn again.
+  if (ui.sent || ui.cancelling || ui.cancelled) return /^[1-9]$/.test(key) || key === 'up' || key === 'down' || key === 'enter' || key === 'escape'
   if (ui.note) return false
   if (/^[1-9]$/.test(key)) return chooseRow(approval, Number(key) - 1, true)
   if (key === 'up') return moveHighlight(approval, -1)
@@ -125,7 +145,7 @@ export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key
   if (key === 'enter') return chooseRow(approval, Math.min(ui.highlight, (cardFor(approval)?.rows.length ?? 1) - 1), true)
   if (key === 'escape') {
     if (overlayOwnsEscape()) return false
-    if (ui.sending === null && !ui.landed) cancelTurn(threadId)
+    void cancelApprovalTurn(approval, threadId)
     return true
   }
   return false

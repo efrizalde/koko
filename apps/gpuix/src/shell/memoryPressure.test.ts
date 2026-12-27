@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { MachineMemory } from '../../../../packages/koko-client/src/types.ts'
-import { breakdownLine, contributorRows, pressureLabel, warningSummary } from './memoryPressure.ts'
+import { breakdownLine, contributorRows, memoryBannerSpoken, pressureLabel, warningSummary } from './memoryPressure.ts'
 
 const gib = 2 ** 30
 const memory: MachineMemory = {
@@ -37,4 +37,16 @@ test('no warning, no summary; diagnostics still report the pressure', () => {
   expect(pressureLabel('unknown')).toBe('Not reported')
   expect(breakdownLine(memory)).toContain('agents ~3.0 GiB')
   expect(breakdownLine({ pressure: 'normal', warning: false, threshold_bytes: 3 * gib })).toBeNull()
+})
+
+test('the spoken warning stays stable while poll numbers move, then re-arms after dismiss or clear', () => {
+  const line = 'Memory pressure is high. Open the largest thread to stop it. Nothing stops on its own.'
+  expect(memoryBannerSpoken(memory, false, false)).toBe(line)
+  expect(memoryBannerSpoken({ ...memory, total_bytes: 5 * gib, agents_bytes: 4 * gib, contributors: [] }, false, true)).toBe(line)
+  expect(memoryBannerSpoken(memory, true, true)).toBe('')
+  expect(memoryBannerSpoken({ ...memory, warning: false }, false, true)).toBe('')
+  expect(memoryBannerSpoken(undefined, false, false)).toBe('')
+  expect(memoryBannerSpoken(undefined, false, true)).toBe(line)
+  expect(memoryBannerSpoken({ ...memory, total_bytes: null }, false, true)).toBe(line)
+  expect(memoryBannerSpoken(memory, false, false)).toBe(line)
 })
