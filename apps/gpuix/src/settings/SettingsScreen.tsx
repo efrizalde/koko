@@ -62,7 +62,7 @@ export const TABS = [
   ['plugins', 'Plugins', 'Your agents’ plugins and marketplaces across machines. Review what they bring, then choose where to install them.', S.plugin, '', 'settingsPlugins'],
   ['projects', 'Projects', 'What happens when a project’s threads settle, and the space its worktrees take.', N.folder, '', 'settingsProjects'],
   ['computer', 'Computer use', 'Let agents read and use apps on your computer.', S.computer, '', 'settingsComputer'],
-  ['browser', 'Browser use', 'Let agents open and use web pages.', N.globe, '', 'settingsBrowser'],
+  ['browser', 'Browser use', 'Let agents open and use web pages.', N.agentBrowser, '', 'settingsBrowser'],
   ['machines', 'Machines', 'Your network: the machines you code on, and which ones can run agents for you.', N.server, '', 'settingsMachines'],
   ['devices', 'Paired devices', 'Phones and other devices that reach all your machines.', S.devices, '', 'settingsDevices'],
   ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'activity', 'settingsBackground'],

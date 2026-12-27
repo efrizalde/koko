@@ -80,7 +80,7 @@ const PANELS: { id: DockTab; label: string; icon: string; motion: IconMotion; wi
   { id: 'review', label: 'Review', icon: A.panelReview, motion: 'panelReview', width: 96 },
   { id: 'links', label: 'PRs & issues', icon: A.panelLinks, motion: 'panelLinks', width: 128 },
   { id: 'devices', label: 'Devices', icon: deviceIcon, motion: 'panelDevices', width: 100 },
-  { id: 'agent-browser', label: 'Agent browser', icon: N.globe, motion: 'panelAgentBrowser', width: 132 },
+  { id: 'agent-browser', label: 'Agent browser', icon: N.agentBrowser, motion: 'panelAgentBrowser', width: 132 },
   { id: 'artifacts', label: 'Artifacts', icon: A.panelArtifacts, motion: 'panelArtifacts', width: 110 },
   { id: 'explorer', label: 'Explorer', icon: A.panelExplorer, motion: 'panelExplorer', width: 110 },
   { id: 'notes', label: 'Notes', icon: A.panelNotes, motion: 'panelNotes', width: 96 },

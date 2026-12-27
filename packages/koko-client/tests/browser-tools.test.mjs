@@ -41,7 +41,7 @@ test("a finished step names the element its result names", () => {
 
 test("rows and summaries count browser calls as the browser", () => {
   assert.equal(toolLine(call("open", { url: "example.com" })).verb, "Opened example.com")
-  assert.equal(toolVisualKind(call("act")), "web")
+  assert.equal(toolVisualKind(call("act")), "browser")
   const done = (tool) => ({ call: call(tool), complete: true, isError: false })
   assert.deepEqual(toolSummaryPhrases([done("open"), done("act")]), ["used the browser 2 times"])
 })

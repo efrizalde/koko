@@ -124,6 +124,8 @@ const ALLOWED: Record<string, string[]> = {
   'git-pull-request': ['pulls', 'Open pull request…', 'Show PRs and issues'],
   'command-line': ['panelTerminal', 'New terminal', 'New terminal on…', 'Open terminal here', 'Shell', 'Open an agent CLI'],
   'app-window-mac': ['panelBrowser', 'Browser'],
+  // Agent browser destination identity in the dock panel and settings row.
+  'browser': ['panelAgentBrowser', 'settingsBrowser'],
   'bubble-chat': ['panelSideChat'],
   // Same action, label in one surface and motion name in another.
   'cancel-01': ['closeFind', 'Close find', 'Close', 'Stays open until you stop it'],

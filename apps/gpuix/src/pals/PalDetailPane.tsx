@@ -1680,7 +1680,7 @@ function BrowserUseCard({ pal }: { pal: Pal }) {
       <div style={{ display: 'flex', flexDirection: 'column', padding: 14, gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flexGrow: 1 }}>
-            <Icon source={N.globe} size={16} color={enabled ? tint : t.textSecondary} />
+            <Icon source={N.agentBrowser} size={16} color={enabled ? tint : t.textSecondary} />
             <Label color={t.text} size={14} lineHeight={18} weight={600}>
               Browser use
             </Label>

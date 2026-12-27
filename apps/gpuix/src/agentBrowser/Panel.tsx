@@ -14,7 +14,7 @@ import { Tabs } from '../kit/Tabs.tsx'
 import { actionParts } from '../live/action.ts'
 import { A } from '../motion/actionGlyphs.ts'
 import { N } from '../nav/glyphs.ts'
-import { Menu, MenuItem, MenuSeparator, Tip } from '../nav/overlay.tsx'
+import { Menu, MenuItem, MenuSeparator } from '../nav/overlay.tsx'
 import { ReloadButton } from '../preview/Chrome.tsx'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { copyText } from '../transcript/store.ts'
@@ -29,7 +29,7 @@ export function AgentBrowserPanel({ thread, machineId }: { thread: Thread; machi
   // With no page there is nothing to size, so the feed is followed here until one shows up.
   const empty = !browserOpen(view)
   useFollowBrowser(thread.id, machineId, empty, 720)
-  if (!view || empty) return <DockEmpty icon={N.globe} title="No page open" body="When the agent opens a page in this chat, it shows here." />
+  if (!view || empty) return <DockEmpty icon={N.agentBrowser} title="No page open" body="When the agent opens a page in this chat, it shows here." />
   return <Browser threadId={thread.id} machineId={machineId} view={view} working={working} />
 }
 
@@ -37,8 +37,13 @@ function Browser({ threadId, machineId, view, working }: { threadId: string; mac
   const t = useTheme()
   const driving = view.driver === 'user'
   const run = (command: BrowserCommand) => browserCommand(threadId, machineId, command)
-  const box = useBoxSize('agent-browser-stage')
-  return <div testId="agent-browser" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+  const box = useBoxSize('agent-browser')
+  // The page keeps its own shape, so a tall panel would leave a void under it.
+  // Size the stage to the page so bar, page and status sit together.
+  const grouped = view.tabs.length > 0 && !view.problem
+  const tabsBar = driving || view.tabs.length > 1 ? 32 : 0
+  const stageHeight = box && grouped ? Math.max(0, Math.min(box.width * view.height / Math.max(1, view.width), box.height - 40 - tabsBar - 30)) : undefined
+  return <div testId="agent-browser" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: t.surface }}>
     <Bar view={view} driving={driving} working={working} run={run} />
     {(driving || view.tabs.length > 1) && <div style={{ display: 'flex', alignItems: 'center', gap: 4, height: 32, flexShrink: 0, paddingLeft: 8, paddingRight: 6, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
       <Tabs testId="agent-browser-tabs" size="sm" markSingle minWidth={0} active={view.active == null ? null : String(view.active)}
@@ -47,13 +52,14 @@ function Browser({ threadId, machineId, view, working }: { threadId: string; mac
         onClose={key => void run({ type: 'close_tab', id: Number(key) })} />
       {driving && <IconButton testId="agent-browser-new-tab" icon={N.plus} motion="addItem" size="sm" label="New tab" onClick={() => void run({ type: 'new_tab' })} />}
     </div>}
-    <div testId="agent-browser-stage" style={{ position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden', backgroundColor: t.surface }}>
+    <div testId="agent-browser-stage" style={{ position: 'relative', ...(grouped ? { height: stageHeight, flexShrink: 0 } : { flexGrow: 1 }), minHeight: 0, overflow: 'hidden', backgroundColor: t.surface }}>
       {view.tabs.length === 0 && <EmptyPage threadId={threadId} machineId={machineId} />}
-      {box && view.tabs.length > 0 && !view.problem && <BrowserPage threadId={threadId} machineId={machineId} view={view} width={box.width} height={box.height} live driving={driving} testId="agent-browser-page" />}
+      {box && grouped && <BrowserPage threadId={threadId} machineId={machineId} view={view} width={box.width} height={stageHeight ?? box.height} live driving={driving} testId="agent-browser-page" />}
       {view.problem && <NoPage threadId={threadId} machineId={machineId} problem={view.problem} />}
       {view.dialog && <PageDialog key={view.dialog.message} dialog={view.dialog} canAnswer={driving} answer={(accept, text) => void run({ type: 'dialog', accept, text })} />}
     </div>
     <Status view={view} working={working} />
+    {grouped && <div style={{ flexGrow: 1, minHeight: 0 }} />}
   </div>
 }
 
@@ -69,7 +75,7 @@ function Bar({ view, driving, working, run }: { view: BrowserView; driving: bool
     </div>}
     <Address url={tab?.url ?? ''} editable={driving} go={url => run({ type: 'go', url })} />
     {/* Stop is the agent's brake: with nothing running there is nothing to stop. */}
-    {!driving && working && !view.stopped && <Tip label="Stop the agent's use of the browser" side="top"><IconButton testId="agent-browser-stop" icon={N.stop} motion="stop" size="sm" label="Stop the agent's use of the browser" onClick={() => void run({ type: 'stop' })} /></Tip>}
+    {!driving && working && !view.stopped && <Button testId="agent-browser-stop" size="sm" variant="ghost" onClick={() => void run({ type: 'stop' })}>Stop</Button>}
     {driving
       ? <Button testId="agent-browser-release" size="sm" variant="primary" onClick={() => void run({ type: 'release' })}>Hand back</Button>
       : <Button testId="agent-browser-take" size="sm" variant={view.hand_over ? 'primary' : 'secondary'} onClick={() => void run({ type: 'take' })}>Take control</Button>}
@@ -122,7 +128,7 @@ const CARD = { position: 'absolute', left: 16, right: 16, top: 16, display: 'fle
 /** The user closed the last tab and still has control. */
 function EmptyPage({ threadId, machineId }: { threadId: string; machineId?: string }) {
   useFollowBrowser(threadId, machineId, true, 720)
-  return <div testId="agent-browser-no-tab" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}><DockEmpty icon={N.globe} title="No page open" body="Enter an address, or hand the browser back." instant /></div>
+  return <div testId="agent-browser-no-tab" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}><DockEmpty icon={N.agentBrowser} title="No page open" body="Enter an address, or hand the browser back." instant /></div>
 }
 
 /** Why the tab in front shows nothing, in place of the last picture. */

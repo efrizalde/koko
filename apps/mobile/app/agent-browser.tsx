@@ -91,7 +91,11 @@ function Browser({
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const side = gutter(useWindowDimensions().width);
+  const window = useWindowDimensions();
+  const side = gutter(window.width);
+  // The page keeps its own shape. Size its slot to that shape so the status
+  // and buttons sit with the page instead of across a void.
+  const pageHeight = Math.min(window.width * view.height / Math.max(1, view.width), window.height * 0.55);
   const driving = view.driver === "user";
   const tab = view.tabs.find((item) => item.id === view.active);
   const web = !!tab && /^https?:/.test(tab.url);
@@ -140,7 +144,9 @@ function Browser({
       ) : view.problem ? (
         <NoPage threadId={threadId} on={on} problem={view.problem} />
       ) : (
-        <AgentBrowserPage threadId={threadId} view={view} on={on} driving={driving && !view.dialog} />
+        <View style={{ height: pageHeight }}>
+          <AgentBrowserPage threadId={threadId} view={view} on={on} driving={driving && !view.dialog} />
+        </View>
       )}
       <View
         style={{
@@ -186,6 +192,7 @@ function Browser({
           )}
         </View>
       </View>
+      <View style={{ flex: 1 }} />
     </>
   );
 }

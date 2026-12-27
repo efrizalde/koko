@@ -136,6 +136,7 @@ export function workIcon(kind: ToolVisualKind | 'other', isError: boolean): stri
     case 'message': return T.chatBubble
     case 'github': return T.github
     case 'web': return T.globe
+    case 'browser': return T.agentBrowser
     case 'mcp': return T.mcp
     case 'computer': return T.laptop
     case 'skill': return T.skill
