@@ -846,6 +846,41 @@ fn a_shared_upload_stays_until_the_last_thread_that_uses_it_is_deleted() {
 }
 
 #[test]
+fn a_pinned_borrowed_upload_survives_until_its_lease_ends() {
+    let (dir, store) = on_disk();
+    let thread = fixture(&store);
+    let id = upload(&dir, &store, b"borrowed", DAY * 3);
+    store
+        .event_append(
+            thread.id,
+            Some(Uuid::now_v7()),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(id), interaction_mode: Default::default() },
+        )
+        .unwrap();
+    // A fork or edit draft borrowed the attachment and pinned it. Removing
+    // it from that draft, or deleting the original thread, must not lose
+    // the file while the draft still holds the pin.
+    assert_eq!(store.asset_pin(&[id]).unwrap(), 1);
+    assert_eq!(store.asset_pin(&[Uuid::now_v7()]).unwrap(), 0, "an unknown upload pins nothing");
+    store.project_delete(thread.project_id).unwrap();
+    assert_eq!(store.storage_stats().unwrap().reclaimable_files_bytes, 0);
+    assert_eq!(store.asset_sweep(ASSET_SWEEP_GRACE).unwrap().removed_files, 0, "the borrowed draft still holds it");
+    assert!(dir.path().join("assets").join(id.to_string()).exists());
+
+    // Once the lease ends with no thread and no draft left, reclaim
+    // collects it as before: the pin must not leak the file forever.
+    store
+        .with(|c| {
+            c.execute("UPDATE asset_pins SET expires_at = ?1", [(Utc::now() - chrono::Duration::days(1)).to_rfc3339()])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.asset_sweep(ASSET_SWEEP_GRACE).unwrap().removed_files, 1);
+    assert!(!dir.path().join("assets").join(id.to_string()).exists());
+    assert!(store.asset_get(id).unwrap().is_none());
+}
+
+#[test]
 fn rowless_uploads_follow_the_same_rules_and_staged_files_are_left_alone() {
     let (dir, store) = on_disk();
     let assets = dir.path().join("assets");

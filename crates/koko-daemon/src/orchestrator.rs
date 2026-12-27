@@ -1023,6 +1023,10 @@ struct DaemonApproval {
     consumed_by: Option<Uuid>,
 }
 
+/// Meta key prefix holding the sequence of a thread's newest `SessionCleared` event (#869), written
+/// by the store in the same transaction that appends the clear, before it is published.
+const LAST_CLEAR_PREFIX: &str = "last_clear_seq:";
+
 /// How an answer to a request landed. Two surfaces can answer the same
 /// card at nearly the same time: exactly one settles it, and the other is
 /// told it was already settled, with nothing changed by its answer.
@@ -1911,6 +1915,8 @@ impl PendingTurnCompletion {
             other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
             other_cache_read_tokens: sub(self.usage.other_cache_read_tokens, self.recorded_usage.other_cache_read_tokens),
             other_cache_write_tokens: sub(self.usage.other_cache_write_tokens, self.recorded_usage.other_cache_write_tokens),
+            // A tier, not a count: the row keeps whatever the turn reported (`fast = MAX(...)`).
+            fast: self.usage.fast,
         };
         let cost = match (self.cost_usd, self.recorded_cost_usd) {
             (Some(now), Some(before)) => Some((now - before).max(0.0)),
@@ -5942,6 +5948,41 @@ impl Orchestrator {
         }
     }
 
+    /// Whether a stop sent from a view of the thread that held events up to `seen_through` was meant for
+    /// a round a session clear has since ended (#869): the thread's newest clear came after everything the
+    /// sender saw. A stop sent with no view (`None`) is never stale. A thread cleared before this was
+    /// recorded has no record and reads as never cleared, which keeps today's behavior.
+    pub fn stop_is_stale(&self, thread_id: ThreadId, seen_through: Option<koko_protocol::EventSeq>) -> Result<bool> {
+        let Some(seen) = seen_through else { return Ok(false) };
+        let cleared = self
+            .inner
+            .store
+            .meta_get(&format!("{LAST_CLEAR_PREFIX}{thread_id}"))?
+            .and_then(|value| value.parse::<koko_protocol::EventSeq>().ok())
+            .unwrap_or(0);
+        Ok(cleared > seen)
+    }
+
+    /// A client Stop (`threads.interrupt`): refuse a stale one (see `stop_is_stale`), else stop the
+    /// thread. The thread's admission gate is held across the check and the stop, the same gate a
+    /// clear and a send take, so no clear and no new round can land between the check and the
+    /// interrupt and be stopped by a stop meant for the round before them. Returns false when the
+    /// stop was refused as stale and nothing was stopped.
+    pub async fn stop_thread_if_current(
+        &self,
+        thread_id: ThreadId,
+        seen_through: Option<koko_protocol::EventSeq>,
+        cause: &str,
+    ) -> Result<bool> {
+        let admission = self.session_admission(thread_id).await;
+        let _admission = admission.lock().await;
+        if self.stop_is_stale(thread_id, seen_through)? {
+            return Ok(false);
+        }
+        self.stop_thread(thread_id, cause).await?;
+        Ok(true)
+    }
+
     /// Stop a thread's turn and everything it delegated (user Stop, Lineage Stop).
     /// `cause` names who asked, for `daemon.log`.
     pub async fn stop_thread(&self, thread_id: ThreadId, cause: &str) -> Result<()> {
@@ -7764,6 +7805,8 @@ impl Orchestrator {
         let driver_supports_fork = self.inner.drivers.get(t.provider.kind).is_some_and(|d| d.supports_fork());
         let anchors = |c: &Checkpoint| TurnAnchors { turn_id: c.provider_turn_id.clone(), previous_end: c.provider_turn_end.clone() };
         let fork_point = match (&target, &previous) {
+            // Muse cuts after a turn it can name. A failed turn or a `/compact` has no name, so the handoff below carries on.
+            (Some(_), Some(p)) if t.provider.kind == ProviderKind::Muse && p.provider_turn_id.is_none() => None,
             (Some(c), Some(p)) if driver_supports_fork && (c.provider_turn_id.is_some() || p.provider_turn_end.is_some()) => {
                 Some(RewindPoint { drop_from: anchors(c), keep_through: Some(anchors(p)) })
             }
@@ -8099,7 +8142,8 @@ impl Orchestrator {
             tokio::spawn(async move { this.discard_prewarm(thread_id, "the thread already has a session").await });
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
-        let native_fork = rewind.is_some()
+        let rewinding = rewind.is_some();
+        let native_fork = rewinding
             && thread.forked_from.as_ref().is_some_and(|lineage| lineage.conversation == ForkConversation::Native)
             && self.inner.store.meta_get(&format!("fork_native:{}", thread.id)).ok().flatten().as_deref() == Some("1");
         match self.spawn_session_retrying(thread, rewind).await {
@@ -8129,6 +8173,37 @@ impl Orchestrator {
                     None,
                     EventPayload::ProviderNotice {
                         text: "The provider couldn't fork its session, so this thread continues from the copied transcript.".into(),
+                        level: NoticeLevel::Info,
+                        data: None,
+                        problem: None,
+                    },
+                )?;
+                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false, prewarm_outcome)).map_err(|_| error)
+            }
+            // Muse can't cut a conversation after it was compacted. A fresh session takes the kept turns instead.
+            Err(error)
+                if rewinding
+                    && thread.provider.kind == ProviderKind::Muse
+                    && matches!(error.downcast_ref(), Some(koko_drivers::DriverError::Unsupported(_))) =>
+            {
+                let events = self.inner.store.events_for_thread(thread.id)?;
+                let Some(to_turn_id) = events.iter().rev().find_map(|event| match &event.payload {
+                    EventPayload::WorkspaceReverted { to_turn_id, .. } => Some(*to_turn_id),
+                    _ => None,
+                }) else {
+                    return Err(error);
+                };
+                let mut fallback = thread.clone();
+                fallback.provider_session_id = None;
+                self.set_rewind_handoff(thread.id, to_turn_id)?;
+                let fallback = self.update_thread(fallback)?;
+                self.save_account_binding(&fallback)?;
+                self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice {
+                        text: "Muse Code couldn't go back in its own conversation, so it continues from a copy of the messages before this point."
+                            .into(),
                         level: NoticeLevel::Info,
                         data: None,
                         problem: None,
@@ -9944,11 +10019,14 @@ impl Orchestrator {
                     Some(target) => koko_drivers::catastrophic::confirmation_reason(target),
                     None => summary,
                 };
-                let in_plan =
-                    !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation());
-                let plan_read = in_plan && plan_read_only(thread.provider.kind, &tool_name, &input);
-                if in_plan && !plan_read {
-                    let turn_id = turn_id.expect("checked above");
+                // Work a Plan turn left behind is still that turn's.
+                let plan_turn = turn_id
+                    .or(last_turn_id)
+                    .filter(|turn| !asks_user(&tool_name) && !self.turn_interaction_mode(*turn, &thread).allows_mutation());
+                let plan_read = plan_turn.is_some() && plan_read_only(thread.provider.kind, &tool_name, &input);
+                if let Some(turn_id) = plan_turn
+                    && !plan_read
+                {
                     let approval = ApprovalRequest {
                         id: Uuid::now_v7(),
                         thread_id,
@@ -18732,6 +18810,7 @@ for line in sys.stdin:
     }
 
     include!("orchestrator/antigravity_tests.rs");
+    include!("orchestrator/stale_stop_tests.rs");
     include!("orchestrator/model_catalog_tests.rs");
     include!("orchestrator/acp_agent_tests.rs");
     include!("orchestrator/delegation_tests.rs");

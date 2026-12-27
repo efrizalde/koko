@@ -1027,6 +1027,10 @@ expression: schema_for!(EventsSubscribeResult)
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "fast": {
+          "description": "Some of this usage ran at the agent's fast speed tier, as the agent\nreported it (Claude's `usage.speed`). Absent when nothing said so.",
+          "type": "boolean"
         }
       },
       "required": [
