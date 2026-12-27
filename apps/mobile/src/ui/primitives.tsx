@@ -1,7 +1,7 @@
 // Base primitives. Rules and examples: apps/mobile/docs/design-system.md.
 import { Busy } from "./Busy";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useRef, useState, type PropsWithChildren, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PropsWithChildren, type ReactNode, type Ref } from "react";
 import {
   Platform,
   Pressable,
@@ -498,6 +498,7 @@ export function Field({
   variant = "default",
   ...props
 }: TextInputProps & {
+  ref?: Ref<TextInput>;
   label: string;
   error?: string;
   hideLabel?: boolean;

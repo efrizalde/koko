@@ -14,6 +14,7 @@ const TOKEN_ICONS: Record<InlineTokenKind, IconName> = {
   skill: "sparkles",
   plugin: "puzzlepiece.extension",
   computer: "laptopcomputer",
+  browser: "globe",
   thread: "text.bubble",
   note: "doc.text",
   task: "checklist",

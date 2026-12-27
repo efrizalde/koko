@@ -21,6 +21,7 @@ import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/fea
 import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
 import { ProjectContextRow } from "../../src/features/ProjectContextRow";
 import { Composer } from "../../src/features/Composer";
+import { AgentBrowserBar } from "../../src/features/AgentBrowserBar";
 import { ArchivedBar } from "../../src/features/ArchivedBar";
 import { InspectorColumn } from "../../src/features/Inspector";
 import { TranscriptRow } from "../../src/features/Transcript";
@@ -1452,6 +1453,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               <InboundBanner thread={thread} />
               <DamagedBanner thread={thread} />
               <SnoozeBanner thread={thread} />
+              <AgentBrowserBar thread={thread} blocks={snapshot.blocks} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {capsule && (

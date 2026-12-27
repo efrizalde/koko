@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, Linking, View } from "react-native";
 import {
@@ -20,6 +21,7 @@ import {
 import { errorText, loadThread, rpc } from "../state/runtime";
 import { ApprovalCard, QuestionChoices, type CardAnswer } from "../components/beui/ApprovalCard";
 import { answerValues, dismissesKeyboard } from "../state/questionAnswer";
+import { browserConsent, browserConsentCopy, type BrowserConsent, type BrowserConsentChoice } from "../../../../packages/koko-client/src/browserTools";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
 import { isSecretElicitationField } from "../../../../packages/koko-client/src/elicitationSecrets";
 import { SecretRequestCard } from "./SecretRequest";
@@ -188,9 +190,49 @@ export function ApprovalPanel({ approval }: { approval: ApprovalRequest }) {
   if (permission) return <PermissionRequestCard approval={approval} input={permission} />;
   const pick = pickRequestInput(approval);
   if (pick) return <PickRequestCard approval={approval} input={pick} />;
+  const browser = browserConsent(approval);
+  if (browser) return <BrowserConsentCard approval={approval} consent={browser} />;
   // A visual that asks is answered under the visual; this stub stands in when it is not loaded.
   if (visualAnswerInput(approval)) return <VisualAnswerStub approval={approval} />;
   return <DecisionPanel approval={approval} />;
+}
+
+/** An agent asks to open a site, take a step or hand its browser over. */
+function BrowserConsentCard({ approval, consent }: { approval: ApprovalRequest; consent: BrowserConsent }) {
+  const [sending, setSending] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const copy = browserConsentCopy(consent);
+  const answer = async (choice: BrowserConsentChoice) => {
+    setSending(choice.id);
+    setError("");
+    try {
+      await respondApproval(approval, choice.decision);
+      // Taking over a browser means going to it.
+      if (consent.ask === "hand_over" && choice.id === "once") router.push({ pathname: "/agent-browser", params: { threadId: approval.thread_id } });
+    } catch (e) {
+      setError(errorText(e, "send your answer"));
+      setSending(null);
+    }
+  };
+  return (
+    <RequestCardShell label={copy.title}>
+      <RequestHeader attention title={copy.title} meta={copy.meta} />
+      <ErrorBanner error={error} />
+      <View style={{ gap: space.sm }}>
+        {copy.choices.map((choice, index) => (
+          <Button
+            key={choice.id}
+            role={index === 0 ? "prominent" : choice.id === "deny" ? "plain" : "tinted"}
+            busy={sending === choice.id}
+            disabled={!!sending && sending !== choice.id}
+            onPress={() => void answer(choice)}
+          >
+            {choice.label}
+          </Button>
+        ))}
+      </View>
+    </RequestCardShell>
+  );
 }
 
 function VisualAnswerStub({ approval }: { approval: ApprovalRequest }) {

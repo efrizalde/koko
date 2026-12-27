@@ -20,6 +20,7 @@ import { agentImageSource, agentImageThumbnailSource, type RequestSource } from 
 import { readPreviewModel } from "../state/readPreview";
 import { AuthedImage } from "../ui/AuthedImage";
 import { signInRequestMessage, type LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
+import { browserTool, browserToolLabel } from "../../../../packages/koko-client/src/browserTools";
 import { toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import { runtimeTaskStatusWord } from "../../../../packages/koko-client/src/statusWords";
 import { childEndedAt, childStartedAt, findDelegationChild, launchCounts, launchGroupTitle, launchState, type ChildPhase } from "../../../../packages/koko-client/src/delegations";
@@ -66,8 +67,10 @@ const head = (text: string) => {
 };
 
 /** What a row names: the cleaned command, else the activity's own target. */
-export function workTarget(call: ToolBlock["call"], complete: boolean) {
+export function workTarget(call: ToolBlock["call"], complete: boolean, output: JsonValue = null, isError = false) {
   const activity = toolLine(call, complete);
+  // What a browser step pressed or opened is in its answer, and the whole sentence reads as one.
+  if (browserTool(call.name)) return { activity: { ...activity, verb: browserToolLabel(call, output, complete, isError) }, target: "", path: false };
   const command = activity.kind === "command" ? commandOf(call.input) || activity.detail : "";
   return {
     activity,
@@ -168,7 +171,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
   onToggle: (open: boolean) => void;
 }) {
   const { colors } = useTheme();
-  const { activity, target, path } = workTarget(block.call, block.complete);
+  const { activity, target, path } = workTarget(block.call, block.complete, block.output, block.isError);
   const counts = block.complete && (activity.kind === "edit" || activity.kind === "write") ? toolLineCounts(block.call, block.output) : null;
   const [input, setInput] = useState(false);
   const [raw, setRaw] = useState(false);

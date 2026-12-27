@@ -59,7 +59,7 @@ export const iconMeanings: Record<IconName, string> = {
   "folder.badge.plus": "Add a project or new folder",
   "folder.fill": "Open folder state",
   "gearshape": "Settings destination",
-  "globe": "Preview destination (dev servers and pages)",
+  "globe": "Web page object or destination (dev servers, the page an agent has open)",
   "hammer": "Build something new suggestion",
   "house": "Home destination",
   "bell": "Attention inbox",

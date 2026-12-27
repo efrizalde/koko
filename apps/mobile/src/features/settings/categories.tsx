@@ -18,6 +18,7 @@ import { AgentsSettings } from "./Agents";
 import { APPEARANCE_LABELS, AppearanceSettings } from "./Appearance";
 import { AppUpdatesSettings, appVersion } from "./AppUpdates";
 import { MachinesSettings } from "./Machines";
+import { BrowserUseSettingsPage } from "./BrowserUse";
 import { ComputerUseSettingsPage } from "./ComputerUse";
 import { DelegationSettings } from "./Delegation";
 import { GeneralSettings } from "./General";
@@ -42,6 +43,7 @@ export type CategoryId =
   | "usage"
   | "integrations"
   | "computer"
+  | "browser"
   | "system"
   | "access";
 
@@ -60,6 +62,7 @@ export const TITLES: Record<CategoryId, string> = {
   usage: "Limit & usage",
   integrations: "Connectors and plugins",
   computer: "Computer use",
+  browser: "Browser use",
   system: "Background & updates",
   access: "Access",
 };
@@ -106,6 +109,7 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
     { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for a newer version" },
   ];
   const computerUse = live && settings ? (settings.computer_use.enabled ? "On" : "Off") : null;
+  const browserUse = live && settings?.browser_use ? (settings.browser_use.enabled ? "On" : "Off") : null;
   const computer: Category[] = [
     { id: "general", title: TITLES.general, icon: "switch.2", subtitle: "Permissions, worktrees, notifications" },
     { id: "agents", title: TITLES.agents, icon: "person.2", subtitle: "Models and configuration" },
@@ -123,6 +127,12 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       title: TITLES.computer,
       icon: "display",
       subtitle: computerUse ? `Let agents use apps on the computer · ${computerUse}` : "Let agents use apps on the computer",
+    },
+    {
+      id: "browser",
+      title: TITLES.browser,
+      icon: "globe",
+      subtitle: browserUse ? `Let agents open and use web pages · ${browserUse}` : "Let agents open and use web pages",
     },
     { id: "system", title: TITLES.system, icon: "power", subtitle: "Power, idle limits, and versions" },
     { id: "access", title: TITLES.access, icon: "iphone.and.arrow.forward", subtitle: "Paired devices and Tailscale" },
@@ -157,6 +167,8 @@ export function SettingsBody({ category }: { category: CategoryId }): ReactNode 
       return <IntegrationsSettings />;
     case "computer":
       return <ComputerUseSettingsPage />;
+    case "browser":
+      return <BrowserUseSettingsPage />;
     case "system":
       return <SystemSettings />;
     case "access":
