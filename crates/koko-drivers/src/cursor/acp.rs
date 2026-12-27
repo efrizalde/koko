@@ -32,8 +32,8 @@ pub(crate) struct CursorAcpDriver;
 const MODEL_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
-const INSTALL_COMMAND_SHELL: &str = "curl https://cursor.com/install -fsS | bash";
-const INSTALL_COMMAND_POWERSHELL: &str = "irm 'https://cursor.com/install?win32=true' | iex";
+pub(crate) const INSTALL_COMMAND_SHELL: &str = "curl https://cursor.com/install -fsS | bash";
+pub(crate) const INSTALL_COMMAND_POWERSHELL: &str = "irm 'https://cursor.com/install?win32=true' | iex";
 
 /// How to get the Cursor CLI when it is not installed, for this platform.
 fn install_hint() -> String {

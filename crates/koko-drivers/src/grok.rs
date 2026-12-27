@@ -409,8 +409,8 @@ fn grok_home_for_child(configured: Option<&str>) -> Option<PathBuf> {
 }
 
 /// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
-const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://x.ai/cli/install.sh | bash";
-const INSTALL_COMMAND_POWERSHELL: &str = "irm https://x.ai/cli/install.ps1 | iex";
+pub(crate) const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://x.ai/cli/install.sh | bash";
+pub(crate) const INSTALL_COMMAND_POWERSHELL: &str = "irm https://x.ai/cli/install.ps1 | iex";
 
 /// How to get Grok Build when it is not installed, for this platform.
 fn install_hint() -> String {
