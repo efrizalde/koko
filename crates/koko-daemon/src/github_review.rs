@@ -210,9 +210,11 @@ async fn required_checks(cwd: &Path, base: &str) -> Option<Vec<String>> {
     Some(required_check_names(&protection, &rules))
 }
 
-/// Required names no reported check carries yet.
+/// Required names no reported check carries yet. A same-name check GitHub marks not
+/// required is not the app a pinned required check waits for, so it does not satisfy
+/// the name. A check with no requiredness, from the `gh pr view` fallback, still counts.
 fn unreported_required(required: &[String], checks: &[PrCheck]) -> Vec<String> {
-    required.iter().filter(|name| !checks.iter().any(|c| &c.name == *name)).cloned().collect()
+    required.iter().filter(|name| !checks.iter().any(|c| &c.name == *name && c.is_required != Some(false))).cloned().collect()
 }
 
 /// A required check that has not reported reads as pending, never as passed. `EXPECTED` is
@@ -1123,6 +1125,15 @@ mod tests {
         );
         // With every required name reported, nothing is added.
         assert!(unreported_required(&required[..1], &reported).is_empty());
+        // A same-name check marked not required does not satisfy a required name pinned
+        // to another app, so the pending row still shows.
+        let other_app = vec![parse_check(&json!({"__typename":"CheckRun","name":"Tests (1/4)","status":"COMPLETED",
+            "conclusion":"SUCCESS","isRequired":false}))];
+        assert_eq!(unreported_required(&required[..1], &other_app), ["Tests (1/4)"]);
+        // The fallback read carries no requiredness, so its checks still count.
+        let fallback = vec![parse_check(&json!({"__typename":"CheckRun","name":"Tests (1/4)","status":"COMPLETED",
+            "conclusion":"SUCCESS"}))];
+        assert!(unreported_required(&required[..1], &fallback).is_empty());
     }
 
     #[test]
