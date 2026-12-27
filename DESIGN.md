@@ -947,11 +947,10 @@ encrypted. In a group chat the corner view shows the browser of the Pal
 that is answering, and **Answer {name}** opens the chat it waits in.
 The phone shows the same as a line above the composer that opens a
 screen: picture, one line, two buttons, with a text field and the keys
-a phone lacks once the user drives. On the desktop the agents' browser
-is a browser window wherever it is a destination: the dock panel, tool
-rows, consent cards, settings. The globe stays for the page itself and
-for web fetch, dev servers and time zones. The phone's icon packs have
-no window, so the globe stands for both there.
+a phone lacks once the user drives. On both apps the agents' browser is
+a browser window wherever it is a destination: the dock panel, tool
+rows, consent cards, settings, mentions, a Pal's switch. The globe stays
+for the page itself and for web fetch, dev servers and time zones.
 
 ## Do's and Don'ts
 

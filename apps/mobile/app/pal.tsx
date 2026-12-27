@@ -127,7 +127,7 @@ export default function PalPanel() {
               <ToggleRow
                 title="Browser"
                 subtitle={browserOn ? "Can open sites in a private browser you can watch." : "Can open sites in a private browser, once Browser use is on in Settings."}
-                leading="globe"
+                leading="macwindow"
                 value={capabilities.browser}
                 disabled={saving}
                 onChange={(browser) => void setBrowser(browser)}

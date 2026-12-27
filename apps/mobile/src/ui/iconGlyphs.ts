@@ -62,6 +62,7 @@ export const iconGlyphs: Record<
   "folder.fill": { anime: "folder-open", kawaii: "folder-open", kubai: "folder-open", line: "folder-open", clay: "folder-open", huge: "FolderOpenIcon" },
   "gearshape": { anime: "settings", kawaii: "settings", kubai: "settings", line: "settings", clay: "settings", huge: "Settings01Icon" },
   "globe": { anime: "globe", kawaii: "globe", kubai: "globe", line: "globe", clay: "globe", huge: "Globe02Icon" },
+  "macwindow": { anime: "app-window", kawaii: "app-window", kubai: "app-window", line: "app-window", clay: "app-window", huge: "BrowserIcon" },
   "hammer": { anime: "hammer", kawaii: "hammer", kubai: "hammer", line: "hammer", clay: "hammer", huge: "HammerIcon" },
   "house": { anime: "home", kawaii: "home", kubai: "home", line: "home", clay: "home", huge: "Home03Icon" },
   "bell": { anime: "bell", kawaii: "bell", kubai: "bell", line: "bell", clay: "bell", huge: "BellIcon" },

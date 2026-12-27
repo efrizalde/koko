@@ -131,7 +131,7 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
     {
       id: "browser",
       title: TITLES.browser,
-      icon: "globe",
+      icon: "macwindow",
       subtitle: browserUse ? `Let agents open and use web pages · ${browserUse}` : "Let agents open and use web pages",
     },
     { id: "system", title: TITLES.system, icon: "power", subtitle: "Power, idle limits, and versions" },

@@ -35,7 +35,7 @@ export function AgentBrowserBar({ thread, blocks }: { thread?: Thread | null; bl
       onPress={() => router.push({ pathname: "/agent-browser", params: { threadId: id } })}
       style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44 }}
     >
-      <Icon name="globe" color={colors.secondary} size={16} />
+      <Icon name="macwindow" color={colors.secondary} size={16} />
       <T variant="footnote" tone={view.hand_over ? "ink" : "secondary"} numberOfLines={2} style={{ flex: 1 }} accessibilityLiveRegion="polite">
         {line}
       </T>

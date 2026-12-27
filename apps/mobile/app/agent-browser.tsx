@@ -70,7 +70,7 @@ export default function AgentBrowserScreen() {
       {view && open ? (
         <Browser threadId={threadId} view={view} on={focused && live} working={working} run={run} />
       ) : (
-        <Empty icon="globe" title="No page open" detail="When the agent opens a page in this chat, it shows here." />
+        <Empty icon="macwindow" title="No page open" detail="When the agent opens a page in this chat, it shows here." />
       )}
     </KeyboardAvoidingView>
   );
@@ -321,7 +321,7 @@ function NoTab({ threadId, on }: { threadId: string; on: boolean }) {
   useFollowBrowser(threadId, on, 0);
   return (
     <View style={{ flex: 1 }}>
-      <Empty icon="globe" title="No page open" detail="Enter an address, or hand the browser back." />
+      <Empty icon="macwindow" title="No page open" detail="Enter an address, or hand the browser back." />
     </View>
   );
 }
