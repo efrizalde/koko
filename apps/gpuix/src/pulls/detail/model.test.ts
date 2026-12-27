@@ -126,6 +126,7 @@ describe('rename title', () => {
   test('the limit follows the host and the pencil follows the permission', () => {
     expect(titleLimit('https://github.com/acme/api/pull/1')).toBe(256)
     expect(titleLimit('https://gitlab.com/acme/api/-/merge_requests/1')).toBe(255)
+    expect(titleLimit('https://bitbucket.org/acme/api/pull-requests/1')).toBe(255)
     const viewer = { can_merge: false, can_merge_as_admin: false, can_update_branch: false, can_enable_auto_merge: false, can_disable_auto_merge: false, can_mark_ready: false, merge_methods: [] as never[] }
     expect(canRenameTitle({ viewer: { ...viewer, can_rename: true } })).toBe(true)
     expect(canRenameTitle({ viewer })).toBe(false)

@@ -39,6 +39,10 @@ pub const MEDIA_SWEEP_GRACE: std::time::Duration = std::time::Duration::from_sec
 /// unreferenced upload is reclaimed only once it is older than this; a draft
 /// restored after its upload expired re-uploads from its local source.
 pub const ASSET_SWEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// How long a borrowed draft attachment stays pinned (#1877). Clients renew
+/// the pin whenever the draft is restored or loaded, so this only bounds how
+/// long an abandoned draft can keep a file nobody else references.
+pub const ASSET_PIN_LEASE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Default)]
 pub(crate) struct StorageState {
@@ -451,6 +455,35 @@ impl Store {
         Ok(report)
     }
 
+    /// Pin uploads a client draft borrowed from a sent prompt (#1877), so
+    /// reclaim keeps them while the draft holds them. Only uploads the store
+    /// knows are pinned; an unknown id names nothing to keep. Renewing
+    /// extends the lease. Returns how many pins are held.
+    pub fn asset_pin(&self, ids: &[Uuid]) -> Result<usize> {
+        let expires = (Utc::now() + chrono::Duration::from_std(ASSET_PIN_LEASE).unwrap_or_default()).to_rfc3339();
+        self.with(|c| {
+            let mut held = 0;
+            for id in ids {
+                held += c.execute(
+                    "INSERT INTO asset_pins(asset_id, expires_at)
+                     SELECT id, ?2 FROM assets WHERE id = ?1
+                     ON CONFLICT(asset_id) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at)",
+                    params![id.to_string(), expires],
+                )?;
+            }
+            Ok(held)
+        })
+    }
+
+    /// Drop pins whose lease ran out, so the reference scan stops keeping
+    /// their files and reclaim can collect them.
+    fn prune_expired_asset_pins(&self) -> Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM asset_pins WHERE expires_at <= ?1", [Utc::now().to_rfc3339()])?;
+            Ok(())
+        })
+    }
+
     /// Delete uploaded attachments that nothing in the store references, once
     /// older than `grace`. Attachments upload as soon as they are attached, so
     /// a discarded draft or a deleted thread otherwise leaves its file and
@@ -459,8 +492,11 @@ impl Store {
     /// space logos, and anything added later), so a reference anywhere keeps
     /// the upload; if the scan fails, nothing is deleted. Drafts and stashes
     /// live on the client, so the grace period is their protection: a draft
-    /// restored after its upload expired re-uploads from its local source.
+    /// restored after its upload expired re-uploads from its local source. A
+    /// borrowed draft attachment is the exception: the client pins it
+    /// (`asset_pin`), and the pin row keeps it here until the lease ends.
     pub fn asset_sweep(&self, grace: std::time::Duration) -> Result<SweepReport> {
+        self.prune_expired_asset_pins()?;
         let Some(dir) = self.media.clone() else { return Ok(SweepReport::default()) };
         let Ok(_job) = self.storage.job.try_lock() else { return Ok(SweepReport::default()) };
         let mut candidates = self.asset_candidates(&dir, grace)?;
@@ -549,6 +585,7 @@ impl Store {
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {
+        self.prune_expired_asset_pins()?;
         let mut stats = self.database_stats()?;
         if let Some(dir) = &self.media {
             let mut candidates = self.asset_candidates(dir, ASSET_SWEEP_GRACE)?;

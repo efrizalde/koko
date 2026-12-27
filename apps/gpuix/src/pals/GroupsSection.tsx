@@ -24,7 +24,7 @@ export function PalGroupsArea() {
   if (supported !== true) return null
   return (
     <div testId="pal-groups" style={{ display: 'flex', flexDirection: 'column', paddingTop: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
+      <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
         <SectionToggle section="groups" label="Groups" color={muted(t, 0.5)} size={12} />
         {!open && groups.some((group) => group.round) && (
           <Tip label="Pals are talking" side="bottom" size={15}>

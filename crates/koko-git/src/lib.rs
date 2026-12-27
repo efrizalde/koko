@@ -1638,11 +1638,15 @@ impl Repo {
     /// Reset the working tree and index to exactly the snapshot. Untracked,
     /// non-ignored files that are not in the snapshot are removed.
     /// Paths the snapshot left out for their size, and untracked paths that
-    /// are that large now, are kept.
+    /// are that large now, are kept. Ignored files staged since the
+    /// snapshot (force-added during the turn) are kept too: the snapshot
+    /// never held them, so they become untracked again instead of being
+    /// deleted with the rest of the index.
     pub async fn restore(&self, commit: &str) -> Result<()> {
         let (skipped, large) = tokio::join!(self.snapshot_skipped(commit), self.large_untracked(&[]));
         let mut keep = skipped?;
         keep.extend(large?.into_iter().map(|entry| entry.path));
+        self.keep_staged_ignored_files(commit, None).await?;
         self.git(&["read-tree", "--reset", "-u", commit]).await?;
         let excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         let mut clean = vec!["clean", "-fd", "--", "."];
@@ -1660,6 +1664,7 @@ impl Repo {
         let (skipped, large) = tokio::join!(self.snapshot_skipped(commit), self.large_untracked(exclude));
         let mut keep = skipped?;
         keep.extend(large?.into_iter().map(|entry| entry.path));
+        self.keep_staged_ignored_files(commit, Some(exclude)).await?;
         let mut excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         excludes.extend(exclude_pathspecs(exclude));
         // The full checkout step fails with a pathspec error when its scope
@@ -1679,6 +1684,44 @@ impl Repo {
         let mut clean = vec!["clean", "-fd", "--", "."];
         clean.extend(excludes.iter().map(String::as_str));
         self.git(&clean).await?;
+        Ok(())
+    }
+
+    /// Unstage ignored files that are staged now but absent from `commit`,
+    /// so the restore leaves them on disk as plain ignored files. Both
+    /// restore forms delete index entries the snapshot does not hold, and
+    /// `clean` without `-x` then leaves ignored files alone, so unstaging
+    /// first is the whole protection. `None` covers the whole repository
+    /// (the plain restore resets the whole index, even from a folder);
+    /// `Some(exclude)` covers only this folder minus `exclude`, matching
+    /// what the pathspec restore would delete. A failure here aborts the
+    /// restore before anything is deleted, instead of reporting success
+    /// after losing the file.
+    async fn keep_staged_ignored_files(&self, commit: &str, exclude: Option<&[String]>) -> Result<()> {
+        let location = self.git(&["rev-parse", "--show-toplevel", "--show-prefix"]).await?;
+        let mut lines = location.lines();
+        let toplevel = PathBuf::from(lines.next().unwrap_or_default());
+        let prefix = lines.next().unwrap_or_default();
+        let top = Repo { workdir: toplevel, env: self.env.clone() };
+        let ls_tree = ["ls-tree", "-r", "-z", "--name-only", commit];
+        let (staged, in_commit) = tokio::try_join!(top.git(&["ls-files", "-z", "-c", "-i", "--exclude-standard"]), top.git(&ls_tree))?;
+        let in_commit = in_commit.split('\0').filter(|path| !path.is_empty()).collect::<std::collections::HashSet<_>>();
+        let excluded = exclude.unwrap_or_default().iter().map(|path| format!("{prefix}{}", path.trim_end_matches('/'))).collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        let keep = staged
+            .split('\0')
+            .filter(|path| !path.is_empty() && seen.insert(*path))
+            .filter(|path| !in_commit.contains(path))
+            .filter(|path| exclude.is_none() || path.starts_with(prefix))
+            .filter(|path| !excluded.iter().any(|entry| *path == entry || path.starts_with(&format!("{entry}/"))))
+            .map(|path| format!(":(literal){path}"))
+            .collect::<Vec<_>>();
+        if keep.is_empty() {
+            return Ok(());
+        }
+        let mut rm = vec!["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--"];
+        rm.extend(keep.iter().map(String::as_str));
+        top.git(&rm).await?;
         Ok(())
     }
 
@@ -3273,6 +3316,77 @@ mod tests {
         repo.restore(&before).await.unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "one\n");
         assert!(!dir.path().join("new.txt").exists());
+    }
+
+    /// An ignored file force-added during the turn is absent from the
+    /// checkpoint, so a plain restore used to delete it from disk with
+    /// the rest of the index. It must stay, contents unchanged and no
+    /// longer staged, whether it predates the turn or was created during
+    /// it, while tracked changes revert and new untracked files go.
+    #[tokio::test]
+    async fn restore_keeps_ignored_files_force_added_during_the_turn() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\n*.local\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        std::fs::write(root.join("kept.local"), "committed\n").unwrap();
+        repo.git(&["add", ".gitignore", "a.txt"]).await.unwrap();
+        repo.git(&["add", "-f", "kept.local"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        std::fs::write(root.join(".env"), "secret\n").unwrap();
+        std::fs::create_dir(root.join("sub dir")).unwrap();
+        std::fs::write(root.join("sub dir/caf\u{e9}.local"), "nested\n").unwrap();
+
+        let before = repo.snapshot("before").await.unwrap();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::write(root.join("kept.local"), "changed\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "new\n").unwrap();
+        std::fs::write(root.join("new.local"), "created\n").unwrap();
+        repo.git(&["add", "-f", ".env", "new.local", "sub dir/caf\u{e9}.local"]).await.unwrap();
+
+        repo.restore(&before).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "secret\n", "pre-existing ignored file survives");
+        assert_eq!(std::fs::read_to_string(root.join("new.local")).unwrap(), "created\n", "ignored file created during the turn survives");
+        assert_eq!(std::fs::read_to_string(root.join("sub dir/caf\u{e9}.local")).unwrap(), "nested\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n", "tracked changes still revert");
+        assert_eq!(
+            std::fs::read_to_string(root.join("kept.local")).unwrap(),
+            "committed\n",
+            "an ignored file in the checkpoint still reverts"
+        );
+        assert!(!root.join("notes.txt").exists(), "non-ignored untracked files are still removed");
+        let staged = repo.git(&["ls-files", "-c", "-i", "--exclude-standard"]).await.unwrap();
+        assert_eq!(staged, "kept.local", "kept files are no longer staged: {staged}");
+    }
+
+    /// The pathspec restore form deletes the same way, so it keeps
+    /// force-added ignored files too, and leaves the excluded part of
+    /// the tree, staged ignored files included, exactly as it was.
+    #[tokio::test]
+    async fn restore_excluding_keeps_ignored_files_force_added_during_the_turn() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\n*.local\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", ".gitignore", "a.txt"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        std::fs::write(root.join(".env"), "secret\n").unwrap();
+        std::fs::create_dir(root.join("api")).unwrap();
+        std::fs::write(root.join("api/x.local"), "member\n").unwrap();
+        let exclude = vec!["api".to_string()];
+
+        let before = repo.snapshot_excluding("before", &exclude).await.unwrap();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "new\n").unwrap();
+        repo.git(&["add", "-f", ".env", "api/x.local"]).await.unwrap();
+
+        repo.restore_excluding(&before, &exclude).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "secret\n", "force-added ignored file survives");
+        assert_eq!(std::fs::read_to_string(root.join("api/x.local")).unwrap(), "member\n", "excluded tree is left alone");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n", "tracked changes still revert");
+        assert!(!root.join("notes.txt").exists(), "non-ignored untracked files are still removed");
+        let staged = repo.git(&["ls-files", "-c", "-i", "--exclude-standard"]).await.unwrap();
+        assert_eq!(staged, "api/x.local", "only the excluded file stays staged: {staged}");
     }
 
     #[tokio::test]
