@@ -125,3 +125,69 @@ test('two panes claim one pending announcer, transferring when the owner leaves'
   unmountC()
   expect(registry.pendingSpeaker(pending, 'composer-c')).toBe(false)
 })
+
+test('two blocked forms claim one wait line, transferring on cancel and leave', () => {
+  const registry = createSecretStoreRegistry()
+  const workspaceKey = secretStoreWorkspaceKey({ project_id: 'project-a', machine_id: 'machine-a' })!
+  const unmountOwner = registry.mount(workspaceKey, 'composer-owner')
+  const unmountB = registry.mount(workspaceKey, 'composer-b')
+  const unmountC = registry.mount(workspaceKey, 'composer-c')
+  const pending = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-owner', name: 'FIRST_KEY', file: '.env.local' })!
+
+  // Both panes open a name form while the owner stores. The wait line stays
+  // visible in both, but only the first blocked form may speak it.
+  let unmountBlockedB = registry.mountBlockedForm(pending, 'composer-b')
+  const unmountBlockedC = registry.mountBlockedForm(pending, 'composer-c')
+  expect(registry.blockedSpeaker(pending, 'composer-b')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-c')).toBe(false)
+
+  // The claiming form cancels back to detection: the claim transfers to the
+  // other blocked form while its composer stays mounted.
+  unmountBlockedB()
+  expect(registry.blockedSpeaker(pending, 'composer-b')).toBe(false)
+  expect(registry.blockedSpeaker(pending, 'composer-c')).toBe(true)
+
+  // Reopening the form queues behind the current claimant. When the
+  // claiming pane leaves entirely, the reopened form takes the line.
+  unmountBlockedB = registry.mountBlockedForm(pending, 'composer-b')
+  expect(registry.blockedSpeaker(pending, 'composer-c')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-b')).toBe(false)
+  unmountBlockedC()
+  unmountC()
+  expect(registry.blockedSpeaker(pending, 'composer-b')).toBe(true)
+
+  // The owner leaves too. This pane is now the pending-line claim as well,
+  // so its form keeps speaking the wait line exactly once.
+  unmountOwner()
+  expect(registry.pendingSpeaker(pending, 'composer-b')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-b')).toBe(true)
+  unmountBlockedB()
+  unmountB()
+  expect(registry.blockedSpeaker(pending, 'composer-b')).toBe(false)
+})
+
+test('a plain pane claiming the storing line suppresses the wait line', () => {
+  const registry = createSecretStoreRegistry()
+  const workspaceKey = secretStoreWorkspaceKey({ thread_id: 'thread-a' })!
+  const unmountOwner = registry.mount(workspaceKey, 'composer-owner')
+  const unmountPlain = registry.mount(workspaceKey, 'composer-plain')
+  const unmountBlocked = registry.mount(workspaceKey, 'composer-blocked')
+  const pending = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-owner', name: 'FIRST_KEY', file: '.env.local' })!
+  const unmountBlockedForm = registry.mountBlockedForm(pending, 'composer-blocked')
+
+  // Owner storing: one wait line beside the owner's storing line.
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(true)
+
+  // Owner leaves: the plain pane claims the storing line, so the blocked
+  // form goes silent instead of doubling the pending result.
+  unmountOwner()
+  expect(registry.pendingSpeaker(pending, 'composer-plain')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(false)
+
+  // Plain pane leaves: the blocked form is the pending claim and speaks.
+  unmountPlain()
+  expect(registry.pendingSpeaker(pending, 'composer-blocked')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(true)
+  unmountBlockedForm()
+  unmountBlocked()
+})

@@ -57,7 +57,7 @@ export function SecretDetected({ match, heldCount = 1, workspace, onStore, onKee
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** The form: name the variable, pick the file, and see what storing does. */
-export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCancel, onStored, onStoreFailed, onStoringChange }: { secretId: number; match: SecretMatch; workspace: SecretWorkspace; storeBlocked?: string | null; onCancel: () => void; onStored: (secretId: number, stored: StoredSecret) => void; onStoreFailed: (secretId: number, error: string) => boolean; onStoringChange: (secretId: number, storing: boolean, target?: { name: string; file: string }) => boolean }) {
+export function SecretNameForm({ secretId, match, workspace, storeBlocked, speakStoreBlocked, onCancel, onStored, onStoreFailed, onStoringChange }: { secretId: number; match: SecretMatch; workspace: SecretWorkspace; storeBlocked?: string | null; speakStoreBlocked?: boolean; onCancel: () => void; onStored: (secretId: number, stored: StoredSecret) => void; onStoreFailed: (secretId: number, error: string) => boolean; onStoringChange: (secretId: number, storing: boolean, target?: { name: string; file: string }) => boolean }) {
   const t = useTheme()
   const [name, setName] = useState(match.name)
   const [file, setFile] = useState<string>(CATCH_FILES[0])
@@ -153,7 +153,11 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
     : `Saved to \`${file}\`, which Git ignores.`
   const failing = (check && 'error' in check) || result?.tracked
   const messageLine = storeBlocked && !busy ? storeBlocked : message?.replaceAll('`', '') ?? null
-  const spoken = secretCatchSpoken({ error, busy, storingName: storing.name, storingFile: storing.file, invalidName: !valid, message: messageLine })
+  // The wait line stays visible in every blocked form. Only the claiming
+  // pane speaks it; the others stay silent rather than falling back to
+  // their target-check line as though Store were available.
+  const spokenMessage = storeBlocked && !busy ? (speakStoreBlocked ? storeBlocked : null) : messageLine
+  const spoken = secretCatchSpoken({ error, busy, storingName: storing.name, storingFile: storing.file, invalidName: !valid, message: spokenMessage })
   return (
     <TrayFrame testId="secret-name">
       <div testId="secret-catch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />

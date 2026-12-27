@@ -69,6 +69,7 @@ export interface PendingSecretStore {
 export function createSecretStoreRegistry() {
   const pending = new Map<string, PendingSecretStore>()
   const mounted = new Map<string, Set<string>>()
+  const blockedForms = new Map<string, Set<string>>()
   const listeners = new Set<() => void>()
   let nextToken = 1
   const notify = () => listeners.forEach(listener => listener())
@@ -92,6 +93,7 @@ export function createSecretStoreRegistry() {
       for (const entry of pending.values()) {
         if (entry.token !== token) continue
         pending.delete(entry.workspaceKey)
+        blockedForms.delete(entry.token)
         notify()
         return entry
       }
@@ -123,6 +125,32 @@ export function createSecretStoreRegistry() {
       const owners = mounted.get(entry.workspaceKey)
       if (!owners?.size) return false
       return owners.has(entry.ownerId) ? entry.ownerId === ownerId : owners.values().next().value === ownerId
+    },
+    /**
+     * Register a name form blocked by this pending store. The wait line
+     * stays visible in every blocked form, but only the first registered
+     * form may speak it. Cancelling or leaving releases the claim to the
+     * next blocked form.
+     */
+    mountBlockedForm(entry: PendingSecretStore, ownerId: string) {
+      const forms = blockedForms.get(entry.token) ?? new Set<string>()
+      forms.add(ownerId)
+      blockedForms.set(entry.token, forms)
+      notify()
+      return () => {
+        forms.delete(ownerId)
+        if (!forms.size) blockedForms.delete(entry.token)
+        notify()
+      }
+    },
+    blockedSpeaker(entry: PendingSecretStore | null, ownerId: string): boolean {
+      if (!entry || blockedForms.get(entry.token)?.values().next().value !== ownerId) return false
+      // While the owner stores, its form speaks the storing line and one
+      // blocked form speaks the wait line. Once the owner leaves, the
+      // pending-line claim decides: a plain pane speaking the storing line
+      // suppresses the wait line instead of doubling the pending result.
+      const owners = mounted.get(entry.workspaceKey)
+      return !!owners && (owners.has(entry.ownerId) || owners.values().next().value === ownerId)
     },
   }
 }

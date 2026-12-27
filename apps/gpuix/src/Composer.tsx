@@ -1249,7 +1249,7 @@ export function ComposerView(input: ComposerViewProps) {
   // between panes re-renders even though the pending entry is unchanged.
   const pendingSecretSnapshot = useSyncExternalStore(secretStoreRegistry.subscribe, () => {
     const pending = secretStoreRegistry.current(secretWorkspaceKey)
-    return pending ? `${pending.token}:${secretStoreRegistry.pendingSpeaker(pending, composerInstanceId)}` : ''
+    return pending ? `${pending.token}:${secretStoreRegistry.pendingSpeaker(pending, composerInstanceId)}:${secretStoreRegistry.blockedSpeaker(pending, composerInstanceId)}` : ''
   })
   const pendingSecretStore = pendingSecretSnapshot ? secretStoreRegistry.current(secretWorkspaceKey) : null
   const externalSecretStore = pendingSecretStore && pendingSecretStore.ownerId !== composerInstanceId ? pendingSecretStore : null
@@ -1257,6 +1257,12 @@ export function ComposerView(input: ComposerViewProps) {
   useEffect(() => secretStoreRegistry.mount(secretWorkspaceKey, composerInstanceId), [secretWorkspaceKey, composerInstanceId])
   const setSecretQueue = (next: HeldSecret[]) => { secretCatchRef.current = next; setSecretQueueState(next) }
   const secretCatch = secretQueue[0] ?? null
+  // A name form blocked by another pane's store registers for the wait-line
+  // claim. Cancelling back to detection or leaving releases it, so the next
+  // blocked form speaks the line instead of every form speaking it at once.
+  const blockedSecretForm = externalSecretStore && secretCatch?.phase === 'name' ? externalSecretStore : null
+  useEffect(() => blockedSecretForm ? secretStoreRegistry.mountBlockedForm(blockedSecretForm, composerInstanceId) : undefined, [blockedSecretForm, composerInstanceId])
+  const speakStoreBlocked = secretStoreRegistry.blockedSpeaker(externalSecretStore, composerInstanceId)
   // Deleting a failed key drops its head: the workspace pin goes with it, so
   // the next held key targets the draft as it stands now.
   useEffect(() => {
@@ -2880,7 +2886,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
-            : <SecretNameForm key={secretCatch.id} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
+            : <SecretNameForm key={secretCatch.id} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} speakStoreBlocked={speakStoreBlocked} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
