@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { notesPaneSpoken, notesPaneSpokenSections } from './notesPaneSpoken.ts'
+import { notesPaneSpoken, notesPaneSpokenKey, notesPaneSpokenSections } from './notesPaneSpoken.ts'
 
 describe('notesPaneSpoken', () => {
   test('loading and a failed empty load stay silent beside their own sources', () => {
@@ -37,6 +37,22 @@ describe('notesPaneSpoken', () => {
       { label: 'Other', count: 55, shown: 50 },
     ])
     expect(notesPaneSpoken(true, false, 'Koko', sections)).toBe('60 other notes for Koko. Showing 50 of 60. Decisions 5, Other 55.')
+  })
+
+  test('identical thread ids on different machines refill with matching scope and counts', () => {
+    const sections = [
+      { label: 'Pinned', count: 2, shown: 2 },
+      { label: 'Decisions', count: 3, shown: 3 },
+    ]
+    const line = notesPaneSpoken(true, false, 'Koko', sections)
+    expect(line).toBe('5 other notes for Koko. Pinned 2, Decisions 3.')
+    // The pane keys the refill by machine plus thread, so the second
+    // machine's identical thread id clears and refills the same line
+    // instead of leaving a byte-identical label in the announcer.
+    const first = notesPaneSpokenKey('machine-one\0thread', line)
+    const second = notesPaneSpokenKey('machine-two\0thread', line)
+    expect(second).not.toBe(first)
+    expect(notesPaneSpokenKey('machine-one\0thread', line)).toBe(first)
   })
 
   test('uncategorized notes alone keep the Recent label, pinned counts stay whole past its cap', () => {

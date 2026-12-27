@@ -15,7 +15,7 @@ import { getNotes, openNote, openQuickNote, recordNote, refreshNotes, rpc, setNo
 import { load, save } from '../shell/persist.ts'
 import { goPage } from '../nav/history.ts'
 import { openTabFromPane } from '../tabs/open.ts'
-import { getFocusedPaneId } from '../state.ts'
+import { getFocusedPaneId, machineOfThreadId, threadSyncKey, type StateThread } from '../state.ts'
 import { N } from '../nav/glyphs.ts'
 import { DOCK_ICONS } from './icons.ts'
 import { glyph } from '../icons.tsx'
@@ -27,7 +27,7 @@ import { TaskWindow, type TaskWindowEntry } from '../tasks/TaskWindow.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { ErrorLine, Section } from './parts.tsx'
 import { groupNotes, noteAuthor, noteSnippet } from '../../../../packages/koko-client/src/notesHistory.ts'
-import { notesPaneSpoken, notesPaneSpokenSections } from './notesPaneSpoken.ts'
+import { notesPaneSpoken, notesPaneSpokenKey, notesPaneSpokenSections } from './notesPaneSpoken.ts'
 
 export function ScopeHeader({ thread, action }: { thread: Thread; action: React.ReactNode }) {
   const name = useApp(s => s.projects.find(p => p.id === thread.project_id)?.name)
@@ -42,6 +42,9 @@ export function NotesPane({ thread }: { thread: Thread }) {
   const project = isFreeChatProject(thread.project_id) ? null : thread.project_id
   const projectName = useApp(s => s.projects.find(p => p.id === thread.project_id)?.name)
   const threads = useApp(s => s.threads)
+  // Thread ids are unique per machine only, so the refill identity
+  // below needs the owning machine, not the id alone.
+  const machine = useApp(s => s.selectedId === thread.id ? s.selectedMachineId : machineOfThreadId(thread.id, (thread as StateThread).machineId))
   const own = notes.find(n => n.thread_id === thread.id && !n.deleted_at)
   const scope = (n: NoteSummary) => project ? n.scope !== 'global' && n.project_id === project : n.scope === 'global'
   const live = notes.filter(n => !n.deleted_at && !isEmptyThreadNote(n) && n.id !== own?.id)
@@ -69,10 +72,11 @@ export function NotesPane({ thread }: { thread: Thread }) {
   entries.push({ key: 'footer', height: 40, render: () => <DockFooter testId="dock-all-notes" onClick={all}>Show all in Notes</DockFooter> })
   const shownCounts = new Map(groupNotes(other).map(group => [group.key, group.notes.length]))
   const spoken = notesPaneSpoken(loaded, error != null, project ? projectName ?? 'this project' : 'Global', notesPaneSpokenSections({ count: pinnedAll.length, shown: pinned.length }, allGroups.map(group => ({ key: group.key, label: group.label, count: group.notes.length })), shownCounts))
-  // Clear, then fill after a beat, keyed to the thread: switching to a
-  // thread in the same scope with matching counts re-announces instead
-  // of leaving a byte-identical label in the same announcer.
-  const spokenKey = `${thread.id}\0${spoken}`
+  // Clear, then fill after a beat, keyed to machine plus thread:
+  // switching threads in the same scope with matching counts, or to
+  // the same thread id on another machine, re-announces instead of
+  // leaving a byte-identical label in the same announcer.
+  const spokenKey = notesPaneSpokenKey(threadSyncKey(thread.id, machine), spoken)
   const [filled, setFilled] = useState<{ key: string; line: string } | null>(null)
   useEffect(() => {
     if (!spoken) return

@@ -26,6 +26,16 @@ export function notesPaneSpokenSections(pinned: { count: number; shown: number }
 }
 
 /**
+ * Refill identity for one settled line. The thread identity includes
+ * its machine, since thread ids are unique per machine only: switching
+ * to the same thread id on another machine clears and refills even
+ * when the scope and counts, and so the line, match.
+ */
+export function notesPaneSpokenKey(threadIdentity: string, spoken: string): string {
+  return `${threadIdentity}\0${spoken}`
+}
+
+/**
  * Spoken summary for the Notes dock pane. Loading stays silent beside
  * the Working row and a failed load with no rows stays silent beside
  * its alert. Settled rows speak counts by section, so a note pinning,
