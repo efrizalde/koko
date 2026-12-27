@@ -1304,13 +1304,18 @@ export async function assetExists(assetId: string, threadId?: ThreadId, machineI
 }
 
 /** Pin borrowed draft attachments on their machine (#1877), so reclaim
- * keeps the original file while this draft holds it. Best effort: an older
- * daemon without the method, or one away, just leaves the grace period. */
-export async function pinBorrowedAssets(assetIds: string[], threadId?: ThreadId, machineId?: MachineId): Promise<void> {
-  if (!assetIds.length) return
+ * keeps the original file while this draft holds it. True only when the pin
+ * landed: an older daemon without the method, or one away, answers false so
+ * the caller retries on reconnect instead of remembering a pin that never
+ * happened. */
+export async function pinBorrowedAssets(assetIds: string[], threadId?: ThreadId, machineId?: MachineId): Promise<boolean> {
+  if (!assetIds.length) return true
   try {
     await assetsOwner(threadId, machineId).call('assets.pin', { asset_ids: assetIds })
-  } catch { /* the pin renews on the next draft load */ }
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** An upload's bytes from its machine (a media hash works too), or null when it is not there. A restored draft reads

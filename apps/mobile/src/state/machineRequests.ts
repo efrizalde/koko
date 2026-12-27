@@ -73,14 +73,19 @@ export function machineSource(path: string, owner: RequestOwner = {}): RequestSo
 }
 
 /** Pin borrowed draft attachments on their machine (#1877), so reclaim
- * keeps the original file while this draft holds it. Best effort: an older
- * daemon without the method, or one away, just leaves the grace period. */
-export async function pinBorrowedAssets(assetIds: string[], owner: RequestOwner = {}): Promise<void> {
-  if (!assetIds.length) return;
+ * keeps the original file while this draft holds it. True only when the pin
+ * landed: an older daemon without the method, or one away, answers false so
+ * the caller retries on reconnect instead of remembering a pin that never
+ * happened. */
+export async function pinBorrowedAssets(assetIds: string[], owner: RequestOwner = {}): Promise<boolean> {
+  if (!assetIds.length) return true;
+  const client = ownerClient(owner);
+  if (!client) return false;
   try {
-    await ownerClient(owner)?.call("assets.pin", { asset_ids: assetIds });
+    await client.call("assets.pin", { asset_ids: assetIds });
+    return true;
   } catch {
-    // The pin renews on the next draft load.
+    return false;
   }
 }
 
