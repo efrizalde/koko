@@ -9,6 +9,7 @@ import { useLayoutEffect } from 'react'
 import { PaneProvider } from '../state.ts'
 import { closeFind, getFind, openFind, selectFind } from '../find/store.ts'
 import { WorkWindow, WorkViewport } from './WorkWindow.tsx'
+import { hasWindowSelection, noteWindowSelectionChange } from './quoteSelection.ts'
 import { createBoundedMemo, streamWordCount } from './streamPerf.ts'
 import { searchModels } from '../../../../packages/koko-client/src/models.ts'
 
@@ -18,6 +19,7 @@ const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirn
 test('a long run mounts a bounded slice, reaches the final partial page and disposes its observers', () => {
   const observers = new Map<number, (error: null, event: unknown) => void>()
   const mounted = new Set<number>()
+  let selection = ''
   function Row({ index }: { index: number }) {
     useLayoutEffect(() => {
       mounted.add(index)
@@ -27,6 +29,7 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
   }
   const root = createRoot({
     applyBatch() { return [] }, setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    getSelectedText() { return selection },
     addLayoutObserver(id: number, callback: (error: null, event: unknown) => void) {
       observers.set(id, callback)
       return id
@@ -59,6 +62,25 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
         y += 260
       }
     })
+    scroll(0)
+    const previous = hasWindowSelection()
+    try {
+      selection = 'selected text'
+      noteWindowSelectionChange(true)
+      scroll(1500)
+      expect(mounted.has(0)).toBe(true)
+      expect(mounted.has(110)).toBe(true)
+    } finally {
+      selection = ''
+      noteWindowSelectionChange(previous)
+    }
+    scroll(1550)
+    expect(mounted.has(0)).toBe(true)
+    // Page 12 enters below. Only page 0 is over 1.5 screens above.
+    scroll(1700)
+    expect(mounted.has(120)).toBe(true)
+    expect(mounted.has(0)).toBe(false)
+    expect(mounted.has(10)).toBe(true)
     // Page 14 starts 2,820 px below the viewport. A reversal just after
     // prefetch must keep it warm. Once seen, it leaves at three screens.
     scroll(2260)
@@ -71,6 +93,12 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     scroll(26000)
     expect(mounted.has(1002)).toBe(true)
     expect(mounted.has(0)).toBe(false)
+    // Returning from the end retires a trailing page below the viewport.
+    scroll(23900)
+    expect(mounted.has(1002)).toBe(true)
+    scroll(23600)
+    expect(mounted.has(880)).toBe(true)
+    expect(mounted.has(1002)).toBe(false)
     scroll(0)
     expect(mounted.has(0)).toBe(true)
     expect(mounted.has(1002)).toBe(false)
@@ -84,8 +112,8 @@ test('Blood and the fallback agree at both viewport edges and every retention bo
   for (const viewport of [0, 360, 820.5]) {
     const top = 60
     const bottom = top + viewport
-    for (const state of [0, 1, 2]) {
-      for (const screens of [0, 0.75, 3, 3.75]) {
+    for (const state of [0, 1, 2, 3, 4]) {
+      for (const screens of [0, 0.75, 1.5, 3, 3.75]) {
         for (const offset of [-0.25, 0, 0.25]) {
           const gap = Math.max(viewport, 480) * screens + offset
           for (const y of [top - gap - 260, bottom + gap]) {

@@ -37,8 +37,10 @@ runtime license is in the repository's `THIRD_PARTY_NOTICES.md`.
 The desktop client loads `viewport/viewport.wasm` on the first bounds report from
 a long work run. A page enters the buffer 0.75 screens ahead. Until the page
 reaches the viewport, it can travel three screens back from the prefetch
-boundary without unmounting. Once seen, it leaves three screens from the
-viewport edge as before. Selection, focus and find overrides stay in React.
+boundary without unmounting. After a page has been seen, it leaves at three
+screens from the viewport edge. When a new page is prefetched, pages already
+seen more than 1.5 screens away on the opposite side can leave in the same
+update. Selection, focus and find overrides stay in React.
 The TypeScript fallback uses the same boundaries.
 
 Rebuild from this directory with the tools above.

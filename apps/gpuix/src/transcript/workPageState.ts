@@ -1,13 +1,17 @@
 import { readFileSync } from 'node:fs'
 import wasmPath from '../../blood/viewport/viewport.wasm' with { type: 'file' }
 
-// 0 distant, 1 prefetched, 2 seen. The exit distance starts at the prefetch
-// boundary until the page enters the viewport, then at the viewport edge.
+// 0 unmounted, 1 prefetched, 2 seen. Seen pages in the outer buffer
+// (3 above, 4 below) may leave on a prefetch from the opposite side.
 export function pageStateFallback(y: number, height: number, top: number, bottom: number, state: number): number {
   const gap = Math.max(y - bottom, top - (y + height))
   if (gap <= 0) return 2
   const size = Math.max(480, bottom - top)
-  if (state === 2) return gap <= 3 * size ? 2 : 0
+  if (state >= 2) {
+    if (gap > 3 * size) return 0
+    if (gap <= 1.5 * size) return 2
+    return y > bottom ? 4 : 3
+  }
   return gap <= (state === 1 ? 3.75 : 0.75) * size ? 1 : 0
 }
 

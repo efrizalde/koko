@@ -44,7 +44,7 @@ function stageRoot(): { gpu: string; root: string } {
   mkdirSync(path.join(stage, 'packages'), { recursive: true })
   mkdirSync(path.join(stage, 'scripts'), { recursive: true })
   cpSync(path.join(baselineGpu, 'src'), path.join(gpu, 'src'), { recursive: true })
-  for (const file of ['packaging/windows/lib.ts', 'packaging/release-tag.ts', 'blood/viewport/viewport.wasm']) {
+  for (const file of ['packaging/windows/lib.ts', 'packaging/release-tag.ts', 'blood/png.wasm', 'blood/viewport/viewport.wasm']) {
     const source = path.join(baselineGpu, file)
     if (existsSync(source)) cpSync(source, path.join(gpu, file))
   }
