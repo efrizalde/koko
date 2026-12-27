@@ -678,30 +678,28 @@ export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock
   if (!open) return null
   const label = view.activity.kind === 'delegate' ? 'Subagent activity' : 'Nested activity'
   return (
-    <div testId={`tool-panel-${block.call.id}`} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
-      <div style={{ display: 'flex', flexDirection: 'column', marginLeft: 22, paddingTop: 6, minWidth: 0 }}>
-        {nested.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: view.hasOutput ? 10 : 0 }}>
-            <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 2 }}>
-              {label}
+    <div testId={`tool-panel-${block.call.id}`} style={{ flexShrink: 0, minWidth: 0, paddingLeft: 22, paddingTop: 6 }}>
+      {nested.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: view.hasOutput ? 10 : 0 }}>
+          <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 2 }}>
+            {label}
+          </Label>
+          {/* The stem passes the label: the first child's slice reaches up over the panel's padding and the label. */}
+          <TreeGroup {...GROUP_TREE} inset={6 + 22} gap={2} open={open}>
+            <WorkRows blocks={nested} ctx={ctx} />
+          </TreeGroup>
+        </div>
+      )}
+      {view.hasOutput && (
+        <div style={{ minWidth: 0 }}>
+          {nested.length > 0 && (
+            <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 4 }}>
+              Result
             </Label>
-            {/* The stem passes the label: the first child's slice reaches up over the panel's padding and the label. */}
-            <TreeGroup {...GROUP_TREE} inset={6 + 22} gap={2} open={open}>
-              <WorkRows blocks={nested} ctx={ctx} />
-            </TreeGroup>
-          </div>
-        )}
-        {view.hasOutput && (
-          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            {nested.length > 0 && (
-              <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 4 }}>
-                Result
-              </Label>
-            )}
-            <ToolResult block={block} threadId={ctx.threadId} view={view} />
-          </div>
-        )}
-      </div>
+          )}
+          <ToolResult block={block} threadId={ctx.threadId} view={view} />
+        </div>
+      )}
     </div>
   )
 }
