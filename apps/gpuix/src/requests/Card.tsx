@@ -185,7 +185,7 @@ export function RequestBody({ children, style }: { children: ReactNode; style?: 
 }
 
 /** The line that replaces the rows while Koko waits (spinner, what it waits for, the time left), or the green "continuing" line. */
-export function StatusRow({ tone = 'wait', label, trailing, testId, live = true }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; /** False when a card announcer already speaks this status. */ live?: boolean }) {
+export function StatusRow({ tone = 'wait', label, trailing, testId, live = true }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; /** False when another surface already speaks this status. */ live?: boolean }) {
   const k = useCardTokens()
   const done = tone === 'done'
   return (
