@@ -150,6 +150,87 @@ fn parse_check(v: &Value) -> PrCheck {
     }
 }
 
+/// Required check names for the base branch, from classic branch protection and from the
+/// rulesets GitHub says apply to that branch. A required name with no reported check (a
+/// skipped workflow, or a matrix job skipped before its legs were created) never appears in
+/// the rollup, so the reported checks alone can read as all passed while the branch rules
+/// still wait.
+fn required_check_names(protection: &Value, rules: &Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push = |name: Option<&str>| {
+        if let Some(name) = name.filter(|n| !n.is_empty())
+            && !names.iter().any(|n| n == name)
+        {
+            names.push(name.to_owned());
+        }
+    };
+    let classic = protection.pointer("/protection/required_status_checks");
+    let enforced = protection.pointer("/protection/enabled").and_then(Value::as_bool) != Some(false)
+        && classic.and_then(|c| c.get("enforcement_level")).and_then(Value::as_str) != Some("off");
+    if enforced {
+        for context in classic.and_then(|c| c.get("contexts")).and_then(Value::as_array).into_iter().flatten() {
+            push(context.as_str());
+        }
+        for check in classic.and_then(|c| c.get("checks")).and_then(Value::as_array).into_iter().flatten() {
+            push(check.get("context").and_then(Value::as_str));
+        }
+    }
+    for rule in rules.as_array().into_iter().flatten() {
+        if rule.get("type").and_then(Value::as_str) != Some("required_status_checks") {
+            continue;
+        }
+        let required = rule.pointer("/parameters/required_status_checks").and_then(Value::as_array);
+        for check in required.into_iter().flatten() {
+            push(check.get("context").and_then(Value::as_str));
+        }
+    }
+    names
+}
+
+/// Read the required names for `base`. Classic protection is not in the GraphQL answer for a
+/// viewer without admin access, so both sources come from REST, where GitHub also does the
+/// ruleset pattern matching for the branch. `None` means the names could not be read in
+/// full, so a clean summary stays unknown rather than passed.
+async fn required_checks(cwd: &Path, base: &str) -> Option<Vec<String>> {
+    if base.is_empty() {
+        return None;
+    }
+    let branch = encode_ref(base).replace('/', "%2F");
+    let protection_endpoint = format!("repos/{{owner}}/{{repo}}/branches/{branch}");
+    let rules_endpoint = format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}?per_page=100");
+    let protection_args = ["api", protection_endpoint.as_str()];
+    let rules_args = ["api", rules_endpoint.as_str()];
+    let (protection, rules) = tokio::join!(run(cwd, "gh", &protection_args), run(cwd, "gh", &rules_args));
+    let protection: Value = serde_json::from_str(&protection.ok()?).ok()?;
+    let rules: Value = serde_json::from_str(&rules.ok()?).ok()?;
+    // A full page may hide more rules, and a shape GitHub did not name is not proof of none.
+    if rules.as_array().is_none_or(|r| r.len() >= 100) {
+        return None;
+    }
+    Some(required_check_names(&protection, &rules))
+}
+
+/// Required names no reported check carries yet.
+fn unreported_required(required: &[String], checks: &[PrCheck]) -> Vec<String> {
+    required.iter().filter(|name| !checks.iter().any(|c| &c.name == *name)).cloned().collect()
+}
+
+/// A required check that has not reported reads as pending, never as passed. `EXPECTED` is
+/// GitHub's own word for that state.
+fn pending_required_check(name: String) -> PrCheck {
+    PrCheck {
+        name,
+        status: String::new(),
+        conclusion: "EXPECTED".into(),
+        url: String::new(),
+        is_required: Some(true),
+        allow_failure: false,
+        workflow_name: None,
+        started_at: None,
+        completed_at: None,
+    }
+}
+
 /// Every page of the detail query (first page only when it fails: the caller falls back to `gh pr view`).
 async fn graph_detail(cwd: &Path, number: &str) -> Option<(DetailPage, bool)> {
     let number_field = format!("number={number}");
@@ -276,7 +357,7 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
     let reviews = parse_reviews(&value, &pull_request.url);
     let assignees = parse_people(&value, "assignees", &pull_request.url);
     let merge_state_status = pull_request.merge_state_status.clone();
-    let (checks, checks_truncated, viewer, comment_count, timeline_counts, head_owner, reviews_truncated, merge_queue_required) =
+    let (mut checks, checks_truncated, viewer, comment_count, timeline_counts, head_owner, reviews_truncated, merge_queue_required) =
         match graph {
             Some((page, truncated)) => {
                 // GraphQL reads every context with its requiredness; the summary follows it.
@@ -301,6 +382,32 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
                 (checks, truncated, None, None, None, None, false, false)
             }
         };
+    // A required check that never reported is not in the rollup, so add it as pending: the
+    // checks list, the summary and the verdict must not read as all passed without it. When
+    // the required names could not be read in full, or the rollup stopped at the cap, an
+    // otherwise clean summary stays unknown instead of passed. Merged and closed pull
+    // requests and ones in the merge queue keep the checks GitHub reported for the head.
+    if pull_request.state.eq_ignore_ascii_case("OPEN") && pull_request.merge_queue.is_none() {
+        let required = required_checks(cwd, &pull_request.base).await;
+        let missing = match &required {
+            Some(names) if !checks_truncated => unreported_required(names, &checks),
+            _ => Vec::new(),
+        };
+        let summary = pull_request.checks_summary.unwrap_or_default();
+        let unknown = (required.is_none() || checks_truncated) && missing.is_empty() && summary.failed == 0 && summary.pending == 0;
+        let extra = missing.len() + usize::from(unknown);
+        if extra > 0 {
+            checks.extend(missing.into_iter().map(pending_required_check));
+            if unknown {
+                checks.push(pending_required_check("Required checks".into()));
+            }
+            // No summary means the client derives one from the checks, synthetic rows included.
+            if let Some(summary) = pull_request.checks_summary.as_mut() {
+                summary.total += extra as u32;
+                summary.pending += extra as u32;
+            }
+        }
+    }
     let behind_by = match merge_state_status.as_deref() {
         Some("BEHIND") => behind_by(cwd, &pull_request.base, &pull_request.head, head_owner.as_deref()).await,
         _ => None,
@@ -978,6 +1085,44 @@ mod tests {
         assert_eq!(page.cursor.as_deref(), Some("Ng"));
         assert!(parse_detail_page(&json!({"data":{"repository":{"pullRequest":null}}})).is_none());
         assert!(parse_detail_page(&json!({"errors":[{"message":"nope"}]})).is_none());
+    }
+
+    #[test]
+    fn required_names_come_from_protection_and_rulesets_without_duplicates() {
+        let protection = json!({"protected":true,"protection":{"enabled":true,"required_status_checks":{
+            "enforcement_level":"everyone",
+            "contexts":["Tests (1/4)","Tests (2/4)"],
+            "checks":[{"app_id":15368,"context":"Tests (2/4)"},{"app_id":95686,"context":"license/cla"}]}}});
+        let rules = json!([
+            {"type":"pull_request","parameters":{"required_approving_review_count":1}},
+            {"type":"required_status_checks","parameters":{"required_status_checks":[
+                {"context":"Tests (2/4)","integration_id":15368},{"context":"lint"}]}},
+        ]);
+        assert_eq!(required_check_names(&protection, &rules), ["Tests (1/4)", "Tests (2/4)", "license/cla", "lint"]);
+        // Protection that is off requires nothing, however many contexts it still lists.
+        let off = json!({"protection":{"enabled":false,"required_status_checks":{
+            "enforcement_level":"off","contexts":["Tests (1/4)"],"checks":[]}}});
+        assert_eq!(required_check_names(&off, &json!([])), Vec::<String>::new());
+        assert_eq!(required_check_names(&json!({}), &json!([])), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_required_check_that_never_reported_is_pending_not_passed() {
+        // The reported checks all passed; the required matrix leg never reported, because
+        // its job was skipped before the matrix expanded.
+        let reported = vec![parse_check(&json!({"__typename":"CheckRun","name":"Tests (1/4)","status":"COMPLETED",
+            "conclusion":"SUCCESS","isRequired":true}))];
+        let required = vec!["Tests (1/4)".to_owned(), "Tests (2/4)".to_owned()];
+        let missing = unreported_required(&required, &reported);
+        assert_eq!(missing, ["Tests (2/4)"]);
+        let pending = pending_required_check(missing[0].clone());
+        assert_eq!((pending.name.as_str(), pending.conclusion.as_str(), pending.is_required), ("Tests (2/4)", "EXPECTED", Some(true)));
+        assert_eq!(
+            crate::github::check_bucket(&json!({"__typename":"StatusContext","state":pending.conclusion})),
+            crate::github::Bucket::Pending
+        );
+        // With every required name reported, nothing is added.
+        assert!(unreported_required(&required[..1], &reported).is_empty());
     }
 
     #[test]
