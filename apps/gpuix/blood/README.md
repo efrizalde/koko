@@ -1,4 +1,4 @@
-# Pal avatar PNG decoder
+# Pal avatar and theme PNG decoder
 
 The desktop app embeds `png.wasm` with Bun. Users and packagers do not need
 Blood or a separate runtime. The module has no host imports. It handles
@@ -10,6 +10,10 @@ centred square from the batch before the next call reuses its memory. This
 avoids keeping a full decoded image alongside the inflated input. All rows
 are checked, including rows below the crop. If the module cannot run, the
 fallback reconstructs pixels in the inflated buffer and repeats the crop.
+
+Theme imports use the same batches for full-size RGB and RGBA images.
+They copy each batch to the output and retry from row zero in TypeScript on
+failure. RGBA needs no second pixel buffer.
 
 Rebuild from this directory with Blood 0.0.23 and LLVM 23.1.7
 (`wasm-ld` and `llvm-strip` on PATH).
