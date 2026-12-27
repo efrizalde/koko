@@ -17,6 +17,11 @@ try {
   assert.equal(await press('tab'), 'consume', 'a handler that consumes Tab keeps focus')
   await a.call('focus', { elementId: (await a.getByTestId('stop-c').element()).id })
   assert.equal(await focus(), 'c')
+  assert.equal(await press('tab'), 'clipped', 'Tab reaches a clipped work row')
+  assert.ok((await a.getByTestId('stop-clipped').bounds()).y >= 900, 'the focused row paints again')
+  assert.equal(await press('tab'), 'next', 'the next clipped row keeps its place')
+  assert.equal(await press('shift-tab'), 'clipped')
+  assert.equal(await press('shift-tab'), 'c')
   assert.equal(await press('shift-tab'), 'consume', 'Shift+Tab goes back exactly one stop')
   assert.equal(await press('shift-tab'), 'consume', 'and the consumed Shift+Tab stays put')
   await a.call('focus', { elementId: (await a.getByTestId('stop-b').element()).id })
@@ -36,4 +41,10 @@ try {
   for (let i = 0; i < 20 && await a.getByTestId('viewer').count(); i++) await a.clock.fastForward(100)
   assert.equal(await a.getByTestId('viewer').count(), 0, 'Escape closes the preview')
   console.log('ok  image preview: Tab stays inside while open, Escape closes it')
+
+  const b = await a.getByTestId('selection').bounds()
+  await a.mouse.drag({ x: b.x + 2, y: b.y + 10 }, { x: b.x + 147, y: b.y + 10 }, { steps: 8 })
+  await a.clock.fastForward(100)
+  assert.ok((await a.call('getSelectedText', {})).text.includes('these'))
+  assert.ok((await a.getByTestId('stop-clipped').bounds()).y >= 900, 'selection keeps offscreen rows registered')
 } catch (error) { console.error(f.diagnostics()); throw error } finally { await f.close() }

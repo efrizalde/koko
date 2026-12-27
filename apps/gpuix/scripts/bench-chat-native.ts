@@ -5,10 +5,13 @@
 //   - click-to-bounds / click-to-painted-content latency for expanding the 50-group history
 //   - retained native element counts and rendered test-id counts before/after expansion and during scroll
 //   - [koko-work] renderMs/layoutMs, [koko-submit] frame intervals, [koko-frame] counts (no guessed FPS)
+//   - first wheel packet to CPU paint, root phase times, process CPU and RSS
 //   - JS bridge stats before/after scroll where the addon reports them
 //
 // Run from apps/gpuix:
 //   bun scripts/bench-chat-native.ts
+//   bun scripts/bench-chat-native.ts --sustained   (five round trips through expanded work)
+//   bun scripts/bench-chat-native.ts --long-sweep  (two round trips crossing more page boundaries)
 //   bun scripts/bench-chat-native.ts --root C:/path/to/baseline/apps/gpuix --json perf/chat-native-baseline.json
 //
 // --root points at a saved baseline apps/gpuix snapshot (src/ + node_modules + package.json); the runner
@@ -45,6 +48,10 @@ function stageRoot(): { gpu: string; root: string } {
   cpSync(path.join(baselineGpu, 'src'), path.join(gpu, 'src'), { recursive: true })
   if (existsSync(path.join(baselineGpu, 'blood'))) cpSync(path.join(baselineGpu, 'blood'), path.join(gpu, 'blood'), { recursive: true })
   if (existsSync(path.join(baselineGpu, 'packaging'))) cpSync(path.join(baselineGpu, 'packaging'), path.join(gpu, 'packaging'), { recursive: true })
+  for (const file of ['packaging/windows/lib.ts', 'packaging/release-tag.ts', 'blood/png.wasm', 'blood/viewport/viewport.wasm']) {
+    const source = path.join(baselineGpu, file)
+    if (existsSync(source)) cpSync(source, path.join(gpu, file))
+  }
   cpSync(path.join(baselineGpu, 'package.json'), path.join(gpu, 'package.json'))
   cpSync(path.join(baselineGpu, 'tsconfig.json'), path.join(gpu, 'tsconfig.json'))
   cpSync(path.resolve(baselineGpu, '../../packages/koko-client'), path.join(stage, 'packages', 'koko-client'), { recursive: true })
@@ -83,13 +90,16 @@ const env: Record<string, string> = {
 
 const frameLines: { kind: string; line: string; receivedAt: number }[] = []
 let stderr = ''
+let remainder = ''
 const run = await launchFixture(path.join(GPU, 'scripts', 'bench-chat-native-app.tsx'), env, {
   stderr: (chunk) => {
     stderr = (stderr + chunk).slice(-200_000)
-    for (const line of chunk.split('\n')) {
-      if (line.includes('[koko-submit]')) frameLines.push({ kind: 'submit', line, receivedAt: performance.now() })
-      else if (line.includes('[koko-work]')) frameLines.push({ kind: 'work', line, receivedAt: performance.now() })
-      else if (line.includes('[koko-frame]')) frameLines.push({ kind: 'frame', line, receivedAt: performance.now() })
+    // The pipe can split a single Rust diagnostic across multiple chunks.
+    const lines = (remainder + chunk).split('\n')
+    remainder = lines.pop() ?? ''
+    for (const line of lines) {
+      const match = /\[(?:koko-(submit|work|frame|roots)|scroll-input-paint|scroll-layout-frame)\]/.exec(line)
+      if (match) frameLines.push({ kind: match[1] ?? match[0], line, receivedAt: performance.now() })
     }
     if (process.env.CHAT_BENCH_NATIVE_STDERR === '1') process.stderr.write(chunk)
   },
@@ -123,6 +133,20 @@ function parseWindow(fromLine: number) {
     return m ? [Number(m[1])] : []
   })
   const frameIntervals = frameStamps.slice(1).map((t, i) => t - frameStamps[i]!)
+  const input = lines.flatMap(({ line }) => {
+    const m = /\[scroll-input-paint\] packets=\d+ firstMs=([\d.]+)/.exec(line)
+    return m ? [Number(m[1])] : []
+  })
+  const cachedNodes = lines.flatMap(({ line }) => {
+    const m = /\[scroll-layout-frame\] hits=\d+ nodes=(\d+)/.exec(line)
+    return m ? [Number(m[1])] : []
+  })
+  // Root prepaint includes virtual row construction and layout. Do not
+  // add layoutMs to the phase totals or treat CPU paint as presentation.
+  const roots = lines.flatMap(({ line }) => {
+    const m = /\[koko-roots\] requestMs=([\d.]+) prepaintMs=([\d.]+) paintMs=([\d.]+)/.exec(line)
+    return m ? [{ request: Number(m[1]), prepaint: Number(m[2]), paint: Number(m[3]) }] : []
+  })
   return {
     submits: submits.length,
     frameStamps: frameStamps.length,
@@ -131,6 +155,12 @@ function parseWindow(fromLine: number) {
     frameSpanMs: frameStamps.length > 1 ? frameStamps[frameStamps.length - 1]! - frameStamps[0]! : 0,
     submitIntervalMs: distribution(intervals),
     frameIntervalMs: distribution(frameIntervals),
+    scrollInputToPaintMs: distribution(input),
+    scrollPaintsOver60HzBudget: input.filter(ms => ms > 1000 / 60).length,
+    cachedLayoutNodes: distribution(cachedNodes),
+    rootRequestMs: distribution(roots.map(r => r.request)),
+    rootPrepaintMs: distribution(roots.map(r => r.prepaint)),
+    rootPaintMs: distribution(roots.map(r => r.paint)),
     workDraws: work.length,
     renderMs: distribution(work.map((w) => w.render)),
     layoutMs: distribution(work.map((w) => w.layout)),
@@ -191,8 +221,15 @@ try {
   console.log(serialized)
 }
 
+// Tail following can put the first command outside the mounted pages.
+// Every group has a distinct fixture command that disappears on collapse.
+function isWorkCommand(line: string) {
+  return line.includes('native-bench-marker-0') || /src\/part-\d+\.test\.ts/.test(line)
+}
+
 async function measureHistory() {
   const { app } = run
+  const reversal = argv.includes('--long-sweep') ? 60 : argv.includes('--sustained') ? 24 : 0
   stage = 'metrics before'
   const before = await control('metrics')
 
@@ -208,7 +245,7 @@ async function measureHistory() {
     const firstWork = frameLines.slice(lineMark).find((entry) => entry.kind === 'work')
     if (firstDrawAfterClickMs === null && firstWork) firstDrawAfterClickMs = firstWork.receivedAt - t0
     const painted = await app.call('getPaintedText', {}) as { text: string[] }
-    if (painted.text.some((line) => line.includes('native-bench-marker-0'))) { paintMs = performance.now() - t0; break }
+    if (painted.text.some(isWorkCommand)) { paintMs = performance.now() - t0; break }
     await Bun.sleep(60)
   }
   await Bun.sleep(900)
@@ -229,7 +266,7 @@ async function measureHistory() {
   let collapsePaintMs: number | null = null
   while (performance.now() - collapseStart < 30_000) {
     const painted = await app.call('getPaintedText', {}) as { text: string[] }
-    if (!painted.text.some((line) => line.includes('native-bench-marker-0'))) { collapsePaintMs = performance.now() - collapseStart; break }
+    if (!painted.text.some(isWorkCommand)) { collapsePaintMs = performance.now() - collapseStart; break }
     await Bun.sleep(60)
   }
   await Bun.sleep(900)
@@ -249,7 +286,7 @@ async function measureHistory() {
     const firstWork = frameLines.slice(lineMark).find((entry) => entry.kind === 'work')
     if (reopenFirstDrawMs === null && firstWork) reopenFirstDrawMs = firstWork.receivedAt - reopenStart
     const painted = await app.call('getPaintedText', {}) as { text: string[] }
-    if (painted.text.some((line) => line.includes('native-bench-marker-0'))) { reopenPaintMs = performance.now() - reopenStart; break }
+    if (painted.text.some(isWorkCommand)) { reopenPaintMs = performance.now() - reopenStart; break }
     await Bun.sleep(60)
   }
   await Bun.sleep(900)
@@ -263,13 +300,15 @@ async function measureHistory() {
   stage = 'scroll bounds'
   const surfaceBounds = await app.getByTestId('transcript-surface').bounds()
   const point = { x: surfaceBounds.x + surfaceBounds.width / 2, y: surfaceBounds.y + surfaceBounds.height / 2 }
-  const steps = 40
+  const steps = reversal ? 240 : 40
   const anchors: unknown[] = []
   const retained: unknown[] = []
   const scrollStart = performance.now()
   stage = 'scroll wheel'
   for (let i = 0; i < steps; i++) {
-    await app.mouse.wheel(point, 0, i < steps / 2 ? -120 : 120)
+    // The expanded fixture opens at the tail. Start upward to avoid measuring a clamped wheel.
+    const delta = reversal ? (i % (2 * reversal) < reversal ? 100 : -100) : (i < steps / 2 ? -120 : 120)
+    await app.mouse.wheel(point, 0, delta)
     await Bun.sleep(16)
     if (i % 8 === 7) {
       const light = await control<{ anchor: unknown; retained: unknown; bridge: unknown }>('light-metrics').catch(() => null)
@@ -294,9 +333,9 @@ async function measureHistory() {
     afterReopen,
     afterScroll,
     expand,
-    expandReopened: { paintMs: reopenPaintMs },
+    expandReopened,
     collapse,
-    scroll: { seconds: scrollElapsed / 1000, steps, anchors, retained },
+    scroll: { seconds: scrollElapsed / 1000, steps, reverseEvery: reversal || steps / 2, anchors, retained },
     windows: { expand: expandWindow, expandReopened: reopenWindow, collapse: collapseWindow, scroll: scrollWindow },
   }
 }

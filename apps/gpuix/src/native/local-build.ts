@@ -61,7 +61,8 @@ export const chordKeys = (chords: readonly string[], supported = INTERCEPT_CHORD
 export const BACKDROP_BLUR: boolean = PATCHED_NATIVE && (process.platform === 'darwin' || CAPABILITIES.backdrop === true)
 /** Window backgrounds the addon takes beyond opaque/blurred/transparent: `mica`, `mica-alt`, `acrylic` on Windows (WP9). */
 export const WINDOW_MATERIALS: readonly string[] = Array.isArray(CAPABILITIES.windowMaterials) ? CAPABILITIES.windowMaterials.filter((m): m is string => typeof m === 'string') : []
-// The reconciler forwards only listed props from built-in elements; the pinned JS patch predates `edgeFade`.
+// The reconciler forwards only listed props from built-in elements; the pinned JS patch predates these native props.
+if (PATCHED_NATIVE) (UNIVERSAL_PROPS as Set<string>).add('clipWorkPage')
 if (EDGE_FADE) (UNIVERSAL_PROPS as Set<string>).add('edgeFade')
 if (EXTENDED_ARIA) {
   for (const prop of [
