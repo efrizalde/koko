@@ -2051,6 +2051,35 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn an_agent_can_propose_steer_or_start_for_runs_that_share_one_thread() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let hourly = json!({"kind": "every_hours", "hours": 1, "from": "2026-12-01T09:00:00Z"});
+        // Queue stays the default.
+        let plain = propose(&t, &thread, json!({"prompt": "Watch the deploy", "timing": hourly, "thread_policy": "continue"})).unwrap();
+        let id: ScheduleId = serde_json::from_value(plain["schedule_id"].clone()).unwrap();
+        let queued = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        assert_eq!(queued.delivery, ScheduleDelivery::Queue);
+
+        // Steering only means something in the one thread the runs share.
+        for policy in ["new_each", "fresh_session"] {
+            let refused = propose(&t, &thread, json!({"prompt": "Watch the deploy", "timing": hourly, "thread_policy": policy, "delivery": "steer_or_start", "schedule_id": id}))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("thread_policy continue"), "{policy}: {refused}");
+        }
+        let unchanged = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        assert_eq!(unchanged.proposal.as_ref().unwrap().revision, 1, "a refused revision changes nothing");
+
+        // A revision asking to steer is a new revision the person approves again: the choice is part of what they review.
+        let steer = propose(&t, &thread, json!({"prompt": "Watch the deploy", "timing": hourly, "thread_policy": "continue", "delivery": "steer_or_start", "schedule_id": id})).unwrap();
+        assert_eq!(steer["revision"], json!(2));
+        let revised = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        assert_eq!(revised.delivery, ScheduleDelivery::SteerOrStart);
+        assert_ne!(revised.proposal.as_ref().unwrap().content_hash, queued.proposal.as_ref().unwrap().content_hash);
+    }
+
+    #[tokio::test]
     async fn deleting_a_proposal_declines_it_and_the_thread_proposes_no_more_unless_asked() {
         let t = Scheduled::new();
         let thread = t.fixture.thread(ThreadStatus::Idle);
