@@ -2,7 +2,9 @@
 // the View menu zooms (`shell/uiZoom.ts` `onZoomAnnounce`). It holds 1 s after the last press; a repeat press swaps the
 // number in place and restarts the hold without replaying the entrance. In: 180 ms opacity, scale 0.96 → 1, y −4 → 0
 // and a 2 px blur clearing; out: 150 ms ease-in to scale 0.96 and blur 2. Reduce Motion: 120 ms opacity only. The
-// motion is `paintTransform` (no React render per frame), and the pill takes no pointer input.
+// motion is `paintTransform` (no React render per frame), and the pill takes no pointer input. The pill is not the
+// live region: it mounts with its text and leaves after a second. A shell announcer beside it stays mounted and
+// speaks the same words (`zoomSpoken.ts`), so every press answers, including one where the size cannot change.
 import { useWindowSize } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -11,6 +13,7 @@ import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { frostFill, useGlass } from '../platform/glass.ts'
 import { TITLEBAR } from '../nav/TitleBar.tsx'
 import { formatZoom, onZoomAnnounce, type ZoomAnnouncement } from './uiZoom.ts'
+import { nextZoomSpoken, type ZoomSpoken } from './zoomSpoken.ts'
 
 const HOLD_MS = 1000
 const ENTER = 0.18, EXIT = 0.15, FADE = 0.12
@@ -31,6 +34,8 @@ function transform(leaving: boolean): PaintTransformProps | undefined {
 
 export function ZoomPill() {
   const [shown, setShown] = useState<Shown | null>(null)
+  const [pending, setPending] = useState<ZoomSpoken | null>(null)
+  const [spoken, setSpoken] = useState('')
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const gone = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => {
@@ -40,6 +45,7 @@ export function ZoomPill() {
       clearTimeout(gone.current)
       // A press while it shows (or leaves) keeps the same pill: only the text changes.
       setShown((current) => ({ ...next, leaving: false, generation: current && !current.leaving ? current.generation : ++generation }))
+      setPending((current) => nextZoomSpoken(current, next))
       hold.current = setTimeout(() => {
         setShown((current) => (current ? { ...current, leaving: true } : current))
         gone.current = setTimeout(() => setShown(null), (REDUCED_MOTION ? FADE : EXIT) * 1000 + 30)
@@ -47,8 +53,22 @@ export function ZoomPill() {
     })
     return () => { off(); clearTimeout(hold.current); clearTimeout(gone.current) }
   }, [])
-  if (!shown) return null
-  return <Pill key={shown.generation} shown={shown} />
+  // The announcer stays mounted while no pill shows, so a press is a change a
+  // screen reader speaks. Clearing first makes the same size twice speak
+  // twice, and a newer press replaces the pending line before it lands, so
+  // rapid presses coalesce to the size they land on (`zoomSpoken.ts`).
+  useEffect(() => {
+    if (!pending) return
+    setSpoken('')
+    const timer = setTimeout(() => setSpoken(pending.text), 50)
+    return () => clearTimeout(timer)
+  }, [pending])
+  return (
+    <>
+      <div testId="ui-zoom-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      {shown && <Pill key={shown.generation} shown={shown} />}
+    </>
+  )
 }
 
 function Pill({ shown }: { shown: Shown }) {
@@ -60,7 +80,7 @@ function Pill({ shown }: { shown: Shown }) {
   const shadow = { offsetX: 0, offsetY: 8, blurRadius: 24, spreadRadius: -6, color: t.variant === 'dark' ? 'rgba(0, 0, 0, 0.5)' : 'rgba(0, 0, 0, 0.18)' }
   return (
     <anchored position={{ x: width / 2, y: TITLEBAR + 8 }} anchor="topCenter" fit="snap" snapMargin={8} deferred priority={7} backdrop={BACKING} style={{ borderRadius: 14 }}>
-      <div testId="ui-zoom-pill" aria-live="polite" paintTransform={motion}
+      <div testId="ui-zoom-pill" paintTransform={motion}
         style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: 12, paddingRight: 12, borderRadius: 14, borderWidth: 1, borderColor: t.cardEdge, backgroundColor: frostFill(g, 'pills', t.glass.dense), boxShadow: shadow, pointerEvents: 'none' }}>
         <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' } as never}>{formatZoom(shown.zoom)}</Label>
         {shown.limit && <Label color={t.textSecondary} size={13} lineHeight={18} weight={400} style={{ pointerEvents: 'none' }}>{' · Largest that fits'}</Label>}

@@ -1,5 +1,5 @@
 import { PullRefresh, usePullOffset } from "../src/ui/PullRefresh";
-// Pull requests across the computer's GitHub projects, or one project's (parity P1-2).
+// Pull requests across the computer's projects, or one project's (parity P1-2).
 // Native large title and search; a state filter; one section per project.
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
@@ -63,10 +63,10 @@ export default function PullRequestsScreen() {
   const [loaded, setLoaded] = useState<{ scope: string; items: Item[]; errors: ProblemModel[] } | null>(null);
   const scroll = usePullOffset();
   const [refreshing, setRefreshing] = useState(false);
-  const githubProjects = useMemo(() => lists.projects.filter(hasPullRequests), [lists.projects]);
+  const pullProjects = useMemo(() => lists.projects.filter(hasPullRequests), [lists.projects]);
   const targets = useMemo(
-    () => githubProjects.filter((p) => !projectId || p.id === projectId),
-    [githubProjects, projectId],
+    () => pullProjects.filter((p) => !projectId || p.id === projectId),
+    [pullProjects, projectId],
   );
   const scope = `${app.activeId}:${filter}:${targets.map((p) => p.id).join(",")}`;
   useEffect(() => {
@@ -96,7 +96,7 @@ export default function PullRequestsScreen() {
           return { items: loaded.rows.map((pr) => ({ project, pr })), errors: loaded.errors };
         } catch (e) {
           const problem = prProblem(e, project.name, project.id);
-          // A project without a GitHub remote simply has no pull requests.
+          // A project without a supported remote simply has no pull requests.
           return { items: [] as Item[], errors: problem.subject === "github_remote" ? [] : [problem] };
         }
       }),
@@ -117,7 +117,7 @@ export default function PullRequestsScreen() {
     const out: ListRowItem[] = [];
     let first = true;
     for (const [id, items] of groups) {
-      if (groups.size > 1 || (!projectId && githubProjects.length > 1)) {
+      if (groups.size > 1 || (!projectId && pullProjects.length > 1)) {
         out.push({ kind: "header", key: `h:${id}`, title: items[0]!.project.name, count: items.length, first });
         first = false;
       }
@@ -126,7 +126,7 @@ export default function PullRequestsScreen() {
       );
     }
     return out;
-  }, [data, query, projectId, githubProjects.length]);
+  }, [data, query, projectId, pullProjects.length]);
   const failure = data?.errors.find(isSetupProblem);
   const otherErrors = data?.errors.filter((e) => !isSetupProblem(e)) ?? [];
   const project = targets.length === 1 && projectId ? targets[0] : undefined;
@@ -136,7 +136,7 @@ export default function PullRequestsScreen() {
   const [openingLink, setOpeningLink] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
   const link = parsePrLink(query);
-  const linkTarget = link ? resolvePrLink(link, githubProjects, data?.items ?? []) : null;
+  const linkTarget = link ? resolvePrLink(link, pullProjects, data?.items ?? []) : null;
   const changeQuery = (text: string) => {
     setQuery(text);
     setLinkError(null);
@@ -189,14 +189,14 @@ export default function PullRequestsScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: project ? `Pull requests · ${project.name}` : "Pull requests", headerLargeTitleEnabled: !project }} />
-      {githubProjects.length > 1 && (
+      {pullProjects.length > 1 && (
         <HeaderActions
           menu={{
             label: "Filter by project",
             title: "Show pull requests from",
             items: [
               { title: "All projects", checked: !projectId, onPress: () => setProjectId(null) },
-              ...githubProjects.map((p) => ({
+              ...pullProjects.map((p) => ({
                 title: p.name,
                 checked: projectId === p.id,
                 onPress: () => setProjectId(p.id),
@@ -233,8 +233,8 @@ export default function PullRequestsScreen() {
             ) : !targets.length ? (
               <Empty
                 icon="arrow.triangle.pull"
-                title="No GitHub projects"
-                detail="Add a project with a GitHub remote on your computer to review its pull requests here."
+                title="No projects with pull requests"
+                detail="Add a project with a GitHub, GitLab or Bitbucket remote on your computer to review its pull requests here."
               />
             ) : link && linkTarget ? undefined : link ? (
               <Empty
@@ -261,7 +261,7 @@ export default function PullRequestsScreen() {
               <Empty
                 icon="arrow.triangle.pull"
                 title={emptyPrTitle(filter)}
-                detail={`Pull requests from ${project?.name ?? "your GitHub projects"} appear here.`}
+                detail={`Pull requests from ${project?.name ?? "your projects"} appear here.`}
                 action={
                   filter !== "all" ? (
                     <Button role="plain" size="medium" onPress={() => setFilter("all")}>

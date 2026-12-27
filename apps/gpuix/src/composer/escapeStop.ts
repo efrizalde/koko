@@ -1,5 +1,6 @@
 // Escape in the composer (#735): one press does one thing. The composer's own
-// claims go first (a caught secret kept as text, a queued edit cancelled, the
+// claims go first (a caught secret kept as text from detection, its name form
+// cancelled back to detection, or a pending store left alone, a queued edit cancelled, the
 // completion menu dismissed, the stash list closed), then the thread's (a text
 // selection cleared, the find bar and its highlight closed). Only an Escape
 // nothing else claimed stops the running turn, exactly like the stop control.
@@ -16,8 +17,12 @@
 export interface ComposerEscapeState {
   /** Marked IME input is composing: Escape belongs to the composition. */
   composing: boolean
-  /** A pasted secret is caught above the composer: Escape keeps it as text. */
+  /** A pasted secret is caught above the composer in its detection state: Escape keeps it as text. */
   secretCaught: boolean
+  /** The caught secret's name form is open: Escape returns to detection, never keeps it as text. */
+  secretNameOpen: boolean
+  /** The name form is storing: Escape is consumed and the pending store is left alone. */
+  secretStoring: boolean
   /** A queued follow-up is being edited: Escape cancels the edit. */
   editingQueued: boolean
   /** The `@ $ /` completion menu is open: Escape dismisses it. */
@@ -48,6 +53,8 @@ export interface ComposerEscapeState {
 
 export type ComposerEscapeAction =
   | 'keep-secret'
+  | 'cancel-secret-name'
+  | 'secret-storing'
   | 'cancel-queued-edit'
   | 'dismiss-completion'
   | 'close-stash'
@@ -60,6 +67,8 @@ export type ComposerEscapeAction =
 /** What one plain Escape in the composer does, in claim order. */
 export function composerEscapeAction(state: ComposerEscapeState): ComposerEscapeAction {
   if (state.composing) return 'none'
+  if (state.secretStoring) return 'secret-storing'
+  if (state.secretNameOpen) return 'cancel-secret-name'
   if (state.secretCaught) return 'keep-secret'
   if (state.editingQueued) return 'cancel-queued-edit'
   if (state.completionOpen) return 'dismiss-completion'

@@ -43,6 +43,8 @@ export interface RecordResult {
 
 export interface RecordState {
   phase: RecordPhase
+  /** Advances only when the strip's spoken result changes, not per frame. */
+  revision: number
   startedAt: number
   frames: number
   events: number
@@ -56,7 +58,7 @@ export interface RecordState {
   settings: RecordSettings
 }
 
-const idle = (settings: RecordSettings): RecordState => ({ phase: 'idle', startedAt: 0, frames: 0, events: 0, maskedKeys: 0, settings })
+const idle = (settings: RecordSettings): RecordState => ({ phase: 'idle', revision: 0, startedAt: 0, frames: 0, events: 0, maskedKeys: 0, settings })
 const states = new Map<string, RecordState>()
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach(listener => listener())
@@ -67,8 +69,14 @@ export const useRecording = (threadId: string) => useSyncExternalStore(listener 
 export const subscribeRecordings = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export const recordingThreads = () => [...states].filter(([, s]) => s.phase === 'recording').map(([id]) => id)
 
-function patch(threadId: string, next: Partial<RecordState>) {
-  states.set(threadId, { ...recordState(threadId), ...next })
+function patch(threadId: string, next: Partial<RecordState>, forceSpoken = false) {
+  const current = recordState(threadId)
+  const spokenChanged = forceSpoken
+    || (next.phase !== undefined && next.phase !== current.phase)
+    || (next.error !== undefined && next.error !== current.error)
+    || (next.result !== undefined && next.result !== current.result)
+    || (next.needsFfmpeg !== undefined && next.needsFfmpeg !== current.needsFfmpeg)
+  states.set(threadId, { ...current, ...next, revision: current.revision + (spokenChanged ? 1 : 0) })
   emit()
 }
 
@@ -168,11 +176,11 @@ function readManifest(dir: string): Manifest | null {
 export function startRecording(threadId: string): boolean {
   if (sessions.has(threadId)) return false
   if (sessions.size > 0) {
-    patch(threadId, { phase: 'failed', failure: 'conflict', error: 'Another preview tab is already recording. Stop that recording first, then record this tab.', result: undefined, needsFfmpeg: undefined })
+    patch(threadId, { phase: 'failed', failure: 'conflict', error: 'Another preview tab is already recording. Stop that recording first, then record this tab.', result: undefined, needsFfmpeg: undefined }, true)
     return false
   }
   if (!host.available || !host.documents().includes(previewDocumentId(threadId))) {
-    patch(threadId, { phase: 'failed', failure: 'unavailable', error: 'This page is not running in the preview, so there is nothing to record.', result: undefined, needsFfmpeg: undefined })
+    patch(threadId, { phase: 'failed', failure: 'unavailable', error: 'This page is not running in the preview, so there is nothing to record.', result: undefined, needsFfmpeg: undefined }, true)
     return false
   }
   const settings = currentSettings()

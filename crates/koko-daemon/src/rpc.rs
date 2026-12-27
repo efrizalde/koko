@@ -153,6 +153,16 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         DaemonActivityMethod::NAME => ok(crate::maintenance::activity(state).await.map_err(internal)?),
         StorageStatsGet::NAME => ok(crate::storage::stats(state).await.map_err(internal)?),
+        AssetsPin::NAME => {
+            let p: AssetsPinParams = parse(params)?;
+            // A draft holds a handful of attachments; cap the list so one
+            // call cannot pin the whole store.
+            if p.asset_ids.len() > 256 {
+                return Err(RpcError::invalid_params("too many asset ids to pin"));
+            }
+            state.store.asset_pin(&p.asset_ids).map_err(internal)?;
+            ok(Empty {})
+        }
         StorageReclaim::NAME => ok(crate::storage::reclaim(state).await?),
         DiagnosticsUnrecognized::NAME => ok(UnrecognizedEvents {
             entries: koko_drivers::diagnostics::unrecognized_snapshot()
@@ -1510,10 +1520,18 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(ThreadsSendResult { turn_id, message_id, queued: false })
         }
         ThreadsInterrupt::NAME => {
-            let p: ThreadsInterruptParams = parse(params)?;
+            let p: ThreadsStopParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A stop from a view older than the latest clear was for a round that is gone (#869): refused
+            // before anything is interrupted or the queue is touched. The check and the stop share the
+            // thread's admission gate with clears and sends, so neither can land between them.
             let cause = format!("threads.interrupt from client {:?} (connection {})", ctx.principal.label, ctx.id);
-            state.orchestrator.stop_thread(p.thread_id, &cause).await.map_err(bad)?;
+            if !state.orchestrator.stop_thread_if_current(p.thread_id, p.seen_through, &cause).await.map_err(bad)? {
+                return Err(RpcError::new(
+                    codes::CONFLICT,
+                    "Nothing was stopped: this conversation was cleared after that stop was sent, and the new round keeps running. Stop it again if you meant the new round.",
+                ));
+            }
             ok(Empty {})
         }
         ThreadsSessionClear::NAME => {
@@ -3994,7 +4012,7 @@ pub(crate) async fn thread_find(state: &AppState, p: ThreadsFindParams) -> Resul
     let (from_at, to_at) = (p.from_at, p.to_at);
     let started = std::time::Instant::now();
     let found = tokio::task::spawn_blocking(move || {
-        store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, query.as_ref(), from_at, to_at, offset, limit)
+        store.find_in_transcript(thread.id, &projection.transcript, through_seq, query.as_ref(), from_at, to_at, offset, limit)
     })
     .await
     .map_err(internal)?
