@@ -87,9 +87,9 @@ export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note:
     : undefined)
 }
 
-export function cancelTurn(threadId: ThreadId, keyboard = true) {
+export function cancelTurn(threadId: ThreadId, keyboard = true): Promise<void> {
   if (keyboard) keyboardAnswer()
-  interrupt(threadId).catch((e) => reportError('Unable to cancel the turn. Press Esc to try again', e))
+  return interrupt(threadId).catch((e) => reportError('Unable to cancel the turn. Press Esc to try again', e))
 }
 
 export function moveHighlight(approval: ApprovalRequest, dir: 1 | -1): boolean {

@@ -16,6 +16,7 @@ export interface CardUi {
 
 const IDLE: CardUi = { highlight: 0, note: false, sending: null, error: '', expanded: false }
 const cards = new Map<string, CardUi>()
+const mounts = new Map<string, number>()
 const listeners = new Set<() => void>()
 
 /** A card's starting state when it differs from `IDLE` (a default answer highlighted first, or none at all). Stable objects, so
@@ -33,7 +34,21 @@ export function patchCardUi(id: string, patch: Partial<CardUi>) {
   for (const listener of listeners) listener()
 }
 
+/**
+ * Hold a card's shared state while any pane shows it. The same approval can
+ * show in two panes: one pane leaving must not forget a sending row, or the
+ * remaining pane would mirror idle controls and allow a second press while
+ * the first, including a terminal decline row, is still shown sending.
+ */
+export function retainCardUi(id: string): () => void {
+  mounts.set(id, (mounts.get(id) ?? 0) + 1)
+  return () => forgetCardUi(id)
+}
+
 export function forgetCardUi(id: string) {
+  const count = mounts.get(id) ?? 0
+  if (count > 1) { mounts.set(id, count - 1); return }
+  mounts.delete(id)
   starts.delete(id)
   if (cards.delete(id)) for (const listener of listeners) listener()
 }
