@@ -94,7 +94,7 @@ pub async fn run(client: &Client, args: ContinueArgs, json: bool) -> Result<()> 
 
 pub async fn abandon(client: &Client, args: ContinueAbandonArgs, json: bool) -> Result<()> {
     let thread_id: ThreadId = args.thread.parse().context("thread id must be a UUID")?;
-    let result = client.call::<ThreadsMoveAbandon>(ThreadsMoveAbandonParams { thread_id, force: args.force }).await?;
+    let result = client.call::<ThreadsMoveAbandon>(ThreadsMoveAbandonParams { thread_id, operation_id: None, force: args.force }).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());
@@ -106,6 +106,7 @@ pub async fn abandon(client: &Client, args: ContinueAbandonArgs, json: bool) -> 
             MoveAbandonOutcome::Completed =>
                 "The other machine had already created the thread, so the move is done; this thread is read-only.",
             MoveAbandonOutcome::Nothing => "This thread has no move to abandon.",
+            MoveAbandonOutcome::Stale => "That move already changed; nothing was abandoned.",
         }
     );
     Ok(())

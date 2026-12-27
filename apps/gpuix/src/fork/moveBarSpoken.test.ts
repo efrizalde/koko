@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { beginMoveBarKeep, endMoveBarKeep, mountMoveBar, moveBarAnnouncement, moveBarEntry, moveBarKey, observeMoveBarBanner } from './moveBarSpoken.ts'
+import { announceMoveBarKeepResult, beginMoveBarKeep, endMoveBarKeep, mountMoveBar, moveBarAnnouncement, moveBarEntry, moveBarKey, observeMoveBarBanner } from './moveBarSpoken.ts'
 
 const transition = (state: string, uncertain: boolean, text: string) => `${state}\0${uncertain}\0${text}`
 
@@ -122,4 +122,36 @@ test('a newer move to a different machine supersedes a stale toast after its bar
   expect(beginMoveBarKeep(stale, { machineName: 'Studio', force: true })).toBe(false)
   unmountLater()
   expect(moveBarEntry(later)).toBeNull()
+})
+
+test('released, nothing, and stale keep results speak once through the shell after switching away', () => {
+  const cases = [
+    ['thread-e', 'released', 'Thread kept here. Studio gave it back.'],
+    ['thread-f', 'nothing', 'That move is already finished.'],
+    ['thread-g', 'stale', 'That move already changed, so nothing was abandoned.'],
+  ] as const
+  for (const [threadId, outcome, text] of cases) {
+    const key = moveBarKey('source-a', threadId, 'studio', `operation-${outcome}`)
+    const unmount = mountMoveBar(key)
+    expect(beginMoveBarKeep(key, { machineName: 'Studio', force: true })).toBe(true)
+    unmount()
+    const before = moveBarAnnouncement().sequence
+    expect(announceMoveBarKeepResult(key, outcome, 'Studio')).toBe(true)
+    expect(moveBarAnnouncement()).toEqual({ text, sequence: before + 1 })
+    expect(announceMoveBarKeepResult(key, outcome, 'Studio')).toBe(false)
+    expect(moveBarAnnouncement().sequence).toBe(before + 1)
+    endMoveBarKeep(key)
+    expect(moveBarEntry(key)).toBeNull()
+  }
+
+  // A newer operation mounting while the keep settles advances the
+  // tombstone, but the running keep's result still speaks once.
+  const stale = moveBarKey('source-a', 'thread-h', 'studio', 'operation-a')
+  const newer = moveBarKey('source-a', 'thread-h', 'laptop', 'operation-b')
+  expect(beginMoveBarKeep(stale, { machineName: 'Studio', force: true })).toBe(true)
+  const unmountNewer = mountMoveBar(newer)
+  expect(announceMoveBarKeepResult(stale, 'stale', 'Studio')).toBe(true)
+  expect(moveBarAnnouncement().text).toBe('That move already changed, so nothing was abandoned.')
+  endMoveBarKeep(stale)
+  unmountNewer()
 })

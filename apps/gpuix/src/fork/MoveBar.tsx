@@ -16,7 +16,7 @@ import { toast } from '../shell/toasts.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { muted } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
-import { beginMoveBarKeep, endMoveBarKeep, mountMoveBar, moveBarAnnouncement, moveBarEntry, moveBarKey, observeMoveBarBanner, subscribeMoveBar } from './moveBarSpoken.ts'
+import { announceMoveBarKeepResult, beginMoveBarKeep, endMoveBarKeep, mountMoveBar, moveBarAnnouncement, moveBarEntry, moveBarKey, observeMoveBarBanner, subscribeMoveBar } from './moveBarSpoken.ts'
 
 /**
  * The one move live region, mounted by the app shell. It stays mounted
@@ -56,8 +56,9 @@ export function MoveBar({ thread, machineId }: { thread: Thread; machineId?: str
   const keep = async (force: boolean) => {
     if (!beginMoveBarKeep(key, { machineName: banner.machineName, force })) return
     try {
-      const result = await callThread(thread.id, 'threads.move_abandon', { thread_id: thread.id, force }, machineId)
+      const result = await callThread(thread.id, 'threads.move_abandon', { thread_id: thread.id, operation_id: operationId || undefined, force }, machineId)
       if (result.outcome === 'completed') toast.success(`${banner.machineName} already had the thread.`, { description: 'The move is done; this thread is read-only.' })
+      else announceMoveBarKeepResult(key, result.outcome, banner.machineName)
     } catch (e) {
       const view = describeProblem(e, { action: 'finish the move', machine: banner.machineName })
       toast.problem(view.title, {

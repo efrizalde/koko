@@ -21,8 +21,11 @@ export function MoveBanner({ thread }: { thread?: Thread | null }) {
   async function keep(force: boolean) {
     setBusy(true);
     try {
-      const result = await rpc("threads.move_abandon", { thread_id: thread!.id, force });
+      const result = await rpc("threads.move_abandon", { thread_id: thread!.id, operation_id: thread!.moved?.operation_id, force });
       if (result.outcome === "completed") showToast(`${banner!.machineName} already had the thread. The move is done.`);
+      else if (result.outcome === "released") showToast(`Thread kept here. ${banner!.machineName} gave it back.`);
+      else if (result.outcome === "nothing") showToast("That move is already finished.");
+      else showToast("That move already changed, so nothing was abandoned.");
     } catch (e) {
       showToast(errorText(e, "give the thread back"));
     } finally {

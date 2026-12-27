@@ -7499,8 +7499,8 @@ export interface ThreadsMoveToMachineResult {
   target_name: string;
   handoff_note: string;
 }
-export type MoveAbandonOutcome = "released" | "completed" | "nothing";
-export interface ThreadsMoveAbandonParams { thread_id: ThreadId; force?: boolean }
+export type MoveAbandonOutcome = "released" | "completed" | "nothing" | "stale";
+export interface ThreadsMoveAbandonParams { thread_id: ThreadId; operation_id?: Uuid | null; force?: boolean }
 export interface ThreadsMoveAbandonResult { outcome: MoveAbandonOutcome }
 
 // ---- Koko Pals (#248) ----

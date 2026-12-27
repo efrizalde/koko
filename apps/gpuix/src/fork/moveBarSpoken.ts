@@ -4,8 +4,8 @@
 // from the failure toast still speaks after the bar has unmounted.
 //
 // Speech is claimed per move operation. A banner transition speaks once
-// while that operation is on screen, a keep speaks at press, and success
-// or failure keeps its toast as the single spoken result. Claimed entries
+// while that operation is on screen, a keep speaks at press, and its
+// result speaks once through the shell or its toast. Claimed entries
 // live only while a bar is mounted or a keep is running. One latest
 // operation tombstone per source and thread stays behind, with the target
 // and operation as its value, so a stale toast cannot revive a superseded
@@ -55,9 +55,9 @@ function ensureEntry(key: string, authoritative = false): StoredEntry | null {
   // A mounted bar carries the thread's current operation and advances the
   // epoch. A toast action only carries its press-time operation, so it
   // cannot revive an operation a newer operation has superseded. The
-  // tombstone is keyed by source and thread only: the daemon abandon call
-  // carries no target or operation, so a newer move to another machine
-  // must supersede the stale toast too.
+  // tombstone is keyed by source and thread only, so a newer move to
+  // another machine supersedes the stale toast too. The daemon also
+  // checks the pinned operation, for a newer move no bar ever showed.
   if (!authoritative && latest !== undefined && latest !== operationKey) return null
   latestOperation.set(tombstoneKey, operationKey)
   let entry = entries.get(key)
@@ -136,6 +136,29 @@ export function beginMoveBarKeep(key: string, keep: MoveBarKeep): boolean {
   announce(keep.force
     ? `Keeping this thread here anyway. Asking ${keep.machineName} to give it back.`
     : `Asking ${keep.machineName} to give this thread back.`)
+  notify()
+  return true
+}
+
+/**
+ * Speak a keep result that has no toast, once for this operation. The
+ * shell announcer carries it, so switching away while the keep runs does
+ * not lose it. Completed and failure keep their toasts instead.
+ */
+export function announceMoveBarKeepResult(key: string, outcome: 'released' | 'nothing' | 'stale', machineName: string): boolean {
+  // The running keep's own entry, never a fresh claim: a newer operation
+  // may have advanced the tombstone while this keep was settling, and its
+  // result still has to speak exactly once.
+  const entry = entries.get(key)
+  if (!entry) return false
+  const transition = `keep-result\0${outcome}`
+  if (entry.claimed.has(transition)) return false
+  entry.claimed.add(transition)
+  announce(outcome === 'released'
+    ? `Thread kept here. ${machineName} gave it back.`
+    : outcome === 'nothing'
+      ? 'That move is already finished.'
+      : 'That move already changed, so nothing was abandoned.')
   notify()
   return true
 }
