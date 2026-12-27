@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 const at = process.argv.indexOf('--root')
 const root = at < 0 ? resolve(import.meta.dir, '../..') : resolve(process.argv[at + 1]!)
 const load = (path: string) => import(pathToFileURL(resolve(root, path)).href)
-const { splitStreamingSettledTail } = await load('../../packages/koko-client/src/specialFences.ts')
+const { createStreamingSplitter, splitStreamingSettledTail } = await load('../../packages/koko-client/src/specialFences.ts')
 const { lineChunks } = await load('src/transcript/markdown.tsx')
 const { patchOffsets, patchSummary } = await load('src/transcript/patchInfo.ts')
 const { nthMatch, answerMatch } = await load('src/find/model.ts')
@@ -32,7 +32,10 @@ function measure(name: string, run: () => number) {
   console.log(name, { medianMs: +ms[10]!.toFixed(4), p95Ms: +ms[19]!.toFixed(4), result: expected })
 }
 
-measure('100 streaming updates', () => stream.reduce((n, s) => n + splitStreamingSettledTail(s).tail.length, 0))
+measure('100 streaming updates', () => {
+  const split = createStreamingSplitter?.() ?? splitStreamingSettledTail
+  return stream.reduce((n, s) => n + split(s).tail.length, 0)
+})
 measure('code chunks', () => lineChunks(code).length)
 measure('expanded diff', () => {
   const chunks = lineChunks(diff)

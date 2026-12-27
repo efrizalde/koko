@@ -75,38 +75,42 @@ function parseDetailsInner(rawInner: string): { summary: string; body: string } 
   return { summary, body: trimBlankEdgeLines(`${before}\n${after}`) }
 }
 
-/**
- * Finds the end index (exclusive, in `lines`) of a closed `<details>...</details>` block starting at line `start`,
- * skipping nested fenced code blocks so literal `</details>` inside code examples does not terminate early.
- */
-function findDetailsClose(lines: readonly string[], start: number, tagName = 'details'): { closeLine: number; tagStart: number; inlineEnd: number } | null {
-  let depth = 0
-  let fence: { char: string; len: number } | null = null
+interface DetailsState {
+  depth: number
+  fence?: string
+}
+
+// Ignore literal closing tags in fenced examples. Both the full parser and
+// the streaming parser track the same nesting rules across line breaks.
+function detailsLine(state: DetailsState, line: string, tagName: string) {
+  const fm = FENCE_RE.exec(line)
+  if (state.fence) {
+    if (fm && fm[1]![0] === state.fence[0] && fm[1]!.length >= state.fence.length && !fm[2]!.trim()) state.fence = undefined
+    return
+  }
+  if (fm && !(fm[1]![0] === '`' && fm[2]!.includes('`'))) {
+    state.fence = fm[1]!
+    return
+  }
+  if (!line.includes('<')) return
+  for (const tag of line.matchAll(new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'gi'))) {
+    if (tag[0].startsWith('</')) {
+      state.depth--
+      if (state.depth === 0) return { tagStart: tag.index!, inlineEnd: tag.index! + tag[0].length }
+    } else {
+      state.depth++
+    }
+  }
+}
+
+function findDetailsClose(lines: readonly string[], start: number, tagName = 'details') {
+  const state: DetailsState = { depth: 0 }
   for (let i = start; i < lines.length; i++) {
-    const line = lines[i]!
-    const fm = FENCE_RE.exec(line)
-    if (fence) {
-      if (fm && fm[1]![0] === fence.char && fm[1]!.length >= fence.len && !fm[2]!.trim()) fence = null
-      continue
-    }
-    if (fm && !(fm[1]![0] === '`' && fm[2]!.includes('`'))) {
-      fence = { char: fm[1]![0]!, len: fm[1]!.length }
-      continue
-    }
-    // Scan `<details` and `</details>` occurrences in left-to-right order on this line.
-    const tags = line.matchAll(new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'gi'))
-    for (const tag of tags) {
-      if (tag[0].startsWith('</')) {
-        depth--
-        if (depth === 0) return { closeLine: i, tagStart: tag.index!, inlineEnd: tag.index! + tag[0].length }
-      } else {
-        depth++
-      }
-    }
+    const close = detailsLine(state, lines[i]!, tagName)
+    if (close) return { closeLine: i, ...close }
   }
   return null
 }
-
 
 const MID_LINE_HTML_RE = /<(details|div)\b[^>]*>/i
 
@@ -292,98 +296,84 @@ export function splitSpecialBlocks(source: string): SpecialMarkdownBlock[] | nul
 
 const STREAMING_SETTLED_LANGS = new Set(['mermaid', 'svg', 'math', 'latex', 'tex', 'katex', 'diff', 'patch'])
 
-/**
- * Splits a live streaming tail piece after the last ALREADY-CLOSED special block (`mermaid`, `svg`, `math`,
- * `latex`, `tex`, `katex`, `diff`, `patch`, `suggestion`, closed `$$...$$` / `\[...\]`, or `<details>...</details>`)
- * so finished diagrams and formulas render immediately while the trailing text keeps streaming.
- * Returns `null` when no settled special block exists yet.
- */
+interface StreamingState {
+  fence?: { marker: string; special: boolean }
+  details?: DetailsState
+  math?: string
+  end: number
+}
+
+/** Consume one complete line, or preview the still-growing last line on a copy. */
+function advance(state: StreamingState, line: string, end: number) {
+  if (state.details) {
+    if (detailsLine(state.details, line, 'details')) {
+      state.details = undefined
+      state.end = end
+    }
+    return
+  }
+  if (state.math) {
+    if (line.includes(state.math)) {
+      state.math = undefined
+      state.end = end
+    }
+    return
+  }
+  const fm = FENCE_RE.exec(line)
+  if (state.fence) {
+    const { marker, special } = state.fence
+    if (fm && fm[1]![0] === marker[0] && fm[1]!.length >= marker.length && !fm[2]!.trim()) {
+      if (special) state.end = end
+      state.fence = undefined
+    }
+  } else if (fm && !(fm[1]![0] === '`' && fm[2]!.includes('`'))) {
+    const lang = fm[2]!.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+    state.fence = { marker: fm[1]!, special: STREAMING_SETTLED_LANGS.has(lang) || lang === 'suggestion' || lang.startsWith('suggestion:') }
+  } else if (/^ {0,3}(?:\$\$|\\\[)/.test(line)) {
+    const trimmed = line.trimStart()
+    const delimiter = trimmed.startsWith('$$') ? '$$' : '\\]'
+    const close = trimmed.indexOf(delimiter, 2)
+    if (close > 2 && trimmed.slice(2, close).trim()) state.end = end
+    else state.math = delimiter
+  } else if (line.includes('<') && (DETAILS_OPEN_RE.test(line) || midLineHtmlOpen(line)?.tag === 'details')) {
+    const details = { depth: 0 }
+    if (detailsLine(details, line, 'details')) state.end = end
+    else state.details = details
+  }
+}
+
+/** Per streaming piece. Only newline-terminated lines are final. Edits and
+ * switches to a different piece must discard the old parse state. */
+export function createStreamingSplitter() {
+  let previous = ''
+  let offset = 0
+  let state: StreamingState = { end: -1 }
+  return (text: string): { settled: string; tail: string } | null => {
+    if (!text.startsWith(previous)) {
+      state = { end: -1 }
+      offset = 0
+    }
+    previous = text
+    let end = state.end
+    while (offset < text.length) {
+      const newline = text.indexOf('\n', offset)
+      const stop = newline < 0 ? text.length : newline
+      const line = stripCr(text.slice(offset, stop))
+      if (newline < 0) {
+        const preview = { ...state, details: state.details && { ...state.details } }
+        advance(preview, line, stop)
+        end = preview.end
+        break
+      }
+      advance(state, line, stop)
+      end = state.end
+      offset = newline + 1
+    }
+    return end < 0 ? null : { settled: text.slice(0, end), tail: text.slice(end + 1) }
+  }
+}
+
+/** Stateless version for a single snapshot. */
 export function splitStreamingSettledTail(text: string): { settled: string; tail: string } | null {
-  const mayHaveFence = text.includes('```') || text.includes('~~~')
-  const mayHaveMath = text.includes('$$') || text.includes('\\[')
-  const mayHaveDetails = /<details\b/i.test(text)
-  if (!mayHaveFence && !mayHaveMath && !mayHaveDetails) return null
-
-  // A streaming code block can contain thousands of ordinary lines. Only
-  // fence candidates can change its state. Keep their original end offsets
-  // so the split preserves CRLF and skips exactly one separating newline.
-  const clean: string[] = []
-  const ends: number[] = []
-  if (!mayHaveMath && !mayHaveDetails) {
-    const candidates = /(?:^|\n) {0,3}(?:`{3}|~{3})[^\n]*/g
-    for (let match; (match = candidates.exec(text));) {
-      const line = match[0]
-      clean.push(stripCr(line.startsWith('\n') ? line.slice(1) : line))
-      ends.push(candidates.lastIndex)
-    }
-  } else {
-    let start = 0
-    for (const line of text.split('\n')) {
-      clean.push(stripCr(line))
-      ends.push(start + line.length)
-      start += line.length + 1
-    }
-  }
-  let lastSettledEnd = -1
-
-  for (let i = 0; i < clean.length; i++) {
-    const line = clean[i]!
-    const fm = FENCE_RE.exec(line)
-    if (fm && !(fm[1]![0] === '`' && fm[2]!.includes('`'))) {
-      const marker = fm[1]!
-      const lang = fm[2]!.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
-      let close = i + 1
-      while (close < clean.length) {
-        const end = FENCE_RE.exec(clean[close]!)
-        if (end && end[1]![0] === marker[0] && end[1]!.length >= marker.length && !end[2]!.trim()) break
-        close++
-      }
-      if (close < clean.length) {
-        if (STREAMING_SETTLED_LANGS.has(lang) || lang === 'suggestion' || lang.startsWith('suggestion:')) {
-          lastSettledEnd = close + 1
-        }
-        i = close
-        continue
-      }
-      // Unclosed fence reaches EOF: everything from here on must keep streaming raw.
-      break
-    }
-
-    if (/^ {0,3}(?:\$\$|\\\[)/.test(line)) {
-      const isDollar = line.trimStart().startsWith('$$')
-      const closeDelim = isDollar ? '$$' : '\\]'
-      const openLen = 2
-      const trimmedStart = line.trimStart()
-      const sameIdx = trimmedStart.indexOf(closeDelim, openLen)
-      if (sameIdx > openLen && trimmedStart.slice(openLen, sameIdx).trim()) {
-        lastSettledEnd = i + 1
-        continue
-      }
-      let close = i + 1
-      while (close < clean.length) {
-        if (clean[close]!.includes(closeDelim)) break
-        close++
-      }
-      if (close < clean.length) {
-        lastSettledEnd = close + 1
-        i = close
-        continue
-      }
-      break
-    }
-
-    if (DETAILS_OPEN_RE.test(line) || midLineHtmlOpen(line)?.tag === 'details') {
-      const closed = findDetailsClose(clean, i)
-      if (closed) {
-        lastSettledEnd = closed.closeLine + 1
-        i = closed.closeLine
-        continue
-      }
-      break
-    }
-  }
-
-  if (lastSettledEnd <= 0) return null
-  const end = ends[lastSettledEnd - 1]!
-  return { settled: text.slice(0, end), tail: text.slice(end + 1) }
+  return createStreamingSplitter()(text)
 }

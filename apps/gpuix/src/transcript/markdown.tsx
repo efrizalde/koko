@@ -49,7 +49,7 @@ import type { MarkdownStream } from '../native/markdown.ts'
 import { StreamMarkdown } from './StreamMarkdown.tsx'
 import { DiffChunk, diffRunTheme, diffTint } from './DiffChunk.tsx'
 import { isDiffLanguage } from './diffFence.ts'
-import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag, splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
+import { createStreamingSplitter, isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag, splitSpecialBlocks } from '../../../../packages/koko-client/src/specialFences.ts'
 import { hasMath, rewriteInlineMath, splitMath } from './mathText.ts'
 import { splitTables, type ParsedTable } from '../../../../packages/koko-client/src/tableCopy.ts'
 import { TableBlock } from './TableBlock.tsx'
@@ -1333,6 +1333,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
   const definitionText = useMemo(() => referenceDefinitionText(definitions.values()), [definitions])
   const wikiResolve = useWikiResolver(text, threadId, !stream)
+  const splitTail = useMemo(() => stream ? createStreamingSplitter() : null, [!!stream])
   // Assistant replies only (#417): inline code naming a workspace file resolves like settled prose, so a
   // resolved clip reference gets its player. Streaming text never asks the daemon.
   const fileCandidates = useMemo(() => showLinkedVideos && !stream ? fileRefCandidates(text) : [], [showLinkedVideos, stream, text])
@@ -1404,7 +1405,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
         const spacer = cull && culled.set.has(i) ? heights.current.get(i) : undefined
         if (spacer) return <div key={i} style={{ height: spacer.height, flexShrink: 0, ...(gap ? { marginTop: gap } : {}) }} />
         const renderStreamingOrSettled = (rawText: string) => {
-          const split = stream ? splitStreamingSettledTail(rawText) : null
+          const split = splitTail?.(rawText)
           if (!split) {
             return <StreamMarkdown source={withReferenceDefinitions(rawText, definitionText)} {...(MARKDOWN_STREAM ? { theme, stream } : { theme: withStream(theme, stream) })} {...linkHandlers} style={style} />
           }

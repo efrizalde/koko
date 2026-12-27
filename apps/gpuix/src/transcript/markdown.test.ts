@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
-import { splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
+import { createStreamingSplitter, splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
 import { renderMermaidSvg } from './mermaidWorker.ts'
 import { releaseMath, renderMath, formulaColor } from './math.ts'
@@ -481,6 +481,18 @@ describe('specialFences & worker diagrams/math', () => {
     expect(splitStreamingSettledTail(settled + '\n\n~~~svg\n<svg>')).toEqual({ settled, tail: '\n~~~svg\n<svg>' })
     expect(splitStreamingSettledTail(settled + 'x')).toBeNull()
     expect(splitStreamingSettledTail('$$x$$\r\n\nnext')).toEqual({ settled: '$$x$$\r', tail: '\nnext' })
+  })
+  test('incremental splits reconsider a provisional close and reset after an edit', () => {
+    const split = createStreamingSplitter()
+    const fence = '~~~diff\r\n+x\r\n~~~'
+    expect(split(fence)).toEqual({ settled: fence, tail: '' })
+    expect(split(fence + 'x')).toBeNull()
+    const closed = fence + 'x\n~~~'
+    expect(split(closed + '\nnext')).toEqual({ settled: closed, tail: 'next' })
+    expect(split(closed.replace('diff', 'text') + '\nnext')).toBeNull()
+    for (const text of ['$$a\n+b$$\nrest', '<details>\n~~~\n</details>\n~~~\n</details>\nend', 'a\n\\[x\\]\nmore']) {
+      for (let i = 0; i <= text.length; i++) expect(split(text.slice(0, i))).toEqual(splitStreamingSettledTail(text.slice(0, i)))
+    }
   })
   test('renderMermaid (pele) and renderMath (mathjax) produce valid SVG files with concrete dimensions', async () => {
     const flowSvg = renderMermaidSvg('flowchart LR\n  A[Start] --> B[End]', true)
