@@ -85,9 +85,11 @@ repo=https://github.com/efrizalde/gpuix.git
 # their subtree at every level and freezing the window. No shader change. The nested
 # columns count check runs in update.sh next to the Markdown parity test. Not yet
 # fast-forwarded into `koko`.
-commit=a84c94aeb43beae5a035f792c4bc20e3ba1038c9
+# perf/native-scroll-latency on both forks. Reuse parsed colors and borrow
+# child lists during scroll layout replay. KOKO_FRAME_COSTS reports root phases.
+commit=47b1666dce0a50aa56606ee2dd500e2bca3badad
 # The zed submodule commit `commit` records; update.sh refuses a checkout that differs.
-zed=56e89201d4b1f1fb7b27149b097125035ff483b4
+zed=8ce0e571274109aea863adae09c155e6fd0381ab
 # The upstream tag `commit` is based on. It must be `@gpuix/native@<VERSION>`.
 upstream=@gpuix/native@0.11.0
 

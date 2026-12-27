@@ -192,6 +192,8 @@ const server = Bun.serve({
           retained: retainedCount(renderer),
           bridge: renderer.getBridgeStats ? renderer.getBridgeStats() : null,
           memory: renderer.getMemoryStats ? renderer.getMemoryStats() : null,
+          rssBytes: process.memoryUsage.rss(),
+          cpuMicros: process.cpuUsage(),
           treeNodes: nodes ? nodes.length : null,
           workRuns: countPrefix('work-run-'),
           toolRows: countPrefix('tool-row-'),

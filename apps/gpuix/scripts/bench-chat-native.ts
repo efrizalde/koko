@@ -5,6 +5,7 @@
 //   - click-to-bounds / click-to-painted-content latency for expanding the 50-group history
 //   - retained native element counts and rendered test-id counts before/after expansion and during scroll
 //   - [koko-work] renderMs/layoutMs, [koko-submit] frame intervals, [koko-frame] counts (no guessed FPS)
+//   - first wheel packet to CPU paint, root phase times, process CPU and RSS
 //   - JS bridge stats before/after scroll where the addon reports them
 //
 // Run from apps/gpuix:
@@ -78,13 +79,16 @@ const env: Record<string, string> = {
 
 const frameLines: { kind: string; line: string; receivedAt: number }[] = []
 let stderr = ''
+let remainder = ''
 const run = await launchFixture(path.join(GPU, 'scripts', 'bench-chat-native-app.tsx'), env, {
   stderr: (chunk) => {
     stderr = (stderr + chunk).slice(-200_000)
-    for (const line of chunk.split('\n')) {
-      if (line.includes('[koko-submit]')) frameLines.push({ kind: 'submit', line, receivedAt: performance.now() })
-      else if (line.includes('[koko-work]')) frameLines.push({ kind: 'work', line, receivedAt: performance.now() })
-      else if (line.includes('[koko-frame]')) frameLines.push({ kind: 'frame', line, receivedAt: performance.now() })
+    // The pipe can split a single Rust diagnostic across multiple chunks.
+    const lines = (remainder + chunk).split('\n')
+    remainder = lines.pop() ?? ''
+    for (const line of lines) {
+      const match = /\[(?:koko-(submit|work|frame|roots)|scroll-input-paint)\]/.exec(line)
+      if (match) frameLines.push({ kind: match[1] ?? 'input', line, receivedAt: performance.now() })
     }
     if (process.env.CHAT_BENCH_NATIVE_STDERR === '1') process.stderr.write(chunk)
   },
@@ -118,6 +122,16 @@ function parseWindow(fromLine: number) {
     return m ? [Number(m[1])] : []
   })
   const frameIntervals = frameStamps.slice(1).map((t, i) => t - frameStamps[i]!)
+  const input = lines.flatMap(({ line }) => {
+    const m = /\[scroll-input-paint\] packets=\d+ firstMs=([\d.]+)/.exec(line)
+    return m ? [Number(m[1])] : []
+  })
+  // Root prepaint includes virtual row construction and layout. Do not
+  // add layoutMs to the phase totals or treat CPU paint as presentation.
+  const roots = lines.flatMap(({ line }) => {
+    const m = /\[koko-roots\] requestMs=([\d.]+) prepaintMs=([\d.]+) paintMs=([\d.]+)/.exec(line)
+    return m ? [{ request: Number(m[1]), prepaint: Number(m[2]), paint: Number(m[3]) }] : []
+  })
   return {
     submits: submits.length,
     frameStamps: frameStamps.length,
@@ -126,6 +140,11 @@ function parseWindow(fromLine: number) {
     frameSpanMs: frameStamps.length > 1 ? frameStamps[frameStamps.length - 1]! - frameStamps[0]! : 0,
     submitIntervalMs: distribution(intervals),
     frameIntervalMs: distribution(frameIntervals),
+    scrollInputToPaintMs: distribution(input),
+    scrollPaintsOver60HzBudget: input.filter(ms => ms > 1000 / 60).length,
+    rootRequestMs: distribution(roots.map(r => r.request)),
+    rootPrepaintMs: distribution(roots.map(r => r.prepaint)),
+    rootPaintMs: distribution(roots.map(r => r.paint)),
     workDraws: work.length,
     renderMs: distribution(work.map((w) => w.render)),
     layoutMs: distribution(work.map((w) => w.layout)),

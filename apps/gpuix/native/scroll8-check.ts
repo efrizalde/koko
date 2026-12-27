@@ -12,7 +12,9 @@ try{
  for(const theme of ['dark','light'])for(const reduced of ['0','1']){
   const snapshots:Record<string,string[]>={}
   for(const enabled of ['0','1']){
-   const f=await launchFixture(path.join(import.meta.dir,'scroll8-lab.tsx'),{KOKO_SCROLL_COALESCE:'0',KOKO_SCROLL_ISLANDS:enabled,KOKO_SCROLL_LAYOUT:enabled,KOKO_APPEARANCE:theme,KOKO_REDUCED_MOTION:reduced,GPUIX_BACKGROUND:'1',KOKO_FULL_RATE:'1'})
+   // Match scroll8-all's synchronous drawing for pixel comparisons. Otherwise
+   // a screenshot can capture the frame before the wheel event on Windows.
+   const f=await launchFixture(path.join(import.meta.dir,'scroll8-lab.tsx'),{KOKO_INPUT_FRAME_DRAW:'0',KOKO_SCROLL_COALESCE:'0',KOKO_SCROLL_ISLANDS:enabled,KOKO_SCROLL_LAYOUT:enabled,KOKO_APPEARANCE:theme,KOKO_REDUCED_MOTION:reduced,GPUIX_BACKGROUND:'1',KOKO_FULL_RATE:'1'})
    const a=f.app,files:string[]=[]
    const until=async(check:()=>Promise<boolean>,name:string)=>{const end=Date.now()+10000;while(Date.now()<end){try{if(await check())return}catch{}await Bun.sleep(10)}throw Error(`Timed out: ${name}`)}
    try{
