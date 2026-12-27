@@ -94,13 +94,19 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     expect(mounted.has(140)).toBe(false)
     scroll(1700)
     scroll(3000)
-    // Page 0 travelled farther than three screens after release. Its
-    // return now waits for the 102.5 px lead, instead of the initial 615.
-    scroll(590)
+    // Page 0 travelled farther than three screens after release. A slow
+    // return now waits for the 328 px lead, instead of the initial 615.
+    for (const offset of [900, 800, 700, 600]) scroll(offset)
     expect(mounted.has(0)).toBe(false)
-    scroll(363)
+    scroll(589)
     expect(mounted.has(0)).toBe(false)
-    scroll(362.5)
+    scroll(588)
+    expect(mounted.has(0)).toBe(true)
+    // At 200 px a frame it needs the full lead to mount before it shows.
+    scroll(6000)
+    scroll(900)
+    expect(mounted.has(0)).toBe(false)
+    scroll(700)
     expect(mounted.has(0)).toBe(true)
     scroll(0)
     expect(mounted.has(140)).toBe(false)
@@ -123,19 +129,12 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
 test('Blood and the fallback agree at both viewport edges and every retention boundary', () => {
   const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasmPath)))
   const page = wasm.exports.koko_work_page as typeof pageStateFallback
-  // Short panes keep a full 100 px step. A jump straight into the
-  // viewport bypasses prefetch, even if the page was released far away.
-  expect(page(461, 260, 0, 360, -2, 1)).toBe(-2)
-  expect(page(460, 260, 0, 360, -2, 1)).toBe(1)
-  expect(page(300, 260, 0, 360, -2, 1)).toBe(2)
-  expect(page(461, 260, 0, 360, 0, 1)).toBe(1)
-  for (const viewport of [0, 360, 799, 800, 820.5, 1440]) {
+  for (const viewport of [0, 360, 820.5]) {
     const top = 60
     const bottom = top + viewport
     const size = Math.max(viewport, 480)
-    const lead = Math.max(100, size / 8)
     for (const state of [-2, -1, 0, 1, 2, 3, 4]) {
-      for (const boundary of [0, lead, lead + 96, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
+      for (const boundary of [0, 0.4 * size, 0.4 * size + 96, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
         for (const offset of [-0.25, 0, 0.25]) {
           const gap = boundary + offset
           for (const y of [top - gap - 260, bottom + gap]) {

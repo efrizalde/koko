@@ -46,10 +46,16 @@ function WorkPage({ start, count, gap, estimate, render, initial, finding, rende
       state.current = -1
       setVisible(false)
     }
+    let lastY: number | undefined
     const stop = observeElementBounds(renderer, node.current.id, ({ rect, clippedRect }) => {
       if (!rect) return
+      // Mounting takes about two frames. A scroll that would cross the 0.4 screen
+      // return lead in that time gets the full lead, or the page paints empty.
+      const step = Math.abs(rect.y - (lastY ?? rect.y))
+      lastY = rect.y
+      const compact = buffer.compact && step * 2 < Math.max(480, viewport.bottom - viewport.top) * 0.4
       if (live.current && rect.height > 0) height.current = rect.height
-      const next = clippedRect?.height ? 2 : workPageState(rect.y, rect.height, viewport.top, viewport.bottom, state.current, Number(buffer.compact))
+      const next = clippedRect?.height ? 2 : workPageState(rect.y, rect.height, viewport.top, viewport.bottom, state.current, Number(compact))
       if (next >= 3) distant.set(release, next)
       else if (state.current >= 3) distant.delete(release)
       if (next === state.current) return
