@@ -195,7 +195,6 @@ export function agentPrompt(topic: 'conflicts' | 'checks' | 'feedback', ctx: Pro
 
 // ---- rename ----
 
-/** The host's title limit in characters: GitLab merge requests take 255, GitHub pull requests 256. */
 /** The host's title limit: GitHub takes 256 characters, GitLab and Bitbucket Cloud 255. */
 export const titleLimit = (url: string): number => isGitLabMergeRequest(url) || /^https:\/\/bitbucket\.org\//.test(url) ? 255 : 256
 

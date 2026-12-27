@@ -93,7 +93,7 @@ impl Repo {
         if let Some(id) = crate::forge::cached_viewer(&key, now) {
             return Some(id);
         }
-        let url = Url::parse("https://api.bitbucket.org/2.0/user").expect("fixed Bitbucket API URL");
+        let url = Url::parse("https://api.bitbucket.org/2.0/user").ok()?;
         let id = text(&self.get(url).await.ok()?, "/uuid");
         if id.is_empty() {
             return None;
