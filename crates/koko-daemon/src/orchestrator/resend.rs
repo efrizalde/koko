@@ -1,6 +1,10 @@
-//! A turn moving to a new session: the one guard every recovery that sends a turn again shares.
+//! A turn not yet delivered to a session: the one guard a starting turn and every recovery that sends a
+//! turn again share.
 //!
-//! Recoveries end a session in the middle of a turn and send the same message to a new one: Claude Code lost
+//! An ordinary turn registers here when it is admitted ([`ResendReason::Starting`]): its provider may
+//! still be spawning, so there is no live session for Stop to interrupt, and an interrupt that reaches
+//! the session before the message can be refused or lost. Recoveries end a session in the middle of a
+//! turn and send the same message to a new one: Claude Code lost
 //! the conversation ([`ResendReason::MissingConversation`], `claude_sessions.rs`), a lent login was rejected
 //! ([`ResendReason::RejectedLogin`], `login_borrow.rs`), Antigravity hit a poisoned thinking signature
 //! ([`ResendReason::AntigravitySignature`], `antigravity_rules.rs`), the provider rejected one tool call
@@ -21,9 +25,11 @@
 use super::*;
 use tokio::sync::watch;
 
-/// Why a turn is sent again on a new session.
+/// Why a turn waits to be delivered to a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResendReason {
+    /// An ordinary turn whose first message has not reached its session yet.
+    Starting,
     /// Claude Code no longer has the conversation the session resumed.
     MissingConversation,
     /// The login another machine lent was rejected; a fresh one is borrowed first.

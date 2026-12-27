@@ -63,6 +63,8 @@ struct ScriptedClaude {
     panic_close: bool,
     /// A fresh session takes its message only once this has a permit.
     hold_send: Option<Arc<tokio::sync::Semaphore>>,
+    /// Spawning waits for this, holding a turn before its session exists.
+    hold_spawn: Option<Arc<tokio::sync::Semaphore>>,
     /// What a look for the saved session's transcript finds; `None`: Koko can't tell.
     transcript: Option<koko_drivers::sessions::NativeTranscript>,
     /// The session ids Koko looked for before resuming.
@@ -221,6 +223,9 @@ impl koko_drivers::AgentDriver for ScriptedClaude {
     }
 
     async fn spawn(&self, config: koko_drivers::SessionConfig) -> koko_drivers::Result<koko_drivers::SpawnedSession> {
+        if let Some(hold) = &self.hold_spawn {
+            let _ = hold.acquire().await;
+        }
         if self.refuse_rewind && config.rewind.is_some() {
             return Err(koko_drivers::DriverError::Unsupported("no cut here".into()));
         }
@@ -232,7 +237,7 @@ impl koko_drivers::AgentDriver for ScriptedClaude {
             _ => self.fresh.unwrap_or(ScriptedAnswer::Answer),
         };
         let hold_close = self.hold_close.clone().filter(|_| resumes);
-        let hold_send = self.hold_send.clone().filter(|_| !resumes);
+        let hold_send = self.hold_send.clone().filter(|_| answer == ScriptedAnswer::Hang);
         let interrupts = Arc::new(AtomicUsize::new(0));
         self.launches.lock().unwrap().push(ScriptedLaunch {
             config,
@@ -882,6 +887,59 @@ async fn stop_while_the_resent_message_is_delivered_interrupts_it_on_arrival() {
     assert!(!notices(&fixture, &thread).iter().any(|text| text.contains("did not finish stopping")));
     // Stop's own interrupt came before the message and was lost; the one after delivery ended the turn.
     assert_eq!(interrupts.load(Ordering::SeqCst), 2);
+}
+
+/// Stop pressed while an ordinary turn's provider is still starting: there is no live session to
+/// interrupt yet, so Stop ends the starting turn and its message is never delivered.
+#[tokio::test]
+async fn stop_while_a_turn_starts_sends_nothing() {
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    let (fixture, launches) = scripted_claude_with(ScriptedClaude { hold_spawn: Some(hold.clone()), ..Default::default() });
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Running);
+    assert!(no_live_session(&fixture, &thread), "the provider is still starting");
+
+    fixture.orchestrator.stop_thread(thread.id, "test").await.expect("Stop ends the starting turn");
+    hold.add_permits(1);
+
+    let after = settled(&fixture, &thread).await;
+    assert_eq!(after.status, ThreadStatus::Idle);
+    assert_eq!(interrupted_turns(&fixture, &thread), [Some(turn_id)]);
+    assert_eq!(failures(&fixture, &thread), 0);
+    claude_waits_for("the started session never appeared", || !launches.lock().unwrap().is_empty()).await;
+    assert!(launches.lock().unwrap()[0].messages.try_lock().unwrap().is_empty(), "nothing is sent after Stop");
+}
+
+/// Stop while an ordinary turn's message is on its way to the provider: the first interrupt is lost,
+/// so the turn is interrupted again as soon as the message is delivered.
+#[tokio::test]
+async fn stop_before_a_turn_is_delivered_interrupts_it_on_arrival() {
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    let (fixture, launches) = scripted_claude_with(ScriptedClaude {
+        missing: Some(ScriptedAnswer::Hang),
+        hold_send: Some(hold.clone()),
+        ..Default::default()
+    });
+    let thread = fixture.thread(ThreadStatus::Idle);
+    fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();
+    claude_waits_for("the turn never claimed its delivery", || {
+        fixture.orchestrator.inner.resends.get(thread.id).is_some_and(|entry| entry.outcome() == super::resend::ResendOutcome::Sent)
+    })
+    .await;
+
+    let (orchestrator, thread_id) = (fixture.orchestrator.clone(), thread.id);
+    let stop = tokio::spawn(async move { orchestrator.stop_thread(thread_id, "test").await });
+    let interrupts = launches.lock().unwrap()[0].interrupts.clone();
+    claude_waits_for("Stop never reached the session", || interrupts.load(Ordering::SeqCst) >= 1).await;
+    hold.add_permits(1);
+    stop.await.unwrap().expect("Stop ends the turn");
+
+    let after = settled(&fixture, &thread).await;
+    assert_eq!(after.status, ThreadStatus::Idle);
+    assert_eq!(interrupted_turns(&fixture, &thread).len(), 1);
+    assert_eq!(launches.lock().unwrap()[0].closes.load(Ordering::SeqCst), 0, "not closed for failing to stop");
+    assert_eq!(interrupts.load(Ordering::SeqCst), 2, "the lost interrupt is retried on delivery");
 }
 
 /// Stop while the resent turn, already holding its place in the new session, waits for its before snapshot;

@@ -4332,6 +4332,10 @@ impl Orchestrator {
         // approval gate and the provider copy both read it from here.
         let interaction_mode = interaction_override.unwrap_or(thread.interaction_mode);
         self.inner.store.meta_set(&format!("turn_interaction:{turn_id}"), interaction_mode.as_str())?;
+        // Register the starting turn before clients can see it running: Stop
+        // before the provider spawns, or before the message is delivered,
+        // ends it here instead of finding no session to interrupt (`resend.rs`).
+        let starting = self.begin_resend(thread.id, turn_id, resend::ResendReason::Starting);
         self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode })?;
         // This send used the pending next-turn pick, so its record is spent
         // (#496); a newer pick made while the message waited stays stored.
@@ -4357,7 +4361,7 @@ impl Orchestrator {
         // more; that runs in the background and reports failures as events.
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized).await {
+            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized, starting).await {
                 tracing::warn!(turn_id = %turn_id, error = %e, "failed to start turn");
             }
         });
@@ -5511,12 +5515,14 @@ impl Orchestrator {
         message: UserMessage,
         startup_started: std::time::Instant,
         recover_oversized: bool,
+        starting: resend::ResendGuard,
     ) -> Result<()> {
         // A compact request is not an ordinary message: it works on the
         // session that holds the history, oversized or not.
         let thread =
             if recover_oversized && !is_compact_message(&message) { self.recover_oversized_history(thread, turn_id).await } else { thread };
-        self.start_turn_with(thread, turn_id, message_id, message, startup_started, None).await
+        let entry = starting.entry().clone();
+        self.start_turn_with(thread, turn_id, message_id, message, startup_started, Some(entry)).await
     }
 
     /// [`Self::start_turn`], for a turn sent again on a new session when `resend` is set: the turn is only sent
@@ -5867,13 +5873,18 @@ impl Orchestrator {
         if let Some(entry) = &resend
             && self.resend_delivered(thread.id, entry, delivery.is_ok())
         {
-            // Stop came while the message was on its way: there is a turn to interrupt now.
-            let (this, thread_id) = (self.clone(), thread.id);
-            tokio::spawn(async move {
-                if let Err(error) = this.interrupt_turn(thread_id, "Stop came while the resent message was delivered").await {
-                    tracing::debug!(%thread_id, %error, "the resent turn had nothing left to stop");
-                }
-            });
+            // Stop came while the message was on its way: there is a turn to
+            // interrupt now. Scoped to this turn's response, so a turn that
+            // already settled and a newer one that started are left alone.
+            let response_id = live.turn.lock().await.as_ref().filter(|turn| turn.id == turn_id).map(|turn| turn.response_id);
+            if let Some(response_id) = response_id {
+                let (this, thread_id) = (self.clone(), thread.id);
+                tokio::spawn(async move {
+                    if let Err(error) = this.interrupt_response_with_grace(thread_id, Duration::from_secs(5), Some(response_id)).await {
+                        tracing::debug!(%thread_id, %error, "the delivered turn had nothing left to stop");
+                    }
+                });
+            }
         }
         if let Err(e) = delivery {
             if live.stop_cleanup.load(Ordering::Relaxed) {
