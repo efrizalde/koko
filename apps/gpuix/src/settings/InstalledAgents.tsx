@@ -10,7 +10,9 @@ import { problemLine } from '../problems/describe.ts'
 import { plainSentence } from '../../../../packages/koko-client/src/problems.ts'
 import { AGENT_NAMES } from '../onboarding/model.ts'
 import { loadProviders } from '../nav/live.ts'
+import { useNav } from '../nav/store.ts'
 import { canCheckForUpdates, canUpdateNow, cursorSdkLine, discoveryNote, failureDetail, installedAgentsOwnedKinds, installedAgentsSpoken, NO_AGENT_INFO, NO_AGENT_INFO_DETAIL, updateLine } from './installedAgentsModel.ts'
+import { SkeletonRows } from './skeletons.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -27,6 +29,7 @@ const BUSY_POLL_MS = 2000
 
 export function InstalledAgents({ providers, customBinary, cursor }: { providers: ProviderStatus[]; customBinary: (kind: ProviderKind) => boolean; cursor: CursorSetup }) {
   const settings = useSettings().settings
+  const providersLoaded = useNav((s) => s.providersLoaded)
   const disabledProviders = settings?.disabled_providers
   const records = useHarnessUpdates((s) => s.records)
   const updating = useHarnessUpdates((s) => s.starting)
@@ -78,7 +81,19 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
     <>
       <div testId="installed-agents-announcer" role="status" aria-live="polite" aria-label={installedAgentsSpoken(spokenState)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Section id="installed-agents" title="Installed agents" accessory={everywhere}>
-      {!providers.length && <Row title={NO_AGENT_INFO} description={NO_AGENT_INFO_DETAIL} />}
+      {!providers.length && (
+        providersLoaded
+          ? <Row title={NO_AGENT_INFO} description={NO_AGENT_INFO_DETAIL} />
+          : <SkeletonRows
+              testId="installed-agents-loading"
+              label="Loading installed agents"
+              rows={[
+                { lead: 36, leadRadius: 9, titleWidth: 112, descWidth: 210, control: 'switch' },
+                { lead: 36, leadRadius: 9, titleWidth: 96, descWidth: 184, control: 'switch' },
+                { lead: 36, leadRadius: 9, titleWidth: 124, descWidth: 196, control: 'switch' },
+              ]}
+            />
+      )}
       {providers.map((provider) => {
         const record = records.find((item) => item.kind === provider.kind)
         return <AgentRow key={provider.kind} provider={provider} record={record} cursor={cursor}
