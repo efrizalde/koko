@@ -12,12 +12,26 @@ export type PasteNoticeEvent =
   | { kind: 'inline' | 'kept' | 'removed'; token: string }
   | { kind: 'restored' }
 
-/** One composer's spoken queue: pane plus draft or thread. Machine is left out on
- * purpose, so a draft machine switch and a thread move keep the same queue and a
- * line offered before either still lands in that composer, while two panes holding
- * drafts for the same project, or two free drafts, stay independent. */
-export function pasteSpokenIdentity(input: { paneId: string; draftKey: string; threadId?: string; projectId?: string }): string {
-  return JSON.stringify([input.paneId, input.draftKey, input.threadId ?? '', input.projectId ?? ''])
+/** One composer's spoken queue. Drafts are pane plus draft key, so two panes
+ * holding drafts for the same project, or two free drafts, stay independent and
+ * a draft machine switch keeps its queue. Threads are machine plus thread, so
+ * the same thread in two panes shares one claim while identical thread ids on
+ * different machines stay independent. */
+export function pasteSpokenIdentity(input: { paneId: string; draftKey: string; threadId?: string; machineId?: string }): string {
+  return input.threadId
+    ? JSON.stringify(['thread', input.machineId ?? 'local', input.threadId])
+    : JSON.stringify(['draft', input.paneId, input.draftKey])
+}
+
+function threadIdentity(identity: string): { machineId: string; threadId: string } | null {
+  try {
+    const parsed: unknown = JSON.parse(identity)
+    return Array.isArray(parsed) && parsed[0] === 'thread' && typeof parsed[1] === 'string' && typeof parsed[2] === 'string'
+      ? { machineId: parsed[1], threadId: parsed[2] }
+      : null
+  } catch {
+    return null
+  }
 }
 
 /** Keep file pressed: while the upload still runs the kept result is held, so a
@@ -61,8 +75,47 @@ export interface PasteSpokenEntry {
 
 let nextId = 0
 let queue: PasteSpokenEntry[] = []
+const mounted = new Map<string, Set<string>>()
 const listeners = new Set<() => void>()
 const emit = () => { for (const listener of listeners) listener() }
+
+/** Move queued lines to the identity a thread continues under. Delivered lines
+ * are finished and never repeat under the new identity. */
+export function rekeyPasteSpoken(from: string, to: string): void {
+  if (from === to || !queue.some((entry) => entry.identity === from)) return
+  queue = queue.flatMap((entry) => entry.identity !== from
+    ? [entry]
+    : entry.delivered ? [] : [{ ...entry, identity: to, claimedBy: null }])
+  emit()
+}
+
+/** A thread remounting under a new machine after a move takes its queued lines
+ * with it, but only when no announcer is left under the old machine and the new
+ * identity has no queue of its own. Identical ids mounted on both machines at
+ * once are separate threads and never steal each other's lines. */
+function migratePasteSpoken(identity: string): void {
+  const target = threadIdentity(identity)
+  if (!target || queue.some((entry) => entry.identity === identity)) return
+  const candidates = queue.filter((entry) => {
+    const source = threadIdentity(entry.identity)
+    return source?.threadId === target.threadId && source.machineId !== target.machineId && !mounted.get(entry.identity)?.size
+  })
+  const newest = candidates.at(-1)
+  if (newest) rekeyPasteSpoken(newest.identity, identity)
+}
+
+/** Register a mounted announcer. Mounting a thread under a new machine first
+ * migrates its queue, before the announcer can claim a line. */
+export function mountPasteSpoken(owner: string, identity: string): () => void {
+  migratePasteSpoken(identity)
+  const owners = mounted.get(identity) ?? new Set<string>()
+  owners.add(owner)
+  mounted.set(identity, owners)
+  return () => {
+    owners.delete(owner)
+    if (!owners.size) mounted.delete(identity)
+  }
+}
 
 export function subscribePasteSpoken(listener: () => void): () => void {
   listeners.add(listener)

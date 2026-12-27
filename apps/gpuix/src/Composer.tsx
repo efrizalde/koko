@@ -156,7 +156,7 @@ import { uploadMediaType } from '../../../packages/koko-client/src/mediaTypes.ts
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
 import { pastedTextName, restorePastedText, scanLargePaste, withPasteToken, type LargePaste, type PasteTokenEdit } from './composer/largePaste.ts'
 import { PasteNotice, PasteNoticeAnnouncer } from './composer/PasteNotice.tsx'
-import { offerPasteSpoken, pasteKeepSpoken, pasteSpokenIdentity, pasteUploadSettledSpoken } from './composer/pasteNoticeSpoken.ts'
+import { offerPasteSpoken, pasteKeepSpoken, pasteSpokenIdentity, pasteUploadSettledSpoken, rekeyPasteSpoken } from './composer/pasteNoticeSpoken.ts'
 import { BranchNotice } from './composer/BranchNotice.tsx'
 import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
@@ -1006,6 +1006,12 @@ subscribe(() => {
     const target = draftCarryTarget(thread)
     if (!target) continue
     const local = machineHub().localMachineId
+    // Queued paste results follow the continued thread too, even when the
+    // departed composer is not open to observe the confirmed move.
+    rekeyPasteSpoken(
+      pasteSpokenIdentity({ paneId: '', draftKey: '', threadId: thread.id, machineId: thread.machineId }),
+      pasteSpokenIdentity({ paneId: '', draftKey: '', threadId: target.threadId, machineId: target.machineId }),
+    )
     drafts.carryThread(thread.id, target.threadId, target.machineId, (attachment) => {
       // The upload lives on the machine the thread left. Naming that machine makes the continued
       // composer's machine-switch effect upload it again there; one that cannot be read back is
@@ -1221,9 +1227,16 @@ export function ComposerView(input: ComposerViewProps) {
   // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
   type Notice = { paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit }
   const [pasteNotices, setPasteNotices] = useState<Notice[]>([])
-  // Spoken paste results wait for this exact composer: pane plus draft or thread, with no
-  // machine in the identity, so a draft machine switch and a thread move keep the queue.
-  const pasteIdentity = pasteSpokenIdentity({ paneId: pane.id, draftKey: input.draftKey, threadId: props.currentThreadId, projectId: props.projectId })
+  // Spoken paste results wait for this exact composer: drafts by pane plus draft
+  // key, threads by machine plus thread. A confirmed move names the continued
+  // thread, so this composer and the one that opens there share the queue.
+  const pasteCarry = props.thread ? draftCarryTarget(props.thread) : null
+  const pasteIdentity = pasteSpokenIdentity({
+    paneId: pane.id,
+    draftKey: input.draftKey,
+    threadId: pasteCarry?.threadId ?? props.currentThreadId,
+    machineId: pasteCarry?.machineId ?? props.thread?.machineId ?? getPane(pane.id)?.machineId,
+  })
   const dismissPaste = (hash: string) => setPasteNotices(list => list.filter(n => n.hash !== hash))
   const cancelledPastes = useRef(new Set<string>())
   // Keep file pressed while its upload still runs: the kept line waits for the upload,

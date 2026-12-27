@@ -10,6 +10,7 @@ import {
   claimPasteSpoken,
   deliverPasteSpoken,
   finishPasteSpoken,
+  mountPasteSpoken,
   pasteSpokenHead,
   releasePasteSpoken,
   subscribePasteSpoken,
@@ -25,6 +26,7 @@ export function PasteNoticeAnnouncer({ identity }: { identity: string }) {
   const owner = useId()
   const head = useSyncExternalStore(subscribePasteSpoken, () => pasteSpokenHead(identity))
   const [shown, setShown] = useState('')
+  useEffect(() => mountPasteSpoken(owner, identity), [owner, identity])
   useEffect(() => {
     if (!head || !claimPasteSpoken(head.id, owner)) return
     setShown('')
@@ -38,7 +40,7 @@ export function PasteNoticeAnnouncer({ identity }: { identity: string }) {
       clearTimeout(done)
       releasePasteSpoken(head.id, owner)
     }
-  }, [head?.id, head?.line, owner])
+  }, [head?.id, head?.line, head?.claimedBy, owner])
   return (
     <div testId="paste-notice-announcer" role="status" aria-live="polite" aria-label={shown}
       style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
