@@ -11,7 +11,8 @@
 // mounted surface claims the oldest line for its project, a claimant
 // leaving or hiding before delivery hands it to a remaining surface, and
 // a delivered line never repeats. Starting a create supersedes the offer
-// line, hiding after a failure or dismissing the confirmation suppresses
+// line, dismissing the offer suppresses it in every pane, hiding after a
+// failure or dismissing the confirmation suppresses
 // that result, and each retry is a fresh attempt so the same failure
 // speaks again. Delivery holds the queue briefly: filling and advancing
 // in the same tick would clear the live region before a screen reader can
@@ -158,6 +159,38 @@ export function releaseInstructionsSpoken(id: string, instance: string): void {
   const entry = state.entries.get(id)
   if (!entry || entry.owner !== instance || entry.delivered) return
   setEntry(id, { ...entry, owner: null })
+}
+
+/**
+ * Dismissing the offer for the project suppresses its line in every pane.
+ * The other pane still shows the card until the dismissed flag lands, and
+ * releasing the claim alone would let it speak the offer the person just
+ * dismissed. A tombstone for the current missing set also stops a pane
+ * that queues the offer only after the dismiss.
+ */
+export function dismissInstructionsOffer(projectId: string, missing: readonly string[]): void {
+  const entries = new Map(state.entries)
+  let changed = false
+  for (const [id, entry] of entries) {
+    if (entry.projectId === projectId && id.startsWith('offer:') && !entry.suppressed) {
+      const timer = holdTimers.get(id)
+      if (timer) clearTimeout(timer)
+      holdTimers.delete(id)
+      entries.set(id, { ...entry, owner: null, suppressed: true, holdUntil: 0 })
+      changed = true
+    }
+  }
+  if (missing.length) {
+    const id = instructionsOfferEventId(projectId, missing)
+    if (!entries.has(id)) {
+      entries.set(id, { id, projectId, line: '', owner: null, delivered: false, suppressed: true, holdUntil: 0 })
+      changed = true
+    }
+  }
+  if (changed) {
+    trimEntries(entries)
+    setState({ entries })
+  }
 }
 
 /** A superseded or dismissed line speaks nothing, and queueing it again stays silent. */

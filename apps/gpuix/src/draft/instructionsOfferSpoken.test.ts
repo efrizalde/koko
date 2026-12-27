@@ -7,6 +7,7 @@ import {
   clearSettledInstructionsOffers,
   deliverInstructionsSpoken,
   dismissInstructionsDone,
+  dismissInstructionsOffer,
   failInstructionsCreate,
   finishInstructionsCreate,
   instructionsAction,
@@ -46,6 +47,23 @@ test('one pane claims the offer, a leaving or hiding owner hands it over, delive
   expect(claimInstructionsSpoken(event.id, event.line, 'pane-a')).toBe('other')
   expect(instructionsSpokenHead('group-a', 1000)).toEqual(event)
   expect(instructionsSpokenHead('group-a', 1000 + INSTRUCTIONS_SPOKEN_HOLD_MS)).toBeNull()
+})
+
+test('dismissing the offer suppresses its line in every pane, even one that queues it later', () => {
+  const event = offer()
+  queueInstructionsSpoken(event)
+  expect(claimInstructionsSpoken(event.id, event.line, 'pane-a')).toBe('pending')
+  dismissInstructionsOffer('group-a', ['AGENTS.md', 'CLAUDE.md'])
+  expect(instructionsSpokenHead('group-a')).toBeNull()
+  expect(claimInstructionsSpoken(event.id, event.line, 'pane-b')).toBe('other')
+  expect(deliverInstructionsSpoken(event.id, event.line, 'pane-a')).toBe(false)
+  queueInstructionsSpoken(event)
+  expect(instructionsSpokenHead('group-a')).toBeNull()
+
+  // Dismissed before any pane queued the line: the tombstone still holds.
+  dismissInstructionsOffer('group-b', ['AGENTS.md'])
+  queueInstructionsSpoken(offer('group-b', ['AGENTS.md']))
+  expect(instructionsSpokenHead('group-b')).toBeNull()
 })
 
 test('updated offer words replace a pending line and never revive a delivered one', () => {

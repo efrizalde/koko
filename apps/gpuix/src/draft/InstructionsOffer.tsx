@@ -39,6 +39,7 @@ import {
   clearFailedInstructionsCreate,
   clearSettledInstructionsOffers,
   dismissInstructionsDone,
+  dismissInstructionsOffer,
   failInstructionsCreate,
   finishInstructionsCreate,
   instructionsOfferEventId,
@@ -97,6 +98,9 @@ export function InstructionsOffer({ project }: { project: Project | undefined })
   }
   const hide = (persist: boolean) => {
     silence()
+    // A persisted dismiss answers the offer for the project, so its line
+    // must not speak from another pane still showing the card.
+    if (persist) dismissInstructionsOffer(group.id, missing)
     if (done) dismissInstructionsDone(group.id)
     else clearFailedInstructionsCreate(group.id)
     setHidden(group.id)
@@ -196,8 +200,8 @@ function OfferCard({ project, missing, action, onHide }: {
             </Collapse>
             {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 6 }}>
-              <Button testId="instructions-create" variant="primary" size="sm" busy={busy} swap label={busy ? `Creating shared instruction files in ${name}` : `Create shared instruction files in ${name}`} onClick={() => void create()}>{busy ? GROUP_COPY.creating : GROUP_COPY.createFiles}</Button>
-              <Button testId="instructions-preview-toggle" size="sm" icon={N.eye} label={preview ? 'Hide shared instruction files preview' : 'Preview shared instruction files'} onClick={() => setPreview(!preview)}>{preview ? GROUP_COPY.hidePreview : GROUP_COPY.preview}</Button>
+              <Button testId="instructions-create" variant="primary" size="sm" busy={busy} swap label={busy ? `${GROUP_COPY.creating} shared instruction files in ${name}` : `${GROUP_COPY.createFiles} in ${name}`} onClick={() => void create()}>{busy ? GROUP_COPY.creating : GROUP_COPY.createFiles}</Button>
+              <Button testId="instructions-preview-toggle" size="sm" icon={N.eye} label={preview ? `${GROUP_COPY.hidePreview}: shared instruction files` : `${GROUP_COPY.preview} shared instruction files`} onClick={() => setPreview(!preview)}>{preview ? GROUP_COPY.hidePreview : GROUP_COPY.preview}</Button>
               <div style={{ flexGrow: 1 }} />
               <Button testId="instructions-not-now" variant="ghost" size="sm" label="Not now, hide the shared instructions suggestion" onClick={() => onHide(true)}>{GROUP_COPY.notNow}</Button>
             </div>
