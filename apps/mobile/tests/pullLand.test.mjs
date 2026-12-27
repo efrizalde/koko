@@ -20,7 +20,7 @@ const viewer = (over = {}) => ({
   can_mark_ready: true, merge_methods: ["squash", "merge", "rebase"], ...over,
 });
 const detail = ({ pr, ...rest } = {}) => ({
-  pull_request: pull(pr), merge_state_status: "CLEAN", checks: [{ name: "lint", status: "COMPLETED", conclusion: "SUCCESS", url: "" }],
+  pull_request: pull(pr), head_sha: "0123456789abcdef", merge_state_status: "CLEAN", checks: [{ name: "lint", status: "COMPLETED", conclusion: "SUCCESS", url: "" }],
   viewer: viewer(), reviews: [], ...rest,
 });
 
@@ -53,6 +53,17 @@ test("#438: no action while something blocks the merge, the account cannot merge
   // "Merge anyway" is a desktop decision: an admin bypass never shows up on the phone.
   const admin = landAction(detail({ merge_state_status: "BLOCKED", viewer: viewer({ can_merge_as_admin: true }), reviews: [] }));
   assert.notEqual(admin?.kind, "merge");
+  // Mergeable now with a failing optional check: the assessment's destructive
+  // "Merge anyway" menu entry must not become a phone merge either.
+  const unstable = landAction(detail({
+    merge_state_status: "UNSTABLE",
+    checks: [{ name: "lint", status: "COMPLETED", conclusion: "FAILURE", url: "" }],
+    viewer: viewer({ can_merge_as_admin: true }),
+  }));
+  assert.notEqual(unstable?.kind, "merge");
+  // No reviewed head, no merge offer: the confirm could not name the SHA the
+  // daemon enforces, so the page must not offer to merge at all.
+  for (const head_sha of ["", "   ", undefined]) assert.equal(landAction(detail({ head_sha })), null, `head_sha ${head_sha}`);
 });
 
 test("#438: the confirm names the change, its reviewed head, the base and the method", () => {

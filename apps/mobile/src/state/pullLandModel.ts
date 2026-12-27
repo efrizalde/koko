@@ -12,11 +12,12 @@ export type LandAction =
 const METHOD_WORDS: Record<MergeMethod, string> = { squash: "Squash and merge", merge: "Merge commit", rebase: "Rebase and merge" };
 
 /** The one action the page offers, or none: no disabled button that needs explaining. "Merge anyway" stays on the desktop. */
-export function landAction(detail: AssessInput): LandAction | null {
+export function landAction(detail: AssessInput & { head_sha?: string }): LandAction | null {
   const assessment = assessPullRequest(detail);
   const primary = assessment.primary;
   if (primary.kind === "ready_for_review") return { kind: "ready", label: "Ready for review" };
-  if (primary.kind !== "merge" || !primary.method) return null;
+  // No reviewed head, no merge offer: the confirm must name the SHA the daemon will enforce.
+  if (primary.kind !== "merge" || !primary.method || !detail.head_sha?.trim()) return null;
   const others = assessment.menu
     .filter((item) => item.kind === "merge" && !item.destructive && item.method && item.method !== primary.method)
     .map((item) => ({ method: item.method!, label: METHOD_WORDS[item.method!] }));
