@@ -18,3 +18,40 @@ export function threadNoteSpoken(input: {
   if (!line) return ''
   return /[.!?]$/.test(line) ? line : `${line}.`
 }
+
+// Busy, saved, and error belong to one note identity generation. The
+// generation bumps on every thread or machine switch, so a status left
+// by the previous note reads idle on the next one, and switching back
+// starts a fresh generation instead of reviving the old status.
+export interface ThreadNoteStatus {
+  generation: number
+  busy: boolean
+  saved: boolean
+  error: string
+}
+
+export function idleThreadNoteStatus(generation: number): ThreadNoteStatus {
+  return { generation, busy: false, saved: false, error: '' }
+}
+
+export function threadNoteStatusFor(status: ThreadNoteStatus, generation: number): ThreadNoteStatus {
+  return status.generation === generation ? status : idleThreadNoteStatus(generation)
+}
+
+export function updateThreadNoteStatus(
+  status: ThreadNoteStatus,
+  generation: number,
+  patch: Partial<Omit<ThreadNoteStatus, 'generation'>>,
+): ThreadNoteStatus {
+  return { ...threadNoteStatusFor(status, generation), ...patch, generation }
+}
+
+// A save settling late writes only its own generation. Once the next
+// note has a status of its own, the late result changes nothing there.
+export function settleThreadNoteStatus(
+  status: ThreadNoteStatus,
+  generation: number,
+  patch: Partial<Omit<ThreadNoteStatus, 'generation'>>,
+): ThreadNoteStatus {
+  return status.generation === generation ? { ...status, ...patch } : status
+}
