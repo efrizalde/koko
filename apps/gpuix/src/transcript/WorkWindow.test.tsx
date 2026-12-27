@@ -76,11 +76,13 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     }
     scroll(1550)
     expect(mounted.has(0)).toBe(true)
-    // Page 12 enters below. Only page 0 is over 1.5 screens above.
+    // Page 12 enters below. Pages 0 through 2 have left the trailing
+    // buffer. Page 3 is 660 px away, inside the 615 + 96 px guard.
     scroll(1700)
     expect(mounted.has(120)).toBe(true)
     expect(mounted.has(0)).toBe(false)
-    expect(mounted.has(10)).toBe(true)
+    expect(mounted.has(20)).toBe(false)
+    expect(mounted.has(30)).toBe(true)
     // Page 14 starts 2,820 px below the viewport. A reversal just after
     // prefetch must keep it warm. Once seen, it leaves at three screens.
     scroll(2260)
@@ -112,10 +114,11 @@ test('Blood and the fallback agree at both viewport edges and every retention bo
   for (const viewport of [0, 360, 820.5]) {
     const top = 60
     const bottom = top + viewport
+    const size = Math.max(viewport, 480)
     for (const state of [0, 1, 2, 3, 4]) {
-      for (const screens of [0, 0.75, 1.5, 3, 3.75]) {
+      for (const boundary of [0, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
         for (const offset of [-0.25, 0, 0.25]) {
-          const gap = Math.max(viewport, 480) * screens + offset
+          const gap = boundary + offset
           for (const y of [top - gap - 260, bottom + gap]) {
             expect(page(y, 260, top, bottom, state)).toBe(pageStateFallback(y, 260, top, bottom, state))
           }

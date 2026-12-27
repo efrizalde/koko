@@ -39,8 +39,9 @@ a long work run. A page enters the buffer 0.75 screens ahead. Until the page
 reaches the viewport, it can travel three screens back from the prefetch
 boundary without unmounting. After a page has been seen, it leaves at three
 screens from the viewport edge. When a new page is prefetched, pages already
-seen more than 1.5 screens away on the opposite side can leave in the same
-update. Selection, focus and find overrides stay in React.
+seen on the opposite side can leave in the same update if they are beyond
+the prefetch distance plus GPUIX's 96 px paint guard. Selection, focus and
+find overrides stay in React.
 The TypeScript fallback uses the same boundaries.
 
 Rebuild from this directory with the tools above.

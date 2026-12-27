@@ -9,7 +9,7 @@ export function pageStateFallback(y: number, height: number, top: number, bottom
   const size = Math.max(480, bottom - top)
   if (state >= 2) {
     if (gap > 3 * size) return 0
-    if (gap <= 1.5 * size) return 2
+    if (gap <= 0.75 * size + 96) return 2
     return y > bottom ? 4 : 3
   }
   return gap <= (state === 1 ? 3.75 : 0.75) * size ? 1 : 0
