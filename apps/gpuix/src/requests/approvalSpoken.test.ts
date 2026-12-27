@@ -12,10 +12,12 @@ import {
   offerApprovalExpanded,
   offerApprovalHighlight,
   offerApprovalNote,
+  releaseApprovalSilence,
   releaseApprovalSpoken,
-  reofferApprovalAsk,
   resetApprovalSpoken,
   silenceApprovalSpoken,
+  syncApprovalExpanded,
+  syncApprovalHighlight,
 } from './approvalSpoken.ts'
 
 afterEach(resetApprovalSpoken)
@@ -161,6 +163,17 @@ test('closing the decline note or cancelling silences an undelivered prompt', as
   offerApprovalHighlight('approval-a', 1, '2. Allow for this session')
   silenceApprovalSpoken('approval-a')
   expect(approvalHead('approval-a')).toBeNull()
+  // While the cancel runs, and after it lands, nothing offers: ask, prompt, highlight, well, busy, failure.
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  offerApprovalHighlight('approval-a', 2, '3. Decline')
+  offerApprovalExpanded('approval-a', true)
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  offerApprovalError('approval-a', 'Unable to send your choice.')
+  expect(approvalHead('approval-a')).toBeNull()
+  // A failed cancel releases the silence and the card re-offers its current ask, once.
+  releaseApprovalSilence('approval-a')
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
   offerApprovalAsk('approval-a', 'ask', 'Run this command?')
   expect(approvalHead('approval-a')?.text).toBe('Run this command?')
 })
@@ -204,37 +217,75 @@ test('highlight speaks after a failure, expanded speaks in every phase, failure 
   expect(approvalHead('approval-a')?.text).toBe('Showing all lines.')
 })
 
-test('a failed cancel re-offers the ask for the retry, never the stale decline prompt', async () => {
+test('a failed cancel re-offers the current phase: idle ask, note prompt, failure once', async () => {
+  // Idle: the ask speaks again for the retry, with its current words, never the stale decline prompt.
   offerApprovalAsk('approval-a', 'ask', 'Run this command? Choices: 1. Run once')
   claimApprovalSpoken('approval-a', 'pane-a')
   deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
   await Bun.sleep(650)
-  // The decline prompt queues, the note closes before it delivers, then Escape cancels and fails.
   offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
   expect(offerApprovalNote('approval-a', false, '')).toBe(true)
   offerApprovalAsk('approval-a', 'ask', 'Run this command? Choices: 1. Run once', true)
   silenceApprovalSpoken('approval-a')
   expect(approvalHead('approval-a')).toBeNull()
-  reofferApprovalAsk('approval-a')
-  expect(approvalHead('approval-a')?.text).toBe('Run this command? Choices: 1. Run once')
+  releaseApprovalSilence('approval-a')
+  offerApprovalAsk('approval-a', 'ask-current', 'Run this command? Choices: 1. Run once, 2. Decline')
+  expect(approvalHead('approval-a')?.text).toBe('Run this command? Choices: 1. Run once, 2. Decline')
   claimApprovalSpoken('approval-a', 'pane-b')
   deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-b')
   await Bun.sleep(650)
-  // Nothing stale follows: no prompt, no second ask.
   expect(approvalHead('approval-a')).toBeNull()
+  // Note open: the prompt is the current phase, so it re-offers and the ask stays silent.
+  offerApprovalNote('approval-b', true, 'Tell Claude what to do instead.')
+  silenceApprovalSpoken('approval-b')
+  releaseApprovalSilence('approval-b')
+  offerApprovalNote('approval-b', true, 'Tell Claude what to do instead. Return to send your note.')
+  expect(approvalHead('approval-b')?.text).toContain('Return to send your note.')
+  claimApprovalSpoken('approval-b', 'pane-a')
+  deliverApprovalSpoken('approval-b', approvalHead('approval-b')!.id, 'pane-a')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-b')).toBeNull()
 })
 
-test('a failed cancel keeps an undelivered send failure ahead of the re-offered ask', async () => {
-  offerApprovalAsk('approval-a', 'ask', 'Run this command? Choices: 1. Run once')
+test('a failed cancel speaks an undelivered failure once, a delivered failure never twice', async () => {
+  // Undelivered: the failure is still owed, so it speaks after the failed cancel, once.
   offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
   offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
   silenceApprovalSpoken('approval-a')
-  reofferApprovalAsk('approval-a')
+  releaseApprovalSilence('approval-a')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
   expect(approvalHead('approval-a')?.text).toContain('Unable to send your choice.')
   claimApprovalSpoken('approval-a', 'pane-a')
   deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
   await Bun.sleep(650)
-  expect(approvalHead('approval-a')?.text).toBe('Run this command? Choices: 1. Run once')
+  expect(approvalHead('approval-a')).toBeNull()
+  // Delivered before the cancel: the marker holds, so only the ask re-offers.
+  offerApprovalError('approval-b', 'Unable to send your choice.')
+  claimApprovalSpoken('approval-b', 'pane-a')
+  deliverApprovalSpoken('approval-b', approvalHead('approval-b')!.id, 'pane-a')
+  await Bun.sleep(650)
+  silenceApprovalSpoken('approval-b')
+  releaseApprovalSilence('approval-b')
+  offerApprovalError('approval-b', 'Unable to send your choice.')
+  expect(approvalHead('approval-b')).toBeNull()
+  offerApprovalAsk('approval-b', 'ask', 'Run this command?')
+  expect(approvalHead('approval-b')?.text).toBe('Run this command?')
+})
+
+test('a remount syncs highlight and well silently, later moves speak', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  offerApprovalHighlight('approval-a', 2, '3. Decline')
+  offerApprovalExpanded('approval-a', true)
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  // The card left and returned with its state reset: syncing the remount offers nothing stale.
+  syncApprovalHighlight('approval-a', 0)
+  syncApprovalExpanded('approval-a', false)
+  expect(approvalHead('approval-a')).toBeNull()
+  offerApprovalHighlight('approval-a', 1, '2. Allow for this session')
+  expect(approvalHead('approval-a')?.text).toBe('2. Allow for this session')
 })
 
 test('a newer sending line supersedes an undelivered one', () => {

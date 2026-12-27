@@ -15,7 +15,10 @@
 // fast failure cannot cut the sending line off. Sending supersedes an
 // undelivered ask: the person has already answered it. Closing the
 // decline note or cancelling the turn silences an undelivered prompt, so
-// it cannot speak after the state it named has gone. The failure line is
+// it cannot speak after the state it named has gone. A cancel holds the
+// silence until it settles: landed, nothing more speaks; failed, the card
+// re-offers its current phase (the ask, the note prompt, or the failure
+// once) for the retry. The failure line is
 // the card's own exact words, the one spoken failure source: no toast
 // repeats it.
 import type { CardModel } from './model.ts'
@@ -80,11 +83,10 @@ interface ApprovalLine {
 
 interface ApprovalEntry {
   askKey: string
-  /** The last full ask offered, kept through a cancel silence so a failed cancel can offer it again. */
-  askText: string
-  lastAskKey: string
   /** The current ask reached a screen reader, so the answer floor lifting needs only its short ready line. */
   askDelivered: boolean
+  /** A cancel is in flight or landed: no line offers until a failed cancel releases the silence. */
+  silenced: boolean
   noteOpen: boolean
   highlight: number | null
   expanded: boolean | null
@@ -126,7 +128,7 @@ function setEntry(id: string, entry: ApprovalEntry): void {
   notify()
 }
 
-const emptyEntry = (): ApprovalEntry => ({ askKey: '', askText: '', lastAskKey: '', askDelivered: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', errorDelivered: false, queue: [], nextLine: 1 })
+const emptyEntry = (): ApprovalEntry => ({ askKey: '', askDelivered: false, silenced: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', errorDelivered: false, queue: [], nextLine: 1 })
 
 function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: LineKind[] = []): ApprovalEntry {
   const queue = entry.queue.filter(line => line.delivered || !supersede.includes(line.kind))
@@ -142,9 +144,9 @@ function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: Lin
  */
 export function offerApprovalAsk(id: string, key: string, text: string, force = false, floor?: { key: string; ready: string }): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (!force && entry.askKey === key) return
+  if (entry.silenced || (!force && entry.askKey === key)) return
   const readyOnly = !force && floor !== undefined && entry.askKey === floor.key && entry.askDelivered
-  setEntry(id, push({ ...entry, askKey: key, askText: text, lastAskKey: key, askDelivered: readyOnly }, 'ask', readyOnly ? floor.ready : text, ['ask', 'note', 'highlight', 'expanded']))
+  setEntry(id, push({ ...entry, askKey: key, askDelivered: readyOnly }, 'ask', readyOnly ? floor.ready : text, ['ask', 'note', 'highlight', 'expanded']))
 }
 
 /**
@@ -154,7 +156,7 @@ export function offerApprovalAsk(id: string, key: string, text: string, force = 
  */
 export function offerApprovalNote(id: string, open: boolean, text: string): boolean {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.noteOpen === open) return false
+  if (entry.silenced || entry.noteOpen === open) return false
   if (open) setEntry(id, push({ ...entry, noteOpen: true }, 'note', text, ['ask', 'highlight', 'expanded']))
   // Closing silences an undelivered prompt: the choices are current again, and the caller re-offers the ask.
   else setEntry(id, { ...entry, noteOpen: false, queue: entry.queue.filter(line => line.delivered || line.kind !== 'note') })
@@ -164,6 +166,7 @@ export function offerApprovalNote(id: string, open: boolean, text: string): bool
 /** The highlighted row moved. The first sighting is the ask's own state and stays silent. */
 export function offerApprovalHighlight(id: string, index: number, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
+  if (entry.silenced) { syncApprovalHighlight(id, index); return }
   if (entry.highlight === index) return
   if (entry.highlight === null) { setEntry(id, { ...entry, highlight: index }); return }
   setEntry(id, push({ ...entry, highlight: index }, 'highlight', text, ['highlight']))
@@ -175,9 +178,16 @@ export function syncApprovalHighlight(id: string, index: number): void {
   if (entry.highlight !== index) setEntry(id, { ...entry, highlight: index })
 }
 
+/** Track the well without speaking it, on a card's first mount: a remount offers no stale toggle line. */
+export function syncApprovalExpanded(id: string, expanded: boolean): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.expanded !== expanded) setEntry(id, { ...entry, expanded })
+}
+
 /** The clamped well opened or closed, in any phase: the toggle works while sending, after a failure, and with the note open. The first sighting stays silent, as with the highlight. */
 export function offerApprovalExpanded(id: string, expanded: boolean): void {
   const entry = entries.get(id) ?? emptyEntry()
+  if (entry.silenced) { syncApprovalExpanded(id, expanded); return }
   if (entry.expanded === expanded) return
   if (entry.expanded === null) { setEntry(id, { ...entry, expanded }); return }
   setEntry(id, push({ ...entry, expanded }, 'expanded', expanded ? 'Showing all lines.' : 'Showing less.', ['expanded']))
@@ -186,7 +196,7 @@ export function offerApprovalExpanded(id: string, expanded: boolean): void {
 /** A choice is being sent. Supersedes every undelivered line except a delivered one still holding. */
 export function offerApprovalBusy(id: string, row: number, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.busyRow === row) return
+  if (entry.silenced || entry.busyRow === row) return
   setEntry(id, push({ ...entry, busyRow: row, error: '', errorDelivered: false, noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'busy', 'error']))
 }
 
@@ -197,35 +207,33 @@ export function offerApprovalBusy(id: string, row: number, text: string): void {
  */
 export function offerApprovalError(id: string, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.error === text && entry.busyRow === null) return
+  if (entry.silenced || (entry.error === text && entry.busyRow === null)) return
   setEntry(id, push({ ...entry, busyRow: null, error: text, errorDelivered: false }, 'error', text, ['highlight', 'expanded']))
 }
 
 /**
- * The turn is being cancelled from the card: every undelivered line is stale, prompt included, and never
- * speaks while the interrupt runs. A delivered line keeps its hold so it cannot repeat. The last full ask
- * and an undelivered failure stay in memory, so a failed cancel can offer them again for the retry.
+ * The turn is being cancelled from the card: every undelivered line is stale, prompt included, and
+ * nothing offers while the interrupt runs. A delivered line keeps its hold so it cannot repeat.
+ * The offer markers reset, so a failed cancel re-offers the card's current phase; a failure that
+ * already delivered keeps its marker, so it never speaks twice. A landed cancel never releases
+ * the silence, so nothing speaks after it.
  */
 export function silenceApprovalSpoken(id: string): void {
-  const entry = entries.get(id)
-  if (!entry) return
+  const entry = entries.get(id) ?? emptyEntry()
   setEntry(id, {
-    ...entry, askKey: '', askDelivered: false, noteOpen: false, busyRow: null,
+    ...entry, silenced: true, askKey: '', askDelivered: false, noteOpen: false, busyRow: null,
+    error: entry.errorDelivered ? entry.error : '',
     queue: entry.queue.filter(line => line.delivered),
   })
 }
 
 /**
- * The cancel failed and the card stays: offer the ask again so the retry is spoken, never the stale
- * decline prompt the silence removed. An undelivered send failure queues first, since its line is still
- * owed and the ask follows it.
+ * The cancel failed and the card stays: release the silence, and the card's next render re-offers
+ * its current phase once, the ask while idle, the prompt with the note open, or the failure.
  */
-export function reofferApprovalAsk(id: string): void {
+export function releaseApprovalSilence(id: string): void {
   const entry = entries.get(id)
-  if (!entry?.askText) return
-  let next: ApprovalEntry = { ...entry, askKey: entry.lastAskKey, askDelivered: false, noteOpen: false }
-  if (next.error && !next.errorDelivered) next = push(next, 'error', next.error, ['highlight', 'expanded'])
-  setEntry(id, push(next, 'ask', next.askText, ['ask', 'note', 'highlight', 'expanded']))
+  if (entry?.silenced) setEntry(id, { ...entry, silenced: false })
 }
 
 export type ApprovalSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'

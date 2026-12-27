@@ -537,15 +537,16 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
 }
 
 /** The note field inside the Decline row: Return sends, Esc goes back. */
-export function NoteField({ agent, value, onChange, onSend, onBack }: { agent: string; value: string; onChange: (value: string) => void; onSend: () => void; onBack: () => void }) {
+export function NoteField({ agent, value, onChange, onSend, onBack, disabled = false }: { agent: string; value: string; onChange: (value: string) => void; onSend: () => void; onBack: () => void; /** A cancel in flight locks the field in every pane, keys included. */ disabled?: boolean }) {
   return (
     <Collapse open height={37}>
       <div style={{ display: 'flex', marginTop: 7, paddingBottom: 0 }}>
         <TextField
-          label={`Tell ${agent} what to do instead`} testId="approval-note" autoFocus value={value} onChange={onChange}
+          label={`Tell ${agent} what to do instead`} testId="approval-note" autoFocus={!disabled} disabled={disabled} value={value} onChange={onChange}
           placeholder={`Tell ${agent} what to do instead`}
           interceptKeys={['enter', 'escape']}
           onKeyDown={(e) => {
+            if (disabled) { e.preventDefault(); return }
             if (e.key === 'escape') { e.preventDefault(); onBack() } else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); onSend() }
           }}
           shell={{ flexGrow: 1, height: 30, borderRadius: 8 }}

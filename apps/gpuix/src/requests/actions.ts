@@ -14,8 +14,8 @@ import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
 import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { reofferApprovalAsk, silenceApprovalSpoken } from './approvalSpoken.ts'
-import { claimCardSend, getCardUi, patchCardUi } from './ui.ts'
+import { releaseApprovalSilence, silenceApprovalSpoken } from './approvalSpoken.ts'
+import { claimCardCancel, claimCardSend, getCardUi, patchCardUi, settleCardCancel } from './ui.ts'
 
 /** The daemon's summoned cards (sign-in, password prompt, macOS permission): each draws and routes its own rows. */
 export const SUMMONED_TOOLS: ReadonlySet<string> = new Set([LOGIN_REQUEST_TOOL, PROMPT_REQUEST_TOOL, PERMISSION_REQUEST_TOOL])
@@ -62,7 +62,8 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
   const card = cardFor(approval)
   const row = card?.rows[index]
   if (!card || !row) return false
-  if (getCardUi(approval.id).sending !== null) return true
+  const ui = getCardUi(approval.id)
+  if (ui.sending !== null || ui.cancelling || ui.cancelled) return true
   if (row.action.kind === 'decline') {
     patchCardUi(approval.id, { note: true, highlight: index, error: '' })
     return true
@@ -75,7 +76,8 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
 /** The decline note went in (Return): a deny that carries the note; harnesses that drop it get it as the next message. */
 export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note: string, keyboard: boolean) {
   const card = cardFor(approval)
-  if (!card || getCardUi(approval.id).sending !== null) return
+  const ui = getCardUi(approval.id)
+  if (!card || ui.sending !== null || ui.cancelling || ui.cancelled) return
   const reason = note.trim()
   if (keyboard) keyboardAnswer()
   const decision: ApprovalDecision = reason ? { decision: 'deny', reason } : { decision: 'deny' }
@@ -95,30 +97,25 @@ export function cancelTurn(threadId: ThreadId, keyboard = true): Promise<boolean
   return interrupt(threadId).then(() => true, (e) => { reportError('Unable to cancel the turn. Press Esc to try again', e); return false })
 }
 
-/** Approvals with a cancel already running, so Escape in two panes interrupts once. */
-const cancelling = new Set<string>()
-
 /**
- * Cancel from an approval card: silence its undelivered lines while the interrupt runs, and when the
- * cancel fails the card stays, so offer the ask again for the retry. The stale decline prompt the
- * silence removed never speaks. One claim per approval until the interrupt settles.
+ * Cancel from an approval card: claim the shared card state first, so both panes mirror the lock
+ * and no choice, decline, or key starts over the interrupt. Undelivered lines silence while it
+ * runs. A landed cancel speaks nothing more; a failed one releases the silence and the lock, and
+ * the card re-offers its current phase for the retry, never the stale decline prompt.
  */
 export async function cancelApprovalTurn(approval: ApprovalRequest, threadId: ThreadId, keyboard = true): Promise<void> {
-  if (cancelling.has(approval.id)) return
-  cancelling.add(approval.id)
+  if (!claimCardCancel(approval.id)) return
   silenceApprovalSpoken(approval.id)
-  try {
-    if (!await cancelTurn(threadId, keyboard)) reofferApprovalAsk(approval.id)
-  } finally {
-    cancelling.delete(approval.id)
-  }
+  const landed = await cancelTurn(threadId, keyboard)
+  if (!landed) releaseApprovalSilence(approval.id)
+  settleCardCancel(approval.id, landed)
 }
 
 export function moveHighlight(approval: ApprovalRequest, dir: 1 | -1): boolean {
   const card = cardFor(approval)
   if (!card) return false
   const ui = getCardUi(approval.id)
-  if (ui.sending !== null || ui.note) return true
+  if (ui.sending !== null || ui.cancelling || ui.cancelled || ui.note) return true
   patchCardUi(approval.id, { highlight: stepHighlight(ui.highlight, dir, card.rows.length) })
   return true
 }
@@ -134,6 +131,8 @@ const overlayOwnsEscape = () => kitOverlayOpen() || getNav().paletteOpen
 export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key: string): boolean {
   if (approval.thread_id !== threadId) return false
   const ui = getCardUi(approval.id)
+  // While a cancel runs or has landed the card takes no keys, and Escape must not stop the turn again.
+  if (ui.cancelling || ui.cancelled) return /^[1-9]$/.test(key) || key === 'up' || key === 'down' || key === 'enter' || key === 'escape'
   if (ui.note) return false
   if (/^[1-9]$/.test(key)) return chooseRow(approval, Number(key) - 1, true)
   if (key === 'up') return moveHighlight(approval, -1)
@@ -141,7 +140,7 @@ export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key
   if (key === 'enter') return chooseRow(approval, Math.min(ui.highlight, (cardFor(approval)?.rows.length ?? 1) - 1), true)
   if (key === 'escape') {
     if (overlayOwnsEscape()) return false
-    if (ui.sending === null) void cancelApprovalTurn(approval, threadId)
+    void cancelApprovalTurn(approval, threadId)
     return true
   }
   return false
