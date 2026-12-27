@@ -1,12 +1,15 @@
 // Step 3 of 4 (Look & Feel): centered bounded controls paired with an aspect-locked Live Miniature
 // Koko Workbench. Every pick writes directly to Koko's real stores and updates live.
 import { useGpuix, useWindowSize } from '@gpuix/react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { importBackgroundImage } from '../background/assets.ts'
 import { LiveCanvas } from '../background/LiveCanvas.tsx'
 import { GRADIENT_PRESETS } from '../background/model.ts'
 import { GradientLayer } from '../background/WindowBackground.tsx'
+import { ComposerJoint, EditorBottom, EditorTop } from '../composer/ComposerJoint.tsx'
+import { G } from '../composer/glyphs.ts'
+import { INTERACTION_MODES } from '../composer/InteractionPicker.tsx'
 import { setComposerShape, useComposerShape, type ComposerShape } from '../composer/surface.ts'
 import { setDiffSettings, useDiffSettings, type DiffLayout } from '../dock/diffSettings.ts'
 import { glyph, Icon } from '../icons.tsx'
@@ -22,7 +25,7 @@ import { listThemesForVariant, mixHexColors } from '../theme/catalog.ts'
 import { getResolvedBackground, getResolvedThemeDef, resetBackground, selectTheme, setBackground, useThemeStudio } from '../theme/store.ts'
 import { FONT_MONO } from '../theme.ts'
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
-import { Label, LOGO_SVG, useTheme } from '../ui.tsx'
+import { Label, LOGO_SVG, ProviderMark, useTheme } from '../ui.tsx'
 import { goFrom } from './flow.ts'
 import { materialPatch, windowMaterialAvailable } from './model.ts'
 import { canvasColor, SceneHeading, useScenePrimary } from './sceneKit.tsx'
@@ -659,34 +662,80 @@ function LiveWorkbenchPreview({
 
           <div style={{ flexGrow: 1 }} />
 
-          {/* Live Composer preview (responds to Attached / Flat / Legacy!) */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: composerShape === 'legacy' ? 10 : 6,
-              padding: composerShape === 'flat' ? 10 : 12,
-              borderRadius: composerShape === 'flat' ? 10 : 14,
-              backgroundColor: composerShape === 'flat' ? 'transparent' : t.surface,
-              borderWidth: 1,
-              borderColor: t.border,
-            }}
-          >
-            <Label color={t.textTertiary} size={11.5} lineHeight={16}>Ask Claude Code to refine anything…</Label>
-            <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', flexDirection: 'row', gap: 6 }}>
-                <div style={{ height: 22, paddingLeft: 8, paddingRight: 8, borderRadius: 11, backgroundColor: t.buttonSecondary, display: 'flex', alignItems: 'center' }}>
-                  <Label color={t.text} size={10} lineHeight={14} weight={500}>Claude · High</Label>
-                </div>
-                <div style={{ height: 22, paddingLeft: 8, paddingRight: 8, borderRadius: 11, backgroundColor: t.buttonSecondary, display: 'flex', alignItems: 'center' }}>
-                  <Label color={t.textSecondary} size={10} lineHeight={14} weight={500}>Ask</Label>
-                </div>
-              </div>
-              <div style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: themeDef.seed.accent, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Label color={dark ? '#141414' : '#FFFFFF'} size={12} lineHeight={14} weight={700}>↑</Label>
-              </div>
-            </div>
+          <ComposerPreview shape={composerShape} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The real composer (`Composer.tsx`) at about 80%, the scale of the miniature's text: the same surfaces, joints and control order for each shape. */
+function ComposerPreview({ shape }: { shape: ComposerShape }) {
+  const t = useTheme()
+  const c = useControls()
+  const attached = shape === 'attached'
+  const legacy = shape === 'legacy'
+  const radius = 11
+  const fill = t.glass.composer
+  const tool = (icon: ReactNode) => <div style={{ display: 'flex', width: 22, height: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{icon}</div>
+  const add = tool(<Icon name="plus" size={13} color={t.iconSecondary} />)
+  const send = (
+    <div style={{ display: 'flex', width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: c.send.bg }}>
+      <Icon set="current" name="send" size={16} color={c.send.fg} />
+    </div>
+  )
+  const permission = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4, height: 22, paddingLeft: 5, paddingRight: 5, flexShrink: 0 }}>
+      <Icon source={G.lock} size={13} color={t.iconSecondary} />
+      <Label color={t.text} size={10.5} lineHeight={14} weight={500}>Ask</Label>
+    </div>
+  )
+  return (
+    <div
+      testId={`onboarding-composer-preview-${shape}`}
+      style={{
+        display: 'flex', flexDirection: 'column', flexShrink: 0, width: '100%',
+        ...(legacy && { borderRadius: 15, borderWidth: 1, borderColor: t.border, backgroundColor: fill }),
+      }}
+    >
+      <div
+        style={{
+          position: 'relative', display: 'flex', alignItems: 'center', gap: 5, padding: 6,
+          borderTopLeftRadius: radius, borderTopRightRadius: radius, borderBottomLeftRadius: radius, borderBottomRightRadius: attached ? 0 : radius,
+          ...(legacy ? { height: 50, alignItems: 'flex-start', paddingTop: 11, paddingLeft: 13, paddingRight: 13 } : { backgroundColor: fill }),
+          ...(shape === 'flat' && { borderWidth: 1, borderColor: t.border }),
+        }}
+      >
+        {attached && <EditorTop size={radius} border={t.border} />}
+        {!legacy && add}
+        <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}>
+          <Label color={t.textSecondary} size={11.5} lineHeight={16} truncate>{legacy ? 'Ask anything, @ to mention, $ skills, or / commands' : 'Type / for commands'}</Label>
+        </div>
+        {!legacy && send}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: attached ? radius : 3, minHeight: 29, ...(legacy && { paddingLeft: 5, paddingRight: 5, paddingBottom: 8 }) }}>
+        <div style={{ position: 'relative', display: 'flex', alignSelf: 'stretch', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, paddingLeft: 5 }}>
+          {attached && <EditorBottom size={radius} border={t.border} />}
+          {legacy && add}
+          {legacy && tool(<Icon source={G.stash} size={13} color={t.iconSecondary} />)}
+          {legacy && permission}
+          {tool(<Icon source={INTERACTION_MODES[0]!.icon} size={13} color={t.iconSecondary} />)}
+        </div>
+        <div
+          style={{
+            position: 'relative', display: 'flex', alignItems: 'center', gap: 2, minHeight: 29, flexShrink: 0, paddingLeft: attached ? 8 : 3, paddingRight: 5,
+            borderBottomLeftRadius: radius, borderBottomRightRadius: radius, ...(attached && { backgroundColor: fill }),
+          }}
+        >
+          {attached && <ComposerJoint size={radius} fill={fill} border={t.border} />}
+          {tool(<div style={{ width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: t.borderHeavy }} />)}
+          {!legacy && permission}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, height: 22, paddingLeft: 5, paddingRight: 5 }}>
+            <ProviderMark kind="claude" size={12} />
+            <Label color={t.text} size={11} lineHeight={14}>Claude</Label>
+            <Label color={t.textSecondary} size={10} lineHeight={14} weight={500}>High</Label>
           </div>
+          {legacy && send}
         </div>
       </div>
     </div>

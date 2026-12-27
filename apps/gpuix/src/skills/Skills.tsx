@@ -1,8 +1,10 @@
 // Settings › Skills (ADE-86): your user skills on every machine. Each skill once, with the machines that have it and whether
 // their copies match ("Different on os-kdi"); Copy… opens the sheet that sends it. "Copy N missing" per machine copies every
 // skill it lacks. Nothing copies by itself. Words come from `packages/koko-client/src/skillSync.ts`.
-import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
+import { useApp } from '../state.ts'
+import { isConnectionPending } from '../settings/resource.ts'
+import { SkeletonSection } from '../settings/skeletons.tsx'
 import { useMemo, useState } from 'react'
 import { SKILL_HOMES, type SkillsNetworkView } from '../../../../packages/koko-client/src/types.ts'
 import { filterCounts, machineSummaries, missingRequests, readersText, SKILL_HOME_DETAILS, skillRows, type SkillFilter, type SkillMachineCell, type SkillMachineSummary, type SkillRowModel } from '../../../../packages/koko-client/src/skillSync.ts'
@@ -29,6 +31,7 @@ import { skillsSpoken } from './skillsSpoken.ts'
 const PAGE = 60
 
 export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
+  const status = useApp((s) => s.status)
   const { view, error, loading } = useSkillsView()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<SkillFilter>('all')
@@ -37,7 +40,25 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const [viewing, setViewing] = useState<{ name: string; folder: string } | null>(null)
   const rows = useMemo(() => (view ? skillRows(view, query, filter) : []), [view, query, filter])
   const counts = useMemo(() => (view ? filterCounts(view) : { all: 0, different: 0, missing: 0 }), [view])
-  if (!view) return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : loading ? <Working label="Reading the skills on your machines" /> : <Hint>Connect to a machine to see its skills.</Hint>} /></Section>
+  if (!view) {
+    if (!error && (loading || isConnectionPending(status))) {
+      return (
+        <SkeletonSection
+          blockKey="skills-loading"
+          testId="skills-loading"
+          title="Skills"
+          label="Reading the skills on your machines"
+          announce
+          rows={[
+            { titleWidth: 136, descWidth: 280, control: 'button' },
+            { titleWidth: 108, descWidth: 244, control: 'button' },
+            { titleWidth: 152, descWidth: 264, control: 'button' },
+          ]}
+        />
+      )
+    }
+    return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>Connect to a machine to see its skills.</Hint>} /></Section>
+  }
   const entry = copying ? view.skills.find((skill) => skill.name === copying) ?? null : null
   const several = view.machines.length > 1
   const emptyText = !view.skills.length ? 'No user skills yet' : query.trim() ? `No skills match “${query.trim()}”.` : filter === 'different' ? 'Every machine has the same version of each skill.' : 'No machine is missing a skill.'

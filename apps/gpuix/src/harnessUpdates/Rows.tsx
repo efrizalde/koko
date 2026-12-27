@@ -11,7 +11,7 @@ import { pressTransform } from '../motion/press.ts'
 import { DURATION } from '../motion/tokens.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { FAILED_UPDATE_LINE, type UpdateRow } from './model.ts'
-import { dismissHarness, updateHarnesses } from './store.ts'
+import { dismissHarness, updateHarnesses } from './store.tsx'
 import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 
 /** Card geometry: the row radius plus the card's padding is the card's radius. */

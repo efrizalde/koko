@@ -1,7 +1,9 @@
-import { Working } from '../kit/Working.tsx'
 import { AccountsHeaderAction } from './Accounts.tsx'
 import { ProblemLine } from '../problems/Line.tsx'
 import { useEnvironment } from '../shell/environment.ts'
+import { GlassEdge } from '../kit/GlassEdge.tsx'
+import { settingsCardStyle, useGlass } from '../platform/glass.ts'
+import { useApp } from '../state.ts'
 import { useGpuix } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PublicInstance } from '@gpuix/react'
@@ -16,10 +18,11 @@ import { enterTransform } from '../motion/kit.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
-import { SectionEnter, settingsOverlayOwnsEscape } from './controls.tsx'
+import { PageBlock, SectionEnter, settingsOverlayOwnsEscape } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Button } from '../kit/Button.tsx'
-import { refreshSettings, useSettings, useSettingsConnection } from './store.ts'
+import { retrySettingsRead, useSettings, useSettingsConnection } from './store.ts'
+import { settingsContentState, SettingsTabSkeleton } from './skeletons.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { AGENT_PAGES, agentPageFor, type AgentPage } from './agentPages.ts'
 import { APPEARANCE_PAGES, appearancePageFor, type AppearancePage } from './appearancePages.ts'
@@ -85,6 +88,8 @@ const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notificatio
 export function SettingsScreen() {
   const environment = useEnvironment()
   const t = useTheme()
+  const g = useGlass()
+  const connectionStatus = useApp((s) => s.status)
   const iconMotionTransform = useIconMotion()
   const fills = useMaterial()
   const { renderer } = useGpuix()
@@ -113,11 +118,10 @@ export function SettingsScreen() {
   // A tab chosen by pointer rises in (heading and first section, `settings-section-in`); the keyboard, search and links from elsewhere show it at once.
   const [pointerSwitch, setPointerSwitch] = useState(false)
   const sectionEnter = useMemo(() => { let n = 0; return { play: pointerSwitch, next: () => n++ } }, [tab, pointerSwitch])
-  const { settings, error } = useSettings()
+  const { settings, error, readError } = useSettings()
   useSettingsConnection()
   // A failed save goes back to the saved value and says so in a toast: a line above the list would push the page down.
-  const saveError = error?.action === 'read the settings' ? null : error
-  useEffect(() => { if (saveError && saveError !== toasted) { toasted = saveError; toastProblem(saveError.error, { action: saveError.action, id: 'settings-save' }) } }, [saveError])
+  useEffect(() => { if (error && error !== toasted) { toasted = error; toastProblem(error.error, { action: error.action, id: 'settings-save' }) } }, [error])
   const listNode = useRef<PublicInstance | null>(null)
   // Settings is two F6 areas: the section list and the content pane. The list
   // remembers the open section; ↑/↓ walk it, Enter opens.
@@ -188,6 +192,7 @@ export function SettingsScreen() {
     else { if (row.item[0] === tab) pillTop = offset; offset += 30 }
   }
   const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance page={appearancePage} /> : tab === 'agents' ? <Agents page={agentPage} /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'memory' ? <Memory /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
+  const contentState = settingsContentState({ tab, hasSettings: !!settings, hasReadError: !!readError, connectionStatus })
   return <div testId="page-settings" onKeyDown={(e) => { if (e.key === 'tab' && settingsOverlayOwnsEscape()) e.preventDefault() /* Tab navigation is the window default; an open overlay keeps it */; if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
     <div testId="settings-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div onMouseDown={() => noteRegionFocus('settings-sections')} style={{ display: 'flex', flexDirection: 'column', width: 256, flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 8, paddingBottom: 12, backgroundColor: fills.panel, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, ...ring('settings-sections') }}>
@@ -206,7 +211,6 @@ export function SettingsScreen() {
       <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, gap: 8, paddingLeft: 8, paddingRight: 8, paddingTop: 8 }}><div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: ink(t, 0.58 * 0.5) }} /><Label color={t.textSecondary} size={14} lineHeight={21}>{environment.name}</Label></div>
     </div>
     <div ref={contentNode} tabIndex={0} onMouseDown={() => noteRegionFocus('settings-content')} onFocus={() => noteRegionFocus('settings-content')} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, backgroundColor: fills.content, ...ring('settings-content') }}>
-      {error && !saveError && <div style={{ padding: 16 }}><ProblemLine error={error.error} action={error.action} retry={() => void refreshSettings()} testId="settings-problem" /></div>}
       {tab === 'agents' && <div testId="agent-page-header" style={{ display: 'flex', justifyContent: 'center', flexShrink: 0, paddingLeft: 40, paddingRight: 40, paddingTop: 26, paddingBottom: 20 }}>
         <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 16 }}>
           <Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>
@@ -223,8 +227,27 @@ export function SettingsScreen() {
       </div>}
       <SettingsList.Provider value={listNode}><SectionEnter.Provider value={sectionEnter}><virtual-list key={tab === 'agents' ? 'agents-' + agentPage : tab === 'appearance' ? 'appearance-' + appearancePage : tab} ref={listNode} testId="settings-content" style={{ flexGrow: 1, minHeight: 0 }}>
         {tab !== 'agents' && tab !== 'appearance' && <div key="heading" paintTransform={pointerSwitch ? enterTransform('section') : undefined} style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingTop: 26, paddingBottom: 34, paddingLeft: 40, paddingRight: 40 }}><div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 9, position: 'relative' }}><div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:16}}><Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>{tab === 'accounts' && <AccountsHeaderAction/>}</div>{current[2] && <Label color={t.textSecondary} size={14} lineHeight={22.4}>{current[2]}</Label>}</div></div>}
-        {!settings && <div key="loading" style={{ padding: 40 }}><Working size={14} label="Reading settings" /></div>}
-        {settings && content}
+        {contentState === 'loading' && <SettingsTabSkeleton tab={tab} agentPage={agentPage} />}
+        {contentState === 'error' && readError && (
+          <PageBlock key="settings-load-error">
+            <div style={{ ...settingsCardStyle(t, g), padding: 18, marginBottom: 30 }}>
+              <GlassEdge radius={12} color={g.highlight} />
+              <ProblemLine error={readError.error} action={readError.action} retry={() => void retrySettingsRead()} testId="settings-load-problem" />
+            </div>
+          </PageBlock>
+        )}
+        {contentState === 'offline' && (
+          <PageBlock key="settings-offline">
+            <div testId="settings-offline" style={{ ...settingsCardStyle(t, g), display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: 18, marginBottom: 30 }}>
+              <GlassEdge radius={12} color={g.highlight} />
+              <Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ flexGrow: 1, minWidth: 0 }}>
+                Koko is not connected to a machine. Reconnect to view and change these settings.
+              </Label>
+              <Button size="sm" onClick={() => void retrySettingsRead()}>Try again</Button>
+            </div>
+          </PageBlock>
+        )}
+        {contentState === 'content' && content}
         <div key="bottom" style={{ height: 64 }} />
       </virtual-list></SectionEnter.Provider></SettingsList.Provider>
     </div>

@@ -228,9 +228,11 @@ impl Orchestrator {
                 _ => (false, None),
             },
         };
-        // The chat's worktrees of its additional folders count too (#997).
-        let (roots_clean, roots_merged) = self.root_worktrees_state(&thread).await?;
-        let (clean, merged) = (clean && roots_clean, merged && roots_merged);
+        // The chat's worktrees of its additional folders count too (#997),
+        // ignored files included: removal deletes those silently.
+        let (roots_clean, roots_merged, roots_ignored, root_blockers) = self.root_worktrees_state(&thread).await?;
+        blockers.extend(root_blockers);
+        let (clean, merged, ignored_files) = (clean && roots_clean, merged && roots_merged, ignored_files + roots_ignored);
         let eligible = exists && clean && merged && ignored_files == 0 && blockers.is_empty();
         Ok(WorktreeInspectResult {
             path: wt.path.clone(),

@@ -12,6 +12,7 @@ export const SECRET_REQUEST_COPY = {
   save: "Save securely",
   decline: "Decline",
   saving: "Saving…",
+  declining: "Declining…",
   empty: "Paste the value to save it.",
 } as const;
 
