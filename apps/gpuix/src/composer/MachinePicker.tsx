@@ -39,10 +39,13 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
   // the picker is away still speaks instead of remounting with its text.
   // Absolute and 1 by 1, so the hidden mount adds no footer width or gap.
   const announcer = <div testId="machine-picker-announcer" role="status" aria-live="polite" aria-label={machinePickerSpoken(errorLine)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-  if (!target.show || !chosen) return announcer
+  // Same fragment shape shown and hidden, announcer first: changing the root
+  // type would remount the live region, and a failure landing in the same
+  // update that hides the chip would mount already carrying its text.
   return (
     <>
     {announcer}
+    {target.show && chosen && <>
     <PickerMenu
       testId="machine-picker"
       side="top"
@@ -119,6 +122,7 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
         paths: loadGroupPaths, providers: loadMachineLists, select: chooseMachine,
       })
     }} />}
+    </>}
     </>
   )
 }

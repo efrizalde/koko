@@ -71,3 +71,30 @@ test('the announcer is mounted while the picker is hidden, so a failure that lan
     h.close()
   }
 })
+
+test('the announcer node survives show and hide, including a failure that lands as the chip hides', () => {
+  const h = harness()
+  const hidden: MachineTarget = { show: false, choices: [], remote: true, reachable: true, key: 'group:web+api' }
+  const local = { machineId: 'local', name: 'Desk', isLocal: true, state: 'online' as const, selectable: true, detail: 'Online' }
+  const shown: MachineTarget = { show: true, choices: [local], chosen: local, remote: false, reachable: true, key: 'group:web+api' }
+  // Inside a host div, as in the composer footer: the picker is a sibling
+  // there, never the root, so both states render into the same container.
+  try {
+    h.render(<ThemeProvider><div><MachinePicker target={hidden} /></div></ThemeProvider>)
+    const announcer = h.find('machine-picker-announcer')
+    expect(announcer).toBeDefined()
+
+    h.render(<ThemeProvider><div><MachinePicker target={shown} /></div></ThemeProvider>)
+    expect(h.find('machine-picker')).toBeDefined()
+    expect(h.find('machine-picker-announcer')).toBe(announcer)
+
+    const line = "Couldn't reach the project on that machine."
+    h.render(<ThemeProvider><div><MachinePicker target={{ ...hidden, groupPathsError: line }} /></div></ThemeProvider>)
+    expect(h.find('machine-picker')).toBeUndefined()
+    // Same node, so the text change is announced instead of mounting with it.
+    expect(h.find('machine-picker-announcer')).toBe(announcer)
+    expect(h.props(announcer!)?.['aria-label']).toBe(line)
+  } finally {
+    h.close()
+  }
+})
