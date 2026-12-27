@@ -201,45 +201,61 @@ test('Escape closes a dialog at once; a busy dialog that declines stays fully pr
   } finally { h.close() }
 })
 
-test('a busy dialog declines the X and an outside press before any exit, even when the action settles fast', () => {
+test('canClose declines pointer dismissal before the exit; onLeaving claims an accepted one', () => {
   const h = harness()
   let closes = 0
+  let leaving = 0
   let busy = true
   function Host() {
     const [open, setOpen] = useState(true)
-    return open ? <Dialog testId="dialog" canClose={() => !busy} onClose={() => { closes++; setOpen(false) }}>
+    return open ? <Dialog testId="dialog" canClose={() => !busy} onLeaving={() => { leaving++ }} onClose={() => { closes++; setOpen(false) }}>
       <DialogHeader title="Title" onClose={() => { closes++; setOpen(false) }} />
       <div testId="result" />
     </Dialog> : <div testId="closed" />
   }
   try {
     h.render(<ThemeProvider><Host /></ThemeProvider>)
-    // X while busy: no exit starts, onClose never runs.
+    // X, outside press and Escape while busy: no exit starts, onLeaving and
+    // onClose never run, so an action settling fast inside the would-be
+    // exit cannot close the dialog unseen.
     h.fire(h.find('dialog-close'), { eventType: 'click' })
-    expect(closes).toBe(0)
-    expect(h.props('dialog').paintTransform.animate.opacity).toBe(1)
-    // Outside press while busy: same.
     h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    h.fire(h.find('dialog'), { eventType: 'keyDown', key: 'escape' })
+    expect(leaving).toBe(0)
     expect(closes).toBe(0)
+    expect(h.find('dialog')).toBeDefined()
     expect(h.props('dialog').paintTransform.animate.opacity).toBe(1)
-    // The action settles inside the would-be exit window: still present, result kept.
+    // The action settles inside the would-be exit window: still present,
+    // result kept, and only a fresh dismissal leaves.
     busy = false
     expect(h.find('dialog')).toBeDefined()
     expect(h.find('result')).toBeDefined()
     expect(h.props('dialog').paintTransform.animate.opacity).toBe(1)
-    // Now the X plays the exit and closes.
-    h.fire(h.find('dialog-close'), { eventType: 'click' })
+    // An accepted outside press claims onLeaving at exit start, before onClose.
+    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    expect(leaving).toBe(1)
     expect(closes).toBe(0)
+    expect(h.find('dialog')).toBeDefined()
     expect(h.props('dialog').paintTransform.animate.opacity).toBe(0)
     h.left('dialog')
     expect(closes).toBe(1)
-    expect(h.find('dialog')).toBeUndefined()
-    // Outside press after settling closes the same way.
+    expect(h.find('closed')).toBeDefined()
+    // The X after settling claims and closes the same way.
     h.render(<ThemeProvider><Host key="again" /></ThemeProvider>)
-    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    h.fire(h.find('dialog-close'), { eventType: 'click' })
+    expect(leaving).toBe(2)
+    expect(closes).toBe(1)
     expect(h.props('dialog').paintTransform.animate.opacity).toBe(0)
     h.left('dialog')
     expect(closes).toBe(2)
+    expect(h.find('dialog')).toBeUndefined()
+    // Outside press after settling closes the same way.
+    h.render(<ThemeProvider><Host key="third" /></ThemeProvider>)
+    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    expect(leaving).toBe(3)
+    expect(h.props('dialog').paintTransform.animate.opacity).toBe(0)
+    h.left('dialog')
+    expect(closes).toBe(3)
     expect(h.find('dialog')).toBeUndefined()
   } finally { h.close() }
 })

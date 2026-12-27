@@ -1009,8 +1009,10 @@ export function Tip({
  * Escape calls `onClose` at once, with no exit: a busy dialog that declines
  * stays fully present, never half-faded. `canClose` is asked before any exit
  * starts, so a pointer dismissal declined while busy never fades either, and
- * an action settling inside the would-be exit cannot close it unseen. The X,
- * an outside press and the dialog's own buttons play the exit before calling `onClose`; `instant`
+ * an action settling inside the would-be exit cannot close it unseen.
+ * `onLeaving` runs when an accepted pointer dismissal starts its exit, so an
+ * owner can claim the answer before `onClose`. The X, an outside press and
+ * the dialog's own buttons play the exit before calling `onClose`; `instant`
  * skips both transitions, and `useDialogClose()` gives the dialog's own
  * buttons the same exit. A
  * caller that unmounts the dialog itself (an action button's `setOpen(false)`)
@@ -1037,6 +1039,7 @@ export function useDialogLeaving(): boolean {
 export function Dialog({
   onClose,
   canClose,
+  onLeaving,
   width = 512,
   children,
   testId,
@@ -1050,6 +1053,8 @@ export function Dialog({
   onClose: () => void
   /** Asked at press time, before the exit: false keeps the dialog fully present (busy). */
   canClose?: () => boolean
+  /** An accepted pointer dismissal is starting its exit; `onClose` runs after it. */
+  onLeaving?: () => void
   width?: number
   children: ReactNode
   testId?: string
@@ -1086,12 +1091,15 @@ export function Dialog({
   closeNow.current = onClose
   const canCloseNow = useRef(canClose)
   canCloseNow.current = canClose
+  const leavingNow = useRef(onLeaving)
+  leavingNow.current = onLeaving
   const after = useRef<(() => void) | null>(null)
   /** Play the exit, then `after` or `onClose` (the card's `onLeft`). */
   const closeWithExit = useCallback((then?: () => void) => {
     if (canCloseNow.current && !canCloseNow.current()) return
-    if (still) return (then ?? closeNow.current)()
     if (after.current) return
+    leavingNow.current?.()
+    if (still) return (then ?? closeNow.current)()
     after.current = then ?? (() => closeNow.current())
     setLeaving(true)
   }, [still])
