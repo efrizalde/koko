@@ -1,7 +1,8 @@
 // A pull request the turn created or pushed to (`pull_request_linked`, #297 §6), in the desktop card's visual language: a state
 // tile (the glyph on its state's tint), the title and number, then one line of facts (state, the checks as a short segmented bar,
-// the review, the diff size). A tap opens it on GitHub; a long-press offers Copy link and Open in browser, known from the thread
-// before the pull request loads. The pull request is read with `github.pr.detail`
+// the review, the diff size). Once a checkout has read it, a tap opens the pull request page here, where it can be merged or
+// marked ready (#438); before that a tap opens it on GitHub. A long-press offers Copy link and Open in browser, known from the
+// thread before the pull request loads. The pull request is read with `github.pr.detail`
 // from the best checkout of its repository (#241): the thread's own project first, then its machine, then reachable machines,
 // then cached ones, each on its own machine until one answers. A read is kept per pull request for the app session; a failed
 // read retries once when a machine reconnects. Until a checkout answers, the card names the repository.
@@ -26,13 +27,17 @@ import { ContextMenu } from "../ui/ActionMenu";
 import { Icon, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
+import { openPullPage } from "./openPull";
 import { prStateColor } from "./PullRequests";
 
 const read = new Map<string, PullRequest>();
 const failedAt = new Map<string, string>();
 const offlineLike = (error: unknown) => error instanceof OfflineError || problemOf(error)?.kind === "offline";
 
-function usePull(link: PullRequestLink, threadId: string): PullRequest | null {
+/** The checkout that answered for each pull request, so a tap opens the page there. */
+const via = new Map<string, PrCheckout>();
+
+function usePull(link: PullRequestLink, threadId: string): { pr: PullRequest | null; checkout: PrCheckout | null } {
   const app = useApp();
   const view = useMachineView();
   const lists = useLists(null);
@@ -69,6 +74,7 @@ function usePull(link: PullRequestLink, threadId: string): PullRequest | null {
         if (!repo) throw new Error("This repository is not in that group project.");
       }
       const detail = await rpc("github.pr.detail", { project_id: candidate.projectId, number: link.number, ...(repo ? { repo } : {}) }, candidate.machineId);
+      via.set(key, { ...candidate, ...(repo ? { repo } : {}) });
       return detail.pull_request;
     };
     void readFromCandidates(candidates, attemptOne, offlineLike).then(
@@ -83,7 +89,7 @@ function usePull(link: PullRequestLink, threadId: string): PullRequest | null {
       live = false;
     };
   }, [key, slug, link.number, candidates, signature]);
-  return pr;
+  return { pr, checkout: pr ? via.get(key) ?? null : null };
 }
 
 /** The state's glyph on its own tint, like the desktop card's tile. */
@@ -156,7 +162,7 @@ function Review({ decision }: { decision: string | undefined }) {
 
 export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: PullRequestLink; threadId: string }) {
   const { colors } = useTheme();
-  const pr = usePull(link, threadId);
+  const { pr, checkout } = usePull(link, threadId);
   const kind = pr ? resolvePrStateKind(pr, pr.merge_state_status) : null;
   const open = pr?.state === "OPEN";
   const title = pr?.title ?? `${link.owner}/${link.repo}`;
@@ -171,6 +177,9 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
   });
   const copyLink = () => void Clipboard.setStringAsync(link.url).then(() => showToast("Link copied"));
   const openInBrowser = () => void Linking.openURL(link.url);
+  const openHere = checkout
+    ? () => openPullPage({ projectId: checkout.projectId, number: link.number, threadId, ...(checkout.repo ? { repo: checkout.repo } : {}) })
+    : null;
   return (
     <ContextMenu
       items={[
@@ -189,7 +198,7 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
             { name: "copyLink", label: "Copy link", onPress: copyLink },
             { name: "openInBrowser", label: "Open in browser", onPress: openInBrowser },
           ]}
-          onPress={openInBrowser}
+          onPress={openHere ?? openInBrowser}
           onLongPress={onLongPress}
           style={{
             flexDirection: "row",

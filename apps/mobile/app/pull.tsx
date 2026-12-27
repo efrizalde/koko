@@ -24,6 +24,8 @@ import { ProblemRow } from "../src/ui/Problem";
 import { count } from "../src/state/format";
 import { prRepositoryLabel } from "../src/state/prCandidatesModel";
 import type { PrReviewEntry } from "../src/state/protocol";
+import { landAction, mergeConfirm } from "../src/state/pullLandModel";
+import type { MergeMethod } from "../src/state/protocol";
 import { usePrPage, usePullRequest } from "../src/state/pulls";
 import { useApp } from "../src/state/runtime";
 import { relativeTime } from "../src/state/threadList";
@@ -122,6 +124,29 @@ export default function PullRequestScreen() {
       (e) => showToast(String((e as Error).message ?? e)),
     );
   };
+  // Merge or Ready for review (#438): only what the shared assessment offers, nothing disabled.
+  const land = useMemo(() => (detail && open ? landAction(detail) : null), [detail, open]);
+  const merge = (method: MergeMethod) => {
+    if (!detail || pr.busy) return;
+    const words = mergeConfirm(number, detail.head_sha, p!.base, method);
+    confirm({
+      ...words,
+      onConfirm: () =>
+        void pr.act("merge", undefined, method).then(
+          () => showToast("Pull request merged"),
+          // A moved head or a newly failing check refuses here: read the page again so it shows why.
+          (e) => {
+            showToast(String((e as Error).message ?? e));
+            pr.reload();
+          },
+        ),
+    });
+  };
+  const markReady = () =>
+    void pr.act("mark_ready").then(
+      () => showToast("Ready for review"),
+      (e) => showToast(String((e as Error).message ?? e)),
+    );
   const queue = detail?.pull_request.merge_queue;
   const removeFromQueue = () =>
     void pr.act("dequeue").then(
@@ -129,6 +154,7 @@ export default function PullRequestScreen() {
       (e) => showToast(String((e as Error).message ?? e)),
     );
   const menu: MenuItem[] = [
+    ...(land?.kind === "merge" ? land.others.map((other) => ({ title: `${other.label}…`, icon: "arrow.triangle.merge" as const, disabled: !!pr.busy, onPress: () => merge(other.method) })) : []),
     ...(open && queue ? [{ title: "Remove from queue", icon: "minus.circle" as const, onPress: removeFromQueue }] : []),
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
     { title: "Check out…", icon: "square.and.arrow.down.on.square", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
@@ -230,6 +256,19 @@ export default function PullRequestScreen() {
                     .filter(Boolean)
                     .join(" · ")}
                 </T>
+                {land && (
+                  <View style={{ paddingTop: space.xs }}>
+                    {land.kind === "merge" ? (
+                      <Button role="prominent" icon="arrow.triangle.merge" busy={pr.busy === "merge"} disabled={!!pr.busy} onPress={() => merge(land.method)}>
+                        {land.label}
+                      </Button>
+                    ) : (
+                      <Button role="tinted" busy={pr.busy === "mark_ready"} disabled={!!pr.busy} onPress={markReady}>
+                        {land.label}
+                      </Button>
+                    )}
+                  </View>
+                )}
               </View>
 
               {(queue || detail.merge_queue_required) && (
