@@ -17,7 +17,7 @@ test('records the last started version, rewriting only when it changes', async (
 })
 
 test('diagnostics name the version, platform and error, and nothing else', () => {
-  const text = startupDiagnostics({ version: '0.5.1', error: 'kokod exited during startup.', at: 0, lastStarted: '0.5.0' }, 'darwin arm64')
+  const text = startupDiagnostics({ version: '0.5.1', error: Error('kokod exited during startup.'), at: 0, lastStarted: '0.5.0' }, 'darwin arm64')
   expect(text).toBe('Koko could not start\nVersion: 0.5.1\nLast started: 0.5.0\nPlatform: darwin arm64\nTime: 1970-01-01T00:00:00.000Z\nError: kokod exited during startup.')
 })
 

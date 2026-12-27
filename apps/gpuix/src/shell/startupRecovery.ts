@@ -4,14 +4,16 @@
 import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 
 const FILE = 'desktop-last-started.json'
 
 export interface StartupFailure {
   /** The desktop version that failed to start. */
   version: string
-  /** The startup error, as the resolver threw it. */
-  error: string
+  /** The startup error itself, as the resolver threw it. The surface words it plainly and keeps the
+   * technical text behind Show details; diagnostics read it with `errorMessage`. */
+  error: unknown
   at: number
   /** The last version that started here, read when the start failed; null if none is recorded. */
   lastStarted: string | null
@@ -43,7 +45,7 @@ export function startupDiagnostics(failure: StartupFailure, platform = `${proces
     `Last started: ${failure.lastStarted ?? 'unknown'}`,
     `Platform: ${platform}`,
     `Time: ${new Date(failure.at).toISOString()}`,
-    `Error: ${failure.error}`,
+    `Error: ${errorMessage(failure.error)}`,
   ].join('\n')
 }
 

@@ -41,6 +41,7 @@ import { canCheckForUpdates, checkForAppUpdate, installAppUpdate, useAppUpdate }
 import { openExternal } from '../settings/external.ts'
 import { copyText } from '../transcript/store.ts'
 import { quitOtherWindows } from '../windows/registry.ts'
+import { useDetails } from '../kit/Problem.tsx'
 
 
 
@@ -352,15 +353,21 @@ function StartupFailed({ failure }: { failure: StartupFailure }) {
   const newer = update.version && compareVersions(update.version, failure.version) > 0 ? update.version : null
   const older = failure.lastStarted && compareVersions(failure.lastStarted, failure.version) < 0 ? failure.lastStarted : null
   const installing = update.phase === 'installing' || update.downloading
+  const view = describe(failure.error, { action: 'start Koko' })
+  const details = useDetails(view.detail, 'startup-failed')
   const copy = () => { copyText(startupDiagnostics(failure)); setCopied(true) }
   const quit = () => { void quitOtherWindows(2000).catch(() => []).finally(() => process.exit(0)) }
   return (
     <div testId="startup-failed" style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 480, maxWidth: '100%', paddingLeft: 20, paddingRight: 20, paddingTop: 18, paddingBottom: 16, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover }}>
       <Label color={t.text} size={15} lineHeight={20} weight={600}>{`Koko ${failure.version} couldn’t start`}</Label>
-      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ overflowWrap: 'anywhere' } as never}>{failure.error}</Label>
-      <Label color={t.textSecondary} size={13} lineHeight={19}>
-        {newer ? `Koko ${newer} is out. Updating may fix this.` : older ? `Koko ${older} started on this computer. You can download it again.` : 'Try again, or copy the diagnostics for a report.'}
-      </Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19}>{view.body}</Label>
+      {(newer || older) && (
+        <Label color={t.textSecondary} size={13} lineHeight={19}>
+          {newer ? `Koko ${newer} is out. Updating may fix this.` : `Koko ${older} started on this computer. You can download it again.`}
+        </Label>
+      )}
+      <div style={{ alignSelf: 'flex-start', marginLeft: -8 }}>{details.toggle}</div>
+      {details.box}
       {update.error && update.errorKind === 'install' && <Label color={t.red} size={13} lineHeight={19}>{update.error}</Label>}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
         <Button testId="startup-quit" variant="ghost" onClick={quit}>Quit</Button>

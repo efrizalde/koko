@@ -318,7 +318,8 @@ test('a failed start is kept for the recovery surface with the last version that
   })
   await expect(failing()).rejects.toThrow('exited before announcing')
   expect(startupFailure()).toMatchObject({ version: '0.9.1', lastStarted: '0.9.0' })
-  expect(startupFailure()?.error).toContain('exited before announcing')
+  expect(startupFailure()?.error).toBeInstanceOf(Error)
+  expect((startupFailure()?.error as Error).message).toContain('exited before announcing')
 
   await writeFile(path.join(root, 'daemon.port'), '4321'); await writeFile(path.join(root, 'daemon.token'), 'fixture')
   const working = createLocalDaemonResolver({ root, binary, version: info.version }, {

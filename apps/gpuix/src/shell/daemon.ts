@@ -439,7 +439,7 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
       return endpoint
     } catch (error) {
       // A rejected settings file has its own recovery offer; any other failed start gets the recovery surface.
-      if (!(error instanceof SettingsRejectedError)) setStartupFailure({ version: options.version ?? desktopVersion(), error: error instanceof Error ? error.message : String(error), at: deps.now(), lastStarted: lastStartedVersion(options.root) })
+      if (!(error instanceof SettingsRejectedError)) setStartupFailure({ version: options.version ?? desktopVersion(), error, at: deps.now(), lastStarted: lastStartedVersion(options.root) })
       throw error
     } finally { await unlock() }
   })().finally(() => { resolving = undefined })
