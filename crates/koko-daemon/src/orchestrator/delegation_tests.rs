@@ -1154,6 +1154,31 @@ async fn archiving_the_parent_archives_children_and_removes_only_safe_worktrees(
 }
 
 #[tokio::test]
+async fn a_paused_git_operation_keeps_a_clean_delegated_worktree() {
+    let t = Delegating::new().await;
+    init_project_repo(&t.fixture.root);
+    let result = t.delegate(json!({"task": "paused rebase", "workspace": "worktree"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let dir = PathBuf::from(child.worktree.clone().unwrap().path);
+    t.agent("paused rebase").await.finish("done").await;
+    eventually(|| async { (t.delegation(&result["task_id"]).delegation.unwrap().status == DelegationStatus::Completed).then_some(()) }).await;
+
+    // A paused rebase reports a clean tree, and this branch has no commits of
+    // its own, but the rebase state lives only in the worktree registration.
+    let git_dir = PathBuf::from(run_git(&dir, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::create_dir_all(git_dir.join("rebase-merge")).unwrap();
+    assert!(run_git(&dir, &["status", "--porcelain"]).is_empty(), "the paused worktree reads clean");
+    let error = t.fixture.orchestrator.delegation_worktree_remove(child.id, false).await.unwrap_err();
+    assert!(error.to_string().contains("uncommitted changes"), "{error}");
+    assert!(dir.exists(), "cleanup must keep a worktree with a paused operation");
+
+    std::fs::remove_dir_all(git_dir.join("rebase-merge")).unwrap();
+    let removed = t.fixture.orchestrator.delegation_worktree_remove(child.id, false).await.unwrap();
+    assert_eq!(removed.delegation.unwrap().worktree_state, Some(WorktreeState::Removed));
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
 async fn a_finished_parent_turn_cleans_up_children_whose_branch_was_merged() {
     let t = Delegating::new().await;
     init_project_repo(&t.fixture.root);

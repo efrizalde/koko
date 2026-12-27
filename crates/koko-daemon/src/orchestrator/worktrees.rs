@@ -203,6 +203,9 @@ impl Orchestrator {
             if Repo::new(&wt.path).current_branch().await.as_deref() != Some(wt.branch.as_str()) {
                 blockers.push("The checked-out branch changed outside Koko. Restore the conversation’s branch before cleanup.".into());
             }
+            if let Some(operation) = crate::github::operation_in_progress(Path::new(&wt.path)).await {
+                blockers.push(format!("Finish or abort the {operation} in this worktree before cleanup."));
+            }
             let repo = Repo::new(&wt.path);
             let clean = repo.is_clean().await?;
             let ignored =

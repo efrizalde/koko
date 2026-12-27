@@ -2336,7 +2336,14 @@ impl Orchestrator {
         let branch = info.branch.clone().ok_or_else(|| anyhow!("delegation has no branch"))?;
         let source = self.worktree_source_repo(child, info);
         let missing = !Path::new(&dir).exists();
-        let clean = if missing { true } else { Repo::new(&dir).is_clean().await? };
+        // A paused Git operation can report clean while its state, such as a
+        // rebase autostash, lives only in the worktree registration. Removing
+        // the worktree would discard it, so it counts as not clean here.
+        let clean = if missing {
+            true
+        } else {
+            Repo::new(&dir).is_clean().await? && crate::github::operation_in_progress(Path::new(&dir)).await.is_none()
+        };
         if missing {
             // Drop the stale registration so git neither lists the dead worktree nor
             // refuses to touch the branch because it looks checked out there.
@@ -2392,7 +2399,8 @@ impl Orchestrator {
         for (member, source) in self.group_child_members(child, info) {
             let tree = &member.worktree.as_ref().unwrap().path;
             if Path::new(tree).exists() {
-                clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty();
+                clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty()
+                    && crate::github::operation_in_progress(Path::new(tree)).await.is_none();
             } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
                 tracing::debug!(%error, "forgetting the missing worktree failed");
             }

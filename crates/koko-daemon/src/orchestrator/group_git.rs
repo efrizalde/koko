@@ -1279,6 +1279,10 @@ impl Orchestrator {
                     member.name
                 ));
             }
+            if let Some(operation) = crate::github::operation_in_progress(tree_dir).await {
+                state.clean = false;
+                state.blockers.push(format!("{}: finish or abort the {operation} in this worktree before cleanup.", member.name));
+            }
             let dirty = member_status(member, thread, &copied).await?.len();
             if dirty > 0 {
                 state.clean = false;
