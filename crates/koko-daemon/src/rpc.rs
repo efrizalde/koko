@@ -152,6 +152,16 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         DaemonActivityMethod::NAME => ok(crate::maintenance::activity(state).await.map_err(internal)?),
         StorageStatsGet::NAME => ok(crate::storage::stats(state).await.map_err(internal)?),
+        AssetsPin::NAME => {
+            let p: AssetsPinParams = parse(params)?;
+            // A draft holds a handful of attachments; cap the list so one
+            // call cannot pin the whole store.
+            if p.asset_ids.len() > 256 {
+                return Err(RpcError::invalid_params("too many asset ids to pin"));
+            }
+            state.store.asset_pin(&p.asset_ids).map_err(internal)?;
+            ok(Empty {})
+        }
         StorageReclaim::NAME => ok(crate::storage::reclaim(state).await?),
         DiagnosticsUnrecognized::NAME => ok(UnrecognizedEvents {
             entries: koko_drivers::diagnostics::unrecognized_snapshot()
