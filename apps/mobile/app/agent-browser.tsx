@@ -93,9 +93,10 @@ function Browser({
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const side = gutter(window.width);
-  // The page keeps its own shape. Size its slot to that shape so the status
-  // and buttons sit with the page instead of across a void.
-  const pageHeight = Math.min(window.width * view.height / Math.max(1, view.width), window.height * 0.55);
+  // The page keeps its own shape, and so does its slot: the status and buttons sit right under it. A tall page and an
+  // open keyboard shrink the slot, never the buttons.
+  const pageHeight = (window.width * view.height) / Math.max(1, view.width);
+  const shown = view.tabs.length > 0 && !view.problem;
   const driving = view.driver === "user";
   const tab = view.tabs.find((item) => item.id === view.active);
   const web = !!tab && /^https?:/.test(tab.url);
@@ -144,12 +145,13 @@ function Browser({
       ) : view.problem ? (
         <NoPage threadId={threadId} on={on} problem={view.problem} />
       ) : (
-        <View style={{ height: pageHeight }}>
+        <View style={{ height: pageHeight, flexShrink: 1, minHeight: 0 }}>
           <AgentBrowserPage threadId={threadId} view={view} on={on} driving={driving && !view.dialog} />
         </View>
       )}
       <View
         style={{
+          flexGrow: shown ? 1 : 0,
           gap: space.sm,
           paddingHorizontal: side,
           paddingTop: space.md,
@@ -192,7 +194,6 @@ function Browser({
           )}
         </View>
       </View>
-      <View style={{ flex: 1 }} />
     </>
   );
 }

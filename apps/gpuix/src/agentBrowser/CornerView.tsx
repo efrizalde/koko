@@ -81,10 +81,11 @@ function Corner({ threadId, machineId, running, group }: { threadId: string; mac
       onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') open() }}
       onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'pointer' }}>
       <BrowserPage threadId={threadId} machineId={machineId} view={view} width={width} height={height} live radius={16} testId="browser-live-page" />
-      <Scrim height={48} />
-      <div style={{ position: 'absolute', left: 10, right: 10, bottom: 8, display: 'flex', flexDirection: 'column', gap: 0, pointerEvents: 'none' }}>
-        <Label color="rgba(255,255,255,0.72)" size={10} lineHeight={13} weight={500} truncate>{tab ? shortAddress(tab.url) || tab.title : ''}</Label>
-        <Caption size={11} action={browserStatusLine(view, running)} live={running && !view.stopped && view.driver === 'agent'} />
+      <Scrim height={52} />
+      {/* One line in the darkest part of the scrim: it stays readable over a white page and hides the least of it. */}
+      <div style={{ position: 'absolute', left: 12, right: 12, bottom: 7, display: 'flex', alignItems: 'center', gap: 10, pointerEvents: 'none' }}>
+        <div style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}><Caption size={11} action={browserStatusLine(view, running)} live={running && !view.stopped && view.driver === 'agent'} /></div>
+        {tab && <Label color="rgba(255,255,255,0.86)" size={10} lineHeight={15} weight={500} truncate style={{ flexShrink: 0, maxWidth: '45%' }}>{shortAddress(tab.url).split('/')[0] || tab.title}</Label>}
       </div>
       <LiveControls hovered={overBody || overControls} expanded={false} onEnter={() => setOverControls(true)} onLeave={() => setOverControls(false)} onToggle={open} onClose={() => setLeaving(true)} />
     </div>
