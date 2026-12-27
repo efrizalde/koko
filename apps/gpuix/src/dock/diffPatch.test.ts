@@ -146,6 +146,7 @@ test('the picked rows span the lines between the pick ends', () => {
 +const c = 5
  const d = 6
 `)[0]!.hunks
+  expect(hunks[0]!.lines).toHaveLength(6)
   // One removed line picks only itself, not the unpicked removal beside it.
   expect([...pickedRows(hunks, { side: 'old', startLine: 2, endLine: 2 })]).toEqual(['0:1'])
   // A context-to-context pick covers the changed lines between its ends,

@@ -37,6 +37,8 @@ export function parseUnifiedDiff(patch: string): FileDiff[] {
   let hunk: DiffHunk | null = null
   let oldNo = 0
   let newNo = 0
+  let oldLeft = 0
+  let newLeft = 0
 
   for (const raw of patch.split("\n")) {
     if (raw.startsWith("diff --git")) {
@@ -77,19 +79,27 @@ export function parseUnifiedDiff(patch: string): FileDiff[] {
       }
       oldNo = hunk.oldStart
       newNo = hunk.newStart
+      oldLeft = hunk.oldCount
+      newLeft = hunk.newCount
       file.hunks.push(hunk)
       continue
     }
     if (!hunk) continue
     if (raw === "\\ No newline at end of file") continue
-    if (raw.startsWith("+")) {
+    // Hunk counts bound the body, so the empty string after a trailing
+    // newline never becomes a phantom context row.
+    if (raw.startsWith("+") && newLeft > 0) {
       hunk.lines.push({ kind: "add", text: raw.slice(1), oldNo: null, newNo: newNo++ })
       file.additions++
-    } else if (raw.startsWith("-")) {
+      newLeft--
+    } else if (raw.startsWith("-") && oldLeft > 0) {
       hunk.lines.push({ kind: "del", text: raw.slice(1), oldNo: oldNo++, newNo: null })
       file.deletions++
-    } else if (raw.startsWith(" ") || raw === "") {
+      oldLeft--
+    } else if ((raw.startsWith(" ") || raw === "") && oldLeft > 0 && newLeft > 0) {
       hunk.lines.push({ kind: "ctx", text: raw.slice(1), oldNo: oldNo++, newNo: newNo++ })
+      oldLeft--
+      newLeft--
     }
   }
   return files
