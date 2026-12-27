@@ -178,7 +178,7 @@ export function AppearanceSettings() {
   const installedRow = (pack: IconPack) => {
     const installed = installedIndex.packs[pack.id];
     const progress = downloading[pack.id];
-    const update = installed ? packUpdateAvailable(installed.version, pack) : false;
+    const update = installed ? packUpdateAvailable(installed.version, pack, installed.sha256) : false;
     const percent = progress && progress.bytesTotal > 0
       ? Math.round((progress.bytesDone / progress.bytesTotal) * 100)
       : 0;
