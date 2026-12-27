@@ -583,7 +583,7 @@ export const TurnFooter = memo(function TurnFooter({
               {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" threadId={threadId} seq={group.answer?.seq} />}
               {answerText.trim() && group.answer && <PinAction threadId={threadId} messageId={group.answer.messageId} testId="answer-pin" />}
               {group.end?.at && (
-                <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>
+                <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
                   {clockTime(group.end.at)}
                 </Label>
               )}
