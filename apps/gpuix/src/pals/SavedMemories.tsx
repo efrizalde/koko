@@ -15,6 +15,7 @@ import { ProblemRow } from '../kit/Problem.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { SKELETON_FADE, SkeletonBar } from '../settings/skeletons.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Icon } from '../icons.tsx'
@@ -69,7 +70,25 @@ export function SavedMemories({ scope, emptyText = 'Nothing saved yet', initialN
       {(list.entries.length > 0 || query) && (
         <SearchField label="Search memories" placeholder="Search memories" value={query} onChange={(value) => { setQuery(value); setSearching(!!value.trim()) }} width="100%" testId={`${testId}-search`} />
       )}
-      {!list.loaded && <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Spinner size={12} color={muted(t, 0.6)} /><Label color={muted(t, 0.7)}>Reading memories…</Label></div>}
+      {!list.loaded && (
+        <div
+          testId={`${testId}-loading`}
+          aria-busy="true"
+          paintTransform={SKELETON_FADE}
+          style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
+        >
+          {[
+            [148, 280],
+            [116, 232],
+            [164, 256],
+          ].map(([titleWidth, previewWidth], i) => (
+            <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingLeft: 8, paddingRight: 8, paddingTop: 8, paddingBottom: 8 }}>
+              <SkeletonBar width={titleWidth} height={13} radius={5} />
+              <SkeletonBar width={previewWidth} height={11} radius={5} />
+            </div>
+          ))}
+        </div>
+      )}
       {list.loaded && !!list.error && !list.unsupported && (
         <ProblemRow testId={`${testId}-problem`} title="Unable to read the memories" body={problemSentence(list.error, { action: 'read the memories' })} primary={{ label: 'Try again', onClick: list.reload }} />
       )}
@@ -191,7 +210,18 @@ export function MemoryEntryEditor({ scope, name, onBack, backLabel = 'All memori
         {entry && <Button variant="ghost" size="sm" danger icon={N.trash} testId={`${testId}-delete`} onClick={() => setConfirmDelete(true)}>Delete</Button>}
       </div>
       {!!loadError && <ProblemRow testId={`${testId}-problem`} title="Unable to read this memory" body={problemSentence(loadError, { action: 'read the memory' })} primary={{ label: 'Try again', onClick: load }} />}
-      {!entry && !loadError && <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Spinner size={12} color={muted(t, 0.6)} /><Label color={muted(t, 0.7)}>Reading…</Label></div>}
+      {!entry && !loadError && (
+        <div testId={`${testId}-loading`} aria-busy="true" paintTransform={SKELETON_FADE} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <SkeletonBar width={42} height={13} radius={5} />
+            <SkeletonBar width="100%" height={34} radius={8} />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <SkeletonBar width={64} height={13} radius={5} />
+            <SkeletonBar width="100%" height={128} radius={8} />
+          </div>
+        </div>
+      )}
       {save === 'conflict' && (
         <ProblemRow
           tone="warning"
