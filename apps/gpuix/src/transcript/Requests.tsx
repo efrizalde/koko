@@ -19,7 +19,7 @@ import { ProvisionRequestPanel } from '../requests/Provision.tsx'
 import { provisionCardInput } from '../../../../packages/koko-client/src/provision.ts'
 import { isVisualAnswerCard, useVisualAnswerStub, VisualAnswerStub } from '../requests/VisualAnswer.tsx'
 import { PickRequestPanel } from '../requests/Pick.tsx'
-import { ActivityPanels, useRequestActivity } from '../requests/Activity.tsx'
+import { ActivityPanels, HeldMessageAnnouncer, useRequestActivity } from '../requests/Activity.tsx'
 import { ComposerTray, trayVisible } from '../requests/ComposerTray.tsx'
 import { PlanStrip } from '../requests/PlanStrip.tsx'
 import { loadQueue, useComposer } from '../composer/store.ts'
@@ -80,7 +80,9 @@ export function ThreadRequests() {
   const machineId = useApp((s) => s.selectedMachineId)
   const holder = useApp(s => s.status === 'open' && s.selectedId ? s.selectedMachineId ?? '' : null)
   const ready = useProposalFeed(pane.frozen ? null : holder)
-  return threadId ? <RequestStack key={`${machineId ?? ''}:${threadId}`} threadId={threadId} machineId={machineId} holder={ready ? holder : null} /> : null
+  // Identical thread ids on different machines are different stacks:
+  // activity, held rows, and card state must not carry across the switch.
+  return threadId ? <RequestStack key={`${machineId ?? ''}\0${threadId}`} threadId={threadId} machineId={machineId} holder={ready ? holder : null} /> : null
 }
 
 function RequestStack({ threadId, machineId, holder }: { threadId: string; machineId?: string; holder: string | null }) {
@@ -175,8 +177,10 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
   const collapsible = request && !(approval && isVisualAnswerCard(approval))
   const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : proposal ? scheduleTitle : 'A question is waiting'
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
-  return (
-    <><ExpiredAnswersAnnouncer threadId={threadId} /><PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
+  return (<>
+    <HeldMessageAnnouncer threadId={threadId} data={activity} />
+    <ExpiredAnswersAnnouncer threadId={threadId} />
+    <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request || showPlan} /></PanelEnter></PanelPresence>
@@ -196,8 +200,8 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
           <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} onHide={() => collapseRequest(questions[0]!.id)} />
         )}
       </PanelEnter></div>}
-    </StackedPanel></PanelPresence></>
-  )
+    </StackedPanel></PanelPresence>
+  </>)
 }
 
 /** While a card is unseen — held for a typing pause, or folded away while the reader reads: its question deadline does not
