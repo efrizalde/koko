@@ -1089,6 +1089,8 @@ export interface Usage {
   other_output_tokens?: number;
   other_cache_read_tokens?: number;
   other_cache_write_tokens?: number;
+  /** Some of this usage ran at the agent's fast speed tier, as the agent reported it. */
+  fast?: boolean;
 }
 
 export type RuntimeTaskKind = "agent" | "process" | "monitor";
