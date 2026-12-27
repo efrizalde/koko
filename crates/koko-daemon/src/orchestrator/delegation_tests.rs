@@ -325,6 +325,13 @@ fn child_permission_is_never_broader_than_the_parents() {
     assert!(resolve(Supervised, ClaudeCode, ClaudeCode, Some(FullAccess)).is_err());
     assert!(resolve(AcceptEdits, ClaudeCode, Codex, Some(AcceptEdits)).is_err(), "no equivalent mapping across harnesses");
     assert!(resolve(AcceptEdits, ClaudeCode, ClaudeCode, Some(Auto)).is_err());
+    // Muse has no supervised mode, so neither refusal may point at it.
+    for requested in [None, Some(Supervised), Some(AcceptEdits)] {
+        let refusal = resolve(AcceptEdits, ClaudeCode, ProviderKind::Muse, requested).unwrap_err().to_string();
+        assert!(refusal.contains("from a thread in Full access"), "{refusal}");
+    }
+    assert_eq!(resolve(AcceptEdits, ProviderKind::Muse, ProviderKind::Muse, None).unwrap(), AcceptEdits);
+    assert_eq!(resolve(FullAccess, ClaudeCode, ProviderKind::Muse, Some(AcceptEdits)).unwrap(), AcceptEdits);
 }
 
 #[test]
@@ -349,7 +356,12 @@ fn uniform_cross_driver_delegation_and_forwarding_matrix() {
     for parent_kind in ProviderKind::ALL.into_iter().chain([ProviderKind::Acp]) {
         for child_kind in ProviderKind::ALL.into_iter().chain([ProviderKind::Acp]) {
             for parent_mode in PermissionMode::ALL {
-                let default_resolved = resolve(parent_mode, parent_kind, child_kind, None).unwrap();
+                let Ok(default_resolved) = resolve(parent_mode, parent_kind, child_kind, None) else {
+                    // Muse has no supervised mode to narrow to, so nothing it could be asked for is allowed either.
+                    assert!(child_kind == ProviderKind::Muse && parent_mode != PermissionMode::FullAccess);
+                    assert!(PermissionMode::ALL.into_iter().all(|mode| resolve(parent_mode, parent_kind, child_kind, Some(mode)).is_err()));
+                    continue;
+                };
                 assert!(
                     rank(default_resolved) <= rank(parent_mode),
                     "default delegation escalated {parent_kind:?}({parent_mode:?}) -> {child_kind:?}({default_resolved:?})"
@@ -368,7 +380,6 @@ fn uniform_cross_driver_delegation_and_forwarding_matrix() {
                 let validated = validate_driver_permission(&drivers, child_kind, None, default_resolved);
                 if (child_kind == ProviderKind::Cursor && !matches!(default_resolved, PermissionMode::Auto | PermissionMode::FullAccess))
                     || (matches!(child_kind, ProviderKind::Pi | ProviderKind::Omp) && default_resolved == PermissionMode::Auto)
-                    || (child_kind == ProviderKind::Muse && default_resolved == PermissionMode::Supervised)
                 {
                     assert!(validated.is_err(), "{child_kind:?} should refuse {default_resolved:?}");
                 } else {

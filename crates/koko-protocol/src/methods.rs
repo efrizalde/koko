@@ -268,6 +268,17 @@ pub enum StorageReclaimStatus {
 }
 
 method!(StorageStatsGet, "storage.stats", Some(Scope::OrchestrationRead), Empty, StorageStats);
+
+/// Pin uploads a composer draft borrowed from a sent prompt (#1877): the
+/// daemon keeps each file while the pin lease lasts, even if the original
+/// thread is deleted, so removing the attachment from the draft or clearing
+/// the draft can never lose the original file. Clients renew on restore and
+/// on draft load; an abandoned draft's pin expires on its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AssetsPinParams {
+    pub asset_ids: Vec<crate::AssetId>,
+}
+method!(AssetsPin, "assets.pin", Some(Scope::OrchestrationOperate), AssetsPinParams, Empty);
 // Start compacting the database in the background. Progress arrives as
 // `storage.reclaim.progress`; `storage.stats` reports it too.
 method!(StorageReclaim, "storage.reclaim", Some(Scope::OrchestrationOperate), Empty, StorageReclaimStatus);
@@ -9532,6 +9543,7 @@ registry!(
     DaemonDrain,
     DaemonDrainCancel,
     StorageStatsGet,
+    AssetsPin,
     StorageReclaim,
     DiagnosticsUnrecognized,
     DiagnosticsClear,
