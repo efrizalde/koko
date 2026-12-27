@@ -79,6 +79,56 @@ export function updatedText(records: readonly HarnessUpdate[]): string | null {
   return `Updated ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
+/** One settled update result, in words. `settingsOwns` marks a line the Installed agents summary already speaks while that section is open. */
+export interface UpdateResultLine {
+  text: string
+  settingsOwns: boolean
+  /** The harnesses the line names, so ownership only counts while the summary covers each one. */
+  kinds: ProviderKind[]
+}
+
+/**
+ * The results an update list landing settles, for the announcer beside the rail card. A row vanishing is not a result a
+ * screen reader hears, and a failed row's next step is only a tooltip there, so each attempt that was waiting, updating,
+ * or just asked for by this window speaks how it ended. The first list after connecting settles nothing: it reports
+ * state, not a result. A finished automatic update keeps its toast as the single spoken source, so it queues no line
+ * here. The Installed agents summary names a finished update, and a failure with no newer version left to offer, so
+ * those lines are marked for it to own while it is open; every other result is spoken here either way.
+ */
+export function updateResultLines(before: readonly HarnessUpdate[], after: readonly HarnessUpdate[], autoUpdate: boolean, starting: readonly ProviderKind[] = []): UpdateResultLine[] {
+  if (before.length === 0) return []
+  const previous = new Map(before.map((record) => [record.kind, record]))
+  const updated = justUpdated(before, after)
+  const updatedKinds = new Set(updated.map((record) => record.kind))
+  const lines: UpdateResultLine[] = []
+  let updatedSpoken = false
+  for (const record of after) {
+    const name = AGENT_NAMES[record.kind] ?? record.kind
+    if (updatedKinds.has(record.kind)) {
+      if (!updatedSpoken && !autoUpdate) {
+        const text = updatedText(updated)
+        if (text) lines.push({ text: `${text}. New turns use the new version.`, settingsOwns: true, kinds: updated.map((item) => item.kind) })
+      }
+      updatedSpoken = true
+      continue
+    }
+    const was = previous.get(record.kind)
+    if (!was || was.status === record.status) continue
+    if (was.status !== 'waiting' && was.status !== 'updating' && !starting.includes(record.kind)) continue
+    if (record.status === 'current') lines.push({ text: `${name} is up to date.`, settingsOwns: false, kinds: [record.kind] })
+    else if (record.status === 'failed') {
+      lines.push({
+        text: `${name} update didn’t finish. Try again, or run the updater in your terminal.`,
+        settingsOwns: !(record.update_available && record.latest_version),
+        kinds: [record.kind],
+      })
+    } else if (record.status === 'unsupported') {
+      lines.push({ text: record.message ? `${name} can’t update here. ${sentence(record.message)}` : `${name} can’t update here.`, settingsOwns: false, kinds: [record.kind] })
+    }
+  }
+  return lines
+}
+
 export interface RunAllSummary {
   /** The success line, or null when nothing started anywhere. */
   started: string | null

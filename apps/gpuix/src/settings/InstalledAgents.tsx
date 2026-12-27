@@ -1,7 +1,7 @@
 // Settings › Agent providers › Installed agents. Each row says what is true now: where the agent runs from (or why it can't
 // run), when its update was last checked, and the one action that applies. Nothing here claims a state it hasn't read.
 import { useEffect, useState } from 'react'
-import { loadHarnessUpdates, updateHarnesses, updateOnAllMachines, useHarnessUpdates } from '../harnessUpdates/store.ts'
+import { loadHarnessUpdates, registerInstalledAgentsAnnouncer, updateHarnesses, updateOnAllMachines, useHarnessUpdates } from '../harnessUpdates/store.tsx'
 import { useNetwork } from '../machines/network.ts'
 import { machineHub } from '../machines/index.ts'
 import type { HarnessUpdate, ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
@@ -20,7 +20,7 @@ import { AgentTile } from '../kit/AgentTile.tsx'
 import { Row, Section } from './controls.tsx'
 import { CursorSdkAction, type CursorSetup } from './Cursor.tsx'
 import { Switch } from '../kit/Switch.tsx'
-import { setProviderEnabled, useSettings } from './store.ts'
+import { setProviderEnabled, useSettings } from './store.tsx'
 
 /** While an update waits or runs, its status is re-read on this interval; otherwise the list is read once. */
 const BUSY_POLL_MS = 2000
@@ -36,6 +36,9 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
   const [starting, setStarting] = useState<ProviderKind | null>(null)
   const busy = records.some((record) => record.status === 'waiting' || record.status === 'updating')
   useEffect(() => { void loadHarnessUpdates() }, [])
+  // This section's summary owns the settled lines marked for it, for the kinds it covers; the rail announcer leaves those to it while open.
+  const covered = providers.filter((provider) => provider.available && !(disabledProviders ?? []).includes(provider.kind)).map((provider) => provider.kind).join(',')
+  useEffect(() => registerInstalledAgentsAnnouncer(covered ? covered.split(',') as ProviderKind[] : []), [covered])
   // Follow a running update to its result; a daemon too old to send `harness_updates.changed` needs the re-read.
   useEffect(() => {
     if (!busy) return

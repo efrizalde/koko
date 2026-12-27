@@ -1,6 +1,6 @@
 // This machine's harness update records (`harness_updates.list`, then `harness_updates.changed`), what the person
 // dismissed, and the actions behind the rail's update card and Settings › Agent providers. Rules live in `model.ts`.
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { HARNESS_UPDATES_CHANGED_NOTIFICATION, type HarnessUpdate, type HarnessUpdatesRunAllResult, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { getClient, requireClient, useApp } from '../state.ts'
 import { latestSettings, useSettings } from '../settings/store.ts'
@@ -8,7 +8,7 @@ import { load, save } from '../shell/persist.ts'
 import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { AGENT_NAMES } from '../onboarding/model.ts'
-import { dismiss, justUpdated, runAllSummary, updatedText, updateRows, type Dismissed, type UpdateRow } from './model.ts'
+import { dismiss, justUpdated, runAllSummary, updateResultLines, updatedText, updateRows, type Dismissed, type UpdateResultLine, type UpdateRow } from './model.ts'
 
 const DISMISSED_KEY = 'koko.harnessUpdates.dismissed'
 
@@ -18,8 +18,13 @@ interface State {
   /** Kinds whose update this window asked for and has not heard back about yet. */
   starting: ProviderKind[]
   allMachines: boolean
+  /** Settled results waiting for the announcer, oldest first. */
+  spoken: (UpdateResultLine & { id: number })[]
+  /** Kinds an open Installed agents summary covers, counted per section; it owns the lines marked for it. */
+  settingsCovered: Partial<Record<ProviderKind, number>>
 }
-let state: State = { records: [], dismissed: {}, starting: [], allMachines: false }
+let state: State = { records: [], dismissed: {}, starting: [], allMachines: false, spoken: [], settingsCovered: {} }
+let nextSpokenId = 1
 let dismissedLoaded = false
 const listeners = new Set<() => void>()
 const emit = (patch: Partial<State>) => { state = { ...state, ...patch }; for (const listener of listeners) listener() }
@@ -30,14 +35,34 @@ export function useHarnessUpdates<T>(pick: (s: State) => T): T {
   return useSyncExternalStore(subscribe, () => pick(state))
 }
 
-/** Take a new list; an automatic update that just finished gets one quiet toast. */
+/** Take a new list; settled results queue for the announcer, and an automatic update that just finished gets one quiet toast instead. */
 export function receive(records: HarnessUpdate[]) {
   const before = state.records
-  emit({ records })
-  if (before.length === 0 || !latestSettings()?.auto_update_harnesses) return
+  const auto = latestSettings()?.auto_update_harnesses ?? false
+  const lines = updateResultLines(before, records, auto, state.starting)
+    .filter((line) => !settingsOwns(line, state.settingsCovered))
+    .map((line) => ({ ...line, id: nextSpokenId++ }))
+  emit({ records, spoken: [...state.spoken, ...lines] })
+  if (before.length === 0 || !auto) return
   const text = updatedText(justUpdated(before, records))
   if (text) toast.success(text, { id: 'harness-updated', description: 'New turns use the new version.' })
 }
+
+const settingsOwns = (line: UpdateResultLine, covered: State['settingsCovered']) =>
+  line.settingsOwns && line.kinds.every((kind) => (covered[kind] ?? 0) > 0)
+
+/** The Installed agents section is open over these kinds: its summary speaks the lines marked for it, so the announcer here leaves those to it. */
+export function registerInstalledAgentsAnnouncer(kinds: readonly ProviderKind[]): () => void {
+  const shift = (by: number) => {
+    const settingsCovered = { ...state.settingsCovered }
+    for (const kind of kinds) settingsCovered[kind] = Math.max(0, (settingsCovered[kind] ?? 0) + by)
+    emit({ settingsCovered })
+  }
+  shift(1)
+  return () => shift(-1)
+}
+
+const ackSpokenLine = (id: number) => emit({ spoken: state.spoken.filter((line) => line.id !== id) })
 
 /** Read the list again (after an action, or for a daemon too old to send `harness_updates.changed`). */
 export async function loadHarnessUpdates() {
@@ -46,9 +71,19 @@ export async function loadHarnessUpdates() {
   try { receive((await client.call('harness_updates.list', {})).updates) } catch { /* the next notification or reconnect catches up */ }
 }
 
-/** Follow this machine's records while connected. Mount once (`App.tsx`). */
+/**
+ * Follow this machine's records while connected, and speak settled update results. Mount once (`App.tsx`), so the
+ * announcer outlives the rail card and its rows: a finished update's row goes, the result still lands. One polite
+ * live region, cleared before each line fills so a repeat failure speaks again, with a short dwell between queued
+ * lines so neither cuts the other off. A line the Installed agents summary owns is dropped if that section opens
+ * before it fills. Unmounting before a line fills leaves it queued for the next mount.
+ */
 export function HarnessUpdatesFollower() {
   const open = useApp((s) => s.status === 'open')
+  const head = useHarnessUpdates((s) => s.spoken[0])
+  const settingsCovered = useHarnessUpdates((s) => s.settingsCovered)
+  const [spoken, setSpoken] = useState('')
+  const deliveredAt = useRef(0)
   useEffect(() => {
     const client = getClient()
     if (!open || !client) return
@@ -57,7 +92,15 @@ export function HarnessUpdatesFollower() {
     void loadHarnessUpdates()
     return client.onNotification(HARNESS_UPDATES_CHANGED_NOTIFICATION, (params) => receive((params as { updates: HarnessUpdate[] }).updates))
   }, [open])
-  return null
+  useEffect(() => {
+    if (!head) return
+    if (settingsOwns(head, settingsCovered)) { ackSpokenLine(head.id); return }
+    const wait = Math.max(0, deliveredAt.current + 800 - Date.now())
+    const clear = setTimeout(() => setSpoken(''), wait)
+    const fill = setTimeout(() => { deliveredAt.current = Date.now(); setSpoken(head.text); ackSpokenLine(head.id) }, wait + 50)
+    return () => { clearTimeout(clear); clearTimeout(fill) }
+  }, [head, settingsCovered])
+  return <div testId="harness-update-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
 }
 
 /** The harnesses with an update to offer in the rail's card, and the kinds this window just asked to update. */

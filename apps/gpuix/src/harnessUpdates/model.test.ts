@@ -1,7 +1,7 @@
 // The rail card's harness rows: one per harness, gone while automatic updates are on, and dismissed until a newer version.
 import { describe, expect, test } from 'bun:test'
 import type { HarnessUpdate, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
-import { dismiss, justUpdated, railName, runAllSummary, shortVersion, updatedText, updateRows } from './model.ts'
+import { dismiss, justUpdated, railName, runAllSummary, shortVersion, updateResultLines, updatedText, updateRows } from './model.ts'
 
 const record = (kind: ProviderKind, patch: Partial<HarnessUpdate> = {}): HarnessUpdate =>
   ({ kind, status: 'current', message: '', version: '1.0.0', checked_at: null, ...patch })
@@ -105,5 +105,63 @@ describe('update on all machines', () => {
     expect(runAllSummary({ started: [{ machine_id: 'mac', kinds: ['codex'] }], skipped: [] }, nameOf, 'here').started).toBe('Updating harnesses on Mac')
     const none = runAllSummary({ started: [], skipped: [{ machine_id: 'here', reason: 'Every harness is up to date' }] }, nameOf, 'here')
     expect(none).toEqual({ started: null, problems: [] })
+  })
+})
+
+describe('settled update results', () => {
+  test('a finished manual update speaks its version, and the settings summary owns the line while open', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'updating', version: '2.1.327' })]
+    const after = [record('claude-code', { status: 'updated', version: '2.1.330 (Claude Code)', latest_version: '2.1.330', update_available: false })]
+    expect(updateResultLines(before, after, false)).toEqual([{ text: 'Updated Claude Code to 2.1.330. New turns use the new version.', settingsOwns: true, kinds: ['claude-code'] }])
+    // Automatic updates keep their toast as the single spoken source.
+    expect(updateResultLines(before, after, true)).toEqual([])
+    // The same list landing again settles nothing twice.
+    expect(updateResultLines(after, after, false)).toEqual([])
+  })
+
+  test('several finishing together speak one line, in record order beside other results', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'waiting' }), newer('codex', '0.170.0', { status: 'updating' }), newer('grok-build', '0.2.0', { status: 'updating' })]
+    const after = [
+      record('claude-code', { status: 'updated', version: '2.1.330' }),
+      newer('codex', '0.170.0', { status: 'failed' }),
+      record('grok-build', { status: 'updated', version: '0.2.0' }),
+    ]
+    expect(updateResultLines(before, after, false).map((line) => line.text)).toEqual([
+      'Updated Claude Code and Grok Build. New turns use the new version.',
+      'Codex update didn’t finish. Try again, or run the updater in your terminal.',
+    ])
+  })
+
+  test('a failure speaks the next step; the settings summary owns it only when no newer version is left to offer', () => {
+    const before = [newer('codex', '0.170.0', { status: 'updating' })]
+    expect(updateResultLines(before, [newer('codex', '0.170.0', { status: 'failed' })], false))
+      .toEqual([{ text: 'Codex update didn’t finish. Try again, or run the updater in your terminal.', settingsOwns: false, kinds: ['codex'] }])
+    expect(updateResultLines(before, [record('codex', { status: 'failed' })], false)[0]?.settingsOwns).toBe(true)
+    // A retry that fails again is a fresh result, not the old one repeating itself.
+    const retry = [newer('codex', '0.170.0', { status: 'waiting' })]
+    expect(updateResultLines(retry, [newer('codex', '0.170.0', { status: 'failed' })], false)).toHaveLength(1)
+  })
+
+  test('up to date and cannot update here speak how the attempt ended', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'updating' }), newer('codex', '0.170.0', { status: 'waiting' })]
+    const after = [
+      record('claude-code', { status: 'current', version: '2.1.330' }),
+      newer('codex', '0.170.0', { status: 'unsupported', message: 'Custom executable. Update it through its owner or remove the binary override.' }),
+    ]
+    expect(updateResultLines(before, after, false)).toEqual([
+      { text: 'Claude Code is up to date.', settingsOwns: false, kinds: ['claude-code'] },
+      { text: 'Codex can’t update here. Custom executable. Update it through its owner or remove the binary override.', settingsOwns: false, kinds: ['codex'] },
+    ])
+  })
+
+  test('the first list, a version check, and an attempt this window never saw settle nothing', () => {
+    const failed = [newer('codex', '0.170.0', { status: 'failed' })]
+    expect(updateResultLines([], failed, false)).toEqual([])
+    expect(updateResultLines([record('codex')], [record('codex', { status: 'current', latest_version: '0.170.0', update_available: true })], false)).toEqual([])
+    expect(updateResultLines([record('codex')], failed, false)).toEqual([])
+    // Unless this window just asked, and the waiting state never landed here.
+    expect(updateResultLines([record('codex')], failed, false, ['codex'])).toHaveLength(1)
+    // A kind appearing for the first time settles nothing.
+    expect(updateResultLines([record('claude-code')], failed, false)).toEqual([])
   })
 })
