@@ -580,7 +580,7 @@ export function CancelLink({ onClick }: { onClick: () => void }) {
   const k = useCardTokens()
   return (
     <div testId="approval-cancel" role="button" aria-label="Cancel turn" tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 8, paddingRight: 6, borderRadius: 7, cursor: 'pointer', flexShrink: 0, hover: { backgroundColor: k.chipBg } }}>
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 8, paddingRight: 6, borderRadius: 7, cursor: 'pointer', flexShrink: 0, hover: { backgroundColor: k.chipBg }, focusVisible: { outlineWidth: 2, outlineColor: k.c.focus, outlineOffset: 0 } }}>
       <Label color={k.t.textSecondary} size={12} lineHeight={16} weight={500}>Cancel turn</Label>
       <Kbd keys={['esc']} />
     </div>
