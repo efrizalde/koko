@@ -23,7 +23,8 @@ import { beginThreadDrag, trackThreadDrag, consumeThreadDrag, finishSplitDrag } 
 import { copyText } from '../transcript/store.ts'
 import { threadCopyReference } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { showDialog } from '../dialogs/store.ts'
-import { addGroup, addRepository } from '../groups/add.ts'
+import { addGroup, addRepository, cloneProject, cloneSupported } from '../groups/add.ts'
+import { CLONE_COPY } from '../../../../packages/koko-client/src/projectClone.ts'
 import { useGroupsSupported } from '../groups/store.ts'
 import { GROUP_COPY, groupRowLabel, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
 import { RepoBadge } from '../groups/RepoBadge.tsx'
@@ -352,7 +353,8 @@ function AddProjectButton() {
   const groups = useGroupsSupported()
   const [open, setOpen] = useState(false)
   useSidebarRowLease(open)
-  if (!groups) return <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
+  const clone = cloneSupported()
+  if (!groups && !clone) return <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
   return (
     <Menu
       open={open}
@@ -363,7 +365,8 @@ function AddProjectButton() {
       trigger={() => <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip={open ? undefined : 'Add project'} active={open} />}
     >
       <MenuItem id="repository" testId="add-project-repository" icon={N.folder} motion="addRepository" label={GROUP_COPY.addMenuRepository} description={GROUP_COPY.addMenuRepositoryDetail} onSelect={() => void addRepository(renderer)} />
-      <MenuItem id="group" testId="add-project-group" icon={N.folders} motion="addGroup" label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />
+      {groups && <MenuItem id="group" testId="add-project-group" icon={N.folders} motion="addGroup" label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />}
+      {clone && <MenuItem id="clone" testId="add-project-clone" icon={N.folderAdd} motion="addRepository" label={CLONE_COPY.menu} description={CLONE_COPY.menuDetail} onSelect={cloneProject} />}
     </Menu>
   )
 }
