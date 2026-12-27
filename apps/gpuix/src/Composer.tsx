@@ -42,7 +42,7 @@ import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } 
 // `ThreadComposer` and `DraftComposer` wire it the way `views/Thread.tsx` and
 // `views/Draft.tsx` do; the pickers and data live in `src/composer/`.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, nextPastedLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
@@ -146,7 +146,8 @@ import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
 import { MachineBadge } from './sidebar/MachineBadge.tsx'
 import { ThreadMachine } from './machines/ThreadMachine.tsx'
 import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
-import { insertedRange, newHeldSecrets, relocateHeldSecrets, scanInsertedSecrets, type SecretMatch } from './composer/secretCatcher.ts'
+import { insertedRange, newHeldSecrets, relocateHeldSecrets, scanInsertedSecrets } from './composer/secretCatcher.ts'
+import { beginHeldSecretStore, relocateHeldSecretQueue, secretStoreRegistry, secretStoreWorkspaceKey, settleHeldSecretStore, type HeldSecret } from './composer/secretQueue.ts'
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
 import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
@@ -360,6 +361,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       readOnly={palNeedsModel}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
+      workspaceMachineId={thread.machineId}
       currentThreadId={threadId}
       thread={thread}
       placeholder={
@@ -596,6 +598,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       draftKey={`${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`}
       placeholder={extras.placeholder ?? (coordinator ? 'Describe the outcome, constraints, and what success looks like' : undefined)}
       projectId={projectId ?? undefined}
+      workspaceProjectId={machine.chosen?.projectId ?? projectId ?? undefined}
+      workspaceMachineId={machine.machineId}
       above={tray}
       launch
       allowEmptySend={!!extras.task}
@@ -1032,6 +1036,10 @@ export interface ComposerViewProps {
   draftKey: string
   /** Enables @ files and the skill catalog (`views/Composer.tsx` `projectId`). */
   projectId?: ProjectId
+  /** The project id on `workspaceMachineId`, when it differs from the listed `projectId` (a draft aimed at another machine). */
+  workspaceProjectId?: ProjectId
+  /** The machine that owns the thread or draft project; unset is the machine the user is at. Ids repeat across machines. */
+  workspaceMachineId?: MachineId
   currentThreadId?: string
   /** The open thread: its slash commands (`composer/commands.ts`) replace the home screen's. */
   thread?: StateThread
@@ -1216,14 +1224,95 @@ export function ComposerView(input: ComposerViewProps) {
   // The pasted-secret catcher (`composer/SecretCatch.tsx`): every recognized key in a paste queues here and
   // resolves one at a time from the head; while any key is held, nothing is saved as a draft or sent. The ref
   // moves with the state so a second paste landing before the next render still queues behind the first.
-  type HeldSecret = { match: SecretMatch; phase: 'detected' | 'name' }
   const [secretQueue, setSecretQueueState] = useState<HeldSecret[]>([])
   const secretCatchRef = useRef<HeldSecret[]>([])
+  const nextSecretIdRef = useRef(1)
+  // The storing head is pinned by id, never by its value. Deleting the raw
+  // text cannot drop it, advance the queue, or start the next key early.
+  const secretStoringRef = useRef<number | null>(null)
+  const secretStoreTokenRef = useRef<string | null>(null)
+  const composerInstanceRef = useRef<string | null>(null)
+  if (composerInstanceRef.current === null) composerInstanceRef.current = crypto.randomUUID()
+  const composerInstanceId = composerInstanceRef.current
+  const draftSecretWorkspace = useMemo<SecretWorkspace | null>(() => {
+    const machine_id = props.workspaceMachineId && props.workspaceMachineId !== machineHub().localMachineId ? props.workspaceMachineId : undefined
+    const workspace = props.currentThreadId
+      ? { thread_id: props.currentThreadId }
+      : (props.workspaceProjectId ?? props.projectId)
+        ? { project_id: props.workspaceProjectId ?? props.projectId }
+        : null
+    return workspace ? { ...workspace, ...(machine_id ? { machine_id } : {}) } : null
+  }, [props.currentThreadId, props.projectId, props.workspaceProjectId, props.workspaceMachineId])
+  // Once Store is pressed the workspace is pinned until that key resolves.
+  // Switching the draft machine mid-store cannot move the form, its mount
+  // registration, or the completion to the new machine: success still
+  // settles this queue and failure retries the workspace it failed on.
+  // Cancelling back to detection releases the pin.
+  const [pinnedSecretWorkspace, setPinnedSecretWorkspace] = useState<SecretWorkspace | null>(null)
+  const secretWorkspace = pinnedSecretWorkspace ?? draftSecretWorkspace
+  const secretWorkspaceKey = secretStoreWorkspaceKey(secretWorkspace)
+  // A store outlives this composer in the shared registry, keyed by workspace
+  // and held-secret token. Switching away and back remounts with an empty
+  // queue and ids restarting at 1, but still sees the pending store here.
+  // The snapshot carries the pending-speaker claim too, so the claim moving
+  // between panes re-renders even though the pending entry is unchanged.
+  const pendingSecretSnapshot = useSyncExternalStore(secretStoreRegistry.subscribe, () => {
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    return pending ? `${pending.token}:${secretStoreRegistry.pendingSpeaker(pending, composerInstanceId)}:${secretStoreRegistry.blockedSpeaker(pending, composerInstanceId)}` : ''
+  })
+  const pendingSecretStore = pendingSecretSnapshot ? secretStoreRegistry.current(secretWorkspaceKey) : null
+  const externalSecretStore = pendingSecretStore && pendingSecretStore.ownerId !== composerInstanceId ? pendingSecretStore : null
+  const pendingSecretSpeaker = secretStoreRegistry.pendingSpeaker(externalSecretStore, composerInstanceId)
+  useEffect(() => secretStoreRegistry.mount(secretWorkspaceKey, composerInstanceId), [secretWorkspaceKey, composerInstanceId])
   const setSecretQueue = (next: HeldSecret[]) => { secretCatchRef.current = next; setSecretQueueState(next) }
   const secretCatch = secretQueue[0] ?? null
+  // A name form blocked by another pane's store registers for the wait-line
+  // claim. Cancelling back to detection or leaving releases it, so the next
+  // blocked form speaks the line instead of every form speaking it at once.
+  const blockedSecretForm = externalSecretStore && secretCatch?.phase === 'name' ? externalSecretStore : null
+  useEffect(() => blockedSecretForm ? secretStoreRegistry.mountBlockedForm(blockedSecretForm, composerInstanceId) : undefined, [blockedSecretForm, composerInstanceId])
+  const speakStoreBlocked = secretStoreRegistry.blockedSpeaker(externalSecretStore, composerInstanceId)
+  // Deleting a failed key drops its head: the workspace pin goes with it, so
+  // the next held key targets the draft as it stands now.
+  useEffect(() => {
+    if (pinnedSecretWorkspace && secretCatch?.phase !== 'name') setPinnedSecretWorkspace(null)
+  }, [pinnedSecretWorkspace, secretCatch?.phase])
   const setHeadPhase = (phase: HeldSecret['phase']) => {
+    if (secretStoringRef.current !== null) return
+    if (phase === 'detected') setPinnedSecretWorkspace(null)
     const queue = secretCatchRef.current
     if (queue.length) setSecretQueue([{ ...queue[0]!, phase }, ...queue.slice(1)])
+  }
+  const setSecretStoring = (secretId: number, storing: boolean, target?: { name: string; file: string }) => {
+    if (storing) {
+      const begun = beginHeldSecretStore(secretCatchRef.current, secretStoringRef.current, secretId)
+      if (begun === null || !secretWorkspaceKey || !target) return false
+      const pending = secretStoreRegistry.begin({ workspaceKey: secretWorkspaceKey, secretId, ownerId: composerInstanceId, name: target.name, file: target.file })
+      if (!pending) return false
+      secretStoringRef.current = begun
+      secretStoreTokenRef.current = pending.token
+      setPinnedSecretWorkspace(secretWorkspace)
+      return true
+    }
+    const settled = settleHeldSecretStore(secretCatchRef.current, secretStoringRef.current, secretId, false)
+    if (!settled.accepted) return false
+    secretStoringRef.current = settled.storingId
+    secretStoreRegistry.settle(secretStoreTokenRef.current)
+    secretStoreTokenRef.current = null
+    return true
+  }
+  const secretStoreFailed = (secretId: number, line: string) => {
+    const queue = secretCatchRef.current
+    if (secretStoringRef.current !== secretId || queue[0]?.id !== secretId || queue[0].phase !== 'name') return false
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    if (!pending || pending.token !== secretStoreTokenRef.current) return false
+    // Still mounted: the form shows and speaks the failure. Gone: it lands
+    // on a toast, and the registry settles so a returned composer can retry.
+    if (secretStoreRegistry.ownerMounted(pending)) return true
+    secretStoreRegistry.settle(pending.token)
+    secretStoreTokenRef.current = null
+    toast.error(line)
+    return false
   }
   // A large paste attached as a text file (`composer/largePaste.ts`): its `@pastedN` chip stands in the draft; the notice
   // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
@@ -1382,52 +1471,68 @@ export function ComposerView(input: ComposerViewProps) {
   }, [attachments])
 
   // Held keys track the text: one that was deleted or edited into something else drops alone, the rest stay
-  // held at their new ranges.
+  // held at their new ranges. A storing head stays pinned even if its raw text
+  // is deleted, so its form and failure line remain mounted until it settles.
   useEffect(() => {
     textNow.current = text
     const queue = secretCatchRef.current
     if (!queue.length) return
     const relocated = relocateHeldSecrets(queue.map(entry => entry.match), text)
-    const next = queue.flatMap((entry, index) => relocated[index] ? [{ ...entry, match: relocated[index]! }] : [])
+    const next = relocateHeldSecretQueue(queue, relocated, secretStoringRef.current)
     if (next.length !== queue.length || next.some((entry, index) => entry.match !== queue[index]!.match)) setSecretQueue(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text])
 
-  const secretWorkspace = useMemo<SecretWorkspace | null>(
-    () => props.currentThreadId ? { thread_id: props.currentThreadId } : props.projectId ? { project_id: props.projectId } : null,
-    [props.currentThreadId, props.projectId],
-  )
   const keepSecret = (send: boolean) => {
+    if (secretStoringRef.current !== null) return
     const queue = secretCatchRef.current
     const current = queue[0]
     if (!current) return
     keptSecrets.add(current.match.value)
     const rest = queue.slice(1)
+    setPinnedSecretWorkspace(null)
     setSecretQueue(rest)
     // Keeping one key never releases another: the send waits until the last held key is resolved.
     if (send && !rest.length) setTimeout(() => void submitLatest.current(), 0)
   }
   /** The key is in the file: its run in the text becomes a `$NAME` chip, which is all the agent receives. */
-  const secretStored = (stored: StoredSecret) => {
+  const secretStored = (secretId: number, stored: StoredSecret) => {
     const queue = secretCatchRef.current
     const current = queue[0]
-    // Left the form (cancelled, kept as text, switched thread): the late store
-    // must not rewrite whatever draft is here now at the old offsets.
-    if (!current || current.phase !== 'name') return
-    const located = relocateHeldSecrets(queue.map(entry => entry.match), textNow.current)[0]
-    if (!located) { setSecretQueue(queue.slice(1)); return }
-    const match = located
-    const source = textNow.current
-    const token = `$${stored.name}`
-    const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
-    const lead = match.start > 0 && !/\s/.test(source[match.start - 1]!) ? ' ' : ''
-    const trail = /\s/.test(source[match.end] ?? '') ? '' : ' '
-    setSecretQueue(queue.slice(1))
-    if (!edit(match.start, match.end, `${lead}${token}${trail}`, [reference])) {
-      setText(`${source.slice(0, match.start)}${lead}${token}${trail}${source.slice(match.end)}`)
-      focusEditor()
+    const settled = settleHeldSecretStore(queue, secretStoringRef.current, secretId, true)
+    // Only the pinned storing head can settle here. A stale completion must
+    // not rewrite or remove whatever key is at the head now.
+    if (!settled.accepted || !current) return
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    if (!pending || pending.token !== secretStoreTokenRef.current) return
+    const line = `Stored ${stored.name} in ${stored.file}${stored.gitignoreUpdated ? ' and added it to .gitignore' : ''}`
+    secretStoreRegistry.settle(pending.token)
+    secretStoreTokenRef.current = null
+    secretStoringRef.current = settled.storingId
+    setPinnedSecretWorkspace(null)
+    // The composer that started the store is gone. The key is stored, so the
+    // result lands on a toast instead of feedback nobody can see or hear.
+    if (!secretStoreRegistry.ownerMounted(pending)) {
+      toast.success(line)
+      return
     }
-    setFeedback(`Stored ${stored.name} in ${stored.file}${stored.gitignoreUpdated ? ' and added it to .gitignore' : ''}`)
+    const located = relocateHeldSecrets([current.match], textNow.current)[0]
+    setSecretQueue(settled.queue)
+    if (located) {
+      const match = located
+      const source = textNow.current
+      const token = `$${stored.name}`
+      const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
+      const lead = match.start > 0 && !/\s/.test(source[match.start - 1]!) ? ' ' : ''
+      const trail = /\s/.test(source[match.end] ?? '') ? '' : ' '
+      if (!edit(match.start, match.end, `${lead}${token}${trail}`, [reference])) {
+        setText(`${source.slice(0, match.start)}${lead}${token}${trail}${source.slice(match.end)}`)
+        focusEditor()
+      }
+    }
+    // Even when the raw key was deleted while storing, success still speaks
+    // once through this feedback line and the next held key can then open.
+    setFeedback(line)
   }
 
   // Automation: the native file picker cannot be driven, so a test run can name
@@ -2786,6 +2891,8 @@ export function ComposerView(input: ComposerViewProps) {
     const action = composerEscapeAction({
       composing: selection.composing,
       secretCaught: secretCatchRef.current.length > 0,
+      secretNameOpen: secretCatchRef.current[0]?.phase === 'name',
+      secretStoring: secretStoringRef.current !== null,
       editingQueued: !!editingQueuedRef.current,
       completionOpen: completion.menuOpen,
       stashOpen: stashOpen && stashEntries.length > 0,
@@ -2803,6 +2910,8 @@ export function ComposerView(input: ComposerViewProps) {
     e.preventDefault()
     e.stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
+    else if (action === 'cancel-secret-name') { setHeadPhase('detected'); focusEditor() }
+    // 'secret-storing': consumed above, the pending store is left alone.
     else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft') }
     else if (action === 'dismiss-completion') completion.onKey('escape', false)
     else if (action === 'close-stash') setStashOpen(false)
@@ -2824,7 +2933,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
-            : <SecretNameForm key={secretCatch.match.name} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} />)}
+            : <SecretNameForm key={secretCatch.id} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} speakStoreBlocked={speakStoreBlocked} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
@@ -2952,7 +3061,7 @@ export function ComposerView(input: ComposerViewProps) {
                       if (hits.length) {
                         const queue = secretCatchRef.current
                         const fresh = newHeldSecrets(queue.map(entry => entry.match), hits, keptSecrets)
-                        if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ match, phase: 'detected' as const }))])
+                        if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ id: nextSecretIdRef.current++, match, phase: 'detected' as const }))])
                       }
                       // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
                       // when both apply, IME composition text is never converted, and the paste-inline shortcut stays inline.
@@ -2998,7 +3107,8 @@ export function ComposerView(input: ComposerViewProps) {
                     // its ordinary key notification into a completion or send.
                     if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return
                     // A caught key: ↵ goes to the name form (the message is not sent: a key must not go out by habit), ⌘↵ keeps it
-                    // as text and sends, Esc keeps it as text.
+                    // as text and sends, Esc keeps it as text from detection or cancels the name form back to detection.
+                    // While a store is pending, neither chord keeps the raw key as text.
                     const caught = secretCatchRef.current[0]
                     if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
                     if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
@@ -3006,7 +3116,14 @@ export function ComposerView(input: ComposerViewProps) {
                       if (secretWorkspace) setHeadPhase('name')
                       return
                     }
-                    if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
+                    if (caught && e.key === 'escape') {
+                      e.preventDefault()
+                      if (secretStoringRef.current === null) {
+                        if (caught.phase === 'name') setHeadPhase('detected')
+                        else keepSecret(false)
+                      }
+                      return
+                    }
                     // Esc leaves a queued edit: the text stays as a normal draft.
                     if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
                     // Stash (`composer/stash.ts`): ⌘⇧S by default, rebindable in Settings › Keyboard (#35).
@@ -3093,7 +3210,8 @@ export function ComposerView(input: ComposerViewProps) {
                 <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
               </div>
             )}
-            {feedback && !error && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
+            {externalSecretStore && secretCatch?.phase !== 'name' && <div testId="secret-store-pending" {...(pendingSecretSpeaker ? { role: 'status', 'aria-label': `Storing ${externalSecretStore.name} in ${externalSecretStore.file}` } : {})}><Label color={muted(t, 0.6)} size={12}>{`Storing ${externalSecretStore.name} in ${externalSecretStore.file}…`}</Label></div>}
+            {feedback && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
             {error && (
               <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>
                 <Label color={t.red} size={12} lineHeight={16}>
