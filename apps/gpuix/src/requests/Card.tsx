@@ -229,12 +229,24 @@ export function Well({ children, indent = 0, style }: { children: ReactNode; ind
   )
 }
 
+/** Whether a well actually clamps at its current length, so a stray primary E on a short or plain well does nothing. */
+export function wellExpandable(well: WellSpec | null): boolean {
+  if (!well) return false
+  switch (well.kind) {
+    case 'command': return clampRows(commandRows(well.command), 6).clamped
+    case 'diff': return well.diff.lines.length > DIFF_LINES
+    case 'plan': return well.plan.split('\n').length > PLAN_LINES
+    case 'text': return well.text.split('\n').length > DIFF_LINES
+    case 'file': case 'notes': case 'grants': return false
+  }
+}
+
 /** "Show all 8 lines or press ⌘E" / "Show less": under a clamped well. */
 export function ExpandLink({ expanded, label, onClick, testId }: { expanded: boolean; label: string; onClick: () => void; testId?: string }) {
   const k = useCardTokens()
   return (
-    <div testId={testId} role="button" aria-label={expanded ? 'Show less' : label} tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
-      style={{ display: 'flex', alignItems: 'center', gap: 4, height: 22, marginTop: 4, alignSelf: 'flex-start', borderRadius: 6, cursor: 'pointer' }}>
+    <div testId={testId} role="button" aria-label={expanded ? 'Show less' : label} aria-expanded={expanded} tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
+      style={{ display: 'flex', alignItems: 'center', gap: 4, height: 22, marginTop: 4, alignSelf: 'flex-start', borderRadius: 6, cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: k.c.focus, outlineOffset: 0 } }}>
       <Icon source={expanded ? T.chevronDown : T.chevronRight} size={12} color={k.t.textTertiary} />
       <Label color={k.t.textSecondary} size={12} lineHeight={16} weight={500}>{expanded ? 'Show less' : label}</Label>
       <Label color={k.t.textTertiary} size={12} lineHeight={16} style={{ marginLeft: 4 }}>or press</Label>

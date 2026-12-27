@@ -5,7 +5,7 @@ import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client
 import { useApp } from '../state.ts'
 import { ICONS } from '../icons.tsx'
 import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
-import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
+import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor, wellExpandable } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
 import { claimCardAnswerFloor, patchCardUi, retainCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
@@ -57,6 +57,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const askLine = approvalAskSpoken(card, count, answerable, chip?.label)
   const floorKey = approvalAskKey(card, count, false, chip?.label)
   const sendingRow = ui.sending
+  const expandable = wellExpandable(card.well)
   const highlightLine = approvalHighlightSpoken(card, highlight)
   useEffect(() => {
     const first = mounted.current !== approval.id
@@ -78,15 +79,16 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
     if (first || cancelling || sendingRow !== null || ui.note) syncApprovalHighlight(approval.id, highlight)
     else offerApprovalHighlight(approval.id, highlight, highlightLine)
     // The browsable well stays expandable while cancelling, silently: the cancel lock silences speech, not reading.
-    if (first || cancelling) syncApprovalExpanded(approval.id, ui.expanded)
-    else offerApprovalExpanded(approval.id, ui.expanded)
+    // A well that does not clamp has nothing to expand, so it never speaks a showing line.
+    if (first || cancelling || !expandable) syncApprovalExpanded(approval.id, ui.expanded)
+    else offerApprovalExpanded(approval.id, ui.expanded, card.well?.kind === 'plan')
     // The card model is rebuilt each render; its spoken key and lines are the stable inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [approval.id, askKey, askLine, floorKey, answerable, sendingRow, cancelling, ui.error, ui.note, ui.expanded, highlight, highlightLine])
-  const toggle = () => patchCardUi(approval.id, { expanded: !ui.expanded })
+  }, [approval.id, askKey, askLine, floorKey, answerable, sendingRow, cancelling, ui.error, ui.note, ui.expanded, expandable, highlight, highlightLine])
+  const toggle = () => { if (expandable) patchCardUi(approval.id, { expanded: !ui.expanded }) }
   const back = () => { if (!cancelling) patchCardUi(approval.id, { note: false }) }
   return (
-    <CardShell testId="approval-panel" onKey={(e) => (isPrimaryNotAltGr(e.modifiers) && e.key === 'e' ? (toggle(), true) : !answerable ? true : handleCardKey(approval, threadId, e.key ?? ''))}>
+    <CardShell testId="approval-panel" onKey={(e) => (isPrimaryNotAltGr(e.modifiers) && e.key === 'e' ? (expandable ? (toggle(), true) : false) : !answerable ? true : handleCardKey(approval, threadId, e.key ?? ''))}>
       <div testId="approval-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <RequestHeader glyph={GLYPHS[card.glyph]} title={card.title} chip={chip} chipGlyph={card.chip ? undefined : ICONS.folder} badge={count > 1 ? `1 of ${count}` : undefined} meta={card.meta} />
       <WellFor well={card.well} expanded={ui.expanded} onToggle={toggle} />

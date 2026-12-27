@@ -217,13 +217,13 @@ export function syncApprovalExpanded(id: string, expanded: boolean): void {
   if (entry.expanded !== expanded) setEntry(id, { ...entry, expanded })
 }
 
-/** The clamped well opened or closed, in any phase: the toggle works while sending, after a failure, and with the note open. The first sighting stays silent, as with the highlight. */
-export function offerApprovalExpanded(id: string, expanded: boolean): void {
+/** The clamped well opened or closed, in any phase: the toggle works while sending, after a failure, and with the note open. The first sighting stays silent, as with the highlight. A plan keeps its own words, as its link does. */
+export function offerApprovalExpanded(id: string, expanded: boolean, plan = false): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.silenced || entry.terminal) { syncApprovalExpanded(id, expanded); return }
   if (entry.expanded === expanded) return
   if (entry.expanded === null) { setEntry(id, { ...entry, expanded }); return }
-  setEntry(id, push({ ...entry, expanded }, 'expanded', expanded ? 'Showing all lines.' : 'Showing less.', ['expanded']))
+  setEntry(id, push({ ...entry, expanded }, 'expanded', expanded ? (plan ? 'Showing the full plan.' : 'Showing all lines.') : 'Showing less.', ['expanded']))
 }
 
 /** A choice is being sent. Supersedes every undelivered line except a delivered one still holding. */
@@ -289,16 +289,15 @@ export function approvalHead(id: string): { id: number; text: string } | null {
   return head ? { id: head.id, text: head.text } : null
 }
 
-/** Claim the head line for a mounted card. Idempotent for the owner. */
+/** Claim the head line for a mounted card. Idempotent for the owner. A delivered line whose owner left transfers to a remaining card for the rest of its hold, so exactly one live region stays filled. */
 export function claimApprovalSpoken(id: string, instance: string): ApprovalSpokenClaim {
   const entry = entries.get(id)
   const head = entry?.queue[0]
   if (!entry || !head) return 'none'
-  if (head.delivered) return 'delivered'
-  if (head.owner === instance) return 'pending'
+  if (head.owner === instance) return head.delivered ? 'delivered' : 'pending'
   if (head.owner) return 'other'
   setEntry(id, { ...entry, queue: [{ ...head, owner: instance }, ...entry.queue.slice(1)] })
-  return 'pending'
+  return head.delivered ? 'delivered' : 'pending'
 }
 
 /** Mark the head line delivered and hold it before the next line clears it. */
@@ -318,11 +317,11 @@ export function deliverApprovalSpoken(id: string, lineId: number, instance: stri
   return true
 }
 
-/** The claiming card left: a remaining card may take an undelivered line. */
+/** The claiming card left: a remaining card may take the line, delivered or not, for the rest of its hold. */
 export function releaseApprovalSpoken(id: string, instance: string): void {
   const entry = entries.get(id)
   const head = entry?.queue[0]
-  if (entry && head && !head.delivered && head.owner === instance) {
+  if (entry && head && head.owner === instance) {
     setEntry(id, { ...entry, queue: [{ ...head, owner: null }, ...entry.queue.slice(1)] })
   }
 }

@@ -21,6 +21,7 @@ import {
   syncApprovalExpanded,
   syncApprovalHighlight,
 } from './approvalSpoken.ts'
+import { wellExpandable } from './Card.tsx'
 
 afterEach(resetApprovalSpoken)
 
@@ -61,8 +62,12 @@ test('one pane claims the ask, a leaving owner hands it over, delivered never re
   const head = approvalHead('approval-a')!
   expect(deliverApprovalSpoken('approval-a', head.id, 'pane-a')).toBe(false)
   expect(deliverApprovalSpoken('approval-a', head.id, 'pane-b')).toBe(true)
+  // While the delivered owner stays, no second pane fills the same line.
+  expect(claimApprovalSpoken('approval-a', 'pane-a')).toBe('other')
+  // The owner leaving inside the hold transfers the delivered line to a remaining pane.
   releaseApprovalSpoken('approval-a', 'pane-b')
   expect(claimApprovalSpoken('approval-a', 'pane-a')).toBe('delivered')
+  expect(claimApprovalSpoken('approval-a', 'pane-b')).toBe('other')
   // The same card returning offers nothing new; an updated queue count does.
   offerApprovalAsk('approval-a', key, approvalAskSpoken(commandCard, 1, true))
   expect(approvalHead('approval-a')?.id).toBe(head.id)
@@ -391,4 +396,42 @@ test('bounded idle cleanup evicts idle approvals, never undelivered, sending, or
   offerApprovalAsk('approval-cancelling', 'ask', 'Run this command?')
   expect(approvalHead('approval-sending')?.text).toBe('Run this command?')
   expect(approvalHead('approval-cancelling')?.text).toBe('Run this command?')
+})
+
+test('a delivered line transfers when its owner leaves, then the next line clears after the hold', async () => {
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  offerApprovalError('approval-a', 'Unable to send your choice.')
+  // Owner leaves right after delivery: the remaining pane holds the delivered line, not the failure yet.
+  releaseApprovalSpoken('approval-a', 'pane-a')
+  expect(claimApprovalSpoken('approval-a', 'pane-b')).toBe('delivered')
+  expect(approvalHead('approval-a')?.text).toBe('Sending your choice: Run once.')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('Unable to send your choice.')
+  expect(claimApprovalSpoken('approval-a', 'pane-b')).toBe('pending')
+})
+
+test('only a clamped well expands, and a plan speaks its own words', async () => {
+  expect(wellExpandable(null)).toBe(false)
+  expect(wellExpandable({ kind: 'command', command: 'bun test' })).toBe(false)
+  expect(wellExpandable({ kind: 'command', command: 'a && b && c && d && e && f && g' })).toBe(true)
+  expect(wellExpandable({ kind: 'file', path: 'src/app.ts' })).toBe(false)
+  expect(wellExpandable({ kind: 'grants', lines: [{ name: 'Network access', target: 'example.com', glyph: 'network' }] })).toBe(false)
+  expect(wellExpandable({ kind: 'notes', consent: { kind: 'task', preview: 'Change it' } as never })).toBe(false)
+  const diffLines = Array.from({ length: 9 }, (_, i) => ({ kind: 'ctx' as const, text: `line ${i}` }))
+  expect(wellExpandable({ kind: 'diff', diff: { path: 'src/app.ts', added: 1, removed: 1, lines: diffLines.slice(0, 8) } })).toBe(false)
+  expect(wellExpandable({ kind: 'diff', diff: { path: 'src/app.ts', added: 1, removed: 1, lines: diffLines } })).toBe(true)
+  expect(wellExpandable({ kind: 'plan', plan: 'one\ntwo' })).toBe(false)
+  expect(wellExpandable({ kind: 'plan', plan: '1\n2\n3\n4\n5\n6\n7' })).toBe(true)
+  expect(wellExpandable({ kind: 'text', text: 'one\ntwo' })).toBe(false)
+  expect(wellExpandable({ kind: 'text', text: '1\n2\n3\n4\n5\n6\n7\n8\n9' })).toBe(true)
+  offerApprovalExpanded('approval-plan', false, true)
+  offerApprovalExpanded('approval-plan', true, true)
+  expect(approvalHead('approval-plan')?.text).toBe('Showing the full plan.')
+  claimApprovalSpoken('approval-plan', 'pane-a')
+  deliverApprovalSpoken('approval-plan', approvalHead('approval-plan')!.id, 'pane-a')
+  offerApprovalExpanded('approval-plan', false, true)
+  await Bun.sleep(650)
+  expect(approvalHead('approval-plan')?.text).toBe('Showing less.')
 })

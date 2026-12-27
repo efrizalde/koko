@@ -1,8 +1,8 @@
 // The spoken label for one approval card (`approvalSpoken.ts`): empty
 // until this card claims the head line and the fill lands, and empty in
 // every other pane showing the same thread. The label is keyed to its
-// line, so a new line clears the old one first and a delivered line
-// cannot speak again on return.
+// line, so a new line clears the old one first. A delivered line whose
+// owner pane leaves transfers here for the rest of its hold.
 import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import {
   approvalHead,
@@ -28,7 +28,13 @@ export function useApprovalSpoken(approvalId: string): string {
       setLabel(null)
       return
     }
-    if (claimApprovalSpoken(approvalId, instance) !== 'pending') return
+    const claim = claimApprovalSpoken(approvalId, instance)
+    // A delivered line transferred from a leaving owner fills at once, for the rest of its hold.
+    if (claim === 'delivered') {
+      setLabel(previous => (previous?.id === current.id ? previous : { id: current.id, text: current.text }))
+      return
+    }
+    if (claim !== 'pending') return
     // Clear a previous line first: a repeat failure speaks the same words,
     // and an unchanged label would not announce again.
     setLabel(previous => (previous?.id === current.id ? previous : null))
