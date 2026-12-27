@@ -55,6 +55,8 @@ export interface ChoiceOptions {
   onEscape?: () => boolean
   /** False while the rows give way to a status line or a form: only Esc is routed then. */
   active?: boolean
+  /** False while another press owns the card: choosing is handled, but no row runs. */
+  beforeChoose?: () => boolean
 }
 
 /** The rows' state and the key handler the card and the empty composer share. */
@@ -71,6 +73,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     if (!row) return false
     const current = getCardUi(approval.id)
     if (current.sending !== null) return true
+    if (latest.current.options.beforeChoose && !latest.current.options.beforeChoose()) return true
     if (row.decline) { patchCardUi(approval.id, { note: true, highlight: index, error: '' }); return true }
     if (keyboard) keyboardAnswer()
     patchCardUi(approval.id, { sending: index, highlight: index, error: '' })
@@ -105,10 +108,10 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
   handler.current = onKey
   useEffect(() => registerCardKeys(approval.id, (key) => handler.current(key)), [approval.id])
 
-  const sendNote = async () => {
+  const sendNote = async (): Promise<boolean> => {
     keyboardAnswer()
     patchCardUi(approval.id, { sending: choices.length - 1, error: '', note: false })
-    try { await declineWithNote(approval, note) } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }) }
+    try { await declineWithNote(approval, note); return true } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }); return false }
   }
 
   return { ui, note, setNote, choose, onKey, sendNote }
@@ -117,7 +120,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
 const parts = (label: string | Part[]): Part[] => (typeof label === 'string' ? [{ text: label }] : label)
 
 /** The rows themselves; the decline row opens its note field in place. */
-export function ChoiceRows({ approval, title, choices, state, sendingLive = true }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean }) {
+export function ChoiceRows({ approval, title, choices, state, sendingLabel, disabled = false }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** Null makes the sending spinner decorative, for a card whose announcer owns the busy line. */ sendingLabel?: string | null; /** Another press owns the card, so every row mirrors it instead of silently refusing. */ disabled?: boolean }) {
   const { ui } = state
   const sending = ui.sending !== null
   return (
@@ -127,8 +130,8 @@ export function ChoiceRows({ approval, title, choices, state, sendingLive = true
         return (
           <OptionRow
             key={row.testId} n={i + 1} label={parts(row.label)} testId={row.testId}
-            highlighted={ui.highlight === i && (!sending || ui.sending === i)} dim={sending && ui.sending !== i}
-            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending}
+            highlighted={ui.highlight === i && (!sending || ui.sending === i)} dim={(sending && ui.sending !== i) || disabled}
+            sending={ui.sending === i} sendingLabel={sendingLabel} disabled={sending || disabled}
             onClick={() => { patchCardUi(approval.id, { highlight: i }); if (!open) state.choose(i, false) }}
           >
             {open && <NoteField agent={agentFor(approval)} value={state.note} onChange={state.setNote} onSend={() => void state.sendNote()} onBack={() => patchCardUi(approval.id, { note: false })} />}

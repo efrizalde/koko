@@ -20,7 +20,7 @@ import { paneGlyph } from './glyphs.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
 import { PhaseIn } from './summoned.tsx'
-import { claimPermissionPress, offerPermissionError, releasePermissionBusy, syncPermissionBusy, syncPermissionSpoken, type PermissionAction } from './permissionSpoken.ts'
+import { claimPermissionPress, offerPermissionError, permissionBusyAction, permissionBusyOwner, releasePermissionBusy, releasePermissionSyncBusy, syncPermissionBusy, syncPermissionSpoken, type PermissionAction } from './permissionSpoken.ts'
 import { usePermissionSpoken } from './usePermissionSpoken.ts'
 
 const ACTIONS: Record<string, PermissionAction> = {
@@ -102,7 +102,12 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
     line: input.needs_app_added ? 'Opening System Settings and showing the app in Finder.' : 'Opening System Settings.',
   }
   const guard = (key: string) => {
-    if (spoken.busyAction && spoken.busyAction.key !== key) throw new Error('Wait for the current action to finish.')
+    const busy = permissionBusyAction(approval.id)
+    const owner = permissionBusyOwner(approval.id)
+    // A row press syncs its own sending state before it runs. A direct press
+    // with the same key is a different press, including granted flipping the
+    // phase to still off while its check is still in flight.
+    if (busy && !(owner?.kind === 'sync' && busy.key === key)) throw new Error('Wait for the current action to finish.')
   }
   const act = async (action: string) => { await actOnRequest(approval.id, action) }
   const open = async () => {
@@ -132,15 +137,18 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
     try { await act('stop') } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, ''), owner) }
     finally { releasePermissionBusy(approval.id, owner) }
   }
-  const cancel = (keyboard: boolean) => {
+  const cancel = async (keyboard: boolean) => {
     const owner = claimPermissionPress(approval.id, ACTIONS.cancel)
     if (!owner) return
-    try { cancelTurn(threadId, keyboard) } finally { releasePermissionBusy(approval.id, owner) }
+    // Hold the claim until the interrupt settles, so a second Escape cannot
+    // interrupt again. Settling releases it, and Escape can retry a failure.
+    try { await cancelTurn(threadId, keyboard) } finally { releasePermissionBusy(approval.id, owner) }
   }
   const state = useChoices(approval, threadId, choices, {
     active: view === 'ask' || view === 'off',
+    beforeChoose: () => permissionBusyAction(approval.id) === null,
     // Asking: Esc cancels the turn. Waiting: it stops waiting (the tool returns `declined`).
-    onEscape: () => { if (view === 'wait') void stop(true); else if (view !== 'done') cancel(true); return true },
+    onEscape: () => { if (view === 'wait') void stop(true); else if (view !== 'done') void cancel(true); return true },
   })
   const stale = usePermissionStale(view === 'wait' && input.detects)
   const chip = { label: 'macOS' }
@@ -155,8 +163,8 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
     : ACTIONS.decline
   const sendingKey = sendingAction?.key ?? null
   useEffect(() => {
-    if (sendingAction) syncPermissionBusy(approval.id, sendingAction)
-    else for (const key of ['open', 'check', 'granted', 'decline']) releasePermissionBusy(approval.id, `sync:${key}`)
+    if (sendingAction) syncPermissionBusy(approval.id, sendingAction, sendingAction.key === 'decline')
+    else for (const key of ['open', 'check', 'granted', 'decline']) releasePermissionSyncBusy(approval.id, key)
     // The action object is rebuilt each render; its key is the sending identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approval.id, sendingKey])
@@ -177,9 +185,16 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
       const owner = claimPermissionPress(approval.id, ACTIONS.decline)
       if (!owner) {
         offerPermissionError(approval.id, 'Wait for the current action to finish.')
-        return
+        return false
       }
-      try { await state.sendNote() } finally { releasePermissionBusy(approval.id, owner) }
+      try {
+        // Success leaves the sending row shown until the card leaves, so
+        // transfer the direct claim to that sending state before releasing
+        // the direct owner. Escape stays refused; clearing sending releases.
+        const sent = await state.sendNote()
+        if (sent) syncPermissionBusy(approval.id, ACTIONS.decline, true)
+        return sent
+      } finally { releasePermissionBusy(approval.id, owner) }
     },
   }
 
@@ -223,12 +238,12 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
       <RequestHeader glyph={ICONS.window} tileMark={tile} title={off ? permissionStillOffTitle(input) : permissionTitle(input)} chip={chip} badge={badge} meta={input.reason || off ? meta : undefined} error={error} />
       <PhaseIn phase={view}>
         <AppWell input={input} />
-        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} sendingLive={false} />
+        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} sendingLabel={null} disabled={!!spoken.busyAction && state.ui.sending === null} />
         <Hints
-          left={state.ui.sending !== null ? <Working live={false} size={12} lineHeight={16} label={(sendingAction?.busyLabel ?? 'Opening…').replace(/…$/, '')} /> : state.ui.note
+          left={state.ui.sending !== null || spoken.busyAction ? <Working live={false} size={12} lineHeight={16} label={(sendingAction?.busyLabel ?? spoken.busyAction?.busyLabel ?? 'Opening…').replace(/…$/, '')} /> : state.ui.note
             ? <><Kbd keys={['↵']} /><HintText>to send your note</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>
             : <><Kbd keys={['↑', '↓']} /><HintText>to move</HintText><HintText>·</HintText><Kbd keys={['1']} /><HintText>–</HintText><Kbd keys={[String(choices.length)]} /><HintText>or</HintText><Kbd keys={['↵']} /><HintText>to choose</HintText>{input.needs_app_added && <><HintText>·</HintText><HintText>drag it into the list or use +</HintText></>}</>}
-          right={state.ui.sending !== null || state.ui.note ? undefined : <CancelLink onClick={() => cancel(false)} />}
+          right={state.ui.sending !== null || spoken.busyAction || state.ui.note ? undefined : <CancelLink onClick={() => void cancel(false)} />}
         />
       </PhaseIn>
     </CardShell>

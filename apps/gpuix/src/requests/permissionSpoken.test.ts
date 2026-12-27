@@ -5,9 +5,11 @@ import {
   claimPermissionPress,
   offerPermissionError,
   permissionBusyAction,
+  permissionBusyOwner,
   permissionError,
   permissionHead,
   releasePermissionBusy,
+  releasePermissionSyncBusy,
   releasePermissionSpoken,
   resetPermissionSpoken,
   syncPermissionBusy,
@@ -68,8 +70,8 @@ test('answering before the question fills supersedes it, and a second press is r
   expect(claimPermissionPress('approval-a', open)).toBeNull()
   expect(claimPermissionPress('approval-a', stop)).toBeNull()
   expect(permissionBusyAction('approval-a')).toEqual(open)
-  releasePermissionBusy('approval-a', 'press-other')
-  releasePermissionBusy('approval-a', `sync:${open.key}`)
+  releasePermissionBusy('approval-a', { kind: 'direct', token: 'press-other' })
+  releasePermissionSyncBusy('approval-a', open.key)
   expect(permissionBusyAction('approval-a')).toEqual(open)
   releasePermissionBusy('approval-a', owner)
   expect(permissionBusyAction('approval-a')).toBeNull()
@@ -82,15 +84,52 @@ test('sending sync is idempotent across panes and cannot release a direct press'
   expect(syncPermissionBusy('approval-a', open)).toBe(true)
   expect(permissionHead('approval-a')).toEqual(head)
   expect(claimPermissionPress('approval-a', decline)).toBeNull()
-  releasePermissionBusy('approval-a', `sync:${open.key}`)
+  releasePermissionSyncBusy('approval-a', open.key)
   expect(permissionBusyAction('approval-a')).toBeNull()
 
   const owner = claimPermissionPress('approval-a', decline)!
   expect(syncPermissionBusy('approval-a', decline)).toBe(true)
-  releasePermissionBusy('approval-a', `sync:${decline.key}`)
+  releasePermissionSyncBusy('approval-a', decline.key)
   expect(permissionBusyAction('approval-a')).toEqual(decline)
   releasePermissionBusy('approval-a', owner)
   expect(permissionBusyAction('approval-a')).toBeNull()
+})
+
+test('decline success transfers to sending ownership, Escape is refused, and clearing sending releases', () => {
+  const decline = { key: 'decline', busyLabel: 'Sending…', line: 'Sending your answer.' }
+  const cancel = { key: 'cancel', busyLabel: 'Canceling…', line: 'Canceling the turn.' }
+  const owner = claimPermissionPress('approval-a', decline)!
+  expect(permissionBusyOwner('approval-a')).toEqual(owner)
+  expect(syncPermissionBusy('approval-a', decline, true)).toBe(true)
+  expect(permissionBusyOwner('approval-a')).toEqual({ kind: 'sync', key: 'decline' })
+  // The direct press settled successfully, but the sending row still owns it.
+  releasePermissionBusy('approval-a', owner)
+  expect(permissionBusyAction('approval-a')).toEqual(decline)
+  expect(claimPermissionPress('approval-a', cancel)).toBeNull()
+  releasePermissionSyncBusy('approval-a', 'decline')
+  expect(permissionBusyAction('approval-a')).toBeNull()
+  expect(claimPermissionPress('approval-a', cancel)).toBeTruthy()
+})
+
+test('a direct granted press flipping the phase does not transfer to a row sync', () => {
+  const granted = { key: 'granted', busyLabel: 'Checking…', line: 'Checking whether it is on.' }
+  const owner = claimPermissionPress('approval-a', granted)!
+  expect(syncPermissionBusy('approval-a', granted)).toBe(true)
+  expect(permissionBusyOwner('approval-a')).toEqual(owner)
+  releasePermissionSyncBusy('approval-a', 'granted')
+  expect(permissionBusyAction('approval-a')).toEqual(granted)
+  expect(claimPermissionPress('approval-a', granted)).toBeNull()
+  releasePermissionBusy('approval-a', owner)
+  expect(permissionBusyAction('approval-a')).toBeNull()
+})
+
+test('cancel holds its claim until the interrupt settles, then a second Escape can retry', () => {
+  const cancel = { key: 'cancel', busyLabel: 'Canceling…', line: 'Canceling the turn.' }
+  const owner = claimPermissionPress('approval-a', cancel)!
+  expect(permissionBusyOwner('approval-a')?.kind).toBe('direct')
+  expect(claimPermissionPress('approval-a', cancel)).toBeNull()
+  releasePermissionBusy('approval-a', owner)
+  expect(claimPermissionPress('approval-a', cancel)).toBeTruthy()
 })
 
 test('a refused decline note or cancel leaves the running press claimed', () => {

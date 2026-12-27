@@ -33,8 +33,12 @@ interface PermissionLine {
   delivered: boolean
 }
 
+export type PermissionBusyOwner =
+  | { kind: 'direct'; token: string }
+  | { kind: 'sync'; key: string }
+
 interface PermissionEntry {
-  busy: { action: PermissionAction; owner: string } | null
+  busy: { action: PermissionAction; owner: PermissionBusyOwner } | null
   error: string
   errorKind: 'press' | 'state' | null
   lastError: string
@@ -81,6 +85,11 @@ export function permissionBusyAction(id: string): PermissionAction | null {
   return entries.get(id)?.busy?.action ?? null
 }
 
+/** Whether the busy claim belongs to an actual press or the shared sending state. */
+export function permissionBusyOwner(id: string): PermissionBusyOwner | null {
+  return entries.get(id)?.busy?.owner ?? null
+}
+
 /** The visible press failure for this card, in every pane showing it. */
 export function permissionError(id: string): string {
   return entries.get(id)?.error ?? ''
@@ -125,7 +134,7 @@ export function syncPermissionSpoken(id: string, phase: string, stateError: stri
 
 let nextPress = 1
 
-function offerBusy(id: string, action: PermissionAction, owner: string): void {
+function offerBusy(id: string, action: PermissionAction, owner: PermissionBusyOwner): void {
   const entry = entries.get(id) ?? emptyEntry()
   const queue = entry.queue.filter(line => line.delivered)
   queue.push({ id: entry.nextLine, text: action.line, kind: 'busy', owner: null, delivered: false })
@@ -139,9 +148,9 @@ function offerBusy(id: string, action: PermissionAction, owner: string): void {
  * the claim. The press supersedes undelivered lines, since the person has
  * already acted on them.
  */
-export function claimPermissionPress(id: string, action: PermissionAction): string | null {
+export function claimPermissionPress(id: string, action: PermissionAction): PermissionBusyOwner | null {
   if (entries.get(id)?.busy) return null
-  const owner = `press-${nextPress++}`
+  const owner: PermissionBusyOwner = { kind: 'direct', token: `press-${nextPress++}` }
   offerBusy(id, action, owner)
   return owner
 }
@@ -150,20 +159,38 @@ export function claimPermissionPress(id: string, action: PermissionAction): stri
  * Mirror a choice row's shared sending state into the busy claim. Both
  * panes run this effect for the one press `useChoices` already claimed, so
  * syncing the same action is idempotent and never counts as another press.
- * A direct press claim for the same action also satisfies the sync, and the
- * sync owner cannot release it.
+ * The decline note is claimed directly before it sets that shared sending
+ * state, so its sync transfers ownership: the direct press settling cannot
+ * clear busy while the sending row is still shown, and Escape stays refused
+ * until the sending state clears. A direct granted press that flips the
+ * phase does not transfer, so a later row sync cannot release it early.
  */
-export function syncPermissionBusy(id: string, action: PermissionAction): boolean {
-  const busy = entries.get(id)?.busy
-  if (busy) return busy.action.key === action.key
-  offerBusy(id, action, `sync:${action.key}`)
+export function syncPermissionBusy(id: string, action: PermissionAction, transferDirect = false): boolean {
+  const entry = entries.get(id)
+  const busy = entry?.busy
+  if (busy) {
+    if (busy.action.key !== action.key) return false
+    if (busy.owner.kind === 'direct' && transferDirect && entry) {
+      setEntry(id, { ...entry, busy: { action: busy.action, owner: { kind: 'sync', key: action.key } } })
+    }
+    return true
+  }
+  offerBusy(id, action, { kind: 'sync', key: action.key })
   return true
 }
 
+const sameOwner = (a: PermissionBusyOwner, b: PermissionBusyOwner): boolean =>
+  a.kind === 'direct' && b.kind === 'direct' ? a.token === b.token : a.kind === 'sync' && b.kind === 'sync' && a.key === b.key
+
 /** Release only the press or sync that owns the claim. */
-export function releasePermissionBusy(id: string, owner: string): void {
+export function releasePermissionBusy(id: string, owner: PermissionBusyOwner): void {
   const entry = entries.get(id)
-  if (entry?.busy?.owner === owner) setEntry(id, { ...entry, busy: null })
+  if (entry?.busy && sameOwner(entry.busy.owner, owner)) setEntry(id, { ...entry, busy: null })
+}
+
+/** The shared sending state for this action cleared. */
+export function releasePermissionSyncBusy(id: string, key: string): void {
+  releasePermissionBusy(id, { kind: 'sync', key })
 }
 
 /**
@@ -171,10 +198,10 @@ export function releasePermissionBusy(id: string, owner: string): void {
  * Only the owning press clears its busy claim: a refused press reporting
  * that another action is running leaves that action claimed.
  */
-export function offerPermissionError(id: string, error: string, owner?: string): void {
+export function offerPermissionError(id: string, error: string, owner?: PermissionBusyOwner): void {
   const entry = entries.get(id) ?? emptyEntry()
   const queue = [...entry.queue, { id: entry.nextLine, text: error, kind: 'error' as const, owner: null, delivered: false }]
-  const busy = owner && entry.busy?.owner === owner ? null : entry.busy
+  const busy = owner && entry.busy && sameOwner(entry.busy.owner, owner) ? null : entry.busy
   setEntry(id, { ...entry, busy, error, errorKind: 'press', lastError: error, queue, nextLine: entry.nextLine + 1 })
 }
 
