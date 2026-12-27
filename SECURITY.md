@@ -40,7 +40,9 @@ Koko’s project scopes protect RPC access. Processes still run with the host us
 
 - A page from the internet cannot reach this computer, its network, link-local or cloud metadata addresses. Each chat's traffic passes a guard that checks the address it really connects to, so a DNS answer that changes does not get around it. One way back is open: a site may return to a page of this computer that was opened on purpose, as after a sign-in, but never with a form.
 - Koko's own ports and common service ports (databases, SSH and the like) are never opened.
-- Agents cannot type into password, one-time code or card fields, or press a payment, on any site that is not on this computer. Those steps are handed to you in the live view.
+- Agents cannot type into password, one-time code or card fields, or press a payment, on any site that is not on this computer. Cards and payments are handed to you in the live view.
+- A password or code comes from you alone, on a card that names the site it goes to and warns when the field belongs to another site than the page or the connection is not encrypted. An unencrypted page on the internet cannot ask. The value goes from your screen to the daemon and into that field, after a second check that the page is still the same one. Koko never writes it to a transcript, log or file. It stays in memory until the chat's browser closes, so that Koko can recognize it and hide it if the page shows it back: text the agent reads says `[hidden]` in its place, pictures for the agent cover the filled fields, and a page that prints the value gets no picture. The live view is yours and shows the page as it is. The site itself gets the password, as in any browser.
+- A page of a device on your network can use that network, as in any browser, but not this computer.
 - Each chat has its own cookies, held in memory. Only the addresses of its open tabs are kept on disk, in Koko's data folder, until the browser is closed. Nothing comes from your own browser, and downloads are refused.
 - Agents can run JavaScript only on pages of this computer.
 

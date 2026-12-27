@@ -936,10 +936,15 @@ dimmed. **Take control** is secondary until the agent asks for the
 user, then primary; **Hand back** is primary, because the agent waits
 for it. The last step is a 14px blue dot with one ring on landing, and
 no ring under Reduce Motion. A page's own question is a card over the
-page. The phone shows the same as a line above the composer that opens
-a screen: picture, one line, two buttons, with a text field and the
-keys a phone lacks once the user drives. The agents' browser is the
-globe everywhere: tool rows, consent cards, the panel, settings.
+page. A password or code for a page is asked on the password card that
+`sudo` uses, titled with the site it goes to; its amber line appears
+only when the field belongs to another site or the connection is not
+encrypted. In a group chat the corner view shows the browser of the Pal
+that is answering, and **Answer {name}** opens the chat it waits in.
+The phone shows the same as a line above the composer that opens a
+screen: picture, one line, two buttons, with a text field and the keys
+a phone lacks once the user drives. The agents' browser is the globe
+everywhere: tool rows, consent cards, the panel, settings.
 
 ## Do's and Don'ts
 

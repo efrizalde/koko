@@ -223,7 +223,8 @@ A repository, preview, build log, or MCP response can contain instructions you d
 Turn on **Settings › Browser use**, or run `koko browser on`, and agents get a private browser for each chat. They can check the web app they are changing, read documentation and use sites. Koko downloads the browser once and runs it out of sight, so it works the same on a server, on another machine of your network and from the phone. Type `@Browser` in a message to ask for it.
 
 - **Watch.** While an agent uses the browser, a live view shows the page and each step in the corner of the chat. Open it larger to see the tabs and the address.
-- **Step in.** Take control to click, type and scroll yourself, then hand it back. Signing in, codes, card details and payments are always yours: the agent asks you to take over for them.
+- **Sign in.** When a page needs a password or a one-time code, a card asks you for it, like the one for `sudo`. It names the site it goes to, and Koko types it into the page for you. The agent only learns that the field was filled: Koko keeps the value out of its text, pictures and steps, and never saves it. You can also cancel, or take control and sign in yourself.
+- **Step in.** Take control to click, type and scroll yourself, then hand it back. Card details and payments are always yours: the agent asks you to take over for them.
 - **Stop.** Stop ends the running step and keeps the agent out of the browser until your next message.
 
 | Permission mode | When the agent asks |
@@ -232,7 +233,7 @@ Turn on **Settings › Browser use**, or run `koko browser on`, and agents get a
 | Approve for me | Before a step that sends, publishes or deletes something, before giving a site a file, and before opening an address on your network |
 | Full access | Never |
 
-Pages on your own computer count as one site. **Always allow** on a card adds the site to the list in Settings, where you can also block sites. The browser has none of your sign-ins, and forgets its own when the chat's browser is closed or Koko restarts. After a restart the chat's tabs open again, signed out. See [what pages can never do](SECURITY.md#pages-in-the-agents-browser).
+Pages on your own computer count as one site. **Always allow** on a card adds the site to the list in Settings, where you can also block sites. The browser has none of your sign-ins, and forgets its own when the chat's browser is closed or Koko restarts. After a restart the chat's tabs open again, signed out. [Pals](#koko-pals) use it too, each with its own switch. See [what pages can never do](SECURITY.md#pages-in-the-agents-browser).
 
 <a id="opencode-versions"></a>
 
@@ -371,6 +372,7 @@ A **Pal** is a named, long-lived agent with its own profile, avatar, `SOUL` pers
 - **Memory, routines, and learning.** Pals read and save scoped memories, show memory receipts under replies, and support nightly review and weekly tidy routines. Pause, resume, restart, duplicate, hide, export, or delete a Pal (with an option to keep its chat as an ordinary thread).
 - **Desktop layout.** The left sidebar shows Pals in a 4-column grid that you can reorder by drag and drop or via **Move up** and **Move down** in the right-click menu. Inside a Pal chat, sending delivers directly without interrupting active background work; a floating avatar and status chip sit above the transcript, clickable delegation and relay cards open child threads, and a bottom desk strip tracks live background work. Clicking the avatar or chip opens the 4-tab **Pal details** sidebar (`PAL · v0.1`): **Work**, **Safety**, **Mind**, and **Device** (with **Computer use** and **Browser use** controls).
 - **Group chats.** Put multiple Pals in one conversation with member avatars, `@mentions`, shared plans, attachments, and Pal-to-Pal handoffs. Groups open directly in the main chat area.
+- **Browser.** With [Browser use](#let-agents-use-a-browser) on, a Pal can open sites as any agent can, and you watch it in its chat or in the corner of a group. Turn it off for one Pal under **Capabilities** in its settings, or on its page on the phone. In a chat app where other people can write, a Pal never asks for a password or hands you the browser: do those from its chat in Koko.
 - **Chat channels and packages.** Connect Slack, Telegram, or Discord in Pal settings to talk to a Pal outside Koko (outbound connections are listed in [where traffic goes](NETWORK.md)). Export a Pal as a portable package or move it between paired computers.
 - **Mobile companion.** On the phone, **Pals** sits beside **Home** in the default bottom bar (`Home`, `Pals`, `Tasks`, `Menu`, plus `Search`), using the bot icon, with **Schedules** waiting in **Menu**. See the [mobile Pals guide](apps/mobile/README.md#pals).
 
