@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 
-const { awakeLine, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort, zoneLabel } = await import("../src/state/schedulesModel.ts");
+const { awakeLine, cleanupNote, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort, zoneLabel } = await import("../src/state/schedulesModel.ts");
 
 const at9 = clockLabel("09:00");
 const schedule = (patch = {}) => ({
@@ -428,4 +428,20 @@ test("#1546: a failed past runs reload clears the hidden runs note", () => {
   const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
   assert.match(screen, /\.catch\(\(\) => \{\s*if \(live\) \{ setRuns\(\[\]\); setOlderRunsExist\(false\); \}/, "the empty state never keeps a stale hidden count");
   assert.match(screen, /<SectionFooter>\{`Showing the \$\{runs\.length\} most recent runs\.`\}<\/SectionFooter>/, "the note uses the shared footer, aligned with the section header");
+});
+
+test("#1523: a finished one-time schedule lists after the live ones and says when it is removed", () => {
+  const once = { timing: { kind: "once", at: "2026-12-01T02:00:00Z" }, next_run_at: undefined };
+  const expiring = schedule({ ...once, id: "done", created_at: "2026-12-10T00:00:00Z", cleanup_at: "2026-12-17T02:00:00Z" });
+  const older = schedule({ id: "older", created_at: "2026-12-01T00:00:00Z" });
+  const newer = schedule({ id: "newer", created_at: "2026-12-05T00:00:00Z" });
+  const [group] = groupByMachine([expiring, older, newer], [{ machineId: "m-fedora" }]);
+  assert.deepEqual(group.schedules.map((s) => s.id), ["newer", "older", "done"], "newest first, the finished one last even though it is newest");
+  const row = scheduleRow(expiring, "fedora", "Asia/Jakarta");
+  assert.ok(row.line.text.startsWith("Done · removed "), row.line.text);
+  assert.match(cleanupNote(expiring), /Its threads and files are kept\.$/);
+  // An older daemon sends no date: the row reads as before, and the page says nothing about removal.
+  const plain = schedule({ ...once, id: "plain" });
+  assert.equal(scheduleRow(plain, "fedora", "Asia/Jakarta").line.text, "Done");
+  assert.equal(cleanupNote(plain), null);
 });

@@ -4,6 +4,7 @@
 // its attention (a waiting request badge, an unread dot), plus nested
 // delegated/subagent children and their disclosure.
 import { canMarkUnread, threadAttention } from "../../../../packages/koko-client/src/threadAttention";
+import { visibleTurnRecap } from "../../../../packages/koko-client/src/turnRecap";
 import { searchSegments, searchTextMatch } from "../../../../packages/koko-client/src/searchText";
 import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
 import { router } from "expo-router";
@@ -362,6 +363,9 @@ function ThreadListRowView({
     const damaged = !stale && threadHasProblem(thread);
     const failed = !stale && (attention.kind === "failed" || damaged);
     const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : damaged ? THREAD_PROBLEM_LABEL : failed ? "Failed" : null;
+    // The latest turn's recap (#178) while the thread needs attention for it; it says "Failed" itself.
+    // The pending badge and the snooze wake time already name the state, so they win over the recap.
+    const recapLine = stale || running || damaged ? null : visibleTurnRecap(thread.recap ?? undefined, unread || waiting || failed, !!badge || isSnoozed(thread));
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -389,7 +393,8 @@ function ThreadListRowView({
     if (from) parts.push(from);
     if (preview.prFact) parts.push(preview.prFact);
     if (home?.offline) parts.push("Offline");
-    if (word) parts.push(word);
+    if (recapLine && (word === null || word === "Failed")) parts.push(recapLine);
+    else if (word) parts.push(word);
     // Where the thread lives, in the same quiet line after the agent ("Claude Code · SatyaMas"), only for a machine
     // other than the one the phone is paired with. VoiceOver hears it as "On SatyaMas".
     const where = threadMachineWord(home);
@@ -397,7 +402,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread && !recapLine ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 

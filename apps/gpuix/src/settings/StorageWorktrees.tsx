@@ -12,6 +12,7 @@ import { getClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section, Select } from './controls.tsx'
 import { useResource } from './resource.ts'
+import { InlineSkeleton } from './skeletons.tsx'
 import { formatBytes } from './Storage.tsx'
 
 const ALL = 'all'
@@ -99,7 +100,7 @@ function WorktreesSection() {
     <div testId="storage-worktrees-announcer" role="status" aria-live="polite" aria-label={outcome ?? (loading ? 'Reading worktrees' : totalLine(inProject, formatBytes))} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section id="storage-worktrees" title="Worktrees" accessory={filters}>
       <Row testId="storage-worktrees-total" title={project === ALL ? 'All worktrees' : scopeName} wrap description={<div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {secondary(error ? 'Koko could not read the worktrees. Reopen this page to try again.' : loading && !data ? 'Reading worktrees…' : `${totalLine(inProject, formatBytes)}. Sizes are estimates.`)}
+        {error ? secondary('Koko could not read the worktrees. Reopen this page to try again.') : loading && !data ? <InlineSkeleton width={280} height={13} label="Loading worktrees" /> : secondary(`${totalLine(inProject, formatBytes)}. Sizes are estimates.`)}
         {outcome && secondary(outcome, t.text)}
       </div>}>
         {safe.length > 0 && <Button testId="storage-worktrees-free" onClick={() => { setOutcome(null); setConfirming(true) }}>{freeUpLabel(safe.length)}</Button>}

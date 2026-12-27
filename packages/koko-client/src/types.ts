@@ -656,6 +656,8 @@ export interface Thread {
    * `notify` follows the ordinary unread rules. Absent: no policy, ordinary rules apply.
    */
   last_turn_attention?: TurnAttentionPolicy | null;
+  /** The latest turn's recap for the attention list (#178): built from turn facts by the daemon, cleared when a new turn starts. */
+  recap?: TurnRecap;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -1089,6 +1091,8 @@ export interface Usage {
   other_output_tokens?: number;
   other_cache_read_tokens?: number;
   other_cache_write_tokens?: number;
+  /** Some of this usage ran at the agent's fast speed tier, as the agent reported it. */
+  fast?: boolean;
 }
 
 export type RuntimeTaskKind = "agent" | "process" | "monitor";
@@ -2608,6 +2612,35 @@ export interface PendingMember {
 }
 
 /** One git progress report from a background clone. */
+/** `projects.clone.start`: clone a repository by its address into a new project (#461). */
+export interface ProjectsCloneStartParams {
+  url: string;
+  /** The new folder; absent: named after the repository, beside most projects. */
+  path?: string;
+  name?: string;
+  space_id?: SpaceId;
+  /** Only the newest commit, for a fast first look. */
+  shallow?: boolean;
+}
+
+export type ProjectCloneStatus = "cloning" | "failed" | "done";
+
+/** One clone started by `projects.clone.start`, kept until dismissed or the daemon restarts. */
+export interface ProjectClone {
+  id: string;
+  /** The address without credentials. */
+  url: string;
+  path: string;
+  name: string;
+  shallow: boolean;
+  status: ProjectCloneStatus;
+  progress?: CloneProgress;
+  problem?: Problem;
+  /** The project it became, once done. */
+  project_id?: ProjectId;
+  started_at: string;
+}
+
 export interface CloneProgress {
   /** `fetching` while objects transfer, `checking-out` while files are written. */
   phase: string;
@@ -3723,6 +3756,11 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
+  /** When the home daemon removes this finished one-time schedule and its run history (#1523). The date is
+   *  persisted when it first becomes eligible, a full grace period ahead, and cleared by an edit, run or
+   *  pause. Absent while it can still run or needs a person, and from older daemons. Its threads and files
+   *  are kept. */
+  cleanup_at?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
@@ -3887,6 +3925,14 @@ export interface ThreadsSendResult {
 
 export interface ThreadsInterruptParams {
   thread_id: ThreadId;
+}
+
+/** `threads.interrupt`. `seen_through` is the newest event sequence the sender's view of the thread holds: a stop
+ *  sent from a view older than the thread's latest session clear is refused with a conflict and stops nothing
+ *  (#869). Leave it out when there is no view; the stop then acts as before. */
+export interface ThreadsStopParams {
+  thread_id: ThreadId;
+  seen_through?: EventSeq;
 }
 
 /** `threads.account_wait.continue`: whether the thread was still waiting for its limit to reset. */
@@ -5047,6 +5093,8 @@ export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
 export const FILES_SEARCH_CONTENT_FEATURE = "files.search_content.v1";
 /** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
+/** The daemon answers `projects.clone.*` (#461). */
+export const PROJECTS_CLONE_FEATURE = "projects.clone.v1";
 /** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 /** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
@@ -8121,6 +8169,8 @@ export interface Methods {
   "daemon.drain": [DaemonDrainParams, DaemonDrainReport];
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
+  /** Pin borrowed draft attachments so reclaim keeps their files (#1877). */
+  "assets.pin": [{ asset_ids: Uuid[] }, Empty];
   "storage.reclaim": [Empty, StorageReclaimStatus];
   "storage.worktrees": [{ project_id?: string }, StorageWorktreesResult];
   "storage.worktrees.free": [{ paths: string[]; project_id?: string }, StorageWorktreesFreeResult];
@@ -8236,6 +8286,11 @@ export interface Methods {
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
   "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
   "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.clone.start": [ProjectsCloneStartParams, ProjectClone];
+  "projects.clone.list": [Record<string, never>, { clones: ProjectClone[] }];
+  "projects.clone.cancel": [{ clone_id: string }, Empty];
+  "projects.clone.retry": [{ clone_id: string; shallow?: boolean }, ProjectClone];
+  "projects.clone.dismiss": [{ clone_id: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
@@ -8275,7 +8330,7 @@ export interface Methods {
   "threads.release": [ThreadsInterruptParams, Empty];
   "threads.answer": [ThreadsAnswerParams, Empty];
   "threads.compact": [ThreadsInterruptParams, ThreadsSendResult];
-  "threads.interrupt": [ThreadsInterruptParams, Empty];
+  "threads.interrupt": [ThreadsStopParams, Empty];
   /** `/clear`: the next turn starts a fresh provider session; refused while a turn runs. Daemons with `session.clear.v1`. */
   "threads.session.clear": [ThreadsInterruptParams, Empty];
   "threads.account_wait.continue": [ThreadsInterruptParams, ThreadsAccountWaitContinueResult];
@@ -8929,3 +8984,16 @@ export interface HookNoVerdictData {
     error?: string
   }
 }
+
+/** How a thread's latest turn ended (#178). Every field is a recorded fact of that turn. */
+export interface TurnRecap {
+  turn_id: string;
+  outcome: TurnRecapOutcome;
+  /** Files the turn changed; absent when unknown (no checkpoint), never a guessed zero. */
+  files_changed?: number;
+  /** How long the turn ran; absent for a failure that reported none. */
+  duration_ms?: number;
+  at: string;
+}
+
+export type TurnRecapOutcome = "completed" | "waiting" | "failed" | "stopped";

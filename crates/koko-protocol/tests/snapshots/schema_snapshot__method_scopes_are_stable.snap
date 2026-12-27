@@ -14,6 +14,8 @@ expression: scopes
   - "access:write"
 - - storage.stats
   - "orchestration:read"
+- - assets.pin
+  - "orchestration:operate"
 - - storage.reclaim
   - "orchestration:operate"
 - - diagnostics.unrecognized
@@ -141,6 +143,16 @@ expression: scopes
 - - projects.members.cancel
   - "orchestration:operate"
 - - projects.members.dismiss
+  - "orchestration:operate"
+- - projects.clone.start
+  - "orchestration:operate"
+- - projects.clone.list
+  - "orchestration:read"
+- - projects.clone.cancel
+  - "orchestration:operate"
+- - projects.clone.retry
+  - "orchestration:operate"
+- - projects.clone.dismiss
   - "orchestration:operate"
 - - projects.remove
   - "orchestration:operate"

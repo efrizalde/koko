@@ -268,6 +268,17 @@ pub enum StorageReclaimStatus {
 }
 
 method!(StorageStatsGet, "storage.stats", Some(Scope::OrchestrationRead), Empty, StorageStats);
+
+/// Pin uploads a composer draft borrowed from a sent prompt (#1877): the
+/// daemon keeps each file while the pin lease lasts, even if the original
+/// thread is deleted, so removing the attachment from the draft or clearing
+/// the draft can never lose the original file. Clients renew on restore and
+/// on draft load; an abandoned draft's pin expires on its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AssetsPinParams {
+    pub asset_ids: Vec<crate::AssetId>,
+}
+method!(AssetsPin, "assets.pin", Some(Scope::OrchestrationOperate), AssetsPinParams, Empty);
 // Start compacting the database in the background. Progress arrives as
 // `storage.reclaim.progress`; `storage.stats` reports it too.
 method!(StorageReclaim, "storage.reclaim", Some(Scope::OrchestrationOperate), Empty, StorageReclaimStatus);
@@ -2049,6 +2060,81 @@ pub struct CloneProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_per_sec: Option<u64>,
 }
+/// Clone a repository by its address into a new folder on this machine and add it as a project (#461).
+/// Answers at once with the clone; it runs in the background, and `projects.clone.list` shows its progress.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneStartParams {
+    /// What `git clone` takes: an https or ssh address, `user@host:path`, or a `file://` path.
+    pub url: String,
+    /// The folder to clone into. Absent: a folder named after the repository, beside most of this
+    /// machine's projects (else `~/projects`), with `-2`, `-3`… when the name is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The project's name; the folder's name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<SpaceId>,
+    /// Fetch only the newest commit (`--depth 1`) for a fast first look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+}
+/// Where a clone started by `projects.clone.start` stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCloneStatus {
+    Cloning,
+    Failed,
+    Done,
+}
+/// One clone started by `projects.clone.start`, kept in memory until it is dismissed or the daemon restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectClone {
+    pub id: String,
+    /// The address without credentials.
+    pub url: String,
+    pub path: String,
+    pub name: String,
+    pub shallow: bool,
+    pub status: ProjectCloneStatus,
+    /// Live progress while cloning, as git last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CloneProgress>,
+    /// Why the last try failed: network, sign-in, not found, disk, or cancelled, with what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<crate::rpc::Problem>,
+    /// The project it became, once done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+method!(ProjectsCloneStart, "projects.clone.start", Some(Scope::OrchestrationOperate), ProjectsCloneStartParams, ProjectClone);
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneListParams {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneListResult {
+    /// Newest first.
+    pub clones: Vec<ProjectClone>,
+}
+method!(ProjectsCloneList, "projects.clone.list", Some(Scope::OrchestrationRead), ProjectsCloneListParams, ProjectsCloneListResult);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneRefParams {
+    pub clone_id: String,
+}
+// Stop a running clone. Its partial folder is removed and nothing is added; it stays listed as cancelled.
+method!(ProjectsCloneCancel, "projects.clone.cancel", Some(Scope::OrchestrationOperate), ProjectsCloneRefParams, Empty);
+/// Try a failed or cancelled clone again, into the same folder.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneRetryParams {
+    pub clone_id: String,
+    /// Clone only the newest commit this time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+}
+method!(ProjectsCloneRetry, "projects.clone.retry", Some(Scope::OrchestrationOperate), ProjectsCloneRetryParams, ProjectClone);
+// Forget a finished, failed or cancelled clone. A running one is refused: cancel it first.
+method!(ProjectsCloneDismiss, "projects.clone.dismiss", Some(Scope::OrchestrationOperate), ProjectsCloneRefParams, Empty);
+
 method!(
     ProjectsMembersStatus,
     "projects.members.status",
@@ -3291,7 +3377,17 @@ pub struct ThreadsAnswerParams {
 }
 method!(ThreadsAnswer, "threads.answer", Some(Scope::OrchestrationOperate), ThreadsAnswerParams, Empty);
 method!(ThreadsCompact, "threads.compact", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadsSendResult);
-method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Empty);
+/// `threads.interrupt`: stop the running turn. `seen_through` is the newest event sequence the
+/// sender's view of the thread holds. A stop whose view predates the thread's latest session clear
+/// was meant for a round that is gone (#869): the daemon refuses it before interrupting anything or
+/// touching the queue. Without it (older clients, or a sender with no view) a stop acts as before.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsStopParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_through: Option<EventSeq>,
+}
+method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsStopParams, Empty);
 // `/clear`: close the thread's agent and start its next turn in a fresh provider session (same harness, account,
 // model, effort and mode). The transcript stays, with a `SessionCleared` divider. Refused while a turn runs.
 // Daemons that have it list `session.clear.v1` in `daemon.info` features.
@@ -9393,6 +9489,7 @@ registry!(
     DaemonDrain,
     DaemonDrainCancel,
     StorageStatsGet,
+    AssetsPin,
     StorageReclaim,
     DiagnosticsUnrecognized,
     DiagnosticsClear,
@@ -9457,6 +9554,11 @@ registry!(
     ProjectsMembersRetry,
     ProjectsMembersCancel,
     ProjectsMembersDismiss,
+    ProjectsCloneStart,
+    ProjectsCloneList,
+    ProjectsCloneCancel,
+    ProjectsCloneRetry,
+    ProjectsCloneDismiss,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,

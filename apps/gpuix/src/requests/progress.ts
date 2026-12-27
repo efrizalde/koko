@@ -3,16 +3,22 @@
 // when it mounts. Tiny and never persisted: an entry goes when its approval resolves. A `terminal` item has no card: its
 // terminal opens as a tab of the thread, once. This computer's daemon is followed all the time; a card of another machine's
 // thread follows that machine while it is mounted (`followThreadProgress`), so its sign-in moves on and its terminal opens.
+// A question deadline follows in the shell until it resolves (`followDeadlineProgress`), past the card leaving.
 import { useSyncExternalStore } from 'react'
 import { REQUESTS_PROGRESS_NOTIFICATION, type RequestProgress, type ThreadEvent } from '../../../../packages/koko-client/src/types.ts'
 import { onLiveEvent } from '../nav/live.ts'
 import { getPaneIds, getPaneState, localClient, threadClient } from '../state.ts'
 import { openTerminalTab } from '../tabs/open.ts'
+import { formatCountdown } from '../../../../packages/koko-client/src/requestCards.ts'
+import { armDeadlineSpoken, cancelDeadlineSpoken, deadlineSpokenEntries, offerDeadlineSpoken, resolveDeadlineSpoken } from './deadlineSpoken.ts'
 
 const items = new Map<string, RequestProgress>()
 const listeners = new Set<() => void>()
 /** Terminals already opened as tabs: a reconnect's refresh must not reopen one the reader closed. */
 const openedTerminals = new Set<string>()
+/** Shell follows for question deadlines, by approval id: they outlive the card until the approval resolves. */
+interface DeadlineHold { threadId: string; stop: (() => void) | null; local: boolean; confirmed: boolean; absentSeen: boolean }
+const deadlineHolds = new Map<string, DeadlineHold>()
 const emit = () => { for (const listener of listeners) listener() }
 
 export const getRequestProgress = (approvalId: string): RequestProgress | null => items.get(approvalId) ?? null
@@ -36,13 +42,63 @@ export function applyProgress(next: RequestProgress, options: { openTerminal?: b
     openTerminalTab(next.thread_id, { id: next.terminal.id, title: next.terminal.title || undefined }, { focus: next.kind === 'login' })
   }
   if (next.kind === 'terminal') return
-  if (isStale(items.get(next.approval_id), next)) return
+  const previous = items.get(next.approval_id)
+  if (isStale(previous, next)) return
   items.set(next.approval_id, next)
   emit()
+  // The shell owns a question deadline's warning and expiry timers, so
+  // they survive the card and pane leaving. Asking arms or rearms from
+  // `ends_at`; paused and held cancel until a resume arms a new one.
+  if (next.kind === 'question') {
+    const hold = deadlineHolds.get(next.approval_id)
+    if (hold?.stop) { hold.confirmed = true; hold.absentSeen = false }
+    // A phase change speaks from the shell too, so pause, hold, and
+    // resume are heard after the card leaves. A first sighting already
+    // paused or held speaks that current state too: those lines need no
+    // default label, and the card may already have left. A first running
+    // sighting stays with the card, which knows the default's label. A
+    // mounted card offering the same phase is deduped by the spoken store.
+    if ((previous?.kind === 'question' && previous.phase !== next.phase)
+      || (previous?.kind !== 'question' && (next.phase === 'paused' || next.phase === 'held'))) {
+      const remainingMs = next.phase === 'held' ? 0
+        : next.phase === 'paused' ? Math.max(0, next.remaining_ms ?? (previous?.ends_at ? Date.parse(previous.ends_at) - Date.now() : 0))
+        : Math.max(0, next.ends_at ? Date.parse(next.ends_at) - Date.now() : 0)
+      offerDeadlineSpoken(next.approval_id, {
+        phase: next.phase === 'asking' ? 'running' : next.phase === 'paused' ? 'paused' : 'held',
+        chosen: deadlineSpokenEntries().get(next.approval_id)?.chosen ?? null,
+        time: formatCountdown(remainingMs),
+        remainingMs,
+      })
+    }
+    if (next.phase === 'asking' && next.ends_at) armDeadlineSpoken(next.approval_id, { endsAt: next.ends_at })
+    else if (next.phase === 'paused' || next.phase === 'held') cancelDeadlineSpoken(next.approval_id)
+  }
 }
 
 export function forgetProgress(approvalId: string) {
+  deadlineHolds.get(approvalId)?.stop?.()
+  deadlineHolds.delete(approvalId)
+  cancelDeadlineSpoken(approvalId)
   if (items.delete(approvalId)) emit()
+}
+
+/** A deadline answer the daemon made itself carries `auto` in its response. */
+function autoDeadlineAnswer(event: Extract<ThreadEvent, { kind: 'approval_resolved' }>): boolean {
+  if (event.decision.decision !== 'submit') return false
+  const response = event.decision.response
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return false
+  const auto = (response as Record<string, unknown>).auto
+  return !!auto && typeof auto === 'object' && !Array.isArray(auto)
+}
+
+function resolveProgress(event: Extract<ThreadEvent, { kind: 'approval_resolved' }>) {
+  const progress = items.get(event.approval_id)
+  const knownDeadline = progress?.kind === 'question'
+    && (!!progress.ends_at || progress.remaining_ms != null || progress.phase === 'paused' || progress.phase === 'held')
+  forgetProgress(event.approval_id)
+  // Auto is expiry and speaks. A person's answer, a decline, or a restart
+  // silences undelivered deadline lines instead of letting a timer speak.
+  resolveDeadlineSpoken(event.approval_id, autoDeadlineAnswer(event), knownDeadline)
 }
 
 type Client = NonNullable<ReturnType<typeof localClient>>
@@ -60,7 +116,35 @@ export async function refreshProgress(threadId?: string): Promise<void> {
   try {
     const { items: list } = await client.call('requests.progress', threadId ? { thread_id: threadId } : {})
     for (const item of list) applyProgress(item)
+    reconcileDeadlineHolds(list, threadId)
   } catch { /* an older daemon has no request progress: the cards keep their asking state */ }
+}
+
+/**
+ * A successful progress list is the live cards in its scope. A followed
+ * deadline in it is confirmed live, so its shell timers may speak. One
+ * missing from it resolved before the follow could hear it (while that
+ * machine was away, or before the first follow): settle it silently
+ * instead of letting an armed timer speak a false expiry, and release
+ * the follow so neither leaks. One absent read is not proof on its own,
+ * since a card can reach the client a moment before the daemon lists
+ * it, so a second absent read settles it.
+ */
+function reconcileDeadlineHolds(list: RequestProgress[], threadId?: string): void {
+  for (const [approvalId, hold] of [...deadlineHolds]) {
+    if (!hold.stop) continue
+    if (threadId ? hold.threadId !== threadId : !hold.local) continue
+    if (list.some(item => item.approval_id === approvalId)) {
+      hold.confirmed = true
+      hold.absentSeen = false
+    } else if (hold.absentSeen) {
+      forgetProgress(approvalId)
+      resolveDeadlineSpoken(approvalId, false, true)
+    } else {
+      hold.absentSeen = true
+      setTimeout(() => { if (deadlineHolds.get(approvalId) === hold) void refreshProgress(hold.threadId) }, 500)
+    }
+  }
 }
 
 /** The thread a card belongs to: the live progress, else the panes showing it. */
@@ -100,6 +184,16 @@ export function followThreadProgress(threadId: string): () => void {
           if (next && typeof next === 'object' && threads.has(next.thread_id)) applyProgress(next)
         }),
         client.onStatus((status) => { if (status === 'open') for (const id of threads.keys()) void refreshProgress(id) }),
+        // A manual answer, decline, restart, or auto expiry on that
+        // machine resolves the approval without a progress push. The
+        // shell timers must learn it, or they speak a wrong expiry.
+        // The subscription replays from its cursor on reconnect.
+        (() => {
+          const sub = client.subscribeEvents?.({ include_tool_output: false }, (event) => {
+            if (event.kind === 'approval_resolved' && threads.has(event.thread_id)) resolveProgress(event)
+          })
+          return () => sub?.unsubscribe()
+        })(),
       ],
     }
     followed.set(client, entry)
@@ -120,6 +214,48 @@ export function followThreadProgress(threadId: string): () => void {
   }
 }
 
+/**
+ * Follow a question deadline in the shell until its approval resolves.
+ * The card calls this on mount; leaving the pane or card does not stop
+ * it, so a remote machine's pause, hold, resume, and manual or auto
+ * answer still reach the shell timers. Local deadlines already follow
+ * through `startRequestProgress`. Released by `resolveProgress`, or by
+ * `reconcileDeadlineHolds` when it resolved before the follow heard it.
+ *
+ * Returns whether the deadline is confirmed live in a progress list.
+ * Until it is, the card must not arm shell timers or speak warning or
+ * expiry from its stale `ends_at`: the deadline may already have
+ * resolved while that machine was away, and nothing could cancel a
+ * timer armed then. The confirming read arms from the daemon's own
+ * `ends_at`, pause, or hold instead.
+ */
+export function followDeadlineProgress(threadId: string, approvalId: string): boolean {
+  const held = deadlineHolds.get(approvalId)
+  if (held?.stop) return held.confirmed
+  const client = threadId ? ownerOf(threadId) : null
+  // That machine is away: keep the hold pending and retry on the next
+  // call (the card calls again when its thread comes live), rather
+  // than arming shell timers nothing can ever cancel.
+  if (!client) {
+    deadlineHolds.set(approvalId, { threadId, stop: null, local: false, confirmed: false, absentSeen: false })
+    cancelDeadlineSpoken(approvalId)
+    return false
+  }
+  const local = client === owner || client === localClient()
+  // Progress already seen for this approval is proof it is live; the
+  // follow established here hears its resolution from now on.
+  const confirmed = items.get(approvalId)?.kind === 'question'
+  deadlineHolds.set(approvalId, {
+    threadId,
+    stop: local ? () => {} : followThreadProgress(threadId),
+    local,
+    confirmed,
+    absentSeen: false,
+  })
+  if (local && !confirmed) void refreshProgress(threadId)
+  return confirmed
+}
+
 let owner: Client | null = null
 let stops: (() => void)[] = []
 /** Follow the daemon's request progress. Called by the app shell with the other live feeds (`startAgentToasts`). */
@@ -133,7 +269,7 @@ export function startRequestProgress() {
   stops = [
     client.onNotification(REQUESTS_PROGRESS_NOTIFICATION, (params) => applyProgress(params as RequestProgress)),
     client.onStatus((status) => { if (status === 'open') void refreshProgress() }),
-    onLiveEvent((event: ThreadEvent) => { if (event.kind === 'approval_resolved') forgetProgress(event.approval_id) }),
+    onLiveEvent((event: ThreadEvent) => { if (event.kind === 'approval_resolved') resolveProgress(event) }),
   ]
   if (client.status === 'open') void refreshProgress()
 }

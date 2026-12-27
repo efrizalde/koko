@@ -151,6 +151,9 @@ pub mod features {
     /// `projects.roots.preview` and `projects.roots.apply`: a project can hold additional folders
     /// anywhere on this machine (`Project.roots`, #997). Clients hide the Folders editor without it.
     pub const PROJECT_ROOTS_V1: &str = "projects.roots.v1";
+    /// `projects.clone.*`: clone a repository by its address into a new project (#461). A daemon
+    /// feature in `daemon.info`, not a network one. Clients hide the clone entry without it.
+    pub const PROJECTS_CLONE_V1: &str = "projects.clone.v1";
     /// `files.list`, `files.search`, `files.read`, `files.write` and `terminals.create` take `root_id`,
     /// and `threads.files.read` opens files in a thread's additional folders (#997).
     pub const PROJECT_ROOTS_FILES_V1: &str = "projects.roots.files.v1";
