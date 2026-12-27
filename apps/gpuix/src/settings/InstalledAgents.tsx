@@ -1,7 +1,7 @@
 // Settings › Agent providers › Installed agents. Each row says what is true now: where the agent runs from (or why it can't
 // run), when its update was last checked, and the one action that applies. Nothing here claims a state it hasn't read.
-import { useEffect, useState } from 'react'
-import { loadHarnessUpdates, registerInstalledAgentsAnnouncer, updateHarnesses, updateOnAllMachines, useHarnessUpdates } from '../harnessUpdates/store.tsx'
+import { useEffect, useRef, useState } from 'react'
+import { beginHarnessAsk, loadHarnessUpdates, registerInstalledAgentsAnnouncer, updateHarnesses, updateOnAllMachines, useHarnessUpdates } from '../harnessUpdates/store.tsx'
 import { useNetwork } from '../machines/network.ts'
 import { machineHub } from '../machines/index.ts'
 import type { HarnessUpdate, ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
@@ -10,7 +10,7 @@ import { problemLine } from '../problems/describe.ts'
 import { plainSentence } from '../../../../packages/koko-client/src/problems.ts'
 import { AGENT_NAMES } from '../onboarding/model.ts'
 import { loadProviders } from '../nav/live.ts'
-import { canCheckForUpdates, canUpdateNow, cursorSdkLine, discoveryNote, failureDetail, installedAgentsSpoken, NO_AGENT_INFO, NO_AGENT_INFO_DETAIL, updateLine } from './installedAgentsModel.ts'
+import { canCheckForUpdates, canUpdateNow, cursorSdkLine, discoveryNote, failureDetail, installedAgentsOwnedKinds, installedAgentsSpoken, NO_AGENT_INFO, NO_AGENT_INFO_DETAIL, updateLine } from './installedAgentsModel.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -36,9 +36,18 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
   const [starting, setStarting] = useState<ProviderKind | null>(null)
   const busy = records.some((record) => record.status === 'waiting' || record.status === 'updating')
   useEffect(() => { void loadHarnessUpdates() }, [])
-  // This section's summary owns the settled lines marked for it, for the kinds it covers; the rail announcer leaves those to it while open.
-  const covered = providers.filter((provider) => provider.available && !(disabledProviders ?? []).includes(provider.kind)).map((provider) => provider.kind).join(',')
-  useEffect(() => registerInstalledAgentsAnnouncer(covered ? covered.split(',') as ProviderKind[] : []), [covered])
+  // This section's summary owns only the finished and failed clauses it actually speaks; the rail announcer cedes
+  // those kinds and keeps every result the summary replaces or does not cover. Registration is stable per mount, so
+  // a result queued before the section opened stays with the follower.
+  const announcer = useRef<ReturnType<typeof registerInstalledAgentsAnnouncer> | null>(null)
+  useEffect(() => {
+    const registration = registerInstalledAgentsAnnouncer()
+    announcer.current = registration
+    return () => { registration.dispose(); announcer.current = null }
+  }, [])
+  const spokenState = { providers, records, disabled: disabledProviders, starting: [...(starting ? [starting] : []), ...updating], failure, auto_update_harnesses: settings?.auto_update_harnesses ?? false }
+  const owned = installedAgentsOwnedKinds(spokenState).join(',')
+  useEffect(() => { announcer.current?.update(owned ? owned.split(',') as ProviderKind[] : []) }, [owned])
   // Follow a running update to its result; a daemon too old to send `harness_updates.changed` needs the re-read.
   useEffect(() => {
     if (!busy) return
@@ -50,7 +59,15 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
   useEffect(() => { if (wasBusy && !busy) void loadProviders(true); setWasBusy(busy) }, [busy])
   const check = async (kind: ProviderKind) => {
     setStarting(kind); setFailure(null)
-    try { await requireClient().call('harness_updates.run', { kind }); await loadHarnessUpdates() } catch (e) { setFailure({ kind, text: problemLine(e, { action: `check ${AGENT_NAMES[kind] ?? kind} for updates` }) }) } finally { setStarting(null) }
+    const ask = beginHarnessAsk(kind)
+    try {
+      await requireClient().call('harness_updates.run', { kind })
+      ask.arm()
+      await loadHarnessUpdates()
+    } catch (e) {
+      ask.end()
+      setFailure({ kind, text: problemLine(e, { action: `check ${AGENT_NAMES[kind] ?? kind} for updates` }) })
+    } finally { ask.clearBusy(); setStarting(null) }
   }
   const nameOf = (id: string) => members.find((member) => member.machine_id === id)?.name ?? 'Another machine'
   // Only with other machines to reach: on one machine, Update now is the same thing.
@@ -59,7 +76,7 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
     : null
   return (
     <>
-      <div testId="installed-agents-announcer" role="status" aria-live="polite" aria-label={installedAgentsSpoken({ providers, records, disabled: disabledProviders, starting: [...(starting ? [starting] : []), ...updating], failure, auto_update_harnesses: settings?.auto_update_harnesses ?? false })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <div testId="installed-agents-announcer" role="status" aria-live="polite" aria-label={installedAgentsSpoken(spokenState)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Section id="installed-agents" title="Installed agents" accessory={everywhere}>
       {!providers.length && <Row title={NO_AGENT_INFO} description={NO_AGENT_INFO_DETAIL} />}
       {providers.map((provider) => {

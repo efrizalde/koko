@@ -79,26 +79,43 @@ export function updatedText(records: readonly HarnessUpdate[]): string | null {
   return `Updated ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
-/** One settled update result, in words. `settingsOwns` marks a line the Installed agents summary already speaks while that section is open. */
+/** One settled update result, in words. */
 export interface UpdateResultLine {
   text: string
-  settingsOwns: boolean
-  /** The harnesses the line names, so ownership only counts while the summary covers each one. */
+  /** The harnesses the line names. */
   kinds: ProviderKind[]
+  /**
+   * The named harnesses whose result the Installed agents summary can own: a finished update or a failure with no
+   * newer version left to offer. The summary speaks those clauses only while no newer version, local check failure,
+   * or checking state replaces them, so the store cedes a kind only while the open section actually includes it.
+   */
+  settingsOwnsKinds: ProviderKind[]
+  /** The finished records behind an updated line, so ceding some kinds can rebuild the line for the rest. */
+  updated: HarnessUpdate[]
 }
 
 /**
  * The results an update list landing settles, for the announcer beside the rail card. A row vanishing is not a result a
  * screen reader hears, and a failed row's next step is only a tooltip there, so each attempt that was waiting, updating,
- * or just asked for by this window speaks how it ended. The first list after connecting settles nothing: it reports
- * state, not a result. A finished automatic update keeps its toast as the single spoken source, so it queues no line
- * here. The Installed agents summary names a finished update, and a failure with no newer version left to offer, so
- * those lines are marked for it to own while it is open; every other result is spoken here either way.
+ * or just asked for by this window speaks how it ended. `starting` holds the kinds this window asked for and has not
+ * heard settle yet, so a result landing without a waiting state in between still speaks, even when the settled status
+ * matches the one before the attempt. An update finishing elsewhere, with no waiting state seen here and no ask from
+ * this window, settles nothing here. The first list after connecting settles nothing: it reports state, not a result.
+ * A finished automatic update keeps its toast as the single spoken source, so it queues no line here.
  */
 export function updateResultLines(before: readonly HarnessUpdate[], after: readonly HarnessUpdate[], autoUpdate: boolean, starting: readonly ProviderKind[] = []): UpdateResultLine[] {
   if (before.length === 0) return []
   const previous = new Map(before.map((record) => [record.kind, record]))
-  const updated = justUpdated(before, after)
+  const asked = (record: HarnessUpdate) => {
+    const was = previous.get(record.kind)
+    return !!was && (waiting(was) || starting.includes(record.kind))
+  }
+  const updated = justUpdated(before, after).filter(asked)
+  // A just-asked attempt can also land on the updated record it started from, with no version change to notice.
+  for (const record of after) {
+    if (record.status === 'updated' && starting.includes(record.kind) && previous.has(record.kind) && !updated.some((item) => item.kind === record.kind)) updated.push(record)
+  }
+  updated.sort((a, b) => after.findIndex((record) => record.kind === a.kind) - after.findIndex((record) => record.kind === b.kind))
   const updatedKinds = new Set(updated.map((record) => record.kind))
   const lines: UpdateResultLine[] = []
   let updatedSpoken = false
@@ -107,26 +124,73 @@ export function updateResultLines(before: readonly HarnessUpdate[], after: reado
     if (updatedKinds.has(record.kind)) {
       if (!updatedSpoken && !autoUpdate) {
         const text = updatedText(updated)
-        if (text) lines.push({ text: `${text}. New turns use the new version.`, settingsOwns: true, kinds: updated.map((item) => item.kind) })
+        if (text) {
+          lines.push({
+            text: `${text}. New turns use the new version.`,
+            kinds: updated.map((item) => item.kind),
+            settingsOwnsKinds: updated.filter((item) => !(item.update_available && item.latest_version)).map((item) => item.kind),
+            updated,
+          })
+        }
       }
       updatedSpoken = true
       continue
     }
     const was = previous.get(record.kind)
-    if (!was || was.status === record.status) continue
-    if (was.status !== 'waiting' && was.status !== 'updating' && !starting.includes(record.kind)) continue
-    if (record.status === 'current') lines.push({ text: `${name} is up to date.`, settingsOwns: false, kinds: [record.kind] })
+    if (!was || !asked(record)) continue
+    if (was.status === record.status && !starting.includes(record.kind)) continue
+    if (record.status === 'current') lines.push({ text: `${name} is up to date.`, kinds: [record.kind], settingsOwnsKinds: [], updated: [] })
     else if (record.status === 'failed') {
       lines.push({
         text: `${name} update didn’t finish. Try again, or run the updater in your terminal.`,
-        settingsOwns: !(record.update_available && record.latest_version),
         kinds: [record.kind],
+        settingsOwnsKinds: record.update_available && record.latest_version ? [] : [record.kind],
+        updated: [],
       })
     } else if (record.status === 'unsupported') {
-      lines.push({ text: record.message ? `${name} can’t update here. ${sentence(record.message)}` : `${name} can’t update here.`, settingsOwns: false, kinds: [record.kind] })
+      lines.push({ text: record.message ? `${name} can’t update here. ${sentence(record.message)}` : `${name} can’t update here.`, kinds: [record.kind], settingsOwnsKinds: [], updated: [] })
     }
   }
   return lines
+}
+
+/** An open Installed agents section: the kinds its summary currently speaks a finished or failed clause for. */
+export interface SettingsAnnouncerSection {
+  /** The next spoken line id when the section opened; only lines queued from then on can be ceded to it. */
+  since: number
+  kinds: readonly ProviderKind[]
+}
+
+/**
+ * Drop the parts of queued lines an open Installed agents summary has already spoken. A section only owns lines
+ * queued after it opened: opening the section after a result settled cannot be relied on to announce the summary
+ * already sitting in its live region, so the follower keeps those lines. A combined updated line splits by coverage,
+ * so the follower still names the kinds the summary does not cover.
+ */
+export function cedeUpdateResultLines<T extends UpdateResultLine & { id: number }>(lines: readonly T[], sections: readonly SettingsAnnouncerSection[]): T[] {
+  const ceded = (line: T, kind: ProviderKind) =>
+    line.settingsOwnsKinds.includes(kind) && sections.some((section) => section.since <= line.id && section.kinds.includes(kind))
+  const kept: T[] = []
+  for (const line of lines) {
+    if (!line.kinds.some((kind) => ceded(line, kind))) { kept.push(line); continue }
+    const updated = line.updated.filter((record) => !ceded(line, record.kind))
+    if (updated.length === 0) continue
+    const text = updatedText(updated)
+    if (!text) continue
+    kept.push({
+      ...line,
+      text: `${text}. New turns use the new version.`,
+      kinds: updated.map((record) => record.kind),
+      settingsOwnsKinds: line.settingsOwnsKinds.filter((kind) => updated.some((record) => record.kind === kind)),
+      updated,
+    })
+  }
+  return kept
+}
+
+/** Queue settled lines oldest first, keeping only the newest few so a stalled announcer cannot replay stale results. */
+export function queueUpdateResultLines<T>(queued: readonly T[], lines: readonly T[]): T[] {
+  return [...queued, ...lines].slice(-8)
 }
 
 export interface RunAllSummary {
