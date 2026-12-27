@@ -222,21 +222,22 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
 
       <div
         testId="space-image-well"
-        onFileDragChange={(e) => setFileHover(!!e.hovered)}
+        onFileDragChange={(e) => setFileHover(!busy && !!e.hovered)}
         onFileDrop={(e) => { setFileHover(false); void pick(e.paths) }}
         style={{ display: 'flex', alignItems: 'center', gap: 12 }}
       >
         <div
+          aria-disabled={busy || undefined}
           onClick={() => void choose()}
           style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 44, height: 44, borderRadius: 12, overflow: 'hidden', cursor: 'pointer',
-            borderWidth: fileHover ? 1.5 : 1, borderColor: fileHover ? t.link : zone === 'upload' ? t.composerFocusBorder : t.border,
-            backgroundColor: fileHover ? ink(t, 0.06) : ink(t, 0.03),
+            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 44, height: 44, borderRadius: 12, overflow: 'hidden', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1,
+            borderWidth: !busy && fileHover ? 1.5 : 1, borderColor: !busy && fileHover ? t.link : zone === 'upload' ? t.composerFocusBorder : t.border,
+            backgroundColor: !busy && fileHover ? ink(t, 0.06) : ink(t, 0.03),
           }}
         >
           {uploading ? <div aria-hidden style={{ display: 'flex', pointerEvents: 'none' }}><Spinner size={14} /></div>
             : hasImage && (previewImage || stored.kind === 'image') ? <SpaceLogo space={preview} size={44} previewImage={previewImage} />
-            : <Icon source={N.imageUpload} size={18} color={fileHover ? t.link : t.textTertiary} style={{ pointerEvents: 'none' }} />}
+            : <Icon source={N.imageUpload} size={18} color={!busy && fileHover ? t.link : t.textTertiary} style={{ pointerEvents: 'none' }} />}
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexGrow: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: -8 }}>
@@ -247,8 +248,8 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
         </div>
       </div>
 
-      <div testId="space-swatches" style={{ display: 'flex', gap: 8, padding: 4, opacity: hasImage ? 0.5 : 1 }}>
-        {SPACE_COLORS.map((c, i) => <Swatch key={c} color={c} on={c === color} focused={zone === 'swatches' && i === colorIndex} onPick={() => { if (!saving) { setColor(c); setZone('swatches') } }} />)}
+      <div testId="space-swatches" style={{ display: 'flex', gap: 8, padding: 4, opacity: hasImage || saving ? 0.5 : 1 }}>
+        {SPACE_COLORS.map((c, i) => <Swatch key={c} color={c} on={c === color} disabled={saving} focused={zone === 'swatches' && i === colorIndex} onPick={() => { if (!saving) { setColor(c); setZone('swatches') } }} />)}
       </div>
 
       <div testId="space-icons" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -263,6 +264,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
                 selected={selectedCell === i}
                 fill={swatch.fill}
                 fg={swatch.fg}
+                disabled={busy}
                 focused={zone === 'grid' && gridIndex === i}
                 onPick={() => { if (!busy) { setZone('grid'); chooseCell(i) } }}
               />
@@ -286,7 +288,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
 }
 
 /** One 20 px swatch; the chosen one wears a 2 px ring 2 px off its edge. */
-function Swatch({ color, on, focused, onPick }: { color: SpaceColor; on: boolean; focused: boolean; onPick: () => void }) {
+function Swatch({ color, on, disabled, focused, onPick }: { color: SpaceColor; on: boolean; disabled: boolean; focused: boolean; onPick: () => void }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
   return (
@@ -295,12 +297,13 @@ function Swatch({ color, on, focused, onPick }: { color: SpaceColor; on: boolean
       role="button"
       aria-label={color}
       aria-pressed={on}
+      aria-disabled={disabled || undefined}
       onClick={onPick}
-      onMouseEnter={() => setHover(true)}
+      onMouseEnter={() => { if (!disabled) setHover(true) }}
       onMouseLeave={() => setHover(false)}
-      style={{ position: 'relative', width: 20, height: 20, borderRadius: 10, backgroundColor: SWATCHES[color].fill, cursor: 'pointer' }}
+      style={{ position: 'relative', width: 20, height: 20, borderRadius: 10, backgroundColor: SWATCHES[color].fill, cursor: disabled ? 'default' : 'pointer' }}
     >
-      {(on || hover || focused) && (
+      {(on || (!disabled && hover) || focused) && (
         <div style={{ position: 'absolute', left: -4, top: -4, width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: focused ? t.composerFocusBorder : on ? t.text : ink(t, 0.3), pointerEvents: 'none' }} />
       )}
     </div>
@@ -308,7 +311,7 @@ function Swatch({ color, on, focused, onPick }: { color: SpaceColor; on: boolean
 }
 
 /** One 32 px cell of the icon grid; the chosen one previews the tile (swatch fill, swatch foreground). */
-function Cell({ index, label, glyph, selected, fill, fg, focused, onPick }: { index: number; label: string | null; glyph: string | null; selected: boolean; fill: string; fg: string; focused: boolean; onPick: () => void }) {
+function Cell({ index, label, glyph, selected, fill, fg, disabled, focused, onPick }: { index: number; label: string | null; glyph: string | null; selected: boolean; fill: string; fg: string; disabled: boolean; focused: boolean; onPick: () => void }) {
   const t = useTheme()
   return (
     <div
@@ -316,10 +319,11 @@ function Cell({ index, label, glyph, selected, fill, fg, focused, onPick }: { in
       role="button"
       aria-label={label ?? SPACE_ICONS[index - 1]}
       aria-pressed={selected}
+      aria-disabled={disabled || undefined}
       onClick={onPick}
       style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, cursor: 'pointer',
-        ...(selected ? { backgroundColor: fill } : { hover: { backgroundColor: ink(t, 0.06) } }),
+        display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1,
+        ...(selected ? { backgroundColor: fill } : disabled ? {} : { hover: { backgroundColor: ink(t, 0.06) } }),
         ...(focused ? { borderWidth: 2, borderColor: t.composerFocusBorder } : {}),
       }}
     >
