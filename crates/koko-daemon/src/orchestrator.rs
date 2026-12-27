@@ -4325,7 +4325,6 @@ impl Orchestrator {
         self.older_turn_started(&mut thread)?;
         self.schedule_turn_starting(&thread, turn_id, message_id)?;
         let thread = self.update_thread(thread)?;
-        let startup_started = std::time::Instant::now();
         // The turn's interaction mode (#111): a per-turn override wins over
         // the thread's persisted mode and does not change it. Pinned in meta
         // so a mode change mid-turn steers the next turn, not this one; the
@@ -4361,7 +4360,7 @@ impl Orchestrator {
         // more; that runs in the background and reports failures as events.
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized, starting).await {
+            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, recover_oversized, starting).await {
                 tracing::warn!(turn_id = %turn_id, error = %e, "failed to start turn");
             }
         });
@@ -5513,7 +5512,6 @@ impl Orchestrator {
         turn_id: TurnId,
         message_id: MessageId,
         message: UserMessage,
-        startup_started: std::time::Instant,
         recover_oversized: bool,
         starting: resend::ResendGuard,
     ) -> Result<()> {
@@ -5522,7 +5520,7 @@ impl Orchestrator {
         let thread =
             if recover_oversized && !is_compact_message(&message) { self.recover_oversized_history(thread, turn_id).await } else { thread };
         let entry = starting.entry().clone();
-        self.start_turn_with(thread, turn_id, message_id, message, startup_started, Some(entry)).await
+        self.start_turn_with(thread, turn_id, message_id, message, std::time::Instant::now(), Some(entry)).await
     }
 
     /// [`Self::start_turn`], for a turn sent again on a new session when `resend` is set: the turn is only sent
@@ -5574,6 +5572,13 @@ impl Orchestrator {
         };
         // Stop came while the new session started: the turn already ended, nothing is sent.
         if resend_ended() {
+            // A cancelled agent's started session is still interrupted, so it
+            // does not sit live under a cancelled delegation.
+            if self.delegation_cancelled(thread.id)
+                && let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await
+            {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
             return Ok(());
         }
         live.touch();
@@ -6091,9 +6096,26 @@ impl Orchestrator {
         }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         // A response-scoped interrupt skips these: they belong to a turn that
-        // already settled, not to the response it named.
-        if expected.is_none() && self.stop_resend(thread_id) {
-            return Ok(());
+        // already settled, not to the response it named. A starting turn that
+        // already holds its place in a live session is interrupted normally
+        // instead, with a retry on delivery if this interrupt is lost.
+        if expected.is_none() {
+            let registered = match self.inner.resends.get(thread_id) {
+                Some(entry) if entry.reason() == resend::ResendReason::Starting && entry.is_pending() => {
+                    let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+                    match live {
+                        Some(live) if live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == entry.turn_id()) => {
+                            entry.request_stop();
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if !registered && self.stop_resend(thread_id) {
+                return Ok(());
+            }
         }
         // A turn waiting for its login to refresh (`expired_login.rs`) ends here too, settling the
         // failed attempt's retained usage and cost.

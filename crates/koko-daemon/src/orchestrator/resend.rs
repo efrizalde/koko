@@ -68,6 +68,17 @@ impl ResendEntry {
         self.turn_id
     }
 
+    pub(super) fn reason(&self) -> ResendReason {
+        self.reason
+    }
+
+    /// Stop reached a starting turn that already holds its place in a live
+    /// session: the interrupt below may be lost before delivery, so it is
+    /// retried when the message lands (`resend_delivered`).
+    pub(super) fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+    }
+
     /// Claim the turn's end for `to`. Only the first claim wins.
     pub(super) fn claim(&self, to: ResendOutcome) -> bool {
         self.outcome.send_if_modified(|outcome| {

@@ -373,7 +373,13 @@ fn no_live_session(fixture: &Fixture, thread: &Thread) -> bool {
 async fn send_into_resend(fixture: &Fixture, thread: &Thread) {
     fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();
     claude_waits_for("the turn never moved to a new session", || {
-        fixture.orchestrator.inner.resends.get(thread.id).is_some() && no_live_session(fixture, thread)
+        fixture
+            .orchestrator
+            .inner
+            .resends
+            .get(thread.id)
+            .is_some_and(|entry| entry.reason() != super::resend::ResendReason::Starting)
+            && no_live_session(fixture, thread)
     })
     .await;
 }
