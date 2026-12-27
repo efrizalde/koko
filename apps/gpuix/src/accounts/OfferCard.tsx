@@ -20,16 +20,21 @@ import { useApp } from '../state.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { AccountMarkStack } from '../usage/AccountMark.tsx'
 import { acceptOffer, answerOffer } from './actions.ts'
+import { accountOfferKey, accountOfferShownAccounts, accountOfferSpokenLine, answerAccountOfferSpoken } from './accountOfferSpoken.ts'
 import { nextCard, offerCopy, type Offer } from './offers.ts'
+import { useAccountOfferSpoken } from './useAccountOfferSpoken.ts'
 import { useAccountsEverywhere, useOffers, type UnifiedView } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 const nameOf = (view: UnifiedView) => (key: string) => view.groups.flatMap((g) => g.accounts).find((a) => a.key === key)?.name ?? view.shared.profiles?.[key]?.name ?? key.slice(key.indexOf(':') + 1)
 
+const offerAccounts = (offer: Offer, view: UnifiedView) =>
+  view.groups.flatMap((g) => g.accounts).filter((a) => a.key && (offer.keys ?? []).includes(a.key))
+
 /** The accounts an offer is about, as marks and names: what would change, without a sentence about it. */
 function OfferAccounts({ offer, view }: { offer: Offer; view: UnifiedView }) {
   const t = useTheme()
-  const accounts = view.groups.flatMap((g) => g.accounts).filter((a) => a.key && (offer.keys ?? []).includes(a.key))
+  const accounts = offerAccounts(offer, view)
   if (!accounts.length) return null
   const shown = accounts.slice(0, 3)
   const fill = t.variant === 'dark' ? 'rgba(252, 252, 252, 0.06)' : 'rgba(13, 13, 13, 0.05)'
@@ -70,7 +75,11 @@ function Cards() {
   const settings = useNav((s) => s.settingsOpen)
   const [, setHandled] = useState(0)
   const offer = ready ? nextCard(offers, handledThisRun) : null
-  const handle = (taken: Offer) => { handledThisRun.add(`${taken.id}:${taken.fingerprint}`); setHandled((n) => n + 1) }
+  const handle = (taken: Offer) => {
+    answerAccountOfferSpoken(accountOfferKey(taken))
+    handledThisRun.add(`${taken.id}:${taken.fingerprint}`)
+    setHandled((n) => n + 1)
+  }
   // Never over a dialog, and not on Settings, whose Accounts page lists the same offers.
   const show = !!offer && !dialog && !settings
   // Resize events, not a poll: this stays mounted all session, and a polled read is a waited bridge call every 500 ms.
@@ -78,11 +87,25 @@ function Cards() {
   const [last, setLast] = useState<Offer | null>(offer)
   if (offer && offer !== last) setLast(offer)
   const card = offer ?? last
+  const copy = card ? offerCopy(card, nameOf(view)) : null
+  const accounts = card ? offerAccounts(card, view) : []
+  const spoken = useAccountOfferSpoken(
+    card ? accountOfferKey(card) : '',
+    card && copy ? accountOfferSpokenLine({
+      title: copy.title,
+      body: copy.body,
+      accounts: accountOfferShownAccounts(accounts.map((account) => account.name)),
+      moreAccounts: Math.max(0, accounts.length - 3),
+      choices: card.kind === 'migration_clash' ? [copy.alternative!, copy.action] : ['Never', 'Not now', copy.action],
+    }) : '',
+    show,
+  )
   if (!card) return null
   // The layer takes the card's radius and no blur of its own, as the toasts' layers do: without it the corners paint black.
   return <anchored position={{ x: size.width - 12, y: 54 }} anchor="topRight" fit="snap" snapMargin={8} deferred priority={4} occlude={show} backdrop={LAYER_BACKING} style={{ borderRadius: RADIUS.xl }}>
+    <div testId="account-offer-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Presence show={show} enter={REDUCED_MOTION ? fadeTransform() : { ...enterTransform('panel')!, initial: { opacity: 0, translateY: -8 } }} exit={{ to: { opacity: 0, translateY: -8 }, duration: 0.15 }}>
-      <OfferCard key={card.id} offer={card} view={view}
+      <OfferCard key={accountOfferKey(card)} offer={card} view={view}
         onAccept={(answer) => { handle(card); void acceptOffer(view, card, answer) }}
         onLater={() => { handle(card); void answerOffer(card, 'later') }}
         onNever={() => { handle(card); void answerOffer(card, 'never') }} />
@@ -95,8 +118,14 @@ export function OfferCard({ offer, view, onAccept, onLater, onNever }: { offer: 
   const g = useGlass()
   const copy = offerCopy(offer, nameOf(view))
   const clash = offer.kind === 'migration_clash'
+  const [answered, setAnswered] = useState(false)
+  const answer = (run: () => void) => {
+    if (answered) return
+    setAnswered(true)
+    run()
+  }
   // The toast's material: frosted in a glass window (no shadow under a translucent fill), else the popover surface.
-  return <div testId={`offer-card-${offer.kind}`} role="status" aria-label={copy.title} backdrop={frostBackdrop(g, 'pills', RADIUS.xl)} style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 340, padding: 14, borderRadius: RADIUS.xl, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: g.on ? g.denseFloat : t.popover, ...(g.on ? {} : { boxShadow: surfaceShadow(t) }) }}>
+  return <div testId={`offer-card-${offer.kind}`} backdrop={frostBackdrop(g, 'pills', RADIUS.xl)} style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 340, padding: 14, borderRadius: RADIUS.xl, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: g.on ? g.denseFloat : t.popover, ...(g.on ? {} : { boxShadow: surfaceShadow(t) }) }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       <Label color={t.text} size={14} lineHeight={20} weight={600}>{copy.title}</Label>
       {copy.body && <Label color={t.textSecondary} size={13} lineHeight={19}>{copy.body}</Label>}
@@ -104,14 +133,14 @@ export function OfferCard({ offer, view, onAccept, onLater, onNever }: { offer: 
     <OfferAccounts offer={offer} view={view} />
     {clash
       ? <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-        <Button testId="offer-change" size="sm" onClick={() => onAccept('change')}>{copy.alternative!}</Button>
-        <Button testId="offer-accept" size="sm" variant="primary" onClick={() => onAccept('accept')}>{copy.action}</Button>
+        <Button testId="offer-change" size="sm" label={`${copy.alternative} for ${offer.machine_name}`} disabled={answered} onClick={() => answer(() => onAccept('change'))}>{copy.alternative!}</Button>
+        <Button testId="offer-accept" size="sm" variant="primary" label={`${copy.action} for ${offer.machine_name}`} disabled={answered} onClick={() => answer(() => onAccept('accept'))}>{copy.action}</Button>
       </div>
       : <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Button testId="offer-never" size="sm" variant="ghost" onClick={onNever} style={{ marginLeft: -8 }}>Never</Button>
+        <Button testId="offer-never" size="sm" variant="ghost" label="Never suggest this again" disabled={answered} onClick={() => answer(onNever)} style={{ marginLeft: -8 }}>Never</Button>
         <div style={{ flexGrow: 1 }} />
-        <Button testId="offer-later" size="sm" variant="ghost" onClick={onLater}>Not now</Button>
-        <Button testId="offer-accept" size="sm" variant="primary" onClick={() => onAccept('accept')}>{copy.action}</Button>
+        <Button testId="offer-later" size="sm" variant="ghost" label="Not now for this suggestion" disabled={answered} onClick={() => answer(onLater)}>Not now</Button>
+        <Button testId="offer-accept" size="sm" variant="primary" label={`${copy.action} for ${offer.machine_name}`} disabled={answered} onClick={() => answer(() => onAccept('accept'))}>{copy.action}</Button>
       </div>}
   </div>
 }

@@ -16,6 +16,7 @@ import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from '.
 import { ForecastSection } from './Forecast.tsx'
 import { ActiveHours } from './ActiveHours.tsx'
 import { ActivityChart, dollars, providerColor, providerName } from './ActivityChart.tsx'
+import { UsageProfile } from './UsageProfile.tsx'
 import { amount, combine, inputTokens, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
 import { usageSpoken } from './usageSpoken.ts'
 import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
@@ -264,9 +265,10 @@ export function UsagePage() {
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Cache writes recorded before the one-hour split price at the 5-minute rate. Fast turns show as (fast) and estimate at standard rates. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
   }
   if (tab === 'usage' && data && total && rows.length) {
+    sections.push({ key: 'profile', content: <UsageProfile period={period} provider={provider} now={data.now} revision={data.revision} providerName={providerName} /> })
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })
     if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue period={period} plans={Object.fromEntries(limits.filter(l => l.plan).map(l => [l.provider, l.plan!]))} agents={providers.some(p => p.turns > 0) ? providers.filter(p => p.turns > 0).map(p => ({ key: p.key, cost: p.cost_usd })) : [{ key: 'all', cost: total.cost_usd }]} /> })
   }

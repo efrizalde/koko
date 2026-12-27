@@ -625,13 +625,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. Steering is the one action that does
-not wait for hover when more than one follow-up is queued: while the running
-turn can take a steer, each queued row keeps its Steer control showing at
-rest, and edit, merge, remove, move and pause still reveal around it without
-moving it. A lone queued row with no images stays pinned and shows all its
-actions at rest, as before. A paused row, or a row on a turn
-that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+they will send before anything merges. Queued row actions stay hidden at rest across single and multi-row queues,
+matching Background tasks and Subagents so resting rows show metadata only.
+On hover or keyboard focus, edit, merge, move, pause and remove reveal as
+icon buttons beside a labelled Steer pill on the right while the running
+turn can take a steer. A paused row, or a row on a turn that cannot steer,
+omits Steer and keeps the same hover reveal for its remaining actions. When the latest turn stops, fails, or
 hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
@@ -806,8 +805,10 @@ the input that dismissed: Escape, or Enter or Space choosing a menu
 item, unmounts a menu, context menu or dialog at once with no exit;
 a pointer dismissal (clicking an item, pressing outside, the close
 button, a dialog's own buttons) plays the exit. The last input decides,
-submenus follow their root, and a busy dialog that declines Escape
-stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+submenus follow their root, and a busy dialog that declines dismissal
+(Escape, the close button, or an outside press, asked before any exit
+starts) stays fully present, so a result landing right after the press
+is still seen and heard. Desktop sheets dock to an edge with a 60% scrim;
 mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a

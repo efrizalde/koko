@@ -1,5 +1,5 @@
 // Pure rules for Settings › Agent providers › Installed agents (no React), so tests load them directly.
-import type { CursorSetupStatus, HarnessUpdate, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import type { CursorSetupStatus, HarnessUpdate, ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { relativeTime } from '../shared/lib/format.ts'
 import { FAILED_UPDATE_LINE } from '../harnessUpdates/model.ts'
 import { plainSentence } from '../../../../packages/koko-client/src/problems.ts'
@@ -81,6 +81,34 @@ export type InstalledAgentsState = {
 const names = (list: string[]): string =>
   list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 
+/** What the summary says about one agent, in precedence order: a newer version, a local check failure, or a checking state replaces the finished and failed clauses. */
+type InstalledAgentClause = 'off' | 'not-available' | 'failure' | 'checking' | 'waiting' | 'updating' | 'newer' | 'failed' | 'updated' | 'none'
+
+function installedAgentClause(provider: ProviderStatus, record: HarnessUpdate | undefined, { disabled, starting, failure, auto_update_harnesses }: InstalledAgentsState): InstalledAgentClause {
+  if (disabled?.includes(provider.kind)) return 'off'
+  if (!provider.available) return 'not-available'
+  const running = record?.status === 'waiting' || record?.status === 'updating'
+  if (failure?.kind === provider.kind) return 'failure'
+  if (starting.includes(provider.kind) && !running) return 'checking'
+  if (record?.status === 'waiting') return 'waiting'
+  if (record?.status === 'updating') return 'updating'
+  if (record?.update_available && record.latest_version) return 'newer'
+  if (record?.status === 'failed') return 'failed'
+  if (record?.status === 'updated' && !auto_update_harnesses) return 'updated'
+  return 'none'
+}
+
+/**
+ * The kinds whose finished or failed result this section's summary actually speaks right now. The harness updates
+ * announcer cedes only these kinds to the summary, so a result the summary replaces with a newer version, a local
+ * check failure, or a checking state still speaks beside the rail card.
+ */
+export function installedAgentsOwnedKinds(state: InstalledAgentsState): ProviderKind[] {
+  return state.providers
+    .filter((provider) => ['failed', 'updated'].includes(installedAgentClause(provider, state.records.find((item) => item.kind === provider.kind), state)))
+    .map((provider) => provider.kind)
+}
+
 /**
  * Spoken summary for the Installed agents section. The status lines and
  * busy buttons are plain text with no live role, so the announcer is
@@ -93,7 +121,8 @@ const names = (list: string[]): string =>
  * are on, its toast is the single spoken source, so the updated clause
  * is skipped here.
  */
-export function installedAgentsSpoken({ providers, records, disabled, starting, failure, auto_update_harnesses }: InstalledAgentsState): string {
+export function installedAgentsSpoken(state: InstalledAgentsState): string {
+  const { providers, records, failure } = state
   if (!providers.length) return `${NO_AGENT_INFO}. ${NO_AGENT_INFO_DETAIL}`
   let available = 0
   let notAvailable = 0
@@ -106,18 +135,19 @@ export function installedAgentsSpoken({ providers, records, disabled, starting, 
   const events: string[] = []
   for (const provider of providers) {
     const name = provider.display_name
-    if (disabled?.includes(provider.kind)) { off++; continue }
-    if (!provider.available) { notAvailable++; continue }
-    available++
     const record = records.find((item) => item.kind === provider.kind)
-    const running = record?.status === 'waiting' || record?.status === 'updating'
-    if (failure?.kind === provider.kind) { events.push(failure.text); continue }
-    if (starting.includes(provider.kind) && !running) { checking.push(name); continue }
-    if (record?.status === 'waiting') { waiting.push(name); continue }
-    if (record?.status === 'updating') { updating.push(name); continue }
-    if (record?.update_available && record.latest_version) { events.push(`${name} ${record.latest_version} is out.`); continue }
-    if (record?.status === 'failed') { failed.push(name); continue }
-    if (record?.status === 'updated' && !auto_update_harnesses) updated.push(name)
+    switch (installedAgentClause(provider, record, state)) {
+      case 'off': off++; break
+      case 'not-available': notAvailable++; break
+      case 'failure': available++; if (failure) events.push(failure.text); break
+      case 'checking': available++; checking.push(name); break
+      case 'waiting': available++; waiting.push(name); break
+      case 'updating': available++; updating.push(name); break
+      case 'newer': available++; if (record) events.push(`${name} ${record.latest_version} is out.`); break
+      case 'failed': available++; failed.push(name); break
+      case 'updated': available++; updated.push(name); break
+      case 'none': available++; break
+    }
   }
   const counts = [`${available} available`]
   if (notAvailable) counts.push(`${notAvailable} not available`)
