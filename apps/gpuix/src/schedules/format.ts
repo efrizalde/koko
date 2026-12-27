@@ -169,10 +169,6 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   return { text: fitWords([timingShort(schedule.timing), names.project].join(' · '), max), tone: 'normal' }
 }
 
-/**
- * The short name of a daemon pause, from its reason: repeated permission blocks, or the kept thread moving.
- * The full reason, with the way out, is on the schedule's page.
- */
 /** What a finished one-time schedule's page says about its automatic removal (#1523). */
 export function cleanupNote(schedule: Pick<Schedule, 'cleanup_at'>): { title: string; body: string } | null {
   if (!schedule.cleanup_at) return null
@@ -182,6 +178,10 @@ export function cleanupNote(schedule: Pick<Schedule, 'cleanup_at'>): { title: st
   }
 }
 
+/**
+ * The short name of a daemon pause, from its reason: repeated permission blocks, or the kept thread moving.
+ * The full reason, with the way out, is on the schedule's page.
+ */
 export function pausedTitle(reason: string): string {
   return reason.startsWith('Paused after') ? 'Paused · needs permission' : 'Paused · its thread moved'
 }

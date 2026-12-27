@@ -3686,9 +3686,10 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
-  /** When the home daemon removes this finished one-time schedule and its run history (#1523), a grace period
-   *  after its last edit or run. Absent while it can still run or needs a person, and from older daemons. Its
-   *  threads and files are kept. */
+  /** When the home daemon removes this finished one-time schedule and its run history (#1523). The date is
+   *  persisted when it first becomes eligible, a full grace period ahead, and cleared by an edit, run or
+   *  pause. Absent while it can still run or needs a person, and from older daemons. Its threads and files
+   *  are kept. */
   cleanup_at?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;

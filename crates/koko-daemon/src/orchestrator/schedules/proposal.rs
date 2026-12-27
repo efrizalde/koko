@@ -248,8 +248,14 @@ impl Orchestrator {
 
     /// `schedules.mark_seen`: a person opened the schedule, so its failed runs are no longer news.
     pub fn schedule_mark_seen(&self, params: ScheduleRef) -> Result<Schedule> {
-        if !self.inner.store.schedule_mark_seen(params.id, Utc::now())? {
+        let now = Utc::now();
+        if !self.inner.store.schedule_mark_seen(params.id, now)? {
             return Err(ScheduleError::NotFound.into());
+        }
+        // Seeing the last unseen failure can make a finished schedule eligible: start its full grace now and
+        // return the persisted date, instead of leaving it dateless until the next sweep.
+        if let Some(schedule) = self.inner.store.schedule_get(params.id)? {
+            self.schedule_cleanup_anchor(&schedule, now)?;
         }
         self.publish_schedule(params.id);
         Ok(self.stamp(self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?))

@@ -1267,6 +1267,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN problem TEXT;
     COMMIT;
     ",
+    // Finished one-time schedule cleanup (#1523): the persisted removal date,
+    // set only when the schedule first becomes eligible so an upgrade backlog
+    // gets the full visible grace period. Edits, runs and pauses clear it.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN cleanup_after TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

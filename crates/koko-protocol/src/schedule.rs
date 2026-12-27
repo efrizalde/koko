@@ -218,10 +218,11 @@ pub struct Schedule {
     /// #299), worded for a person. Set by the home daemon while the wait lasts; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
-    /// When the home daemon removes this finished one-time schedule and its run history on its own (#1523): a
-    /// grace period after its last edit or run. Absent while it can still run or needs a person (paused, an
-    /// unseen failed run, a run still going, a proposal waiting) and for repository schedules. Computed, never
-    /// stored; its threads and files are kept.
+    /// When the home daemon removes this finished one-time schedule and its run history on its own (#1523).
+    /// The home daemon persists this date when the schedule first becomes eligible, a full grace period
+    /// ahead, and clears it on an edit, run or pause. Absent while it can still run or needs a person
+    /// (paused, an unseen failed run, a run still going, a proposal waiting) and for repository schedules.
+    /// Its threads and files are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_at: Option<DateTime<Utc>>,
     /// Where the kept thread went, when the schedule is paused because it moved: the thread to point the

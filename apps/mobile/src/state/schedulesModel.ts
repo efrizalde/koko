@@ -125,13 +125,13 @@ export function runHistoryLine(run: Pick<ScheduleRun, "started_at" | "late_note"
   return [whenLabel(run.started_at, now), run.late_note, run.reason ?? run.machine_name].filter(Boolean).join(" · ");
 }
 
-/** An agent's proposal (#770) whose current content nobody approved yet. */
 /** What a finished one-time schedule's page says about its automatic removal (#1523), as the desktop words it. */
 export function cleanupNote(schedule: Pick<Schedule, "cleanup_at">): string | null {
   if (!schedule.cleanup_at) return null;
   return `Done. Removed with its run history on ${shortDateFormat.format(new Date(schedule.cleanup_at))} unless you edit or run it. Its threads and files are kept.`;
 }
 
+/** An agent's proposal (#770) whose current content nobody approved yet. */
 export function waitingProposal(schedule: Pick<Schedule, "proposal">): boolean {
   return !!schedule.proposal && !proposalApproved(schedule.proposal);
 }
