@@ -10,8 +10,12 @@ pub fn page(y: f64, height: f64, top: f64, bottom: f64, state: i32, compact: u32
     if state == 0 { return if gap <= size * 0.75 { 1 } else { 0 } }
     if state == 1 { return if gap <= size * 3.75 { 1 } else { 0 } }
     if gap > size * 3.0 { return -2 }
-    // Returning pages already have a measured placeholder.
-    let lead = if compact == 0 { size * 0.75 } else { size * 0.4 }
+    // Measured pages can return later. Keep at least one 100 px wheel step.
+    let lead = if compact == 0 {
+        size * 0.75
+    } else {
+        if size < 800.0 { 100.0 } else { size * 0.125 }
+    }
     if state < 0 { return if gap <= lead { 1 } else { state } }
     // Keep GPUIX's 96 px paint guard. 3 = above, 4 = below.
     if gap <= lead + 96.0 { return 2 }

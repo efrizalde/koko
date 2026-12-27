@@ -95,12 +95,12 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     scroll(1700)
     scroll(3000)
     // Page 0 travelled farther than three screens after release. Its
-    // return now waits for the 328 px lead, instead of the initial 615.
+    // return now waits for the 102.5 px lead, instead of the initial 615.
     scroll(590)
     expect(mounted.has(0)).toBe(false)
-    scroll(589)
+    scroll(363)
     expect(mounted.has(0)).toBe(false)
-    scroll(588)
+    scroll(362.5)
     expect(mounted.has(0)).toBe(true)
     scroll(0)
     expect(mounted.has(140)).toBe(false)
@@ -123,12 +123,19 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
 test('Blood and the fallback agree at both viewport edges and every retention boundary', () => {
   const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasmPath)))
   const page = wasm.exports.koko_work_page as typeof pageStateFallback
-  for (const viewport of [0, 360, 820.5]) {
+  // Short panes keep a full 100 px step. A jump straight into the
+  // viewport bypasses prefetch, even if the page was released far away.
+  expect(page(461, 260, 0, 360, -2, 1)).toBe(-2)
+  expect(page(460, 260, 0, 360, -2, 1)).toBe(1)
+  expect(page(300, 260, 0, 360, -2, 1)).toBe(2)
+  expect(page(461, 260, 0, 360, 0, 1)).toBe(1)
+  for (const viewport of [0, 360, 799, 800, 820.5, 1440]) {
     const top = 60
     const bottom = top + viewport
     const size = Math.max(viewport, 480)
+    const lead = Math.max(100, size / 8)
     for (const state of [-2, -1, 0, 1, 2, 3, 4]) {
-      for (const boundary of [0, 0.4 * size, 0.4 * size + 96, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
+      for (const boundary of [0, lead, lead + 96, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
         for (const offset of [-0.25, 0, 0.25]) {
           const gap = boundary + offset
           for (const y of [top - gap - 260, bottom + gap]) {

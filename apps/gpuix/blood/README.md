@@ -40,9 +40,11 @@ that has not reached the viewport can travel three screens back from that
 boundary before it unmounts. Once seen, it leaves at three screens.
 
 When a trailing page travels more than three screens away, that work window
-switches to a 0.4-screen lead for previously measured pages. New pages keep
-the full lead so the client can correct their height estimates before they
-enter view. On prefetch, seen pages on the opposite side can leave in the
+brings measured pages back one eighth of a screen ahead, with a minimum
+of 100 px. New pages keep the full lead so the client can correct their
+height estimates before they enter view.
+
+On prefetch, seen pages on the opposite side can leave in the
 same update beyond the return lead plus GPUIX's 96 px paint guard. Selection,
 focus and find overrides stay in React.
 The TypeScript fallback uses the same boundaries.
