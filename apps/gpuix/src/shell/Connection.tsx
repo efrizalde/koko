@@ -35,6 +35,7 @@ import { isCompleted, useFlow } from '../onboarding/flow.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { recoverSettings, settingsRejection, setSettingsRejection, subscribeSettingsRejection } from './settingsRecovery.ts'
+import { settingsRecoverySpoken } from './settingsRecoverySpoken.ts'
 
 
 
@@ -268,30 +269,61 @@ export function Welcome({ kind }: { kind: WelcomeKind }) {
 }
 
 /** The unavailable startup surface: the settings diagnosis with its recovery offer when that is why
- * the daemon is down (#84), else the plain line. Declining leaves the file untouched. */
+ * the daemon is down (#84), else the plain line. Declining leaves the file untouched. The card mounts
+ * with its words and its settled lines are plain labels, so one polite live region speaks them
+ * (`settingsRecoverySpoken.ts`); the busy spinner is decorative beside it. */
 function Unavailable() {
   const t = useTheme()
   const rejection = useSyncExternalStore(subscribeSettingsRejection, settingsRejection)
   const [phase, setPhase] = useState<'idle' | 'confirming' | 'busy' | 'done'>('idle')
   const [backup, setBackup] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [spoken, setSpoken] = useState('')
+  const recovering = useRef(false)
+  const line = !rejection ? settingsRecoverySpoken({ phase: 'unavailable' })
+    : phase === 'done' && backup ? settingsRecoverySpoken({ phase: 'done', backup })
+    : phase === 'busy' ? settingsRecoverySpoken({ phase: 'busy' })
+    : phase === 'confirming' ? settingsRecoverySpoken({ phase: 'confirming' })
+    : error ? settingsRecoverySpoken({ phase: 'failed', error })
+    : settingsRecoverySpoken({ phase: 'idle', reason: rejection.diagnosis.reason })
+  const lineKey = `${phase}:${attempt}:${line}`
+  // Clearing first makes the opening line speak after mount, and a repeat
+  // failure with the same words speak again through the busy line.
+  useEffect(() => {
+    setSpoken('')
+    const timer = setTimeout(() => setSpoken(line), 50)
+    return () => clearTimeout(timer)
+  }, [lineKey, line])
+  const announcer = (
+    <div testId="settings-recovery-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  )
   if (!rejection) return (
-    <Label color={t.textSecondary} size={14} lineHeight={20}>
-      This environment is unavailable. Reconnect or choose another machine.
-    </Label>
+    <>
+      {announcer}
+      <Label color={t.textSecondary} size={14} lineHeight={20}>
+        This environment is unavailable. Reconnect or choose another machine.
+      </Label>
+    </>
   )
   const { diagnosis } = rejection
   const recover = async () => {
+    if (recovering.current) return
+    recovering.current = true
+    setAttempt((count) => count + 1)
     setPhase('busy'); setError(null)
     try {
       const result = await recoverSettings(rejection)
       setBackup(result.backup); setPhase('done')
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure)); setPhase('idle')
+    } finally {
+      recovering.current = false
     }
   }
   return (
     <div testId="settings-rejected" style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 480, maxWidth: '100%', paddingLeft: 20, paddingRight: 20, paddingTop: 18, paddingBottom: 16, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover }}>
+      {announcer}
       <Label color={t.text} size={15} lineHeight={20} weight={600}>Koko cannot start: settings file rejected</Label>
       <Label color={t.textSecondary} size={13} lineHeight={19}>{diagnosis.reason}</Label>
       <Label color={t.textSecondary} size={12} lineHeight={17} style={{ overflowWrap: 'anywhere' } as never}>{diagnosis.path}</Label>
@@ -314,7 +346,7 @@ function Unavailable() {
           </Label>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
             <Button testId="settings-recover-cancel" variant="ghost" disabled={phase === 'busy'} onClick={() => setPhase('idle')}>Cancel</Button>
-            <Button testId="settings-recover-confirm" variant="primary" busy={phase === 'busy'} onClick={() => void recover()}>Back up and reset</Button>
+            <Button testId="settings-recover-confirm" variant="primary" busy={phase === 'busy'} busyLabel={null} onClick={() => void recover()}>Back up and reset</Button>
           </div>
         </>
       ) : (

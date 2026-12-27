@@ -14,7 +14,8 @@ import { EASE_OUT, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { DURATION, Rise, ZOOM } from '../motion/kit.tsx'
 import { alpha } from './kit.tsx'
 import { useFresh } from './motion.tsx'
-import { usePaneAccess } from '../state.ts'
+import { getPane, usePaneAccess } from '../state.ts'
+import { imageTaker } from '../composer/imageTarget.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { useImageFiles } from './imageFiles.ts'
 import { useAssetSource } from './assetSource.ts'
@@ -182,6 +183,8 @@ function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact
   // for: a tile repainted with a new version of the file (`ThreadImage.tsx`) fetches its original again.
   const [fetched, setFetched] = useState<{ for: string; src: string } | null>(null)
   const fullSrc = fetched?.for === source ? fetched.src : null
+  // Read as the preview opens: the composer for the chat this pane shows, or its new chat composer.
+  const attachTo = viewer.open ? imageTaker(pane.id, getPane(pane.id)?.selectedId) : null
   useEffect(() => {
     if (!viewer.open || !loadFull || fullSrc) return
     let alive = true
@@ -211,7 +214,8 @@ function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact
         if (restoreFocus) restoreFocus(trigger.id)
         else renderer.focusElement?.(trigger.id)
       }
-    }} onClose={viewer.hide} onOpenInTab={() => openTabFromPane(pane.id, { kind: 'image', source: tabSource ?? source, label })} />}
+    }} onClose={viewer.hide} onOpenInTab={() => openTabFromPane(pane.id, { kind: 'image', source: tabSource ?? source, label })}
+      onAttach={attachTo ? (image) => { attachTo.add(image); return attachTo.focus } : undefined} />}
     </>
   )
 }

@@ -85,6 +85,7 @@ import { pressRow } from '../shell/motion.ts'
 import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
+import { worktreeFoldKey } from './worktreeGroups.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** `DisclosureChevron`: a chevron that turns down with its content (220 ms, `motion/Chevron.tsx`). Rows re-export it for their callers. */
@@ -407,6 +408,7 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
   const hideEmptyProjects = useNav((s) => s.hideEmptyProjects)
+  const groupByWorktree = useNav((s) => s.groupByWorktree)
   const threads = useApp((s) => s.threads)
   const unread = useNav((s) => s.unread)
   // Fixed in the header either way, dimmed when a sweep would clear nothing:
@@ -477,6 +479,8 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
                   <MenuSeparator />
                   <MenuCheckboxItem id="hide-empty-projects" testId="filter-hide-empty-projects" label="Hide empty projects" checked={hideEmptyProjects}
                     onCheckedChange={(checked) => setNav({ hideEmptyProjects: checked })} />
+                  <MenuCheckboxItem id="group-by-worktree" testId="filter-group-by-worktree" label="Group by worktree" checked={groupByWorktree}
+                    onCheckedChange={(checked) => setNav({ groupByWorktree: checked })} />
                 </>
               )}
               {agents.length > 1 && (
@@ -1443,7 +1447,7 @@ export const ChildRow = memo(function ChildRow({
             <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
           )}
           {canStopDelegation(thread) && (
-            <MenuItem id="stop-delegated" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'threads.interrupt', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+            <MenuItem id="stop-delegated" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'threads.interrupt', { thread_id: thread.id, seen_through: thread.last_seq }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
           )}
           {delegated && <MenuItem id="archive" icon={N.archive} motion="archive" label="Archive" onSelect={() => void archiveThread(thread.id)} />}
         </ContextMenu>
@@ -1501,6 +1505,42 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
 })
 
 /** The Older group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
+/** Fold or unfold one worktree cluster (#267); the choice is kept across restarts. */
+export function toggleWorktreeFold(projectId: string, cluster: string) {
+  markDisclosure()
+  const key = worktreeFoldKey(projectId, cluster)
+  const folded = { ...getNav().worktreeFolded }
+  if (folded[key]) delete folded[key]
+  else folded[key] = true
+  setNav({ worktreeFolded: folded })
+}
+
+/** A worktree's cluster heading inside its project: the branch, and how many chats run there. */
+export const WorktreeRow = memo(function WorktreeRow({ rowKey, projectId, cluster, label, count, open, kb, cursorFocused }: { rowKey: string; projectId: string; cluster: string; label: string; count: number; open: boolean; kb?: RowKeyboard; cursorFocused?: boolean }) {
+  const t = useTheme()
+  const rowFocus = useRowFocus(kb, rowKey, {}, cursorFocused)
+  const chats = count === 1 ? '1 chat' : `${count} chats`
+  return (
+    <div style={{ paddingTop: 2, ...INSET }}>
+      <div
+        testId={`worktree-${projectId}-${label}`}
+        ref={(el) => kb?.registerRef(rowKey, el)}
+        {...rowFocus.props}
+        aria-label={`Worktree ${label}, ${chats}, ${open ? 'expanded' : 'collapsed'}`}
+        onClick={() => toggleWorktreeFold(projectId, cluster)}
+        style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 28, paddingLeft: rowIndent(0), paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
+      >
+        <div style={markSlot}>
+          <Chevron open={open} size={12} color={muted(t, 0.65)} />
+        </div>
+        <Icon source={N.worktree} size={13} color={muted(t, 0.58)} />
+        <Label color={muted(t, 0.72)} truncate>{label}</Label>
+        {!open && <Label color={muted(t, 0.5)} size={12}>{String(count)}</Label>}
+      </div>
+    </div>
+  )
+})
+
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)

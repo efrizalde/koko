@@ -245,7 +245,13 @@ pub(super) fn input_parts(message: &UserMessage, skills: &[String]) -> Vec<Value
     }
     let mut parts = Vec::new();
     let mut prose = String::new();
-    for part in &message.parts {
+    let command_at = command_part(message);
+    let mut typed = None;
+    for (at, part) in message.parts.iter().enumerate() {
+        if command_at == Some(at) {
+            flush(&mut prose, &mut parts);
+            typed = Some(parts.len());
+        }
         match part {
             ContentPart::Text { text } => prose.push_str(text),
             ContentPart::FileMention { path } => prose.push_str(&format!("@{path}")),
@@ -276,15 +282,33 @@ pub(super) fn input_parts(message: &UserMessage, skills: &[String]) -> Vec<Value
         }
     }
     flush(&mut prose, &mut parts);
-    let command = parts.first().and_then(|part| part["text"].as_str()).and_then(split_command);
-    if let Some((name, arguments)) = command.filter(|(name, _)| skills.iter().any(|skill| skill == name)) {
+    if let Some(typed) = typed.and_then(|at: usize| parts.get_mut(at))
+        && let Some((name, arguments)) = typed["text"].as_str().and_then(split_command)
+        && skills.iter().any(|skill| skill == name)
+    {
         let mut skill = json!({ "type": "skill", "selector": name });
         if !arguments.is_empty() {
             skill["arguments"] = json!(arguments);
         }
-        parts[0] = skill;
+        *typed = skill;
     }
     parts
+}
+
+/// The part that starts with a slash command. Only text parts can come before it: Koko puts what a mode or an
+/// earlier session adds ahead of what the person typed, each in a part of its own.
+pub(super) fn command_part(message: &UserMessage) -> Option<usize> {
+    let texts = message.parts.iter().map_while(|part| if let ContentPart::Text { text } = part { Some(text) } else { None });
+    texts.enumerate().find(|(_, text)| text.trim_start().starts_with('/')).map(|(at, _)| at)
+}
+
+/// How the texts start that Koko puts ahead of a message for that turn only: its mode, the chat's goal, how late a
+/// scheduled run is, and what `@Computer` asks for.
+const ONE_TURN: [&str; 4] = ["[Koko interaction mode:", "[Koko thread goal]", "Timing note: this scheduled run", "[@Computer]"];
+
+/// Whether a part Koko put ahead of a message says nothing about later ones.
+pub(super) fn of_one_turn(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Text { text } if ONE_TURN.iter().any(|start| text.starts_with(start)))
 }
 
 /// The name and the rest of a message that starts with a slash command.
