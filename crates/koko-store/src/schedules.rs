@@ -644,13 +644,21 @@ impl Store {
 
     /// Move a stored due time the timing itself would never produce (written
     /// under a clock that was ahead) back to the recalculated one, only while
-    /// the row still holds the due time that was read: a pause or an edit in
-    /// between wins.
-    pub fn schedule_recalculate_next(&self, id: ScheduleId, expected: DateTime<Utc>, next: DateTime<Utc>) -> Result<bool> {
+    /// the row is still the one that was read (`expected_updated_at`) and
+    /// still runnable: a pause or an edit in between wins, even one that
+    /// lands on the same due time, and an unapproved row stays inert.
+    pub fn schedule_recalculate_next(
+        &self,
+        id: ScheduleId,
+        expected: DateTime<Utc>,
+        expected_updated_at: DateTime<Utc>,
+        next: DateTime<Utc>,
+    ) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE schedules SET next_run_at = ?3, cleanup_after = NULL WHERE id = ?1 AND enabled = 1 AND next_run_at = ?2",
-                params![id.to_string(), ts(expected), ts(next)],
+                "UPDATE schedules SET next_run_at = ?3, cleanup_after = NULL
+                 WHERE id = ?1 AND enabled = 1 AND runnable = 1 AND next_run_at = ?2 AND updated_at = ?4",
+                params![id.to_string(), ts(expected), ts(next), ts(expected_updated_at)],
             )? == 1)
         })
     }
@@ -824,6 +832,109 @@ mod tests {
         assert!(!store.schedule_cleanup_anchor(schedule.id, resumed.updated_at, cleanup).unwrap());
         assert!(!store.schedule_delete_if_unchanged(schedule.id, resumed.updated_at, None).unwrap());
         assert!(store.schedule_get(schedule.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn recalculating_a_due_time_loses_to_a_pause_a_same_due_edit_and_an_unapproved_row() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-recalc', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let read_at = at("2026-11-29T10:00:00Z");
+        let stored = at("2026-12-29T09:00:00Z");
+        let recalculated = at("2026-11-30T09:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Daily".into(),
+            prompt: "Check CI".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "09:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::RunOnce,
+            enabled: true,
+            next_run_at: Some(stored),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: read_at,
+            updated_at: read_at,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            cleanup_at: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let recalculate =
+            |expected_updated_at| store.schedule_recalculate_next(schedule.id, stored, expected_updated_at, recalculated).unwrap();
+
+        // A pause after the read wins, even keeping the same due time, and a
+        // paused row refuses the move outright.
+        let paused = Schedule { enabled: false, updated_at: at("2026-11-29T11:00:00Z"), ..schedule.clone() };
+        assert!(store.schedule_save(&paused).unwrap());
+        assert!(!recalculate(read_at), "the pause landed after the read");
+        assert!(!recalculate(paused.updated_at), "a paused row is not moved");
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(stored));
+
+        // An edit after the read wins even when it lands on the same due
+        // time: the timing became one-time picked at exactly the stored
+        // instant, so only the row version tells the rows apart.
+        let resumed = Schedule { enabled: true, updated_at: at("2026-11-29T12:00:00Z"), ..paused.clone() };
+        assert!(store.schedule_save(&resumed).unwrap());
+        let edited = Schedule { timing: ScheduleTiming::Once { at: stored }, updated_at: at("2026-11-29T13:00:00Z"), ..resumed.clone() };
+        assert!(store.schedule_save(&edited).unwrap());
+        assert!(!recalculate(resumed.updated_at), "the same-due-time edit landed after the read");
+        let kept = store.schedule_get(schedule.id).unwrap().unwrap();
+        assert_eq!(kept.next_run_at, Some(stored), "the picked time stays");
+        assert_eq!(kept.timing, ScheduleTiming::Once { at: stored });
+
+        // An unapproved row is inert: even the exact row that was read is
+        // not moved until a person approves its content.
+        let proposal = ScheduleProposal {
+            thread_id: Uuid::now_v7(),
+            proposed_at: read_at,
+            revision: 1,
+            content_hash: "aa".into(),
+            approved_hash: None,
+        };
+        let unapproved = Schedule {
+            timing: ScheduleTiming::Daily { time: "09:00".into() },
+            proposal: Some(proposal.clone()),
+            updated_at: at("2026-11-29T14:00:00Z"),
+            ..edited.clone()
+        };
+        assert!(store.schedule_save(&unapproved).unwrap());
+        assert!(!recalculate(unapproved.updated_at), "an unapproved row stays inert");
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(stored));
+
+        // Approved for exactly its content, the same move lands.
+        let approved = Schedule {
+            proposal: Some(ScheduleProposal { approved_hash: Some("aa".into()), ..proposal }),
+            updated_at: at("2026-11-29T15:00:00Z"),
+            ..unapproved.clone()
+        };
+        assert!(store.schedule_save(&approved).unwrap());
+        assert!(recalculate(approved.updated_at));
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(recalculated));
     }
 
     #[test]

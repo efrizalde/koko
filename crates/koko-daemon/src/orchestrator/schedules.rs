@@ -1513,7 +1513,7 @@ impl Orchestrator {
                 Err(_) => continue,
             };
             if let Some(next) = recalculated
-                && self.inner.store.schedule_recalculate_next(schedule.id, stored, next)?
+                && self.inner.store.schedule_recalculate_next(schedule.id, stored, schedule.updated_at, next)?
             {
                 tracing::info!(schedule = %schedule.id, "a schedule due time written under an ahead clock was recalculated");
                 schedule.next_run_at = Some(next);

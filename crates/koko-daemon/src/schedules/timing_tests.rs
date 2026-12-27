@@ -152,6 +152,10 @@ fn a_due_time_written_under_an_ahead_clock_is_recalculated() {
     // it, stay put: a small gap self-heals at the next firing.
     assert_eq!(recalculated(&daily("09:00"), "2026-11-30T09:00:00Z"), None);
     assert_eq!(recalculated(&daily("09:00"), "2026-11-30T09:30:00Z"), None);
+    // The grace edge itself: exactly one hour past the expected time stays,
+    // one second further pulls back to it.
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-30T10:00:00Z"), None);
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-30T10:00:01Z"), Some(utc("2026-11-30T09:00:00Z")));
     // A due or past time is the firing path's business, never recalculated.
     assert_eq!(recalculated(&daily("09:00"), "2026-11-29T09:00:00Z"), None);
     // A one-time schedule keeps its picked time however far out it is.
