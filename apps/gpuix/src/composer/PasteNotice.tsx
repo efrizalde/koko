@@ -1,3 +1,4 @@
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { formatBytes } from '../../../../packages/koko-client/src/textPreview.ts'
 import { Button } from '../kit/Button.tsx'
 import { Icon } from '../icons.tsx'
@@ -5,6 +6,44 @@ import { Label, useTheme } from '../ui.tsx'
 import { pasteInk } from './token-icons.ts'
 import { G } from './glyphs.ts'
 import { pastePreview, type LargePaste } from './largePaste.ts'
+import {
+  claimPasteSpoken,
+  deliverPasteSpoken,
+  finishPasteSpoken,
+  pasteSpokenHead,
+  releasePasteSpoken,
+  subscribePasteSpoken,
+} from './pasteNoticeSpoken.ts'
+
+/**
+ * The one spoken source for large-paste results, mounted with the composer
+ * whether a notice is showing or not. Each queued line clears first, then
+ * lands, so a repeat speaks again. Leaving before a line lands hands it to
+ * the remaining or returning composer; leaving after it lands never repeats it.
+ */
+export function PasteNoticeAnnouncer({ identity }: { identity: string }) {
+  const owner = useId()
+  const head = useSyncExternalStore(subscribePasteSpoken, () => pasteSpokenHead(identity))
+  const [shown, setShown] = useState('')
+  useEffect(() => {
+    if (!head || !claimPasteSpoken(head.id, owner)) return
+    setShown('')
+    const land = setTimeout(() => {
+      setShown(head.line)
+      deliverPasteSpoken(head.id, owner)
+    }, 50)
+    const done = setTimeout(() => finishPasteSpoken(head.id, owner), 150)
+    return () => {
+      clearTimeout(land)
+      clearTimeout(done)
+      releasePasteSpoken(head.id, owner)
+    }
+  }, [head?.id, head?.line, owner])
+  return (
+    <div testId="paste-notice-announcer" role="status" aria-live="polite" aria-label={shown}
+      style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  )
+}
 
 export function PasteNotice({ paste, name, token, onPreview, onInline, onKeep, onRemove }: {
   paste: LargePaste

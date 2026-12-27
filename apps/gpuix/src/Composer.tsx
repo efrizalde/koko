@@ -155,7 +155,8 @@ import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret
 import { uploadMediaType } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
 import { pastedTextName, restorePastedText, scanLargePaste, withPasteToken, type LargePaste, type PasteTokenEdit } from './composer/largePaste.ts'
-import { PasteNotice } from './composer/PasteNotice.tsx'
+import { PasteNotice, PasteNoticeAnnouncer } from './composer/PasteNotice.tsx'
+import { offerPasteSpoken } from './composer/pasteNoticeSpoken.ts'
 import { BranchNotice } from './composer/BranchNotice.tsx'
 import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
@@ -1220,6 +1221,9 @@ export function ComposerView(input: ComposerViewProps) {
   // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
   type Notice = { paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit }
   const [pasteNotices, setPasteNotices] = useState<Notice[]>([])
+  // Spoken paste results wait for this exact composer: pane, thread or project, and the
+  // thread's machine. A draft keeps its identity across a machine switch, so its line follows.
+  const pasteIdentity = JSON.stringify([props.draftKey, props.currentThreadId ?? '', props.projectId ?? '', props.thread?.machineId ?? (props.currentThreadId ? getPane(pane.id)?.machineId ?? '' : '')])
   const dismissPaste = (hash: string) => setPasteNotices(list => list.filter(n => n.hash !== hash))
   const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
@@ -2284,6 +2288,7 @@ export function ComposerView(input: ComposerViewProps) {
     setUploading((n) => n + 1)
     setError(null)
     setPasteNotices(list => [...list, { paste, name, hash, edit: placed.edit }])
+    offerPasteSpoken(pasteIdentity, { kind: 'attached', token: `@${label}`, bytes: paste.bytes })
     const machine = uploadTo
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
@@ -2294,6 +2299,7 @@ export function ComposerView(input: ComposerViewProps) {
         setError(problemLine(e, { action: 'attach the pasted text' }))
         dismissPaste(hash)
         setText((current) => restorePastedText(current, paste, placed.edit))
+        offerPasteSpoken(pasteIdentity, { kind: 'restored' })
       }
     } finally { pendingUploads.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
   }
@@ -2367,6 +2373,7 @@ export function ComposerView(input: ComposerViewProps) {
     setAttachments(list => list.filter(a => a.hash !== notice.hash))
     dismissPaste(notice.hash)
     setText(current => inline ? restorePastedText(current, notice.paste, notice.edit) : withoutAttachment(current, notice.edit.token.slice(1)))
+    offerPasteSpoken(pasteIdentity, { kind: inline ? 'inline' : 'removed', token: notice.edit.token })
     focusEditor()
   }
 
@@ -2852,10 +2859,11 @@ export function ComposerView(input: ComposerViewProps) {
             {/* Four compact rows. Larger batches scroll independently of the editor. */}
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
               {/* A pending paste notice always shows, compact tray or not: the conversion is never silent and the inline undo stays one click away. Its file is left out of the strip and tray above, so it has one row and one remove control. */}
+              <PasteNoticeAnnouncer identity={pasteIdentity} />
               {notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
                 onPreview={file ? () => setTextPreviewId(file.id) : undefined}
                 onInline={() => finishPaste(notice, true)}
-                onKeep={() => { dismissPaste(notice.hash); focusEditor() }}
+                onKeep={() => { dismissPaste(notice.hash); offerPasteSpoken(pasteIdentity, { kind: 'kept', token: notice.edit.token }); focusEditor() }}
                 onRemove={() => finishPaste(notice, false)} />)}
               {attachmentTray}
             </div>
