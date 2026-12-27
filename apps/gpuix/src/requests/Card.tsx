@@ -185,13 +185,13 @@ export function RequestBody({ children, style }: { children: ReactNode; style?: 
 }
 
 /** The line that replaces the rows while Koko waits (spinner, what it waits for, the time left), or the green "continuing" line. */
-export function StatusRow({ tone = 'wait', label, trailing, testId }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string }) {
+export function StatusRow({ tone = 'wait', label, trailing, testId, live = true }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; /** False when another surface already speaks this status. */ live?: boolean }) {
   const k = useCardTokens()
   const done = tone === 'done'
   return (
-    <div testId={testId} role="status" aria-label={label} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
+    <div testId={testId} role={live ? 'status' : undefined} aria-label={live ? label : undefined} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} />}
+        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} label={null} />}
       </div>
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{label}</Label>
       {trailing}
@@ -457,7 +457,7 @@ export function DigitKey({ n, highlighted }: { n: number | string; highlighted: 
  * gutter, so the tint runs from x 8 with radius 10 (18 − 8); the lead (digit, checkbox) is centred in a 24 column at x 16, and the
  * label starts at x 50, the header title's edge; trailing glyphs end at W − 16.
  */
-export function OptionRow({ n, label, description, quiet = false, highlighted, dim, sending, sendingLabel, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
+export function OptionRow({ n, label, description, quiet = false, highlighted, dim, sending, sendingLive = true, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
   n?: number
   label: Part[]
   /** A small capsule after the label ("Default"). */
@@ -467,8 +467,8 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
   quiet?: boolean
   dim?: boolean
   sending?: boolean
-  /** Null makes the sending spinner decorative, for a card whose announcer owns the busy line. */
-  sendingLabel?: string | null
+  /** False when a card announcer already speaks this sending state. */
+  sendingLive?: boolean
   onClick: () => void
   testId?: string
   /** Under the label, inside the row (the decline note field). */
@@ -530,7 +530,7 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
         {children}
       </div>
       {sending
-        ? sendingLabel === null ? <div aria-hidden style={{ display: 'flex', flexShrink: 0 }}><Spinner size={14} color={k.highlightFg} /></div> : <Spinner size={14} color={k.highlightFg} label={sendingLabel} />
+        ? <Spinner size={14} color={k.highlightFg} label={sendingLive ? undefined : null} />
         : highlighted && enterHint && !children && !editing ? <Label color={k.highlightFg} size={13} lineHeight={18}>↵</Label> : null}
     </div>
   )

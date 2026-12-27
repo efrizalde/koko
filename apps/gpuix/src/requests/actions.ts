@@ -14,7 +14,8 @@ import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
 import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { getCardUi, patchCardUi } from './ui.ts'
+import { silenceApprovalSpoken } from './approvalSpoken.ts'
+import { claimCardSend, getCardUi, patchCardUi } from './ui.ts'
 
 /** The daemon's summoned cards (sign-in, password prompt, macOS permission): each draws and routes its own rows. */
 export const SUMMONED_TOOLS: ReadonlySet<string> = new Set([LOGIN_REQUEST_TOOL, PROMPT_REQUEST_TOOL, PERMISSION_REQUEST_TOOL])
@@ -45,13 +46,14 @@ export function cardFor(approval: ApprovalRequest): CardModel | null {
 export const SEND_ERROR = 'Unable to send your choice. Check the connection and pick again.'
 
 async function send(approval: ApprovalRequest, decision: ApprovalDecision, row: number, then?: () => void) {
-  patchCardUi(approval.id, { sending: row, error: '', note: false })
+  // One synchronous claim across panes: a decline note sent from both panes sends once.
+  if (!claimCardSend(approval.id, row)) return
   try {
     await respondApproval(approval.id, decision)
     then?.()
-  } catch (e) {
+  } catch {
+    // The card's exact error line is the one failure surface, spoken by its announcer. No toast repeats it.
     patchCardUi(approval.id, { sending: null, error: SEND_ERROR })
-    reportError('Unable to respond', e)
   }
 }
 
@@ -73,7 +75,7 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
 /** The decline note went in (Return): a deny that carries the note; harnesses that drop it get it as the next message. */
 export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note: string, keyboard: boolean) {
   const card = cardFor(approval)
-  if (!card) return
+  if (!card || getCardUi(approval.id).sending !== null) return
   const reason = note.trim()
   if (keyboard) keyboardAnswer()
   const decision: ApprovalDecision = reason ? { decision: 'deny', reason } : { decision: 'deny' }
@@ -119,7 +121,7 @@ export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key
   if (key === 'enter') return chooseRow(approval, Math.min(ui.highlight, (cardFor(approval)?.rows.length ?? 1) - 1), true)
   if (key === 'escape') {
     if (overlayOwnsEscape()) return false
-    if (ui.sending === null) cancelTurn(threadId)
+    if (ui.sending === null) { silenceApprovalSpoken(approval.id); cancelTurn(threadId) }
     return true
   }
   return false

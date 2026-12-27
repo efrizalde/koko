@@ -13,7 +13,11 @@
 // a claimant leaving before delivery hands it to a remaining card, and a
 // delivered line holds for a beat before the next line can clear it, so a
 // fast failure cannot cut the sending line off. Sending supersedes an
-// undelivered ask: the person has already answered it.
+// undelivered ask: the person has already answered it. Closing the
+// decline note or cancelling the turn silences an undelivered prompt, so
+// it cannot speak after the state it named has gone. The failure line is
+// the card's own exact words, the one spoken failure source: no toast
+// repeats it.
 import type { CardModel } from './model.ts'
 
 const rowWords = (card: CardModel, index: number): string => {
@@ -76,6 +80,8 @@ interface ApprovalLine {
 
 interface ApprovalEntry {
   askKey: string
+  /** The current ask reached a screen reader, so the answer floor lifting needs only its short ready line. */
+  askDelivered: boolean
   noteOpen: boolean
   highlight: number | null
   expanded: boolean | null
@@ -116,7 +122,7 @@ function setEntry(id: string, entry: ApprovalEntry): void {
   notify()
 }
 
-const emptyEntry = (): ApprovalEntry => ({ askKey: '', noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', queue: [], nextLine: 1 })
+const emptyEntry = (): ApprovalEntry => ({ askKey: '', askDelivered: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', queue: [], nextLine: 1 })
 
 function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: LineKind[] = []): ApprovalEntry {
   const queue = entry.queue.filter(line => line.delivered || !supersede.includes(line.kind))
@@ -124,11 +130,17 @@ function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: Lin
   return { ...entry, queue, nextLine: entry.nextLine + 1 }
 }
 
-/** Offer the ask once per card shape. `force` re-offers it, as when the decline note closes back to the choices. */
-export function offerApprovalAsk(id: string, key: string, text: string, force = false): void {
+/**
+ * Offer the ask once per card shape. `force` re-offers it, as when the decline note closes back to the choices.
+ * `floor` names the same card while its answer floor held: when that ask already delivered, lifting the floor
+ * speaks only `floor.ready`, and when it never delivered the full ask replaces it, choices included, instead
+ * of a ready line for a question nobody heard.
+ */
+export function offerApprovalAsk(id: string, key: string, text: string, force = false, floor?: { key: string; ready: string }): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (!force && entry.askKey === key) return
-  setEntry(id, push({ ...entry, askKey: key }, 'ask', text, ['ask']))
+  const readyOnly = !force && floor !== undefined && entry.askKey === floor.key && entry.askDelivered
+  setEntry(id, push({ ...entry, askKey: key, askDelivered: readyOnly }, 'ask', readyOnly ? floor.ready : text, ['ask', 'note', 'highlight', 'expanded']))
 }
 
 /**
@@ -139,8 +151,9 @@ export function offerApprovalAsk(id: string, key: string, text: string, force = 
 export function offerApprovalNote(id: string, open: boolean, text: string): boolean {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.noteOpen === open) return false
-  if (open) setEntry(id, push({ ...entry, noteOpen: true }, 'note', text, ['ask', 'highlight']))
-  else setEntry(id, { ...entry, noteOpen: false })
+  if (open) setEntry(id, push({ ...entry, noteOpen: true }, 'note', text, ['ask', 'highlight', 'expanded']))
+  // Closing silences an undelivered prompt: the choices are current again, and the caller re-offers the ask.
+  else setEntry(id, { ...entry, noteOpen: false, queue: entry.queue.filter(line => line.delivered || line.kind !== 'note') })
   return !open
 }
 
@@ -152,13 +165,13 @@ export function offerApprovalHighlight(id: string, index: number, text: string):
   setEntry(id, push({ ...entry, highlight: index }, 'highlight', text, ['highlight']))
 }
 
-/** Track the highlight without speaking it, while another phase owns the line. */
+/** Track the highlight without speaking it, while sending or the decline note owns the line. An error phase still speaks moves: the rows stay answerable. */
 export function syncApprovalHighlight(id: string, index: number): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.highlight !== index) setEntry(id, { ...entry, highlight: index })
 }
 
-/** The clamped well opened or closed. The first sighting stays silent, as with the highlight. */
+/** The clamped well opened or closed, in any phase: the toggle works while sending, after a failure, and with the note open. The first sighting stays silent, as with the highlight. */
 export function offerApprovalExpanded(id: string, expanded: boolean): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.expanded === expanded) return
@@ -170,14 +183,32 @@ export function offerApprovalExpanded(id: string, expanded: boolean): void {
 export function offerApprovalBusy(id: string, row: number, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.busyRow === row) return
-  setEntry(id, push({ ...entry, busyRow: row, error: '', noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'error']))
+  setEntry(id, push({ ...entry, busyRow: row, error: '', noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'busy', 'error']))
 }
 
-/** The exact visible failure. The next press may retry, so the busy row is released. */
+/**
+ * The exact visible failure, the one spoken failure source. It queues behind the sending line, delivered or
+ * not, and supersedes highlight or expanded feedback queued while sending, so neither delays the failure.
+ * The next press may retry, so the busy row is released.
+ */
 export function offerApprovalError(id: string, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.error === text && entry.busyRow === null) return
-  setEntry(id, push({ ...entry, busyRow: null, error: text }, 'error', text))
+  setEntry(id, push({ ...entry, busyRow: null, error: text }, 'error', text, ['highlight', 'expanded']))
+}
+
+/**
+ * The turn was cancelled from the card: every undelivered line is stale, prompt included, and never speaks.
+ * A delivered line keeps its hold so it cannot repeat, and the phase memory resets, so a card that stays
+ * after a failed cancel offers its ask again on return.
+ */
+export function silenceApprovalSpoken(id: string): void {
+  const entry = entries.get(id)
+  if (!entry) return
+  setEntry(id, {
+    ...entry, askKey: '', askDelivered: false, noteOpen: false, busyRow: null, error: '',
+    queue: entry.queue.filter(line => line.delivered),
+  })
 }
 
 export type ApprovalSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'
@@ -205,7 +236,7 @@ export function deliverApprovalSpoken(id: string, lineId: number, instance: stri
   const entry = entries.get(id)
   const head = entry?.queue[0]
   if (!entry || !head || head.id !== lineId || head.owner !== instance || head.delivered) return false
-  setEntry(id, { ...entry, queue: [{ ...head, delivered: true }, ...entry.queue.slice(1)] })
+  setEntry(id, { ...entry, askDelivered: entry.askDelivered || head.kind === 'ask', queue: [{ ...head, delivered: true }, ...entry.queue.slice(1)] })
   const timer = setTimeout(() => {
     holdTimers.delete(id)
     const current = entries.get(id)

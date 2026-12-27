@@ -14,6 +14,7 @@ import {
   offerApprovalNote,
   releaseApprovalSpoken,
   resetApprovalSpoken,
+  silenceApprovalSpoken,
 } from './approvalSpoken.ts'
 
 afterEach(resetApprovalSpoken)
@@ -119,4 +120,91 @@ test('highlight and expanded first sightings stay silent, moves speak the latest
   deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-b')
   await Bun.sleep(650)
   expect(approvalHead('approval-a')?.text).toBe('Showing all lines.')
+})
+
+test('the floor lifting speaks ready only after its full ask delivered, else the full ask', async () => {
+  const floorKey = approvalAskKey(commandCard, 1, false)
+  const key = approvalAskKey(commandCard, 1, true)
+  // Undelivered floor ask: the full ask with its choices replaces it.
+  offerApprovalAsk('approval-a', floorKey, approvalAskSpoken(commandCard, 1, false))
+  offerApprovalAsk('approval-a', key, approvalAskSpoken(commandCard, 1, true), false, { key: floorKey, ready: 'You can answer now.' })
+  expect(approvalHead('approval-a')?.text).toContain('Choices: 1. Run once')
+  expect(approvalHead('approval-a')?.text).not.toContain('You can answer')
+  // Delivered floor ask: one short ready line behind its hold.
+  offerApprovalAsk('approval-b', floorKey, approvalAskSpoken(commandCard, 1, false))
+  claimApprovalSpoken('approval-b', 'pane-a')
+  deliverApprovalSpoken('approval-b', approvalHead('approval-b')!.id, 'pane-a')
+  offerApprovalAsk('approval-b', key, approvalAskSpoken(commandCard, 1, true), false, { key: floorKey, ready: 'You can answer now.' })
+  await Bun.sleep(650)
+  expect(approvalHead('approval-b')?.text).toBe('You can answer now.')
+  // A changed card shape is a full ask again, never the ready line.
+  claimApprovalSpoken('approval-b', 'pane-a')
+  deliverApprovalSpoken('approval-b', approvalHead('approval-b')!.id, 'pane-a')
+  offerApprovalAsk('approval-b', 'changed', 'Changed ask.', false, { key: floorKey, ready: 'You can answer now.' })
+  await Bun.sleep(650)
+  expect(approvalHead('approval-b')?.text).toBe('Changed ask.')
+})
+
+test('closing the decline note or cancelling silences an undelivered prompt', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  expect(approvalHead('approval-a')?.text).toContain('Tell Claude')
+  expect(offerApprovalNote('approval-a', false, '')).toBe(true)
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?', true)
+  expect(approvalHead('approval-a')?.text).toBe('Run this command?')
+  // Cancel: undelivered ask, highlight, and expanded never speak, and a returning card offers the ask again.
+  offerApprovalHighlight('approval-a', 0, '1. Run once')
+  offerApprovalHighlight('approval-a', 1, '2. Allow for this session')
+  silenceApprovalSpoken('approval-a')
+  expect(approvalHead('approval-a')).toBeNull()
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  expect(approvalHead('approval-a')?.text).toBe('Run this command?')
+})
+
+test('highlight speaks after a failure, expanded speaks in every phase, failure supersedes both', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  offerApprovalHighlight('approval-a', 0, '1. Run once')
+  offerApprovalExpanded('approval-a', false)
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  // Sending, then expanding while sending, then the failure: the failure wins over the expanded feedback.
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  offerApprovalExpanded('approval-a', true)
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toContain('Unable to send your choice.')
+  claimApprovalSpoken('approval-a', 'pane-b')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-b')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')).toBeNull()
+  // After the failure the rows stay answerable: moves and the well toggle speak.
+  offerApprovalHighlight('approval-a', 1, '2. Allow for this session')
+  expect(approvalHead('approval-a')?.text).toBe('2. Allow for this session')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  offerApprovalExpanded('approval-a', false)
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('Showing less.')
+  // With the note open the toggle still speaks, behind the prompt.
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  offerApprovalExpanded('approval-a', true)
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('Showing all lines.')
+})
+
+test('a newer sending line supersedes an undelivered one', () => {
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  offerApprovalBusy('approval-a', 2, 'Sending your choice: Decline.')
+  expect(approvalHead('approval-a')?.text).toBe('Sending your choice: Decline.')
 })

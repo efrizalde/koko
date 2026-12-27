@@ -33,6 +33,16 @@ export function patchCardUi(id: string, patch: Partial<CardUi>) {
   for (const listener of listeners) listener()
 }
 
+/**
+ * Claim the one send for a card, synchronously: the same card in two panes shares this state, so a second
+ * press (a decline note sent from both panes, a repeated Return) sees the claim and sends nothing.
+ */
+export function claimCardSend(id: string, row: number): boolean {
+  if (getCardUi(id).sending !== null) return false
+  patchCardUi(id, { sending: row, error: '', note: false })
+  return true
+}
+
 export function forgetCardUi(id: string) {
   starts.delete(id)
   if (cards.delete(id)) for (const listener of listeners) listener()
