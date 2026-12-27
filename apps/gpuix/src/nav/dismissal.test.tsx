@@ -200,6 +200,42 @@ test('Escape closes a dialog at once; a busy dialog that declines stays fully pr
   } finally { h.close() }
 })
 
+test('canClose declines pointer dismissal before the exit; onLeaving claims an accepted one', () => {
+  const h = harness()
+  let closes = 0
+  let leaving = 0
+  let busy = true
+  function Host() {
+    const [open, setOpen] = useState(true)
+    return open ? <Dialog testId="dialog" canClose={() => !busy} onLeaving={() => { leaving++ }} onClose={() => { closes++; setOpen(false) }}>
+      <DialogHeader title="Title" onClose={() => { closes++; setOpen(false) }} />
+    </Dialog> : <div testId="closed" />
+  }
+  try {
+    h.render(<ThemeProvider><Host /></ThemeProvider>)
+    // Outside press and the X while busy: no exit starts, so an action
+    // settling fast inside the would-be exit cannot close the dialog.
+    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    h.fire(h.find('dialog-close'), { eventType: 'click' })
+    h.fire(h.find('dialog'), { eventType: 'keyDown', key: 'escape' })
+    expect(leaving).toBe(0)
+    expect(closes).toBe(0)
+    expect(h.find('dialog')).toBeDefined()
+    expect(h.props('dialog').paintTransform.animate.opacity).toBe(1)
+    // The action settles with a failure; the dialog is still present to
+    // speak it, and only a fresh dismissal leaves.
+    busy = false
+    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    expect(leaving).toBe(1)
+    expect(closes).toBe(0)
+    expect(h.find('dialog')).toBeDefined()
+    expect(h.props('dialog').paintTransform.animate.opacity).toBe(0)
+    h.left('dialog')
+    expect(closes).toBe(1)
+    expect(h.find('closed')).toBeDefined()
+  } finally { h.close() }
+})
+
 test('a picker menu closes at once from the keyboard and exits on a click pick', () => {
   const h = harness()
   const picked: string[] = []

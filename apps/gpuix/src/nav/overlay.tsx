@@ -1007,8 +1007,12 @@ export function Tip({
  * `--duration-fast` smooth-out and the card grows from 0.96 with a 2 px blur
  * (`dialog.tsx:27,55`), both paint-only; the exit is 150 ms (the card to 0.98).
  * Escape calls `onClose` at once, with no exit: a busy dialog that declines
- * stays fully present, never half-faded. The X, an outside press and the
- * dialog's own buttons play the exit before calling `onClose`; `instant`
+ * stays fully present, never half-faded. `canClose` is asked before any exit
+ * starts, so a pointer dismissal declined while busy never fades either, and
+ * an action settling inside the would-be exit cannot close it unseen.
+ * `onLeaving` runs when an accepted pointer dismissal starts its exit, so an
+ * owner can claim the answer before `onClose`. The X, an outside press and
+ * the dialog's own buttons play the exit before calling `onClose`; `instant`
  * skips both transitions, and `useDialogClose()` gives the dialog's own
  * buttons the same exit. A
  * caller that unmounts the dialog itself (an action button's `setOpen(false)`)
@@ -1025,6 +1029,8 @@ export function useDialogClose(): ((after?: () => void) => void) | null {
 
 export function Dialog({
   onClose,
+  canClose,
+  onLeaving,
   width = 512,
   children,
   testId,
@@ -1036,6 +1042,10 @@ export function Dialog({
   finalFocus,
 }: {
   onClose: () => void
+  /** Asked at press time, before the exit: false keeps the dialog fully present (busy). */
+  canClose?: () => boolean
+  /** An accepted pointer dismissal is starting its exit; `onClose` runs after it. */
+  onLeaving?: () => void
   width?: number
   children: ReactNode
   testId?: string
@@ -1070,11 +1080,17 @@ export function Dialog({
   const [leaving, setLeaving] = useState(false)
   const closeNow = useRef(onClose)
   closeNow.current = onClose
+  const canCloseNow = useRef(canClose)
+  canCloseNow.current = canClose
+  const leavingNow = useRef(onLeaving)
+  leavingNow.current = onLeaving
   const after = useRef<(() => void) | null>(null)
   /** Play the exit, then `after` or `onClose` (the card's `onLeft`). */
   const closeWithExit = useCallback((then?: () => void) => {
-    if (still) return (then ?? closeNow.current)()
+    if (canCloseNow.current && !canCloseNow.current()) return
     if (after.current) return
+    leavingNow.current?.()
+    if (still) return (then ?? closeNow.current)()
     after.current = then ?? (() => closeNow.current())
     setLeaving(true)
   }, [still])
@@ -1122,7 +1138,7 @@ export function Dialog({
           if (!kitOverlayOpen()) closeWithExit()
         }}
         onKeyDown={(e) => {
-          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); closeNow.current() }
+          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); if (!canCloseNow.current || canCloseNow.current()) closeNow.current() }
         }}
         style={{
           display: 'flex',
