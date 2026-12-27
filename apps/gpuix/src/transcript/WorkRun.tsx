@@ -89,7 +89,7 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const shown = filtered || open
   const hasToggle = count > 0 && !findInside
   return (
-    <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
+    <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
       <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, paddingLeft: filtered ? 2 : 0, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
         {shown && <TreeLines shape={RUN_STEM} />}
         {!filtered && (
@@ -127,7 +127,7 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
         </div>
       </div>
       {shown && (
-        <div testId={`work-run-panel-${first.id}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
+        <div testId={`work-run-panel-${first.id}`} style={{ paddingTop: 2, marginLeft: MEMBER_INSET }}>
           {hasToggle && (
             <div testId="thoughts-toggle" role="button" tabIndex={0} aria-expanded={showThoughts}
               aria-label={showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}
@@ -212,7 +212,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const skill = !target && toolVisualKind(block.call, view.activity) === 'skill' && view.activity.detail ? view.activity.detail : null
   const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError && !block.resultUnknown)
   return (
-    <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
+    <div paintTransform={tree.rise} style={{ position: 'relative', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
         <div
           role={toggle ? 'button' : undefined}

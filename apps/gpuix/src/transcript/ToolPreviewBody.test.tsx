@@ -3,11 +3,13 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { ThemeProvider } from '../ui.tsx'
+import { resetRowState } from './store.ts'
 import { ToolPreviewBody } from './ToolPreviewBody.tsx'
 import type { ToolPreview } from '../../../../packages/koko-client/src/toolPreviewTypes.ts'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
+const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/event-registry.js')).href)
 
 test('structured results paint their key information in the GPUIX tree', () => {
   const cases: [ToolPreview, string][] = [
@@ -35,10 +37,44 @@ test('structured results paint their key information in the GPUIX tree', () => {
   try {
     for (const [preview, expected] of cases) {
       texts.length = 0
-      flushSync(() => root.render(<ThemeProvider><ToolPreviewBody key={preview.kind} preview={preview} threadId="thread" /></ThemeProvider>))
+      flushSync(() => root.render(<ThemeProvider><ToolPreviewBody key={preview.kind} stateKey={preview.kind} preview={preview} threadId="thread" /></ThemeProvider>))
       expect(texts.join(' ')).toContain(expected)
     }
   } finally {
     root.unmount()
+  }
+})
+
+test('an opened folder stays open after its page unmounts, and only in its own result', () => {
+  const texts: string[] = [], labels = new Map<string, number>()
+  const renderer = {
+    applyBatch(json: string) {
+      for (const [op, id, key, value] of JSON.parse(json)) {
+        if (op === 'setText') texts.push(key)
+        if (op === 'setCustomProp' && key === 'aria-label') labels.set(value, id)
+      }
+      return []
+    },
+    setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    addLayoutObserver: () => 1, removeLayoutObserver() {},
+  }
+  const root = createRoot(renderer)
+  const entries = ['src/lib/a.ts', 'src/lib/b.ts', 'docs/c.md'].map(path => ({ path, directory: false }))
+  const render = (stateKey: string) => {
+    flushSync(() => root.render(null))
+    texts.length = 0
+    flushSync(() => root.render(<ThemeProvider><ToolPreviewBody stateKey={stateKey} preview={{ kind: 'list', entries }} threadId="thread" /></ThemeProvider>))
+    return texts.join(' ')
+  }
+  const click = (label: string) => flushSync(() => handleGpuixEvent({ elementId: labels.get(label), eventType: 'click' }, renderer))
+  try {
+    expect(render('one')).not.toContain('lib/')
+    click('Expand src/')
+    click('Collapse lib/')
+    expect(render('one')).toContain('▸ lib/')
+    expect(render('two')).not.toContain('lib/')
+  } finally {
+    root.unmount()
+    resetRowState()
   }
 })
