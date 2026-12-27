@@ -2,7 +2,7 @@
 // the daemon of the computer the app runs on.
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { RequestProgress } from '../../../../packages/koko-client/src/types.ts'
-import { deadlineHead, offerDeadlineSpoken, resetDeadlineSpoken } from './deadlineSpoken.ts'
+import { armDeadlineSpoken, deadlineHead, deadlineSpokenEntries, offerDeadlineSpoken, resetDeadlineSpoken } from './deadlineSpoken.ts'
 import { actOnRequest, followDeadlineProgress, followThreadProgress, forgetProgress, getRequestProgress, setProgressClients } from './progress.ts'
 
 type Handler = (params: unknown) => void
@@ -45,7 +45,7 @@ const progress = (over: Partial<RequestProgress>): RequestProgress => ({
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-afterEach(() => { setProgressClients(null); forgetProgress('card-1'); forgetProgress('deadline-1'); forgetProgress('deadline-2'); resetDeadlineSpoken() })
+afterEach(() => { setProgressClients(null); forgetProgress('card-1'); forgetProgress('deadline-1'); forgetProgress('deadline-2'); forgetProgress('deadline-3'); resetDeadlineSpoken() })
 
 describe('a sign-in card of another machine', () => {
   test('follows that machine while mounted, reads it again on reconnect, and stops on unmount', async () => {
@@ -145,5 +145,51 @@ describe('a question deadline of another machine', () => {
     expect(deadlineHead('deadline-2')?.text).toBe('Time is up. Going with “Fast”.')
     expect(fedora.listening('requests.progress')).toBe(0)
     expect(fedora.eventListening()).toBe(0)
+  })
+})
+
+describe('a deadline resolved before its first follow', () => {
+  test('resolved while away speaks no false expiry and releases the armed entry and follow', async () => {
+    const fedora = fakeClient('fedora', [])
+    let away = true
+    setProgressClients((threadId) => (threadId === 'remote-thread' && !away ? fedora : null) as never)
+    offerDeadlineSpoken('deadline-3', { phase: 'running', chosen: 'Fast', time: '0:01', remainingMs: 1000 })
+    armDeadlineSpoken('deadline-3', { chosen: 'Fast', endsAt: Date.now() + 40 })
+    expect(followDeadlineProgress('remote-thread', 'deadline-3')).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(deadlineHead('deadline-3')?.text).toContain('Going with “Fast”')
+    expect(deadlineSpokenEntries().get('deadline-3')?.armedEndsAt).toBeNull()
+    // It resolved by hand on that machine while away. The first follow
+    // reads a progress list without it, twice, and settles it silently.
+    away = false
+    expect(followDeadlineProgress('remote-thread', 'deadline-3')).toBe(false)
+    await settle()
+    expect(fedora.listening('requests.progress')).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(deadlineHead('deadline-3')).toBeNull()
+    expect(deadlineSpokenEntries().get('deadline-3')?.settled).toBe(true)
+    expect(deadlineSpokenEntries().get('deadline-3')?.armedEndsAt).toBeNull()
+    expect(fedora.listening('requests.progress')).toBe(0)
+    expect(fedora.eventListening()).toBe(0)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(deadlineHead('deadline-3')).toBeNull()
+  })
+
+  test('a first sighting already paused or held speaks the current state', async () => {
+    const fedora = fakeClient('fedora', [progress({
+      approval_id: 'deadline-3', kind: 'question', phase: 'paused', ends_at: null, remaining_ms: 30_000,
+    })])
+    setProgressClients((threadId) => (threadId === 'remote-thread' ? fedora : null) as never)
+    followDeadlineProgress('remote-thread', 'deadline-3')
+    await settle()
+    expect(deadlineHead('deadline-3')?.text).toBe('Paused while you choose. 0:30 left.')
+    fedora.push('requests.progress', progress({
+      approval_id: 'deadline-3', kind: 'question', phase: 'held', ends_at: null, remaining_ms: null,
+      updated_at: '2026-11-29T00:00:01Z',
+    }))
+    expect(deadlineHead('deadline-3')?.text).toBe('Koko waits for your answer.')
+    fedora.emitEvent({ kind: 'approval_resolved', thread_id: 'remote-thread', approval_id: 'deadline-3', decision: { decision: 'deny' } })
+    expect(deadlineHead('deadline-3')).toBeNull()
+    expect(fedora.listening('requests.progress')).toBe(0)
   })
 })

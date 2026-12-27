@@ -129,7 +129,10 @@ export function offerDeadlineSpoken(id: string, offer: DeadlineSpokenOffer): voi
     && (entry.warningOwed || (entry.lastRemainingMs !== null && entry.lastRemainingMs > WARNING_MS))
   ) phase = 'warning'
 
-  const key = `${phase}\0${offer.chosen ?? ''}`
+  // Pause and hold lines carry no default label, so the shell offering
+  // one before a card names the default and the card offering it after
+  // are the same line, not a repeat.
+  const key = phase === 'paused' || phase === 'held' ? phase : `${phase}\0${offer.chosen ?? ''}`
   if (entry.lastKey === key) {
     if (entry.lastRemainingMs !== offer.remainingMs || entry.chosen !== offer.chosen) {
       setEntry(id, { ...entry, chosen: offer.chosen, lastRemainingMs: offer.remainingMs })

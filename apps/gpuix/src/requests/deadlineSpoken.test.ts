@@ -278,6 +278,27 @@ describe('deadline spoken results', () => {
     forgetProgress('progress-a')
   })
 
+  test('first sighting paused or held speaks once, card naming the default does not repeat it', () => {
+    const progress = (id: string, phase: 'paused' | 'held') => ({
+      approval_id: id, thread_id: 'thread-a', kind: 'question' as const, phase,
+      ends_at: null, remaining_ms: phase === 'paused' ? 30_000 : null,
+      updated_at: '2026-12-27T00:00:00Z',
+    })
+    applyProgress(progress('first-paused', 'paused'))
+    const pausedHead = deadlineHead('first-paused')!
+    expect(pausedHead.text).toBe('Paused while you choose. 0:30 left.')
+    offerDeadlineSpoken('first-paused', { ...paused, time: '0:30', remainingMs: 30_000 })
+    expect(deadlineHead('first-paused')?.id).toBe(pausedHead.id)
+    forgetProgress('first-paused')
+
+    applyProgress(progress('first-held', 'held'))
+    const heldHead = deadlineHead('first-held')!
+    expect(heldHead.text).toBe('Koko waits for your answer.')
+    offerDeadlineSpoken('first-held', held)
+    expect(deadlineHead('first-held')?.id).toBe(heldHead.id)
+    forgetProgress('first-held')
+  })
+
   test('identical approval ids are one shared deadline, different approvals stay apart', () => {
     offerDeadlineSpoken('a', running)
     offerDeadlineSpoken('b', paused)
