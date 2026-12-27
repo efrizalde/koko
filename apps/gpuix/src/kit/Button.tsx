@@ -46,7 +46,7 @@ export interface ButtonProps {
   /** A shortcut hint after the label, in the label's colour at 55% (`⌘↵`; `Ctrl+Enter` off macOS). The primary owns ⌘↵. */
   kbd?: string
   busy?: boolean
-  /** Spoken busy line for the spinner; null when a surface announcer already carries it. */
+  /** Busy spinner status label. Null when the surface announcer owns the busy line. */
   busyLabel?: string | null
   disabled?: boolean
   onClick?: () => void

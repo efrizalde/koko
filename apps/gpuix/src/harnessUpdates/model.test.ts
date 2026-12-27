@@ -1,7 +1,7 @@
 // The rail card's harness rows: one per harness, gone while automatic updates are on, and dismissed until a newer version.
 import { describe, expect, test } from 'bun:test'
 import type { HarnessUpdate, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
-import { dismiss, justUpdated, railName, runAllSummary, shortVersion, updatedText, updateRows } from './model.ts'
+import { cedeUpdateResultLines, dismiss, justUpdated, queueUpdateResultLines, railName, runAllSummary, shortVersion, updateResultLines, updatedText, updateRows } from './model.ts'
 
 const record = (kind: ProviderKind, patch: Partial<HarnessUpdate> = {}): HarnessUpdate =>
   ({ kind, status: 'current', message: '', version: '1.0.0', checked_at: null, ...patch })
@@ -105,5 +105,103 @@ describe('update on all machines', () => {
     expect(runAllSummary({ started: [{ machine_id: 'mac', kinds: ['codex'] }], skipped: [] }, nameOf, 'here').started).toBe('Updating harnesses on Mac')
     const none = runAllSummary({ started: [], skipped: [{ machine_id: 'here', reason: 'Every harness is up to date' }] }, nameOf, 'here')
     expect(none).toEqual({ started: null, problems: [] })
+  })
+})
+
+describe('settled update results', () => {
+  test('a finished manual update speaks its version, and the settings summary owns the line while open', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'updating', version: '2.1.327' })]
+    const after = [record('claude-code', { status: 'updated', version: '2.1.330 (Claude Code)', latest_version: '2.1.330', update_available: false })]
+    expect(updateResultLines(before, after, false)).toEqual([{ text: 'Updated Claude Code to 2.1.330. New turns use the new version.', kinds: ['claude-code'], settingsOwnsKinds: ['claude-code'], updated: after }])
+    // Automatic updates keep their toast as the single spoken source.
+    expect(updateResultLines(before, after, true)).toEqual([])
+    // The same list landing again settles nothing twice.
+    expect(updateResultLines(after, after, false)).toEqual([])
+  })
+
+  test('several finishing together speak one line, in record order beside other results', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'waiting' }), newer('codex', '0.170.0', { status: 'updating' }), newer('grok-build', '0.2.0', { status: 'updating' })]
+    const after = [
+      record('claude-code', { status: 'updated', version: '2.1.330' }),
+      newer('codex', '0.170.0', { status: 'failed' }),
+      record('grok-build', { status: 'updated', version: '0.2.0' }),
+    ]
+    expect(updateResultLines(before, after, false).map((line) => line.text)).toEqual([
+      'Updated Claude Code and Grok Build. New turns use the new version.',
+      'Codex update didn’t finish. Try again, or run the updater in your terminal.',
+    ])
+  })
+
+  test('a failure speaks the next step; the settings summary owns it only when no newer version is left to offer', () => {
+    const before = [newer('codex', '0.170.0', { status: 'updating' })]
+    expect(updateResultLines(before, [newer('codex', '0.170.0', { status: 'failed' })], false))
+      .toEqual([{ text: 'Codex update didn’t finish. Try again, or run the updater in your terminal.', kinds: ['codex'], settingsOwnsKinds: [], updated: [] }])
+    expect(updateResultLines(before, [record('codex', { status: 'failed' })], false)[0]?.settingsOwnsKinds).toEqual(['codex'])
+    // A retry that fails again is a fresh result, not the old one repeating itself.
+    const retry = [newer('codex', '0.170.0', { status: 'waiting' })]
+    expect(updateResultLines(retry, [newer('codex', '0.170.0', { status: 'failed' })], false)).toHaveLength(1)
+  })
+
+  test('up to date and cannot update here speak how the attempt ended', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'updating' }), newer('codex', '0.170.0', { status: 'waiting' })]
+    const after = [
+      record('claude-code', { status: 'current', version: '2.1.330' }),
+      newer('codex', '0.170.0', { status: 'unsupported', message: 'Custom executable. Update it through its owner or remove the binary override.' }),
+    ]
+    expect(updateResultLines(before, after, false)).toEqual([
+      { text: 'Claude Code is up to date.', kinds: ['claude-code'], settingsOwnsKinds: [], updated: [] },
+      { text: 'Codex can’t update here. Custom executable. Update it through its owner or remove the binary override.', kinds: ['codex'], settingsOwnsKinds: [], updated: [] },
+    ])
+  })
+
+  test('the first list, a version check, and an attempt this window never saw settle nothing', () => {
+    const failed = [newer('codex', '0.170.0', { status: 'failed' })]
+    expect(updateResultLines([], failed, false)).toEqual([])
+    expect(updateResultLines([record('codex')], [record('codex', { status: 'current', latest_version: '0.170.0', update_available: true })], false)).toEqual([])
+    expect(updateResultLines([record('codex')], failed, false)).toEqual([])
+    // Unless this window just asked, and the waiting state never landed here.
+    expect(updateResultLines([record('codex')], failed, false, ['codex'])).toHaveLength(1)
+    // A kind appearing for the first time settles nothing.
+    expect(updateResultLines([record('claude-code')], failed, false)).toEqual([])
+  })
+
+  test('an update finishing elsewhere settles nothing here, even with a version change', () => {
+    const updated = [record('claude-code', { status: 'updated', version: '2.1.330' })]
+    expect(updateResultLines([record('claude-code', { version: '2.1.327' })], updated, false)).toEqual([])
+    expect(updateResultLines([record('claude-code', { status: 'updated', version: '2.1.327' })], updated, false)).toEqual([])
+    expect(updateResultLines([record('claude-code', { status: 'failed', version: '2.1.327' })], updated, false)).toEqual([])
+  })
+
+  test('a just-asked attempt settling on the same status still speaks', () => {
+    const failed = [newer('codex', '0.170.0', { status: 'failed' })]
+    expect(updateResultLines(failed, failed, false, ['codex'])).toHaveLength(1)
+    expect(updateResultLines([record('codex')], [record('codex')], false, ['codex'])[0]?.text).toBe('Codex is up to date.')
+    const updated = [record('codex', { status: 'updated', version: '0.170.0' })]
+    expect(updateResultLines(updated, updated, false, ['codex'])[0]?.text).toBe('Updated Codex to 0.170.0. New turns use the new version.')
+  })
+
+  test('an updated record with a newer version still out is not the summary clause to own', () => {
+    const before = [newer('claude-code', '2.0.0', { status: 'updating', version: '1.0.0' })]
+    const after = [newer('claude-code', '2.0.0', { status: 'updated', version: '1.5.0' })]
+    const lines = updateResultLines(before, after, false)
+    expect(lines[0]?.text).toBe('Updated Claude Code to 1.5.0. New turns use the new version.')
+    expect(lines[0]?.settingsOwnsKinds).toEqual([])
+  })
+
+  test('ceding splits a combined line by coverage and keeps lines queued before the section opened', () => {
+    const before = [newer('claude-code', '2.1.330', { status: 'updating' }), newer('codex', '0.170.0', { status: 'updating' })]
+    const after = [record('claude-code', { status: 'updated', version: '2.1.330' }), record('codex', { status: 'updated', version: '0.170.0' })]
+    const line = { ...updateResultLines(before, after, false)[0], id: 7 }
+    // The summary covers Claude Code only, so the follower still names Codex.
+    expect(cedeUpdateResultLines([line], [{ since: 7, kinds: ['claude-code'] }]).map((item) => item.text))
+      .toEqual(['Updated Codex to 0.170.0. New turns use the new version.'])
+    // Both covered: the summary owns the whole line.
+    expect(cedeUpdateResultLines([line], [{ since: 1, kinds: ['claude-code', 'codex'] }])).toEqual([])
+    // Opened after the line queued: the follower keeps it, opening cannot be relied on to announce the summary.
+    expect(cedeUpdateResultLines([line], [{ since: 8, kinds: ['claude-code', 'codex'] }])).toEqual([line])
+  })
+
+  test('the spoken queue keeps only the newest lines', () => {
+    expect(queueUpdateResultLines([1, 2, 3, 4, 5, 6], [7, 8, 9])).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
   })
 })

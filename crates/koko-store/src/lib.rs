@@ -327,6 +327,15 @@ fn append_event_in_transaction(
         EventPayload::ThreadGoalUpdated { goal } => {
             goal::apply_goal_event(c, thread_id, goal.as_ref())?;
         }
+        EventPayload::SessionCleared { .. } => {
+            // The newest clear, for refusing a stop sent from a view older than it (#869). Written in
+            // this transaction, so it commits before the event is published and a failed write fails
+            // the clear instead of leaving a clear no stale stop can see.
+            c.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("last_clear_seq:{thread_id}"), seq.to_string()],
+            )?;
+        }
         _ => {}
     }
     Ok(ThreadEvent { seq, thread_id, turn_id, at, payload })
@@ -1489,6 +1498,16 @@ impl Store {
                 "UPDATE threads SET older_at = ?2, settled_manually = 0 WHERE id = ?1",
                 params![id.to_string(), older_at.map(|at| at.to_rfc3339())],
             )?;
+            Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
+        })
+    }
+
+    /// Set or clear a thread's latest-turn recap (#178) and return the row. The only writer of the
+    /// column: a thread upsert leaves it alone.
+    pub fn thread_set_recap(&self, id: ThreadId, recap: Option<&koko_protocol::TurnRecap>) -> Result<Option<Thread>> {
+        let json = recap.map(serde_json::to_string).transpose()?;
+        self.with(|c| {
+            c.execute("UPDATE threads SET recap = ?2 WHERE id = ?1", params![id.to_string(), json])?;
             Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
         })
     }
@@ -3163,8 +3182,8 @@ impl Store {
                 "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens, fast)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                  ON CONFLICT(turn_id) DO UPDATE SET
                     input_tokens = input_tokens + excluded.input_tokens,
                     output_tokens = output_tokens + excluded.output_tokens,
@@ -3180,7 +3199,8 @@ impl Store {
                                     WHEN cost_usd IS NULL OR cost_usd < 0 THEN excluded.cost_usd
                                     ELSE cost_usd + excluded.cost_usd END,
                     duration_ms = duration_ms + excluded.duration_ms,
-                    partial = MAX(partial, excluded.partial)",
+                    partial = MAX(partial, excluded.partial),
+                    fast = MAX(fast, excluded.fast)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -3200,6 +3220,7 @@ impl Store {
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
                     u.usage.cache_write_1h_tokens as i64,
+                    u.usage.fast as i64,
                 ],
             )?;
             Ok(())
@@ -3217,8 +3238,8 @@ impl Store {
                 "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens, fast)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -3238,6 +3259,7 @@ impl Store {
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
                     u.usage.cache_write_1h_tokens as i64,
+                    u.usage.fast as i64,
                 ],
             )?;
             Ok(())
@@ -3303,12 +3325,12 @@ impl Store {
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
                         SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
                         SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial),
-                        SUM(u.cache_write_1h_tokens)
+                        SUM(u.cache_write_1h_tokens), u.fast
                  FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
-                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
+                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0), u.fast
                  ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
-                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)",
+                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0), u.fast",
                 readable = readable_usage_sql("u."),
             );
             let mut st = c.prepare(&detail_sql)?;
@@ -3343,6 +3365,7 @@ impl Store {
                         other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
                         other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
                         cache_write_1h_tokens: r.get::<_, i64>(20)? as u64,
+                        fast: r.get::<_, i64>(21)? != 0,
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
@@ -3385,8 +3408,8 @@ impl Store {
                     SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
                     SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial),
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_1h_tokens ELSE 0 END),
-                    SUM(cache_write_1h_tokens)
-                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
+                    SUM(cache_write_1h_tokens), fast
+                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model, fast ORDER BY k",
                 readable = readable_usage_sql(""),
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
@@ -3399,6 +3422,7 @@ impl Store {
                     cache_read_tokens: n(11)?,
                     cache_write_tokens: n(12)?,
                     cache_write_1h_tokens: n(20)?,
+                    fast: n(22)? != 0,
                     ..Usage::default()
                 };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
@@ -3406,9 +3430,13 @@ impl Store {
                 // names, marked fast when it chose fast mode, so it merges
                 // with plain rows for the same model. Stored rows stay as
                 // recorded; only this read decodes.
+                // A turn the agent reported at its fast speed tier is marked the same way.
+                let reported_fast = n(22)? != 0;
                 let key = match (group, r.get_ref(2)?.as_str_or_null()?.and_then(pricing::decode_cursor_selection)) {
                     (methods::UsageGroup::Model, Some((id, true))) => format!("{id} (fast)"),
+                    (methods::UsageGroup::Model, Some((id, false))) if reported_fast => format!("{id} (fast)"),
                     (methods::UsageGroup::Model, Some((id, false))) => id,
+                    (methods::UsageGroup::Model, None) if reported_fast => format!("{} (fast)", r.get::<_, String>(0)?),
                     _ => r.get::<_, String>(0)?,
                 };
                 let cache_saved_usd = pricing::cache_saved(
@@ -3432,6 +3460,7 @@ impl Store {
                         other_cache_read_tokens: n(17)?,
                         other_cache_write_tokens: n(18)?,
                         cache_write_1h_tokens: n(21)?,
+                        fast: reported_fast,
                     },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
@@ -3555,7 +3584,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention, problem FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention, problem, recap FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3714,6 +3743,8 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
         last_turn_attention: TurnAttentionPolicy::from_stored(r.get::<_, Option<String>>(39)?.as_deref()),
         problem: ThreadProblem::from_stored(r.get::<_, Option<String>>(40)?.as_deref()),
+        // A recap this build cannot read is none: it only ever describes a past turn.
+        recap: r.get::<_, Option<String>>(41)?.and_then(|json| serde_json::from_str(&json).ok()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
@@ -4617,6 +4648,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -4707,6 +4739,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -4861,6 +4894,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -5020,6 +5054,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -5924,6 +5959,7 @@ mod orchestration_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -6852,6 +6888,7 @@ mod coordinator_upgrade_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,

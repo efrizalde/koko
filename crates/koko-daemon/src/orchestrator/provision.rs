@@ -124,7 +124,7 @@ fn path_starts(windows: bool, path: &Path, prefix: &Path) -> bool {
 
 /// Where `path` really is: its deepest folder that exists, with links resolved, and the rest as given. A
 /// folder that does not exist yet is checked where it will be made, not where its spelling says.
-fn physical(path: &Path) -> PathBuf {
+pub(crate) fn physical(path: &Path) -> PathBuf {
     let mut existing = path;
     let mut rest = Vec::new();
     loop {
@@ -279,7 +279,7 @@ async fn check_path(dest: &Path, repos: &[RepoIdentity], rels: &[String], name: 
 }
 
 /// A folder name for a project: what the user named it, without separators or characters Windows refuses.
-fn folder_name(name: &str) -> String {
+pub(super) fn folder_name(name: &str) -> String {
     let cleaned: String =
         name.trim().chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect::<String>();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c == ' ' || c == '-').to_string();
@@ -287,7 +287,7 @@ fn folder_name(name: &str) -> String {
 }
 
 /// The parent folder most of this machine's projects live in, else `~/projects`.
-fn projects_parent(projects: &[Project], data_dir: &Path) -> Option<PathBuf> {
+pub(super) fn projects_parent(projects: &[Project], data_dir: &Path) -> Option<PathBuf> {
     let mut counts: Vec<(PathBuf, usize, chrono::DateTime<Utc>)> = Vec::new();
     let data = simple_canonical(data_dir);
     for project in projects {
@@ -461,9 +461,66 @@ pub(crate) struct CloneOptions {
     pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
     /// Test seam for [`CLONE_STALL_TIMEOUT`].
     pub stall_timeout: Option<Duration>,
+    /// Koko's data folder: a clone into a new folder records it there while it runs, so a clone
+    /// cut off by shutdown is cleaned up at the next start ([`sweep_interrupted_clones`]).
+    pub data_dir: Option<PathBuf>,
+    /// The caller already created `dir` empty as this clone's claim on the folder, so two clones
+    /// can never aim at one folder. It counts as created here: the shutdown record is written
+    /// and a failed clone removes it. Only set it for a folder created just for this clone.
+    pub claimed: bool,
 }
 
-/// Clone `url` into `dir`, whose parent exists and which does not, with this machine's own git credentials and
+/// Where running clones record the folder they are filling (#461).
+const CLONE_INTENTS: &str = "clone-intents";
+
+/// A running clone's claim on the folder it created, written before git starts and removed once the
+/// clone has finished, either way. One still on disk at startup means the daemon stopped mid-clone.
+#[derive(Serialize, Deserialize)]
+struct CloneIntent {
+    dir: PathBuf,
+}
+
+fn write_clone_intent(data_dir: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+    let folder = data_dir.join(CLONE_INTENTS);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{}.json", Uuid::now_v7()));
+    let bytes = serde_json::to_vec(&CloneIntent { dir: dir.to_path_buf() }).map_err(std::io::Error::other)?;
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+/// Remove the partial folders of clones the daemon stopped in the middle of. A folder is removed
+/// only when its record proves this daemon created it for a clone that never finished, and it is
+/// not a registered project or group member (`in_use`): a record whose removal failed after a
+/// clone that was then registered keeps its folder. Returns the folders removed.
+pub(crate) fn sweep_interrupted_clones(data_dir: &Path, in_use: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join(CLONE_INTENTS)) else { return Vec::new() };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let record = entry.path();
+        let intent = std::fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<CloneIntent>(&bytes).ok());
+        if let Some(CloneIntent { dir }) = intent
+            && std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+            && !in_use(&dir)
+        {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => removed.push(dir),
+                Err(error) => {
+                    // Keep the record so the next start tries again.
+                    tracing::warn!(dir = %dir.display(), %error, "an interrupted clone's folder could not be removed");
+                    continue;
+                }
+            }
+        }
+        if let Err(error) = std::fs::remove_file(&record) {
+            tracing::warn!(record = %record.display(), %error, "an interrupted clone's record could not be removed");
+        }
+    }
+    removed
+}
+
+/// Clone `url` into `dir`, whose parent exists and which does not (or which the caller just created
+/// empty as its claim, see [`CloneOptions::claimed`]), with this machine's own git credentials and
 /// no prompt (ssh in batch mode unless the user set their own ssh command). Progress streams to the listener,
 /// cancellation stops git and removes the partial folder, and only a folder this clone created is ever removed.
 /// A progressing clone has no total time limit; one silent for the stall timeout is stopped as network.
@@ -471,7 +528,18 @@ pub(crate) async fn clone_remote_with(dir: &Path, url: &str, options: CloneOptio
     let fail = |kind, detail: String| CloneFailure { kind, detail };
     let parent = dir.parent().ok_or_else(|| fail(CloneFailureKind::Other, "That folder has no parent.".into()))?;
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let existed = dir.exists();
+    let existed = dir.exists() && !options.claimed;
+    // Recorded before git creates the folder; a clone into a folder that already exists claims nothing.
+    let intent = match (&options.data_dir, existed) {
+        (Some(data_dir), false) => match write_clone_intent(data_dir, dir) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                tracing::warn!(dir = %dir.display(), %error, "a clone's folder could not be recorded; shutdown cleanup will miss it");
+                None
+            }
+        },
+        _ => None,
+    };
     let ssh_set = std::env::var_os("GIT_SSH_COMMAND").is_some() || Repo::new(parent).config_get("core.sshCommand").await.is_some();
     let env: Vec<(&str, &str)> = if ssh_set { Vec::new() } else { vec![("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")] };
     let mut args: Vec<&str> = vec!["clone", "--progress"];
@@ -536,6 +604,11 @@ pub(crate) async fn clone_remote_with(dir: &Path, url: &str, options: CloneOptio
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+    if let Some(intent) = intent
+        && let Err(error) = std::fs::remove_file(&intent)
+    {
+        tracing::warn!(record = %intent.display(), %error, "a finished clone's record could not be removed");
     }
     result
 }
@@ -662,6 +735,29 @@ impl Orchestrator {
     // ---- the source ----
 
     /// `projects.provision_plan`.
+    /// Startup half of the clone intents (#461): remove partial folders of clones this daemon was
+    /// stopped in the middle of, keeping any folder a project or group member now uses.
+    pub(super) fn sweep_interrupted_clones(&self) {
+        let projects = match self.inner.store.projects_list() {
+            Ok(projects) => projects,
+            Err(error) => {
+                tracing::warn!(%error, "interrupted clones were not cleaned up: the project list could not be read");
+                return;
+            }
+        };
+        let used: Vec<PathBuf> = projects
+            .iter()
+            .flat_map(|project| {
+                let root = PathBuf::from(&project.path);
+                std::iter::once(root.clone()).chain(project.members.iter().map(move |member| root.join(&member.path)))
+            })
+            .map(|path| simple_canonical(&path))
+            .collect();
+        for dir in sweep_interrupted_clones(&self.inner.paths.root, |dir| used.contains(&simple_canonical(dir))) {
+            tracing::info!(dir = %dir.display(), "removed the partial folder of a clone interrupted by shutdown");
+        }
+    }
+
     pub async fn provision_plan(&self, project_id: ProjectId, machine: &str, path: Option<String>) -> Result<ProvisionPlan, RpcError> {
         let hub = self.remote_hub().ok_or_else(|| RpcError::new(codes::NOT_AVAILABLE, "This daemon cannot reach other machines."))?.clone();
         let project = self.inner.store.project_get(project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
@@ -1445,6 +1541,52 @@ mod tests {
         std::fs::write(kept.join("mine.txt"), "mine").unwrap();
         assert!(clone_remote_with(&kept, &url, CloneOptions::default()).await.is_err());
         assert!(kept.join("mine.txt").exists(), "pre-existing folder kept");
+
+        // A recorded clone leaves no record once it finishes, either way (#461).
+        let data = root.join("data");
+        let recorded = root.join("recorded");
+        clone_remote_with(&recorded, &url, CloneOptions { data_dir: Some(data.clone()), ..Default::default() }).await.unwrap();
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(true);
+        let options = CloneOptions { data_dir: Some(data.clone()), cancel: Some(cancel_rx), ..Default::default() };
+        assert!(clone_remote_with(&root.join("recorded-cancelled"), &url, options).await.is_err());
+        let records = |data: &Path| std::fs::read_dir(data.join(CLONE_INTENTS)).map(|entries| entries.count()).unwrap_or(0);
+        assert_eq!(records(&data), 0, "finished clones remove their record");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_removes_only_folders_of_clones_that_never_finished() {
+        let root = scratch();
+        let data = root.join("data");
+        // Stopped mid-clone: the record and a partial folder are left behind.
+        let partial = root.join("partial");
+        std::fs::create_dir_all(partial.join(".git")).unwrap();
+        write_clone_intent(&data, &partial).unwrap();
+        // A record whose folder became a project (its removal failed after a finished clone) keeps the folder.
+        let registered = root.join("registered");
+        std::fs::create_dir_all(&registered).unwrap();
+        std::fs::write(registered.join("work.txt"), "work").unwrap();
+        write_clone_intent(&data, &registered).unwrap();
+        // A record whose folder is already gone just goes.
+        write_clone_intent(&data, &root.join("gone")).unwrap();
+        // A link at the recorded place is never followed into what it points at.
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), "keep").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+            write_clone_intent(&data, &root.join("link")).unwrap();
+        }
+
+        let removed = sweep_interrupted_clones(&data, |dir| dir == registered);
+        assert_eq!(removed, vec![partial.clone()]);
+        assert!(!partial.exists());
+        assert!(registered.join("work.txt").exists());
+        assert!(target.join("keep.txt").exists());
+        let left: Vec<_> = std::fs::read_dir(data.join(CLONE_INTENTS)).unwrap().flatten().collect();
+        assert!(left.is_empty(), "every record settles: {left:?}");
+        assert!(sweep_interrupted_clones(&data, |_| false).is_empty(), "a second start finds nothing");
         let _ = std::fs::remove_dir_all(&root);
     }
 

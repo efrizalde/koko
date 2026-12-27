@@ -21,7 +21,7 @@ export function Spinner({ size = 24, color, spinning = true, testId, style, labe
   const star = Math.round(size * 0.4)
   const layer = { position: 'absolute', left: 0, top: 0, width: size, height: size, color: ink, pointerEvents: 'none' } as const
   return (
-    <div ref={loop.ref} {...(label === null ? { 'aria-hidden': true } : { role: 'status', 'aria-label': label })} testId={testId} {...ISLAND} style={{ position: 'relative', flexShrink: 0, width: size, height: size, pointerEvents: 'none', ...style }}>
+    <div ref={loop.ref} role={label === null ? undefined : 'status'} aria-label={label ?? undefined} aria-hidden={label === null || undefined} testId={testId} {...ISLAND} style={{ position: 'relative', flexShrink: 0, width: size, height: size, pointerEvents: 'none', ...style }}>
       <svg source={TRACK} style={layer} />
       <svg source={ARC} {...(NATIVE_PAINT_ANIMATIONS && loop.running ? { paintAnimation: { kind: 'rotate', cycleMs: 1000 } } : {})} style={layer} />
       {size >= 20 && <svg source={STAR_SVG} style={{ ...layer, left: (size - star) / 2, top: (size - star) / 2, width: star, height: star }} />}

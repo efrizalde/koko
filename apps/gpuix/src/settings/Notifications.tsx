@@ -17,6 +17,7 @@ import { updateSettings, useSettings } from './store.ts'
 import { setAutoFollow, setFollowEvent, setQuietHours, useAutoFollow, useFollowEventPrefs, useQuietHours } from '../pulls/follow.ts'
 import { FOLLOW_EVENT_KINDS, type FollowEventKind } from '../pulls/followModel.ts'
 import { notificationsSpoken } from './notificationsSpoken.ts'
+import { InlineSkeleton } from './skeletons.tsx'
 
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, '0')}:00` }))
 const FOLLOW_EVENT_LABEL: Record<FollowEventKind, string> = {
@@ -79,6 +80,6 @@ export function Notifications() {
       {FOLLOW_EVENT_KINDS.map((kind) => <Row key={kind} title={FOLLOW_EVENT_LABEL[kind]}><Switch aria-label={FOLLOW_EVENT_LABEL[kind]} testId={`settings-pull-notice-${kind}`} checked={followEvents[kind]} onCheckedChange={(enabled) => setFollowEvent(kind, enabled)} /></Row>)}
     </Section>
     <div role="status" aria-live="polite" aria-label={notificationsSpoken({ known, busy, permission, description })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-    <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
+    <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={known ? description : <InlineSkeleton width={236} height={13} label="Checking notification permission" />}><Button testId="settings-notification-access" disabled={!known || busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
   </>
 }

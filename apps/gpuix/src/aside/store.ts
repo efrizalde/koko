@@ -3,6 +3,7 @@
 // memory only: nothing reaches the agent or the transcript, and closing Koko forgets them.
 import { useSyncExternalStore } from 'react'
 import type { ThreadAsideAnswer } from '../../../../packages/koko-client/src/types.ts'
+import { forgetAsideSpoken, resetAsideSpoken } from './asideSpoken.ts'
 
 export type Aside =
   | { id: string; threadId: string; question: string; state: 'asking' }
@@ -54,6 +55,7 @@ export async function askAside(threadId: string, question: string, call: (questi
   const mine = asidesOf(threadId)
   const drop = new Set(mine.slice(0, Math.max(0, mine.length - MAX_ASIDES + 1)).map(aside => aside.id))
   asides = [...asides.filter(aside => !drop.has(aside.id)), { id, threadId, question, state: 'asking' }]
+  for (const dropped of drop) forgetAsideSpoken(dropped)
   emit()
   try {
     const result = await call(question)
@@ -67,11 +69,13 @@ export async function askAside(threadId: string, question: string, call: (questi
 export function dismissAside(id: string) {
   if (!asides.some(aside => aside.id === id)) return
   asides = asides.filter(aside => aside.id !== id)
+  forgetAsideSpoken(id)
   emit()
 }
 
 /** Tests only: start from no cards. */
 export function resetAsides() {
   asides = []
+  resetAsideSpoken()
   emit()
 }
