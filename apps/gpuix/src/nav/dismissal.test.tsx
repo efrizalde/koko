@@ -14,6 +14,7 @@ const { PickerMenu, PickerItem } = await import('../composer/Menu.tsx')
 const { AlertDialog, AlertDialogClose } = await import('../kit/AlertDialog.tsx')
 const { Sheet } = await import('../kit/Sheet.tsx')
 const { Select } = await import('../kit/Select.tsx')
+const { CrashOffer } = await import('../dialogs/CrashOffer.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -322,5 +323,33 @@ test('a select closes at once from the keyboard and exits on a click pick', asyn
     expect(h.find('sel-popup')).toBeDefined()
     h.left('sel-popup')
     expect(h.find('sel-popup')).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('the crash offer fills when unanswered and stays silent when answered before the fill', async () => {
+  const h = harness()
+  const draft = { title: 'Draft title stays private', body: 'Draft body stays private' }
+  const view = (key: string) => <ThemeProvider><CrashOffer key={key} draft={draft} close={() => {}} /></ThemeProvider>
+  const label = () => h.props('crash-offer-announcer')['aria-label'] as string
+  try {
+    h.render(view('open'))
+    expect(label()).toBe('')
+    await Bun.sleep(80)
+    h.render(view('open'))
+    expect(label()).toContain('Koko closed unexpectedly')
+    expect(label()).not.toContain('Draft')
+    // Each pointer answer plays the exit with the children still mounted.
+    // Answering inside the fill window must cancel the pending line, so it
+    // never speaks over the choice or the report sheet opening.
+    for (const answer of ['crash-dismiss', 'crash-report', 'outside'] as const) {
+      h.render(view(answer))
+      expect(label()).toBe('')
+      if (answer === 'outside') h.fire(h.find('crash-offer'), { eventType: 'mouseDownOutside' })
+      else h.fire(h.find(answer), { eventType: 'click' })
+      await Bun.sleep(80)
+      h.render(view(answer))
+      expect(label()).toBe('')
+      if (h.find('crash-offer')) h.left('crash-offer')
+    }
   } finally { h.close() }
 })

@@ -1024,6 +1024,15 @@ const DialogClose = createContext<((after?: () => void) => void) | null>(null)
 export function useDialogClose(): ((after?: () => void) => void) | null {
   return useContext(DialogClose)
 }
+const DialogLeaving = createContext(false)
+/**
+ * The enclosing `Dialog` has started its exit: a button, the X, or an outside
+ * press answered, and the children stay mounted while it plays. Speech that
+ * was still pending on open checks this so it cannot land after the answer.
+ */
+export function useDialogLeaving(): boolean {
+  return useContext(DialogLeaving)
+}
 
 export function Dialog({
   onClose,
@@ -1145,7 +1154,7 @@ export function Dialog({
           overflow: 'hidden',
         }}
       >
-        <DialogClose.Provider value={closeWithExit}>{children}</DialogClose.Provider>
+        <DialogClose.Provider value={closeWithExit}><DialogLeaving.Provider value={leaving}>{children}</DialogLeaving.Provider></DialogClose.Provider>
       </PopupLayer>
     </>
   )
