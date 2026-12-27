@@ -73,11 +73,14 @@ import {
   selectThreads,
   supportsSessionClear,
   useAppValue,
+  useMachineView,
   useThreadValue,
 } from "../state/runtime";
+import { BorrowedPins } from "../../../../packages/koko-client/src/borrowedPin";
 import type { ErrorValue } from "../ui/Problem";
 import {
   assetExists,
+  pinBorrowedAssets,
   resolvedOwnerMachine,
   transferAsset,
   uploadAsset,
@@ -894,6 +897,28 @@ export const Composer = memo(function Composer({
   // clears only its own snapshot, never a newer draft typed meanwhile.
   const draftRef = useRef({ text, attachments, foldedPastes, selectedParts });
   draftRef.current = { text, attachments, foldedPastes, selectedParts };
+  // Borrowed attachments pin their original upload (#1877), renewed whenever
+  // the draft holding them loads or changes. Removing one or clearing the
+  // draft only drops the reference; the pin lease expiring is what lets
+  // reclaim collect a file nothing else uses. The set counts as pinned only
+  // once the machine answers, and the effect reruns when a machine
+  // reconnects or the paired computer returns, so a pin that failed while
+  // the machine was away lands then instead of never.
+  const pinnedBorrowed = useRef(new BorrowedPins());
+  const machineView = useMachineView();
+  const connectionStatus = useAppValue((state) => state.status);
+  useEffect(() => {
+    const ids = attachments
+      .filter((entry) => entry.borrowed && entry.part.type === "attachment")
+      .map((entry) => (entry.part as { asset_id: string }).asset_id)
+      .sort();
+    const key = ids.length ? `${resolvedOwnerMachine(uploadOwner) ?? ""}:${ids.join(",")}` : "";
+    if (!key) return;
+    void pinnedBorrowed.current.ensure(key, () => pinBorrowedAssets(ids, uploadOwner));
+    // uploadOwner is rebuilt each render; the borrowed set, its owner, and
+    // the reconnect signals are the triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachments, machineView, connectionStatus, uploadOwner.machineId, uploadOwner.threadId]);
   // The prompt stash (#40): entries from the composer menu, restored into
   // this composer. A restored attachment whose upload expired (or could not
   // move machines) is flagged by asset id until it is re-attached or removed.

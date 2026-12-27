@@ -29,6 +29,7 @@ import { navAttentionSignals, type ActivitySection, type NavState, type SidebarF
 import { activityRows, settlementKey } from './activity.ts'
 import { byRecentLiveDesktop } from '../liveProgress.ts'
 import { frameRows } from './cards.ts'
+import { worktreeClusters, worktreeFoldKey } from './worktreeGroups.ts'
 
 export const MAX_PROJECT_THREADS = 8
 
@@ -72,6 +73,8 @@ export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
   | { kind: 'more'; key: string; projectId: string; projectName?: string; count: number; showAll: boolean; older?: boolean }
   /** The Older group's disclosure; its threads follow while it is open. */
   | { kind: 'older'; key: string; projectId: string; open: boolean }
+  /** A worktree's cluster inside its project when threads are grouped by worktree (#267); its threads follow while open. */
+  | { kind: 'worktree'; key: string; projectId: string; cluster: string; label: string; count: number; open: boolean }
   /** The Snoozed group's disclosure; its threads follow while it is open. */
   | { kind: 'snoozed'; key: string; projectId: string; open: boolean }
   /** Opens the project's archived threads. */
@@ -141,7 +144,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'manualUnread' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'heldProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'manualUnread' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'groupByWorktree' | 'worktreeFolded' | 'heldProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -322,7 +325,11 @@ export function buildRows(input: SidebarInput): Row[] {
 
       const threadStart = rows.length
       if (!shown) for (const copy of input.goneCopies?.(project.id) ?? []) rows.push({ kind: 'gone-copy', key: `${project.id}:gone:${copy.machineId}`, project, copy })
-      const topRows = nested.filter((row) => !isChildThread(row.thread)).length
+      // Grouped by worktree (#267): the main checkout's threads keep the usual list and limit; each worktree follows as
+      // its own cluster. Filters and the bell list every match flat, so grouping applies only to the plain list.
+      const grouped = nav.groupByWorktree && !shown ? worktreeClusters(nested) : null
+      const listed = grouped ? grouped.main : nested
+      const topRows = listed.filter((row) => !isChildThread(row.thread)).length
       const showAll = !!input.showAll[project.id] || !!shown
       let counted = 0
       let cutting = false
@@ -340,7 +347,7 @@ export function buildRows(input: SidebarInput): Row[] {
             ? { kind: 'child', key: row.thread.id, thread: row.thread, depth: row.depth, childCount: row.childCount, childrenOpen: row.open }
             : { kind: 'thread', key: row.thread.id, thread: row.thread, depth: row.depth, childCount: row.childCount, childrenOpen: row.open, nested: true, settle: settleOf(row.thread) },
         )
-      for (const row of nested) {
+      for (const row of listed) {
         if (!showAll) {
           if (isChildThread(row.thread)) {
             if (cutting) continue
@@ -361,6 +368,13 @@ export function buildRows(input: SidebarInput): Row[] {
         const open = !!input.showAll[project.id]
         const count = open && leftHere > 0 ? leftHere : Math.max(0, topRows - MAX_PROJECT_THREADS) + leftHere
         rows.push({ kind: 'more', key: `${project.id}:more`, projectId: project.id, count, showAll: open && leftHere === 0 })
+      }
+      for (const cluster of grouped?.clusters ?? []) {
+        // The open chat's cluster stays open, so selecting or revealing a thread never lands on a hidden row.
+        const holdsSelected = cluster.rows.some((row) => row.thread.id === input.selectedId)
+        const open = holdsSelected || !nav.worktreeFolded?.[worktreeFoldKey(project.id, cluster.key)]
+        rows.push({ kind: 'worktree', key: `${project.id}:worktree:${cluster.key}`, projectId: project.id, cluster: cluster.key, label: cluster.label, count: cluster.count, open })
+        if (open) for (const row of cluster.rows) pushRow(row)
       }
       if (snoozed.length > 0) {
         const snoozedOpen = !!nav.snoozedOpen?.[project.id]

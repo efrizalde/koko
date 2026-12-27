@@ -8,7 +8,7 @@ export const WorkViewport = createContext({ top: 0, bottom: 0 })
 
 function nearPage(y: number, height: number, top: number, bottom: number, visible: boolean) {
   // A wider exit band avoids repeatedly rebuilding terminals on direction changes.
-  const margin = Math.max(480, bottom - top) * (visible ? 3 : 0.75)
+  const margin = Math.max(480, bottom - top) * (visible ? 1.5 : 0.75)
   return y + height >= top - margin && y <= bottom + margin
 }
 
