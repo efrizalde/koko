@@ -375,7 +375,7 @@ function PaletteDialog() {
         ? [{ id: 'project-add-group', label: GROUP_COPY.paletteAddGroup, keywords: 'add group repositories multi repo monorepo folder', group: 'Suggested' as const, icon: <Icon source={N.folders} size={15} color={muted(t, 1)} />, run: () => void addGroup(renderer) }]
         : []),
       ...(cloneSupported()
-        ? [{ id: 'project-clone', label: 'Clone a repository from its address', keywords: 'clone git url address repository download new project', group: 'Suggested' as const, icon: <Icon source={N.folderAdd} size={15} color={muted(t, 1)} />, run: cloneProject }]
+        ? [{ id: 'project-clone', label: 'Clone a repository from its address', keywords: 'clone git url address repository download new project', group: 'Suggested' as const, icon: <Icon source={A.cloneRepository} size={15} color={muted(t, 1)} />, run: cloneProject }]
         : []),
       ...(renamable && supportsProjectRoots(projectClientOrNull(renamable.id)?.info?.features)
         ? [{ id: 'project-folders', label: 'Add projects or folders to this project', keywords: `folders roots multi repo add directory ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.folderAdd} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'folders', projectId: renamable.id }) }]

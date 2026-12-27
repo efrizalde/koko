@@ -366,7 +366,7 @@ function AddProjectButton() {
     >
       <MenuItem id="repository" testId="add-project-repository" icon={N.folder} motion="addRepository" label={GROUP_COPY.addMenuRepository} description={GROUP_COPY.addMenuRepositoryDetail} onSelect={() => void addRepository(renderer)} />
       {groups && <MenuItem id="group" testId="add-project-group" icon={N.folders} motion="addGroup" label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />}
-      {clone && <MenuItem id="clone" testId="add-project-clone" icon={N.folderAdd} motion="addRepository" label={CLONE_COPY.menu} description={CLONE_COPY.menuDetail} onSelect={cloneProject} />}
+      {clone && <MenuItem id="clone" testId="add-project-clone" icon={A.cloneRepository} motion="cloneRepository" label={CLONE_COPY.menu} description={CLONE_COPY.menuDetail} onSelect={cloneProject} />}
     </Menu>
   )
 }

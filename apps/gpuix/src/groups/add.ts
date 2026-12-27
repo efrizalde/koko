@@ -8,7 +8,7 @@ import { supportsProjectClone } from '../../../../packages/koko-client/src/proje
 import { showDialog } from '../dialogs/store.ts'
 import { addProject, errorText } from '../nav/actions.ts'
 import { activeEnvironment } from '../shell/environment.ts'
-import { getClient, getState } from '../state.ts'
+import { getState, localClient } from '../state.ts'
 
 type Renderer = Pick<NativeRenderer, 'promptForPaths'> | null | undefined
 
@@ -29,7 +29,7 @@ export async function addGroup(renderer: Renderer) {
 }
 
 /** The active daemon clones by address (#461): the add menu offers "Clone from address…". */
-export const cloneSupported = () => supportsProjectClone(getClient()?.info?.features)
+export const cloneSupported = () => supportsProjectClone(localClient()?.info?.features)
 
 export function cloneProject() {
   if (getState().status !== 'open') return
