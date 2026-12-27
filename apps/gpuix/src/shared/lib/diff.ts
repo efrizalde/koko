@@ -86,17 +86,18 @@ export function parseUnifiedDiff(patch: string): FileDiff[] {
     }
     if (!hunk) continue
     if (raw === "\\ No newline at end of file") continue
-    // Hunk counts bound the body, so the empty string after a trailing
-    // newline never becomes a phantom context row.
-    if (raw.startsWith("+") && newLeft > 0) {
+    // An empty line is context only while the hunk counts still expect
+    // lines, so the empty string after a trailing newline never becomes a
+    // phantom context row. Marked lines stay tolerant of loose counts.
+    if (raw.startsWith("+")) {
       hunk.lines.push({ kind: "add", text: raw.slice(1), oldNo: null, newNo: newNo++ })
       file.additions++
       newLeft--
-    } else if (raw.startsWith("-") && oldLeft > 0) {
+    } else if (raw.startsWith("-")) {
       hunk.lines.push({ kind: "del", text: raw.slice(1), oldNo: oldNo++, newNo: null })
       file.deletions++
       oldLeft--
-    } else if ((raw.startsWith(" ") || raw === "") && oldLeft > 0 && newLeft > 0) {
+    } else if (raw.startsWith(" ") || (raw === "" && oldLeft > 0 && newLeft > 0)) {
       hunk.lines.push({ kind: "ctx", text: raw.slice(1), oldNo: oldNo++, newNo: newNo++ })
       oldLeft--
       newLeft--
