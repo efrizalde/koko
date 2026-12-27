@@ -20,7 +20,7 @@ import { useGlass } from '../platform/glass.ts'
 import { HOVER_FADE, EASE } from '../motion/kit.tsx'
 import { webHost } from '../native/webview.ts'
 import { answerBarCopy, answerStubHint } from '../transcript/visualFallback.ts'
-import { advanceVisualAnswerLine, claimVisualAnswerLine, offerVisualAnswerLine, releaseVisualAnswerClaim, subscribeVisualAnswerSpoken, visualAnswerSpokenVersion } from './visualAnswerSpoken.ts'
+import { advanceVisualAnswerLine, claimVisualAnswerLine, claimVisualAnswerPress, clearVisualAnswerPressError, failVisualAnswerPress, finishVisualAnswerPress, offerVisualAnswerLine, releaseVisualAnswerClaim, subscribeVisualAnswerSpoken, visualAnswerPressState, visualAnswerSpokenVersion } from './visualAnswerSpoken.ts'
 
 const GLYPH: Record<AnswerKind, string> = { choice: glyph('dashboard-square-01'), settings: glyph('sliders-horizontal'), answer: glyph('hold-04') }
 const REPLY = glyph('arrow-turn-backward'), SKIPPED = identityGlyph('cancel-01'), UP = glyph('arrow-up-02')
@@ -32,7 +32,6 @@ const drafts = new Map<string, Draft>()
 const interacted = new Set<string>()
 const onScreen = new Map<string, boolean>()
 const reveals = new Map<string, () => void>()
-const sending = new Map<string, 'sending' | 'error'>()
 const listeners = new Set<() => void>()
 let version = 0
 const changed = () => { version++; for (const l of listeners) l() }
@@ -91,13 +90,13 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
   const agent = agentName(provider)
   const kind = answerKind(visual.ask?.schema ?? null)
   const draft = drafts.get(visual.id) ?? null
-  const state = sending.get(visual.id) ?? 'idle'
+  const state = visualAnswerPressState(visual.id)
   const waiting = !!visual.ask && !!approval && !record
   const late = !!visual.ask && record?.status === 'timed_out' && !!draft
   const send = async () => {
     const current = drafts.get(visual.id)
-    if (!current || sending.get(visual.id) === 'sending') return
-    sending.set(visual.id, 'sending'); changed()
+    if (!current || !claimVisualAnswerPress(visual.id)) return
+    changed()
     offerVisualAnswerLine(identity, 'busy', kind === 'settings' ? `Applying ${current.label}.` : `Sending ${current.label}.`)
     try {
       if (approval && !record) await respondApproval(approval.id, { decision: 'submit', response: { answer: current.value, label: current.label } })
@@ -107,8 +106,8 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
         drafts.delete(visual.id)
         offerVisualAnswerLine(identity, 'receipt', `Sent ${current.label} as a message in “${visual.title}”.`)
       }
-      sending.delete(visual.id)
-    } catch { sending.set(visual.id, 'error'); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError) }
+      finishVisualAnswerPress(visual.id)
+    } catch { failVisualAnswerPress(visual.id); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError) }
     changed()
   }
   return {
@@ -119,7 +118,7 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
       // Only a page the reader has touched may draft: a page cannot pick an answer by itself.
       if (!interacted.has(visual.id) || !visual.ask || (record && record.status !== 'timed_out')) return
       if (value === null || value === undefined) {
-        if (drafts.delete(visual.id) && !record) offerVisualAnswerLine(identity, 'draft', 'Choice cleared. Choose above, then send it.')
+        if (drafts.delete(visual.id)) offerVisualAnswerLine(identity, 'draft', 'Choice cleared. Choose above, then send it.')
       }
       else {
         const drafted = draftLabel(value as JsonValue, label)
@@ -127,11 +126,17 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
         if (record?.status === 'timed_out') offerVisualAnswerLine(identity, 'late', `${agent} went on without your choice. Send ${drafted} as a message.`)
         else if (!record) offerVisualAnswerLine(identity, 'draft', `${drafted} selected. Press Enter to send it.`)
       }
-      if (sending.get(visual.id) === 'error') sending.delete(visual.id)
+      clearVisualAnswerPressError(visual.id)
       changed()
     },
     submit: () => void send(),
-    skip: () => { if (approval) void respondApproval(approval.id, { decision: 'deny', reason: 'skipped' }).catch(() => { sending.set(visual.id, 'error'); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError); changed() }) },
+    skip: () => {
+      if (!approval || !claimVisualAnswerPress(visual.id)) return
+      changed()
+      void respondApproval(approval.id, { decision: 'deny', reason: 'skipped' })
+        .then(() => { finishVisualAnswerPress(visual.id); changed() })
+        .catch(() => { failVisualAnswerPress(visual.id); offerVisualAnswerLine(identity, 'error', ANSWER_COPY.sendError); changed() })
+    },
   }
 }
 
@@ -207,7 +212,8 @@ export function AnswerReceipt({ record, ask, title, tools }: { record: VisualAns
   const time = Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
   const [mark, color] = record.status === 'answered' ? [T.check, light ? '#1a7f37' : '#7ad48a'] : record.status === 'replied' ? [REPLY, t.textTertiary] : [SKIPPED, t.textTertiary]
   const receipt = answerReceipt(record, ask.kind, ask.agent)
-  useEffect(() => { offerVisualAnswerLine(ask.identity, 'receipt', `${receipt} in “${title}”.`) }, [ask.identity, receipt, title])
+  // A timed out receipt is not final: a late choice can still send as a message, so it speaks as its own line.
+  useEffect(() => { offerVisualAnswerLine(ask.identity, record.status === 'timed_out' ? 'timeout' : 'receipt', `${receipt} in “${title}”.`) }, [ask.identity, receipt, title, record.status])
   return <div testId="visual-answer-receipt" data-status={record.status} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, height: 24, marginTop: 8, minWidth: 0 }}>
     <VisualAnswerAnnouncer identity={ask.identity} />
     <Icon source={mark} size={14} color={color} />

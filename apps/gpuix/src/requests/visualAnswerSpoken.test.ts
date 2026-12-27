@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { advanceVisualAnswerLine, claimVisualAnswerLine, offerVisualAnswerLine, releaseVisualAnswerClaim } from './visualAnswerSpoken.ts'
+import { advanceVisualAnswerLine, claimVisualAnswerLine, claimVisualAnswerPress, clearVisualAnswerPressError, failVisualAnswerPress, finishVisualAnswerPress, offerVisualAnswerLine, releaseVisualAnswerClaim, visualAnswerPressState } from './visualAnswerSpoken.ts'
 
 let n = 0
 const key = () => `machine:thread:visual-${++n}`
@@ -54,6 +54,83 @@ describe('visual answer spoken', () => {
     expect(line?.text).toBe('You chose Layout B in “Layout”.')
     advanceVisualAnswerLine(seen, line!.id)
     expect(claimVisualAnswerLine(seen, 'bar')).toBeNull()
+  })
+
+  test('the ask never repeats on a later mount, delivered or superseded', () => {
+    const delivered = key(), superseded = key()
+    offerVisualAnswerLine(delivered, 'ask', 'waiting')
+    const ask = claimVisualAnswerLine(delivered, 'bar')
+    advanceVisualAnswerLine(delivered, ask!.id)
+    offerVisualAnswerLine(delivered, 'ask', 'waiting')
+    expect(claimVisualAnswerLine(delivered, 'bar')).toBeNull()
+    offerVisualAnswerLine(superseded, 'ask', 'waiting')
+    offerVisualAnswerLine(superseded, 'draft', 'Layout B selected. Press Enter to send it.')
+    const draft = claimVisualAnswerLine(superseded, 'bar')
+    advanceVisualAnswerLine(superseded, draft!.id)
+    offerVisualAnswerLine(superseded, 'ask', 'waiting')
+    expect(claimVisualAnswerLine(superseded, 'stub')).toBeNull()
+  })
+
+  test('clearing a late draft speaks the timeout once and never burns the late send receipt', () => {
+    const k = key()
+    offerVisualAnswerLine(k, 'ask', 'waiting')
+    advanceVisualAnswerLine(k, claimVisualAnswerLine(k, 'bar')!.id)
+    offerVisualAnswerLine(k, 'late', 'Claude went on without your choice. Send Layout B as a message.')
+    advanceVisualAnswerLine(k, claimVisualAnswerLine(k, 'bar')!.id)
+    // Clearing mounts the timed out receipt. It speaks once, then the same choice can draft and send.
+    offerVisualAnswerLine(k, 'draft', 'Choice cleared. Choose above, then send it.')
+    offerVisualAnswerLine(k, 'timeout', 'Timed out, Claude went on without it in “Layout”.')
+    const timeout = claimVisualAnswerLine(k, 'receipt')
+    expect(timeout?.kind).toBe('timeout')
+    advanceVisualAnswerLine(k, timeout!.id)
+    offerVisualAnswerLine(k, 'timeout', 'Timed out, Claude went on without it in “Layout”.')
+    expect(claimVisualAnswerLine(k, 'receipt')).toBeNull()
+    offerVisualAnswerLine(k, 'late', 'Claude went on without your choice. Send Layout B as a message.')
+    const late = claimVisualAnswerLine(k, 'bar')
+    expect(late?.kind).toBe('late')
+    advanceVisualAnswerLine(k, late!.id)
+    offerVisualAnswerLine(k, 'busy', 'Sending Layout B.')
+    offerVisualAnswerLine(k, 'receipt', 'Sent Layout B as a message in “Layout”.')
+    advanceVisualAnswerLine(k, claimVisualAnswerLine(k, 'bar')!.id)
+    expect(claimVisualAnswerLine(k, 'bar')?.text).toBe('Sent Layout B as a message in “Layout”.')
+  })
+
+  test('a draft or late change during the failure hold queues behind it', () => {
+    const k = key(), late = key()
+    for (const [key2, kind, text] of [[k, 'draft', 'Layout A selected. Press Enter to send it.'], [late, 'late', 'Claude went on without your choice. Send Layout A as a message.']] as const) {
+      offerVisualAnswerLine(key2, 'busy', 'Sending Layout B.')
+      offerVisualAnswerLine(key2, 'error', 'Unable to send your choice. Check the connection and send again.')
+      advanceVisualAnswerLine(key2, claimVisualAnswerLine(key2, 'bar')!.id)
+      const error = claimVisualAnswerLine(key2, 'bar')
+      offerVisualAnswerLine(key2, kind, text)
+      advanceVisualAnswerLine(key2, error!.id)
+      expect(claimVisualAnswerLine(key2, 'bar')?.text).toBe(text)
+    }
+  })
+
+  test('one press claim covers Skip and Send until it finishes or fails', () => {
+    const id = `visual-press-${++n}`
+    expect(claimVisualAnswerPress(id)).toBe(true)
+    expect(claimVisualAnswerPress(id)).toBe(false)
+    expect(visualAnswerPressState(id)).toBe('sending')
+    failVisualAnswerPress(id)
+    expect(visualAnswerPressState(id)).toBe('error')
+    expect(claimVisualAnswerPress(id)).toBe(true)
+    finishVisualAnswerPress(id)
+    expect(visualAnswerPressState(id)).toBe('idle')
+    failVisualAnswerPress(id)
+    clearVisualAnswerPressError(id)
+    expect(visualAnswerPressState(id)).toBe('idle')
+  })
+
+  test('historical receipts never evict a live ask', () => {
+    const live = key()
+    offerVisualAnswerLine(live, 'ask', 'waiting')
+    const ask = claimVisualAnswerLine(live, 'bar')
+    advanceVisualAnswerLine(live, ask!.id)
+    for (let i = 0; i < 64; i++) offerVisualAnswerLine(key(), 'receipt', 'You chose Layout B in “Layout”.')
+    offerVisualAnswerLine(live, 'receipt', 'You chose Layout B in “Layout”.')
+    expect(claimVisualAnswerLine(live, 'bar')?.kind).toBe('receipt')
   })
 
   test('identical visual ids on different machines stay independent', () => {

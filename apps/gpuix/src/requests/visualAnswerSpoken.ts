@@ -4,7 +4,7 @@
 // a delivered line holds before the next one clears it. The figure itself never speaks; only the ask, the
 // drafted choice the reader made, the sending line, the exact failure, and the receipt do.
 
-export type VisualAnswerLineKind = 'ask' | 'draft' | 'late' | 'busy' | 'error' | 'receipt'
+export type VisualAnswerLineKind = 'ask' | 'draft' | 'late' | 'busy' | 'error' | 'timeout' | 'receipt'
 export interface VisualAnswerLine { id: number; kind: VisualAnswerLineKind; text: string }
 
 interface Entry {
@@ -12,7 +12,12 @@ interface Entry {
   owner: string | null
   /** The ask was seen live in this session, so its receipt may speak. A historical receipt stays silent. */
   seen: boolean
+  /** The ask, the timeout, and the final receipt each speak once, however often a mount returns. */
+  askDone: boolean
+  timeoutDone: boolean
   receiptDone: boolean
+  /** The last late line offered, so a returning mount does not repeat it. Clearing the draft resets it. */
+  lateText: string | null
 }
 
 const entries = new Map<string, Entry>()
@@ -23,37 +28,60 @@ const changed = () => { version++; for (const l of listeners) l() }
 export const subscribeVisualAnswerSpoken = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
 export const visualAnswerSpokenVersion = () => version
 
+/** A live entry still owes speech: lines queued, or a seen ask whose receipt has not spoken. Only idle
+ *  entries make room, so historical receipts scrolling past never evict a live ask. */
+const live = (entry: Entry) => entry.queue.length > 0 || (entry.seen && !entry.receiptDone)
+
 const entryFor = (key: string): Entry => {
   let entry = entries.get(key)
   if (!entry) {
-    entry = { queue: [], owner: null, seen: false, receiptDone: false }
+    entry = { queue: [], owner: null, seen: false, askDone: false, timeoutDone: false, receiptDone: false, lateText: null }
     entries.set(key, entry)
-    if (entries.size > 32) for (const old of entries.keys()) { if (old !== key) { entries.delete(old); break } }
+    while (entries.size > 32) {
+      const old = [...entries].find(([k, e]) => k !== key && !live(e))?.[0]
+      if (!old) break
+      entries.delete(old)
+    }
   }
   return entry
 }
 
-/** Queue a line. Ask and receipt speak once per visual; a draft replaces an undelivered draft or ask, so
- *  rapid adjustments coalesce to the latest choice; busy, error, and receipt supersede an undelivered ask
- *  or draft, so answering before the ask fills silences it. Repeat busy and error lines are fresh. */
+/** Queue a line. Ask, timeout, and receipt speak once per visual; a draft replaces an undelivered draft,
+ *  late line, or ask, so rapid adjustments coalesce to the latest choice, and it queues behind a busy or
+ *  failure line still holding instead of dropping. Busy, error, timeout, and receipt supersede an
+ *  undelivered ask, draft, or late line, so answering before the ask fills silences it. The timeout is not
+ *  final: it never burns the receipt, so a late choice sent as a message still speaks its result. Repeat
+ *  busy and error lines are fresh. A receipt or timeout for a visual never seen live creates no entry. */
 export function offerVisualAnswerLine(key: string, kind: VisualAnswerLineKind, text: string) {
+  if (kind === 'receipt' || kind === 'timeout') {
+    const entry = entries.get(key)
+    if (!entry?.seen || entry.receiptDone) return
+    if (kind === 'timeout') { if (entry.timeoutDone) return; entry.timeoutDone = true }
+    else entry.receiptDone = true
+    entry.queue = entry.queue.filter(line => line.kind === 'busy' || line.kind === 'error')
+    entry.queue.push({ id: nextId++, kind, text })
+    changed()
+    return
+  }
   const entry = entryFor(key)
-  if (kind !== 'receipt') entry.seen = true
+  entry.seen = true
   if (kind === 'ask') {
-    if (entry.queue.some(line => line.kind === 'ask') || entry.receiptDone) return
+    if (entry.askDone || entry.receiptDone) return
+    entry.askDone = true
     // A draft, busy, error, or receipt already queued is newer news than the ask.
     if (entry.queue.length) return
   }
-  if (kind === 'receipt') {
-    if (!entry.seen || entry.receiptDone) return
-    entry.receiptDone = true
+  if (kind === 'draft') entry.lateText = null
+  if (kind === 'late') {
+    if (entry.lateText === text) return
+    entry.lateText = text
   }
   if (kind === 'draft' || kind === 'late') {
     entry.queue = entry.queue.filter(line => line.kind !== 'draft' && line.kind !== 'late' && line.kind !== 'ask')
-    if (entry.queue.some(line => line.kind === 'busy' || line.kind === 'error' || line.kind === 'receipt')) return
+    if (entry.queue.some(line => line.kind === 'receipt')) return
   }
-  if (kind === 'busy' || kind === 'error' || kind === 'receipt')
-    entry.queue = entry.queue.filter(line => line.kind !== 'ask' && line.kind !== 'draft' && line.kind !== 'late')
+  if (kind === 'busy' || kind === 'error')
+    entry.queue = entry.queue.filter(line => line.kind === 'busy' || line.kind === 'error')
   entry.queue.push({ id: nextId++, kind, text })
   changed()
 }
@@ -85,3 +113,17 @@ export function advanceVisualAnswerLine(key: string, lineId: number) {
   entry.owner = null
   changed()
 }
+
+// ---- one press claim for Send and Skip, so neither races itself or the other ----
+
+const presses = new Map<string, 'sending' | 'error'>()
+export const visualAnswerPressState = (visualId: string): 'idle' | 'sending' | 'error' => presses.get(visualId) ?? 'idle'
+/** Claim the press. False while a send or skip is already running; a failed press may claim again. */
+export function claimVisualAnswerPress(visualId: string): boolean {
+  if (presses.get(visualId) === 'sending') return false
+  presses.set(visualId, 'sending')
+  return true
+}
+export function finishVisualAnswerPress(visualId: string) { presses.delete(visualId) }
+export function failVisualAnswerPress(visualId: string) { presses.set(visualId, 'error') }
+export function clearVisualAnswerPressError(visualId: string) { if (presses.get(visualId) === 'error') presses.delete(visualId) }
