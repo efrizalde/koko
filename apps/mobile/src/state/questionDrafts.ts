@@ -7,6 +7,7 @@ import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import {
   draftWorthSaving,
+  mergeKeptQuestionDrafts,
   parseQuestionDrafts,
   pruneQuestionDrafts,
   sameQuestionDraftAnswers,
@@ -19,23 +20,36 @@ const KEY = "koko.question.drafts";
 
 let drafts: QuestionDrafts = {};
 const listeners = new Set<() => void>();
+// The saved drafts are still on their way back. Until they land, nothing
+// writes to disk: a save in that window would erase every other kept draft
+// from the file, and a clear in that window must be remembered so the saved
+// copy cannot resurrect over the newer state when it arrives.
+let hydrated = Platform.OS === "web";
+const clearedBeforeHydration = new Set<string>();
 
 function publish(next: QuestionDrafts) {
   drafts = pruneQuestionDrafts(next);
   listeners.forEach((fn) => fn());
-  if (Platform.OS !== "web")
+  if (hydrated && Platform.OS !== "web")
     void SecureStore.setItemAsync(KEY, JSON.stringify(drafts)).catch(() => {});
 }
 
 // Read the kept drafts back once; cards re-open on them when they arrive.
+// Drafts typed while the read was in flight win over their saved copies,
+// and drafts cleared in that window stay cleared.
 if (Platform.OS !== "web")
   void SecureStore.getItemAsync(KEY)
     .then((value) => {
-      if (!value) return;
-      const kept = parseQuestionDrafts(JSON.parse(value));
-      if (Object.keys(kept).length) publish({ ...kept, ...drafts });
+      const kept = value ? parseQuestionDrafts(JSON.parse(value)) : {};
+      hydrated = true;
+      publish(mergeKeptQuestionDrafts(kept, drafts, clearedBeforeHydration));
+      clearedBeforeHydration.clear();
     })
-    .catch(() => {});
+    .catch(() => {
+      hydrated = true;
+      if (Object.keys(drafts).length) publish(drafts);
+      clearedBeforeHydration.clear();
+    });
 
 export function questionDraft(key: string): QuestionDraft | undefined {
   return drafts[key];
@@ -46,11 +60,16 @@ export function saveQuestionDraft(draft: QuestionDraft) {
     clearQuestionDraft(draft.key);
     return;
   }
+  clearedBeforeHydration.delete(draft.key);
   publish({ ...drafts, [draft.key]: draft });
 }
 
 export function clearQuestionDraft(key: string) {
   if (!(key in drafts)) return;
+  // A card mounting empty also clears, before any draft is held; only a
+  // draft actually held here was deleted, sent, or dismissed by the user,
+  // so only that clear is remembered against the saved copy still loading.
+  if (!hydrated) clearedBeforeHydration.add(key);
   const next = { ...drafts };
   delete next[key];
   publish(next);
@@ -66,6 +85,9 @@ export function clearQuestionDraftIfUnchanged(
   sent: readonly QuestionDraftAnswer[] | undefined,
 ) {
   if (!sameQuestionDraftAnswers(drafts[key]?.answers, sent)) return;
+  // The question settled, so its saved copy stays cleared even when no
+  // draft was held in memory yet because the launch read is still running.
+  if (!hydrated) clearedBeforeHydration.add(key);
   clearQuestionDraft(key);
 }
 
