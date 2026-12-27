@@ -74,6 +74,10 @@ export interface NavState {
    *  the project, its name and icon, its place in the order, and the new-thread
    *  picker are untouched, and a new or restored thread brings it back. Default off. */
   hideEmptyProjects: boolean
+  /** Group each project's threads by worktree (#267). A view choice: off returns the plain list. */
+  groupByWorktree: boolean
+  /** Worktree clusters folded shut, by `worktreeFoldKey`. Kept across restarts. */
+  worktreeFolded: Record<string, true>
   /** Projects an archive just emptied (#722): held in place so rows below do
    *  not jump under the pointer during cleanup. Intentional navigation
    *  (opening or creating a thread, switching project, page, or space, back
@@ -155,6 +159,8 @@ const initialNav: NavState = {
   snoozeWokeSeen: {},
   sidebarView: 'projects',
   hideEmptyProjects: false,
+  groupByWorktree: false,
+  worktreeFolded: {},
   heldProjects: [],
   activityCollapsed: {},
   settled: {},

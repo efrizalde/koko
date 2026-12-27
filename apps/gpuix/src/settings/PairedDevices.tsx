@@ -1,7 +1,6 @@
 // Settings › Paired devices: phones and other devices that can see and drive every machine from one pairing. The page
 // explains pairing and lists the devices already paired; pairing a new one happens in the "Pair a device" dialog
 // (`environments/Dialogs.tsx`), which shows the same list.
-import { Working } from '../kit/Working.tsx'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Exposure, TokenInfo } from '../../../../packages/koko-client/src/types.ts'
 import { getClient, useApp } from '../state.ts'
@@ -18,6 +17,7 @@ import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { StatusDot } from '../sidebar/MachineFilter.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { pairedDevicesSpoken, PAIRED_EMPTY_BODY, PAIRED_EMPTY_TITLE, PAIRED_OFFLINE_BODY, PAIRED_OFFLINE_TITLE } from './pairedDevicesSpoken.ts'
+import { SkeletonRows } from './skeletons.tsx'
 
 type Client = NonNullable<ReturnType<typeof getClient>>
 
@@ -136,7 +136,11 @@ function DeviceList({ client }: { client: Client }) {
       ? active.map(device => <Row key={device.id} testId={`paired-device-${device.id}`} lead={<IconTile icon={PHONE} />} title={device.label} description={caption(device)}>
           <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} onClick={() => revoke(device)}>Revoke</Button>
         </Row>)
-      : <Row key="empty" testId="paired-devices-empty" lead={<IconTile icon={PHONE} />} title={devices ? PAIRED_EMPTY_TITLE : ''} description={devices ? PAIRED_EMPTY_BODY : <Working size={14} label="Loading devices" />} />}
+      : !devices && !error
+        ? <SkeletonRows testId="paired-devices-loading" label="Loading devices" rows={[{ lead: 36, leadRadius: 9, titleWidth: 148, descWidth: 220, control: 'button' }, { lead: 36, leadRadius: 9, titleWidth: 120, descWidth: 188, control: 'button' }]} />
+        : devices
+          ? <Row key="empty" testId="paired-devices-empty" lead={<IconTile icon={PHONE} />} title={PAIRED_EMPTY_TITLE} description={PAIRED_EMPTY_BODY} />
+          : null}
     {revoked.length > 0 && <Block key="revoked" gap={6}>
       <Disclosure testId="paired-devices-revoked" label={`${revoked.length} revoked`} open={showRevoked} toggle={() => setShowRevoked(!showRevoked)} />
       {showRevoked && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16 }}>{revoked.map(device => <Label key={device.id} color={t.textTertiary} size={13} lineHeight={19}>{`${device.label}${device.role ? ` · ${ROLE_LABELS[device.role] ?? device.role}` : ''}`}</Label>)}</div>}

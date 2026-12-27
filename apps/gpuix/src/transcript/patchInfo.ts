@@ -1,17 +1,30 @@
 import { diffKinds } from './diffFence.ts'
 
+function headerPath(text: string, start: number, newline: number) {
+  const end = newline < 0 ? text.length : newline - Number(text[newline - 1] === '\r')
+  return text.slice(start + 4, end).split('\t')[0]!
+}
+
 export function patchSummary(text: string) {
-  const lines = text.split(/\r?\n/)
-  const kinds = diffKinds(lines)
   const paths = new Set<string>()
   let added = 0, removed = 0
-  for (const [i, kind] of kinds.entries()) {
-    if (kind === 'add') added++
-    if (kind === 'del') removed++
-    if (kind !== 'hunk' || !lines[i]!.startsWith('+++ ')) continue
-    const next = lines[i]!.slice(4).split('\t')[0]!
-    const file = next === '/dev/null' ? lines[i - 1]!.slice(4).split('\t')[0]! : next
-    paths.add(file.replace(/^[ab]\//, ''))
+  // Only paired --- / +++ lines are headers. Avoid building a row for every
+  // line of a patch just to display its collapsed header.
+  let previous = -1
+  for (let i = 0; i < text.length;) {
+    const newline = text.indexOf('\n', i)
+    if (text[i] === '-') removed++
+    else if (text[i] === '+') {
+      if (previous >= 0 && text.startsWith('+++ ', i) && text.startsWith('--- ', previous)) {
+        removed--
+        const next = headerPath(text, i, newline)
+        const file = next === '/dev/null' ? headerPath(text, previous, i - 1) : next
+        paths.add(file.replace(/^[ab]\//, ''))
+      } else added++
+    }
+    if (newline < 0) break
+    previous = i
+    i = newline + 1
   }
   const path = paths.size === 1 ? [...paths][0]! : ''
   const slash = path.lastIndexOf('/')
@@ -98,7 +111,25 @@ export function patchOffsets(chunks: string[]) {
   let next: HunkCursor | undefined
   return chunks.map((chunk, i) => {
     const start = next
-    if (i + 1 < chunks.length) next = chunk.endsWith('\n') ? patchLines(chunk, start).cursor : undefined
+    if (i + 1 === chunks.length) return start
+    if (!chunk.endsWith('\n')) next = undefined
+    else {
+      // Most chunks contain only context, additions and deletions. Advance
+      // the gutters without materializing rows. Metadata, paired headers
+      // and unprefixed lines still use the full parser.
+      let before = 0, after = 0
+      let at = 0
+      while (at < chunk.length) {
+        const sign = chunk[at]
+        if (sign !== ' ' && sign !== '+' && sign !== '-') break
+        if (chunk.startsWith('--- ', at)) break
+        if (sign !== '+') before++
+        if (sign !== '-') after++
+        at = chunk.indexOf('\n', at) + 1
+      }
+      next = at < chunk.length ? patchLines(chunk, start).cursor
+        : start && { before: start.before + before, after: start.after + after }
+    }
     return start
   })
 }
