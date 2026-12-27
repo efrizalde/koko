@@ -1,6 +1,7 @@
 import { Working } from './kit/Working.tsx'
 import { FooterActivity } from './composer/ActivitySlot.tsx'
 import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type ClipboardImage } from './composer/clipboard.ts'
+import { onComposerImage } from './composer/imageTarget.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isPdfAttachment, isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
@@ -2379,6 +2380,14 @@ export function ComposerView(input: ComposerViewProps) {
       setError(problemLine(e, { action: 'attach the image' }))
     } finally { pendingUploads.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
+
+  // The image preview's Attach region (#1662) lands here as a paste would, at the cursor, for this pane's chat.
+  const addImageNow = useRef(addClipboardImage)
+  addImageNow.current = addClipboardImage
+  useEffect(() => props.readOnly ? undefined : onComposerImage(pane.id, props.draftKey, {
+    add: (image) => void addImageNow.current(image, true),
+    focus: () => focusEditorRef.current(),
+  }), [pane.id, props.draftKey, props.readOnly])
 
   /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
   const reattach = useCallback(async (a: Attachment) => {
