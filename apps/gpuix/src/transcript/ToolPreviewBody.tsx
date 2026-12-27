@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { failureParts, fileTree, type FileNode } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
 import type { ToolPreview } from '../../../../packages/koko-client/src/toolPreviewTypes.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
@@ -9,7 +9,7 @@ import { threadClient, usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { resolveWorkspaceFile } from './fileLinks.ts'
-import { reportError } from './store.ts'
+import { reportError, useRowState } from './store.ts'
 import { openNote } from '../notes/store.ts'
 import { goPage, openThread } from '../nav/history.ts'
 import { openTask } from '../tasks/store.ts'
@@ -27,9 +27,13 @@ function Text({ children, color, mono = false }: { children: string; color?: str
   )
 }
 
-function Fold({ title, children, defaultOpen = false }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
+/** The folds above this one. Their ids key the saved open state, which outlives a page scrolled out of the transcript. */
+const FoldPath = createContext('')
+
+function Fold({ id, title, children, defaultOpen = false }: { id: string | number; title: string; children: ReactNode; defaultOpen?: boolean }) {
   const t = useTheme()
-  const [open, setOpen] = useState(defaultOpen)
+  const path = `${useContext(FoldPath)}/${id}`
+  const [open, setOpen] = useRowState(`fold:${path}`, defaultOpen)
   return (
     <div aria-expanded={open} style={{ ...column, alignItems: 'flex-start', width: '100%' }}>
       <Button
@@ -39,7 +43,7 @@ function Fold({ title, children, defaultOpen = false }: { title: string; childre
         label={`${open ? 'Collapse' : 'Expand'} ${title}`}
         onClick={() => setOpen(!open)}
       >{`${open ? '▾' : '▸'} ${limit(title, 180)}`}</Button>
-      {open && <div style={{ ...column, paddingLeft: 12, marginLeft: 3, borderLeftWidth: 1, borderColor: t.borderLight }}>{children}</div>}
+      {open && <div style={{ ...column, paddingLeft: 12, marginLeft: 3, borderLeftWidth: 1, borderColor: t.borderLight }}><FoldPath.Provider value={path}>{children}</FoldPath.Provider></div>}
     </div>
   )
 }
@@ -68,7 +72,7 @@ function TreeNodes({ nodes, threadId }: { nodes: FileNode[]; threadId: ThreadId 
       {nodes.map((node) =>
         node.directory ? (
           node.children.size ? (
-            <Fold key={node.name} defaultOpen={nodes.length === 1} title={`${node.name}/`}>
+            <Fold key={node.name} id={node.name} defaultOpen={nodes.length === 1} title={`${node.name}/`}>
               <TreeNodes nodes={[...node.children.values()]} threadId={threadId} />
             </Fold>
           ) : (
@@ -89,7 +93,7 @@ function JsonNode({ name, value, depth = 0 }: { name: string; value: unknown; de
     const title = `${name}: ${Array.isArray(value) ? `[${Object.keys(value).length}]` : `{${Object.keys(value).length}}`}`
     if (depth >= 6) return <Text mono>{`${title} …`}</Text>
     return (
-      <Fold title={title} defaultOpen={depth === 0}>
+      <Fold id={name} title={title} defaultOpen={depth === 0}>
         {entries.map(([key, child]) => (
           <JsonNode key={key} name={key} value={child} depth={depth + 1} />
         ))}
@@ -105,7 +109,13 @@ function JsonNode({ name, value, depth = 0 }: { name: string; value: unknown; de
   )
 }
 
-export function ToolPreviewBody({ preview, threadId, commandShown }: { preview: ToolPreview; threadId: ThreadId; commandShown?: boolean }) {
+type PreviewProps = { preview: ToolPreview; threadId: ThreadId; commandShown?: boolean }
+
+export function ToolPreviewBody({ stateKey, ...props }: PreviewProps & { stateKey: string }) {
+  return <FoldPath.Provider value={stateKey}><Preview {...props} /></FoldPath.Provider>
+}
+
+function Preview({ preview, threadId, commandShown }: PreviewProps) {
   const t = useTheme()
   switch (preview.kind) {
     case 'records': {
@@ -260,7 +270,7 @@ export function ToolPreviewBody({ preview, threadId, commandShown }: { preview: 
           {preview.failures.slice(0, 30).map((failure, i) => {
             const { title, detail } = failureParts(failure, i)
             return detail ? (
-              <Fold key={i} title={title} defaultOpen={i === 0}>
+              <Fold key={i} id={i} title={title} defaultOpen={i === 0}>
                 <Text mono>{limit(detail, 4000)}</Text>
               </Fold>
             ) : <Text key={i} color={t.red}>{limit(title)}</Text>
@@ -273,7 +283,7 @@ export function ToolPreviewBody({ preview, threadId, commandShown }: { preview: 
           <Text color={t.red}>{limit(preview.message, 1000)}</Text>
           {preview.location && <Text mono>{limit(preview.location)}</Text>}
           {preview.detail && (
-            <Fold title="Details">
+            <Fold id="details" title="Details">
               <Text mono>{limit(preview.detail, 4000)}</Text>
             </Fold>
           )}

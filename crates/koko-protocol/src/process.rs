@@ -113,9 +113,16 @@ pub fn strip_spawn_env(command: &mut tokio::process::Command) {
     strip_spawn_env_std(command.as_std_mut());
 }
 
+/// Whether a blank `key` is left out of a child's environment instead of set. Muse reads an empty
+/// key as a key, so an account that must not use one can only go without the variable.
+pub fn is_unset_when_blank(key: &str) -> bool {
+    key == "META_API_KEY"
+}
+
 /// Apply an account or session environment to a provider child: the inherited stripped keys are
 /// removed first, then every entry is set except stripped ones, which never reach the child in
-/// any casing. Unrelated variables pass through unchanged, empty values included.
+/// any casing. Unrelated variables pass through unchanged, empty values included, apart from
+/// [`is_unset_when_blank`].
 pub fn apply_spawn_env<'a>(command: &mut tokio::process::Command, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
     apply_spawn_env_std(command.as_std_mut(), env);
 }
@@ -124,7 +131,9 @@ pub fn apply_spawn_env<'a>(command: &mut tokio::process::Command, env: impl Into
 pub fn apply_spawn_env_std<'a>(command: &mut std::process::Command, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
     strip_spawn_env_std(command);
     for (key, value) in env {
-        if !is_stripped_spawn_env(key) {
+        if value.is_empty() && is_unset_when_blank(key) {
+            command.env_remove(key);
+        } else if !is_stripped_spawn_env(key) {
             command.env(key, value);
         }
     }

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ActivityScope } from './composer/ActivitySlot.tsx'
 import { ArchivedBar } from './archive/ArchivedBar.tsx'
+import { archivedBarInstanceKey } from './archive/archivedBarSpoken.ts'
 import { SettledWork } from './archive/SettledWork.tsx'
 import { Composer } from './Composer.tsx'
 import { ReadOnlyBar } from './composer/ReadOnlyBar.tsx'
@@ -89,7 +90,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
           {pal && !damaged && !blocking && hasMessages && !hasExplicitPalModel(pal.profile.capabilities.model) && <PalModelCard key={pal.id} pal={pal} side="top" />}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
-              {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : damaged ? null : shown?.read_only ? <ReadOnlyBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}
+              {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar key={archivedBarInstanceKey(shown.id, (shown as { machineId?: string }).machineId)} thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : damaged ? null : shown?.read_only ? <ReadOnlyBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}
             </ErrorBoundary>
           )}
           </ActivityScope>

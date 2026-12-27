@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -14,7 +15,7 @@ use rusqlite::params;
 use serde_json::{Map, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Store, TOOL_OUTPUT_AT_START_SQL, read_tool_output_at_start};
+use crate::{Store, TOOL_OUTPUT_AT_START_SQL, TranscriptFold, read_tool_output_at_start};
 
 pub const FIND_DEFAULT_LIMIT: usize = 500;
 pub const FIND_MAX_LIMIT: usize = 1000;
@@ -134,7 +135,10 @@ impl FindQuery {
     pub fn ranges(&self, text: &str) -> Vec<(usize, usize)> {
         // Pure ASCII on both sides cannot hold a combining mark or a decomposed spelling, so every
         // position is a character edge and the literal search is already the whole rule.
-        if self.needle.is_ascii() && text.is_ascii() {
+        if text.is_ascii() {
+            if !self.needle.is_ascii() {
+                return Vec::new();
+            }
             if self.case_sensitive {
                 return text.match_indices(&self.needle).map(|(at, m)| (at, at + m.len())).collect();
             }
@@ -400,6 +404,68 @@ fn is_image_bytes(record: Option<&Map<String, Value>>, key: &str, text: &str) ->
         || (key == "base64" && kind.starts_with("image/"))
 }
 
+// A missing trigram rules out a row. Collisions and case differences can only
+// add candidates. Unicode rows still go through the full normalization path.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RowFilter {
+    words: [u64; 8],
+    completion: Option<EventSeq>,
+}
+
+impl RowFilter {
+    fn add(&mut self, text: &str) {
+        if !text.is_ascii() {
+            self.words.fill(u64::MAX);
+            return;
+        }
+        for triple in text.as_bytes().windows(3) {
+            let key =
+                u32::from_le_bytes([triple[0].to_ascii_lowercase(), triple[1].to_ascii_lowercase(), triple[2].to_ascii_lowercase(), 0]);
+            let bit = (key.wrapping_mul(0x9e37_79b9) >> 23) as usize;
+            self.words[bit / 64] |= 1 << (bit % 64);
+        }
+    }
+
+    fn might_contain(&self, needle: &Self) -> bool {
+        self.words.iter().zip(needle.words).all(|(row, query)| row & query == query)
+    }
+}
+
+pub(crate) type FindIndex = OnceLock<Arc<[OnceLock<RowFilter>]>>;
+
+impl TranscriptFold {
+    /// Reserve the maximum lazy index size in the projection cache's byte budget.
+    pub fn find_index_budget(&self) -> usize {
+        self.rows().len() * std::mem::size_of::<OnceLock<RowFilter>>()
+    }
+
+    /// Extension can rewrite earlier rows, including on rewind. Reuse only
+    /// filters whose searchable fields are identical at the same position.
+    pub fn reuse_find_index(&mut self, prior: &Self) {
+        let Some(old) = prior.find_index.get() else { return };
+        self.find_index.get_or_init(|| {
+            self.rows()
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let Some(filter) = old.get(i).and_then(OnceLock::get) else { return OnceLock::new() };
+                    use TranscriptEntry::*;
+                    let same = match (&prior.rows()[i], row) {
+                        (User { message: a, .. }, User { message: b, .. }) => a == b,
+                        (Assistant { text: a, thinking: ta, .. }, Assistant { text: b, thinking: tb, .. }) => a == b && ta == tb,
+                        (
+                            ToolCall { call: a, output: x, output_omitted: ox, seq: s, .. },
+                            ToolCall { call: b, output: y, output_omitted: oy, seq: t, .. },
+                        ) => s == t && a.id == b.id && a.input == b.input && ox == oy && x == y,
+                        _ => false,
+                    };
+                    if same { OnceLock::from(*filter) } else { OnceLock::new() }
+                })
+                .collect()
+        });
+    }
+}
+
 impl Store {
     /// Search `rows`, the thread's projection through `through_seq`: one page (`offset`, `limit`) of the matches in
     /// order, with every match in the whole history counted, so paging never narrows what was searched. A `None`
@@ -409,7 +475,7 @@ impl Store {
     pub fn find_in_transcript(
         &self,
         thread_id: ThreadId,
-        rows: &[TranscriptEntry],
+        fold: &TranscriptFold,
         through_seq: EventSeq,
         query: Option<&FindQuery>,
         from_at: Option<DateTime<Utc>>,
@@ -417,14 +483,32 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<FindOutcome> {
+        let rows = fold.rows();
+        let index = query.filter(|q| q.needle.len() >= 3 && q.needle.is_ascii()).map(|q| {
+            let mut needle = RowFilter::default();
+            needle.add(&q.needle);
+            let entries = fold.find_index.get_or_init(|| rows.iter().map(|_| OnceLock::new()).collect());
+            (entries, needle)
+        });
         let in_range = |at: DateTime<Utc>| from_at.is_none_or(|from| at >= from) && to_at.is_none_or(|to| at < to);
         let completions = if query.is_some() { self.omitted_completions(thread_id, rows, through_seq)? } else { HashMap::new() };
         let mut scratch = String::new();
         let mut out = Collector { hits: Vec::new(), offset, limit, total: 0 };
-        for row in rows {
+        for (i, row) in rows.iter().enumerate() {
+            let omitted = matches!(row, TranscriptEntry::ToolCall { output_omitted: true, .. });
+            let completion = match row {
+                TranscriptEntry::ToolCall { seq, output_omitted: true, .. } => completions.get(seq).copied(),
+                _ => None,
+            };
+            let slot = index.as_ref().map(|(entries, _)| &entries[i]);
+            if let (Some(filter), Some((_, needle))) = (slot.and_then(OnceLock::get), &index)
+                && filter.completion == completion
+                && !filter.might_contain(needle)
+            {
+                continue;
+            }
+            let mut stored = None;
             let mut parts: Vec<(Origin, Cow<'_, str>)> = Vec::new();
-            let mut stored: Option<Value> = None;
-            let mut stored_origin: Option<Origin> = None;
             match row {
                 TranscriptEntry::User { id, turn_id, seq, message, at, .. } if in_range(*at) => {
                     let origin = Origin {
@@ -462,26 +546,39 @@ impl Store {
                             thread_id,
                             &call.id,
                             *seq,
-                            completions.get(seq).copied(),
+                            completion,
                             through_seq,
                             query.expect("tool rows are keyword-only"),
                             &mut scratch,
                         )?;
-                        stored_origin = Some(origin(ThreadFindPart::ToolOutput));
+                        if let Some(output) = &stored {
+                            parts.push((origin(ThreadFindPart::ToolOutput), output_text(output)));
+                        }
                     } else if let Some(output) = output {
                         parts.push((origin(ThreadFindPart::ToolOutput), output_text(output)));
                     }
                 }
                 _ => {}
             }
+            // None can mean a query-specific JSON rejection. Never treat that
+            // as an empty output, or index a legacy result without a stable key.
+            if let Some(slot) = slot
+                && !parts.is_empty()
+                && (!omitted || (completion.is_some() && stored.is_some()))
+            {
+                slot.get_or_init(|| {
+                    let mut filter = RowFilter { completion, ..RowFilter::default() };
+                    for (_, text) in &parts {
+                        filter.add(text);
+                    }
+                    filter
+                });
+            }
             for (origin, text) in parts {
                 match query {
                     Some(query) => part_hits(query, &text, &origin, &mut out),
                     None => message_hit(&text, &origin, &mut out),
                 }
-            }
-            if let (Some(query), Some(output), Some(origin)) = (query, stored, stored_origin) {
-                part_hits(query, &output_text(&output), &origin, &mut out);
             }
         }
         Ok(FindOutcome { truncated: out.truncated(), total: u32::try_from(out.total).unwrap_or(u32::MAX), hits: out.hits })
@@ -563,6 +660,57 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koko_protocol::{ThreadEvent, UserMessage};
+    use uuid::Uuid;
+
+    fn prompt(seq: EventSeq, text: &str) -> ThreadEvent {
+        ThreadEvent {
+            seq,
+            thread_id: ThreadId::nil(),
+            turn_id: Some(Uuid::new_v4()),
+            at: DateTime::UNIX_EPOCH,
+            payload: EventPayload::TurnStarted {
+                message_id: Uuid::new_v4(),
+                message: UserMessage::text(text),
+                interaction_mode: Default::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn find_index_reuses_unchanged_rows_and_discards_replaced_text() {
+        let store = Store::open_in_memory().unwrap();
+        let mut prior = TranscriptFold::default();
+        let first = prompt(1, "nothing here");
+        prior.apply(&first);
+        prior.apply(&prompt(2, "old text"));
+        let search = |fold: &TranscriptFold, text, case| {
+            let q = FindQuery::new(text, case).unwrap();
+            store.find_in_transcript(ThreadId::nil(), fold, 3, Some(&q), None, None, 0, 1).unwrap()
+        };
+        assert_eq!(search(&prior, "he", false).total, 1);
+        assert!(prior.find_index.get().is_none());
+        assert_eq!(search(&prior, "missing", false).total, 0);
+        let mut next = TranscriptFold::default();
+        next.apply(&first);
+        next.apply(&prompt(2, "NEEDLE needle"));
+        next.apply(&prompt(3, "Key café"));
+        next.reuse_find_index(&prior);
+        let index = next.find_index.get().unwrap();
+        assert!(index[0].get().is_some());
+        assert!(index[1].get().is_none());
+        let page = search(&next, "needle", false);
+        assert_eq!((page.total, page.hits.len(), page.truncated), (2, 1, true));
+        assert_eq!(search(&next, "needle", true).total, 1);
+        assert_eq!(search(&next, "key", false).total, 1);
+        assert_eq!(search(&next, "cafe\u{301}", false).total, 1);
+        assert_eq!(search(&prior, "old", false).total, 1);
+        let mut extended = next.clone();
+        extended.apply(&prompt(4, "new text"));
+        assert!(extended.find_index.get().is_none());
+        extended.reuse_find_index(&next);
+        assert_eq!(search(&extended, "new", false).total, 1);
+    }
 
     #[test]
     fn matching_folds_case_and_keeps_utf16_offsets() {
