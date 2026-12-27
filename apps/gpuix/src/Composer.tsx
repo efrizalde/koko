@@ -4,6 +4,7 @@ import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type Cl
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isPdfAttachment, isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
+import { BorrowedPins } from '../../../packages/koko-client/src/borrowedPin.ts'
 import { openTab } from './tabs/open.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
 import { ComposerShortcuts } from './composer/Shortcuts.tsx'
@@ -196,6 +197,7 @@ import {
   ensureLoaded,
   assetBytes,
   assetExists,
+  pinBorrowedAssets,
   onComposerEditQueued,
   onComposerEditFromHere,
   type EditFromHereDraft,
@@ -1330,6 +1332,26 @@ export function ComposerView(input: ComposerViewProps) {
     }
     drafts.keep(props.draftKey, text, attachments, quotes, editingQueued ?? undefined)
   }, [text, attachments, quotes, props.draftKey, !!secretCatch, editingQueued])
+
+  // Borrowed attachments pin their original upload on its machine (#1877),
+  // renewed whenever the draft holding them loads or changes. Removing one
+  // or clearing the draft only drops the reference; the pin lease expiring
+  // is what lets reclaim collect a file nothing else uses. The set counts as
+  // pinned only once every machine answers, and the effect reruns when a
+  // machine reconnects or the local daemon returns, so a pin that failed
+  // while a machine was away lands then instead of never.
+  const pinnedBorrowed = useRef(new BorrowedPins())
+  useEffect(() => {
+    const borrowed = attachments.filter((a) => a.borrowed)
+    const key = borrowed.map((a) => `${a.machine ?? ''}:${a.asset ?? a.id}`).sort().join(',')
+    if (!key) return
+    const byMachine = new Map<string, string[]>()
+    for (const a of borrowed) byMachine.set(a.machine ?? '', [...(byMachine.get(a.machine ?? '') ?? []), a.asset ?? a.id])
+    void pinnedBorrowed.current.ensure(key, async () => {
+      const results = await Promise.all([...byMachine].map(([machine, ids]) => pinBorrowedAssets(ids, props.currentThreadId, machine || undefined)))
+      return results.every(Boolean)
+    })
+  }, [attachments, props.currentThreadId, connected, machines])
 
   // The pasted file left (removed, or the message sent): its notice goes with it.
   useEffect(() => {

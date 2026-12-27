@@ -8089,6 +8089,8 @@ export interface Methods {
   "daemon.drain": [DaemonDrainParams, DaemonDrainReport];
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
+  /** Pin borrowed draft attachments so reclaim keeps their files (#1877). */
+  "assets.pin": [{ asset_ids: Uuid[] }, Empty];
   "storage.reclaim": [Empty, StorageReclaimStatus];
   "diagnostics.unrecognized": [Empty, UnrecognizedEvents];
   "diagnostics.clear": [Empty, Empty];

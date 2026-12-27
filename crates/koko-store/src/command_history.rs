@@ -259,8 +259,8 @@ mod tests {
     #[test]
     fn the_scrub_migration_masks_rows_recorded_with_raw_secret_text() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        // The scrub sits three migrations back; the thread problem and
-        // schedule cleanup columns landed after it.
+        // The scrub sits before the thread problem column, the
+        // borrowed-attachment pins and the schedule cleanup column.
         crate::schema::migrate_to(&conn, crate::schema::migration_count() - 3).unwrap();
         conn.execute(
             "INSERT INTO terminal_command_history(terminal_id, cwd, command, display_command, secret_like, started_at)
