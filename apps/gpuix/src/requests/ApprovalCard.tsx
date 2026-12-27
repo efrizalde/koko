@@ -7,7 +7,7 @@ import { ICONS } from '../icons.tsx'
 import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
-import { patchCardUi, releaseCardUi, retainCardUi, useCardUi } from './ui.ts'
+import { patchCardUi, retainCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
 import { approvalAskKey, approvalAskSpoken, approvalBusySpoken, approvalHighlightSpoken, offerApprovalAsk, offerApprovalBusy, offerApprovalError, offerApprovalExpanded, offerApprovalHighlight, offerApprovalNote, syncApprovalExpanded, syncApprovalHighlight } from './approvalSpoken.ts'
@@ -27,11 +27,10 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const pal = usePalForThread(threadId)
   const card = approvalCard(approval, provider, undefined, pal?.profile.name)
   const ui = useCardUi(approval.id)
-  const [note, setNote] = useState('')
   // A remount offers no stale highlight or well line: the first render syncs both, later moves speak.
   const mounted = useRef<string | null>(null)
-  // Shared state goes only when the last pane showing this card leaves.
-  useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
+  // The one retain API: releasing the sole pane preserves the phase for a return to this approval.
+  useEffect(() => retainCardUi(approval.id), [approval.id])
   // Inside the answer floor clicks and keys do nothing, and the hint says the card is about to take answers.
   const floor = answerFloorMs(approval)
   const [answerable, setAnswerable] = useState(floor === 0)
@@ -98,7 +97,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
               sending={ui.sending === i} sendingLive={false} disabled={sending || cancelling || !answerable}
               onClick={() => { if (!answerable || cancelling) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
             >
-              {open && <NoteField agent={card.agent} value={note} onChange={setNote} disabled={cancelling} onSend={() => sendDecline(approval, threadId, note, true)} onBack={back} />}
+              {open && <NoteField agent={card.agent} value={ui.noteText} onChange={(noteText) => patchCardUi(approval.id, { noteText })} disabled={cancelling} onSend={() => sendDecline(approval, threadId, ui.noteText, true)} onBack={back} />}
             </OptionRow>
           )
         })}

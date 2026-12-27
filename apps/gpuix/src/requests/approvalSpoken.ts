@@ -87,6 +87,8 @@ interface ApprovalEntry {
   askDelivered: boolean
   /** A cancel is in flight or landed: no line offers until a failed cancel releases the silence. */
   silenced: boolean
+  /** The send or cancel landed and the approval is leaving: no new line offers, and bounded idle cleanup may take it. */
+  terminal: boolean
   noteOpen: boolean
   highlight: number | null
   expanded: boolean | null
@@ -98,7 +100,7 @@ interface ApprovalEntry {
 }
 
 /** Abandoned cards cannot grow the store without bound. */
-const MAX_ENTRIES = 32
+const MAX_IDLE_ENTRIES = 32
 /** A filled line stays long enough to be announced before the next clears it. */
 export const APPROVAL_HOLD_MS = 600
 
@@ -113,12 +115,20 @@ export function subscribeApprovalSpoken(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
+const idleEntry = (entry: ApprovalEntry): boolean =>
+  entry.queue.length === 0 && (entry.busyRow === null || entry.terminal) && (!entry.silenced || entry.terminal)
+
 function setEntry(id: string, entry: ApprovalEntry): void {
   const next = new Map(entries)
   next.delete(id)
   next.set(id, entry)
-  while (next.size > MAX_ENTRIES) {
-    const oldest = next.keys().next().value as string
+  // Bounded idle cleanup only: an undelivered or holding line, a send in
+  // flight, and a cancel in flight keep their claim however many idle
+  // approvals cycle past while the sole pane is away.
+  let idle = [...next].filter(([, value]) => idleEntry(value))
+  while (idle.length > MAX_IDLE_ENTRIES) {
+    const [oldest] = idle[0]
+    idle = idle.slice(1)
     const timer = holdTimers.get(oldest)
     if (timer) clearTimeout(timer)
     holdTimers.delete(oldest)
@@ -128,7 +138,7 @@ function setEntry(id: string, entry: ApprovalEntry): void {
   notify()
 }
 
-const emptyEntry = (): ApprovalEntry => ({ askKey: '', askDelivered: false, silenced: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', errorDelivered: false, queue: [], nextLine: 1 })
+const emptyEntry = (): ApprovalEntry => ({ askKey: '', askDelivered: false, silenced: false, terminal: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', errorDelivered: false, queue: [], nextLine: 1 })
 
 function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: LineKind[] = []): ApprovalEntry {
   const queue = entry.queue.filter(line => line.delivered || !supersede.includes(line.kind))
@@ -144,7 +154,7 @@ function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: Lin
  */
 export function offerApprovalAsk(id: string, key: string, text: string, force = false, floor?: { key: string; ready: string }): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.silenced || (!force && entry.askKey === key)) return
+  if (entry.silenced || entry.terminal || (!force && entry.askKey === key)) return
   const readyOnly = !force && floor !== undefined && entry.askKey === floor.key && entry.askDelivered
   setEntry(id, push({ ...entry, askKey: key, askDelivered: readyOnly }, 'ask', readyOnly ? floor.ready : text, ['ask', 'note', 'highlight', 'expanded']))
 }
@@ -156,7 +166,7 @@ export function offerApprovalAsk(id: string, key: string, text: string, force = 
  */
 export function offerApprovalNote(id: string, open: boolean, text: string): boolean {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.silenced || entry.noteOpen === open) return false
+  if (entry.silenced || entry.terminal || entry.noteOpen === open) return false
   if (open) setEntry(id, push({ ...entry, noteOpen: true }, 'note', text, ['ask', 'highlight', 'expanded']))
   // Closing silences an undelivered prompt: the choices are current again, and the caller re-offers the ask.
   else setEntry(id, { ...entry, noteOpen: false, queue: entry.queue.filter(line => line.delivered || line.kind !== 'note') })
@@ -166,7 +176,7 @@ export function offerApprovalNote(id: string, open: boolean, text: string): bool
 /** The highlighted row moved. The first sighting is the ask's own state and stays silent. */
 export function offerApprovalHighlight(id: string, index: number, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.silenced) { syncApprovalHighlight(id, index); return }
+  if (entry.silenced || entry.terminal) { syncApprovalHighlight(id, index); return }
   if (entry.highlight === index) return
   if (entry.highlight === null) { setEntry(id, { ...entry, highlight: index }); return }
   setEntry(id, push({ ...entry, highlight: index }, 'highlight', text, ['highlight']))
@@ -187,7 +197,7 @@ export function syncApprovalExpanded(id: string, expanded: boolean): void {
 /** The clamped well opened or closed, in any phase: the toggle works while sending, after a failure, and with the note open. The first sighting stays silent, as with the highlight. */
 export function offerApprovalExpanded(id: string, expanded: boolean): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.silenced) { syncApprovalExpanded(id, expanded); return }
+  if (entry.silenced || entry.terminal) { syncApprovalExpanded(id, expanded); return }
   if (entry.expanded === expanded) return
   if (entry.expanded === null) { setEntry(id, { ...entry, expanded }); return }
   setEntry(id, push({ ...entry, expanded }, 'expanded', expanded ? 'Showing all lines.' : 'Showing less.', ['expanded']))
@@ -196,8 +206,8 @@ export function offerApprovalExpanded(id: string, expanded: boolean): void {
 /** A choice is being sent. Supersedes every undelivered line except a delivered one still holding. */
 export function offerApprovalBusy(id: string, row: number, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.silenced || entry.busyRow === row) return
-  setEntry(id, push({ ...entry, busyRow: row, error: '', errorDelivered: false, noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'busy', 'error']))
+  if (entry.silenced || entry.terminal || entry.busyRow === row) return
+  setEntry(id, push({ ...entry, busyRow: row, terminal: false, error: '', errorDelivered: false, noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'busy', 'error']))
 }
 
 /**
@@ -207,8 +217,8 @@ export function offerApprovalBusy(id: string, row: number, text: string): void {
  */
 export function offerApprovalError(id: string, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.silenced || (entry.error === text && entry.busyRow === null)) return
-  setEntry(id, push({ ...entry, busyRow: null, error: text, errorDelivered: false }, 'error', text, ['highlight', 'expanded']))
+  if (entry.silenced || entry.terminal || (entry.error === text && entry.busyRow === null)) return
+  setEntry(id, push({ ...entry, busyRow: null, terminal: false, error: text, errorDelivered: false }, 'error', text, ['highlight', 'expanded']))
 }
 
 /**
@@ -221,7 +231,7 @@ export function offerApprovalError(id: string, text: string): void {
 export function silenceApprovalSpoken(id: string): void {
   const entry = entries.get(id) ?? emptyEntry()
   setEntry(id, {
-    ...entry, silenced: true, askKey: '', askDelivered: false, noteOpen: false, busyRow: null,
+    ...entry, silenced: true, terminal: false, askKey: '', askDelivered: false, noteOpen: false, busyRow: null,
     error: entry.errorDelivered ? entry.error : '',
     queue: entry.queue.filter(line => line.delivered),
   })
@@ -233,7 +243,18 @@ export function silenceApprovalSpoken(id: string): void {
  */
 export function releaseApprovalSilence(id: string): void {
   const entry = entries.get(id)
-  if (entry?.silenced) setEntry(id, { ...entry, silenced: false })
+  if (entry?.silenced) setEntry(id, { ...entry, silenced: false, terminal: false })
+}
+
+/**
+ * The send or cancel landed and the approval is leaving. The phase claim
+ * stays locked if the sole pane returns before the approval goes, no new
+ * line offers, and bounded idle cleanup may take the entry once its queue
+ * has drained.
+ */
+export function settleApprovalSpoken(id: string): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (!entry.terminal) setEntry(id, { ...entry, terminal: true })
 }
 
 export type ApprovalSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'

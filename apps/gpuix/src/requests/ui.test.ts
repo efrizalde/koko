@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
-import { claimCardCancel, claimCardSend, forgetCardUi, getCardUi, patchCardUi, releaseCardUi, retainCardUi, settleCardCancel } from './ui.ts'
+import { claimCardCancel, claimCardSend, getCardUi, patchCardUi, resetCardUi, retainCardUi, settleCardCancel, settleCardSend } from './ui.ts'
 
-afterEach(() => forgetCardUi('approval-a'))
+afterEach(resetCardUi)
 
 test('one synchronous send claim across panes, released by the failure patch', () => {
   patchCardUi('approval-a', { note: true, error: 'old' })
@@ -39,12 +39,62 @@ test('a cancel never starts over a send in flight', () => {
   expect(getCardUi('approval-a')).toMatchObject({ sending: 0, cancelling: false })
 })
 
-test('shared card state goes only when the last pane leaves', () => {
-  retainCardUi('approval-a')
-  retainCardUi('approval-a')
-  patchCardUi('approval-a', { highlight: 2, cancelling: true })
-  releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ highlight: 2, cancelling: true })
-  releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ highlight: 0, cancelling: false })
+test('the sole pane leaving and returning preserves the phase claim', () => {
+  const leaveA = retainCardUi('approval-a')
+  const leaveB = retainCardUi('approval-a')
+  patchCardUi('approval-a', { highlight: 2, note: true, noteText: 'use the smaller change', expanded: true, error: 'Unable to send your choice.' })
+  leaveA()
+  expect(getCardUi('approval-a')).toMatchObject({ highlight: 2, note: true, noteText: 'use the smaller change', expanded: true })
+  leaveB()
+  leaveB()
+  // Sole pane gone and back: note, words, highlight, well, and error are the phase the reader left.
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ highlight: 2, note: true, noteText: 'use the smaller change', expanded: true, error: 'Unable to send your choice.' })
+  leaveReturn()
+})
+
+test('send and cancel claims survive the sole pane leaving until they settle', () => {
+  const leave = retainCardUi('approval-a')
+  expect(claimCardSend('approval-a', 2)).toBe(true)
+  leave()
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 2, sent: false })
+  expect(claimCardSend('approval-a', 0)).toBe(false)
+  expect(claimCardCancel('approval-a')).toBe(false)
+  settleCardSend('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 2, sent: true })
+  expect(claimCardSend('approval-a', 0)).toBe(false)
+  expect(claimCardCancel('approval-a')).toBe(false)
+  leaveReturn()
+
+  const leaveCancel = retainCardUi('approval-b')
+  patchCardUi('approval-b', { note: true, noteText: 'stop here' })
+  expect(claimCardCancel('approval-b')).toBe(true)
+  leaveCancel()
+  const leaveCancelReturn = retainCardUi('approval-b')
+  expect(getCardUi('approval-b')).toMatchObject({ note: true, noteText: 'stop here', cancelling: true, cancelled: false })
+  expect(claimCardSend('approval-b', 2)).toBe(false)
+  settleCardCancel('approval-b', false)
+  expect(getCardUi('approval-b')).toMatchObject({ note: true, cancelling: false, cancelled: false })
+  expect(claimCardCancel('approval-b')).toBe(true)
+  settleCardCancel('approval-b', true)
+  expect(getCardUi('approval-b')).toMatchObject({ cancelling: false, cancelled: true })
+  leaveCancelReturn()
+})
+
+test('bounded idle cleanup evicts abandoned cards, never an in-flight claim', () => {
+  patchCardUi('approval-active-send', { sending: 0 })
+  patchCardUi('approval-active-cancel', { cancelling: true, note: true, noteText: 'keep this' })
+  patchCardUi('approval-idle-oldest', { highlight: 2, note: true, noteText: 'old' })
+  for (let i = 0; i < 40; i++) patchCardUi(`approval-idle-${i}`, { highlight: 1 })
+  expect(getCardUi('approval-active-send').sending).toBe(0)
+  expect(getCardUi('approval-active-cancel')).toMatchObject({ cancelling: true, noteText: 'keep this' })
+  expect(getCardUi('approval-idle-oldest')).toMatchObject({ highlight: 0, note: false, noteText: '' })
+  expect(getCardUi('approval-idle-39').highlight).toBe(1)
+  // Settled terminal claims become idle and join the same bound.
+  settleCardSend('approval-active-send')
+  settleCardCancel('approval-active-cancel', true)
+  for (let i = 40; i < 80; i++) patchCardUi(`approval-idle-${i}`, { highlight: 1 })
+  expect(getCardUi('approval-active-send').sending).toBeNull()
+  expect(getCardUi('approval-active-cancel')).toMatchObject({ cancelling: false, cancelled: false, noteText: '' })
 })

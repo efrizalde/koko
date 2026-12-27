@@ -14,8 +14,8 @@ import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
 import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { releaseApprovalSilence, silenceApprovalSpoken } from './approvalSpoken.ts'
-import { claimCardCancel, claimCardSend, getCardUi, patchCardUi, settleCardCancel } from './ui.ts'
+import { releaseApprovalSilence, settleApprovalSpoken, silenceApprovalSpoken } from './approvalSpoken.ts'
+import { claimCardCancel, claimCardSend, getCardUi, patchCardUi, settleCardCancel, settleCardSend } from './ui.ts'
 
 /** The daemon's summoned cards (sign-in, password prompt, macOS permission): each draws and routes its own rows. */
 export const SUMMONED_TOOLS: ReadonlySet<string> = new Set([LOGIN_REQUEST_TOOL, PROMPT_REQUEST_TOOL, PERMISSION_REQUEST_TOOL])
@@ -50,6 +50,10 @@ async function send(approval: ApprovalRequest, decision: ApprovalDecision, row: 
   if (!claimCardSend(approval.id, row)) return
   try {
     await respondApproval(approval.id, decision)
+    // Landed: the row and spoken phase stay locked if the sole pane returns
+    // before the approval goes, then bounded idle cleanup takes both.
+    settleCardSend(approval.id)
+    settleApprovalSpoken(approval.id)
     then?.()
   } catch {
     // The card's exact error line is the one failure surface, spoken by its announcer. No toast repeats it.
@@ -63,7 +67,7 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
   const row = card?.rows[index]
   if (!card || !row) return false
   const ui = getCardUi(approval.id)
-  if (ui.sending !== null || ui.cancelling || ui.cancelled) return true
+  if (ui.sending !== null || ui.sent || ui.cancelling || ui.cancelled) return true
   if (row.action.kind === 'decline') {
     patchCardUi(approval.id, { note: true, highlight: index, error: '' })
     return true
@@ -77,7 +81,7 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
 export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note: string, keyboard: boolean) {
   const card = cardFor(approval)
   const ui = getCardUi(approval.id)
-  if (!card || ui.sending !== null || ui.cancelling || ui.cancelled) return
+  if (!card || ui.sending !== null || ui.sent || ui.cancelling || ui.cancelled) return
   const reason = note.trim()
   if (keyboard) keyboardAnswer()
   const decision: ApprovalDecision = reason ? { decision: 'deny', reason } : { decision: 'deny' }
@@ -107,7 +111,8 @@ export async function cancelApprovalTurn(approval: ApprovalRequest, threadId: Th
   if (!claimCardCancel(approval.id)) return
   silenceApprovalSpoken(approval.id)
   const landed = await cancelTurn(threadId, keyboard)
-  if (!landed) releaseApprovalSilence(approval.id)
+  if (landed) settleApprovalSpoken(approval.id)
+  else releaseApprovalSilence(approval.id)
   settleCardCancel(approval.id, landed)
 }
 
@@ -115,7 +120,7 @@ export function moveHighlight(approval: ApprovalRequest, dir: 1 | -1): boolean {
   const card = cardFor(approval)
   if (!card) return false
   const ui = getCardUi(approval.id)
-  if (ui.sending !== null || ui.cancelling || ui.cancelled || ui.note) return true
+  if (ui.sending !== null || ui.sent || ui.cancelling || ui.cancelled || ui.note) return true
   patchCardUi(approval.id, { highlight: stepHighlight(ui.highlight, dir, card.rows.length) })
   return true
 }
@@ -132,7 +137,7 @@ export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key
   if (approval.thread_id !== threadId) return false
   const ui = getCardUi(approval.id)
   // While a cancel runs or has landed the card takes no keys, and Escape must not stop the turn again.
-  if (ui.cancelling || ui.cancelled) return /^[1-9]$/.test(key) || key === 'up' || key === 'down' || key === 'enter' || key === 'escape'
+  if (ui.sent || ui.cancelling || ui.cancelled) return /^[1-9]$/.test(key) || key === 'up' || key === 'down' || key === 'enter' || key === 'escape'
   if (ui.note) return false
   if (/^[1-9]$/.test(key)) return chooseRow(approval, Number(key) - 1, true)
   if (key === 'up') return moveHighlight(approval, -1)

@@ -15,6 +15,7 @@ import {
   releaseApprovalSilence,
   releaseApprovalSpoken,
   resetApprovalSpoken,
+  settleApprovalSpoken,
   silenceApprovalSpoken,
   syncApprovalExpanded,
   syncApprovalHighlight,
@@ -292,4 +293,66 @@ test('a newer sending line supersedes an undelivered one', () => {
   offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
   offerApprovalBusy('approval-a', 2, 'Sending your choice: Decline.')
   expect(approvalHead('approval-a')?.text).toBe('Sending your choice: Decline.')
+})
+
+
+test('the sole pane leaving and returning preserves ask, note, busy, and failure claims', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  // Sole pane leaves before the prompt fills; returning claims the same line, and the ask does not repeat.
+  releaseApprovalSpoken('approval-a', 'pane-a')
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  expect(approvalHead('approval-a')?.text).toContain('Tell Claude')
+  expect(claimApprovalSpoken('approval-a', 'pane-return')).toBe('pending')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-return')
+  await Bun.sleep(650)
+  // Send in flight while away, failure while away: returning offers the exact failure once.
+  offerApprovalBusy('approval-a', 2, 'Sending your choice: Decline.')
+  claimApprovalSpoken('approval-a', 'pane-return')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-return')
+  await Bun.sleep(650)
+  releaseApprovalSpoken('approval-a', 'pane-return')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  expect(claimApprovalSpoken('approval-a', 'pane-back')).toBe('pending')
+  expect(approvalHead('approval-a')?.text).toContain('Unable to send your choice.')
+})
+
+test('bounded idle cleanup evicts idle approvals, never undelivered, sending, or cancelling claims', async () => {
+  offerApprovalAsk('approval-undelivered', 'ask', 'Undelivered ask.')
+  offerApprovalBusy('approval-sending', 0, 'Sending your choice: Run once.')
+  claimApprovalSpoken('approval-sending', 'pane-a')
+  deliverApprovalSpoken('approval-sending', approvalHead('approval-sending')!.id, 'pane-a')
+  await Bun.sleep(650)
+  offerApprovalNote('approval-cancelling', true, 'Tell Claude what to do instead.')
+  silenceApprovalSpoken('approval-cancelling')
+  offerApprovalAsk('approval-idle-oldest', 'ask', 'Idle ask.')
+  claimApprovalSpoken('approval-idle-oldest', 'pane-a')
+  deliverApprovalSpoken('approval-idle-oldest', approvalHead('approval-idle-oldest')!.id, 'pane-a')
+  await Bun.sleep(650)
+  for (let i = 0; i < 40; i++) syncApprovalHighlight(`approval-idle-${i}`, 0)
+  expect(approvalHead('approval-undelivered')?.text).toBe('Undelivered ask.')
+  expect(approvalHead('approval-sending')).toBeNull()
+  offerApprovalBusy('approval-sending', 0, 'Sending your choice: Run once.')
+  expect(approvalHead('approval-sending')).toBeNull()
+  offerApprovalAsk('approval-cancelling', 'ask', 'Run this command?')
+  expect(approvalHead('approval-cancelling')).toBeNull()
+  offerApprovalAsk('approval-idle-oldest', 'ask', 'Idle ask.')
+  expect(approvalHead('approval-idle-oldest')?.text).toBe('Idle ask.')
+  // Settled send and landed cancel stay locked on return, then join bounded idle cleanup.
+  settleApprovalSpoken('approval-sending')
+  settleApprovalSpoken('approval-cancelling')
+  offerApprovalError('approval-sending', 'Unable to send your choice.')
+  offerApprovalAsk('approval-cancelling', 'ask', 'Run this command?')
+  expect(approvalHead('approval-sending')).toBeNull()
+  expect(approvalHead('approval-cancelling')).toBeNull()
+  for (let i = 40; i < 80; i++) syncApprovalHighlight(`approval-idle-${i}`, 0)
+  offerApprovalAsk('approval-sending', 'ask', 'Run this command?')
+  offerApprovalAsk('approval-cancelling', 'ask', 'Run this command?')
+  expect(approvalHead('approval-sending')?.text).toBe('Run this command?')
+  expect(approvalHead('approval-cancelling')?.text).toBe('Run this command?')
 })
