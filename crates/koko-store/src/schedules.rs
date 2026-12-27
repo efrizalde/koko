@@ -642,6 +642,19 @@ impl Store {
         })
     }
 
+    /// Move a stored due time the timing itself would never produce (written
+    /// under a clock that was ahead) back to the recalculated one, only while
+    /// the row still holds the due time that was read: a pause or an edit in
+    /// between wins.
+    pub fn schedule_recalculate_next(&self, id: ScheduleId, expected: DateTime<Utc>, next: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE schedules SET next_run_at = ?3, cleanup_after = NULL WHERE id = ?1 AND enabled = 1 AND next_run_at = ?2",
+                params![id.to_string(), ts(expected), ts(next)],
+            )? == 1)
+        })
+    }
+
     /// Runs a daemon claimed but did not finish starting, with their message ids.
     pub fn schedule_runs_starting(&self) -> Result<Vec<(ScheduleRun, Uuid)>> {
         self.with(|c| {

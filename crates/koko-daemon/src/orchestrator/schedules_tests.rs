@@ -274,6 +274,29 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_due_time_written_under_an_ahead_clock_is_recalculated_not_silent() {
+        let t = Scheduled::new();
+        // The stored due time sits a month out, as written while this
+        // machine's clock was ahead and then corrected. Only a due time at
+        // or before now ever fires, so without recalculation the daily
+        // schedule would stay silent for the month.
+        let schedule = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            utc("2026-12-29T09:00:00Z"),
+        );
+        t.fixture.orchestrator.schedules_fire_due(utc("2026-11-29T10:00:00Z")).await.unwrap();
+        assert_eq!(
+            t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at,
+            Some(utc("2026-11-30T09:00:00Z")),
+            "the next run is tomorrow's occurrence again"
+        );
+        assert!(t.runs(schedule.id).is_empty(), "recalculating starts no run");
+        // A second pass at the same time changes nothing further.
+        t.fixture.orchestrator.schedules_fire_due(utc("2026-11-29T10:00:00Z")).await.unwrap();
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(utc("2026-11-30T09:00:00Z")));
+    }
+
+    #[tokio::test]
     async fn a_claimed_run_that_never_started_runs_after_a_restart() {
         let t = Scheduled::new();
         let due = utc("2026-11-29T09:00:00Z");
