@@ -265,7 +265,7 @@ describe('deadline spoken results', () => {
     applyProgress(progress('asking', '2026-12-27T00:00:00Z', Date.now() + 40))
     applyProgress(progress('paused', '2026-12-27T00:00:01Z'))
     await sleep(80)
-    expect(deadlineHead('progress-a')).toBeNull()
+    expect(deadlineHead('progress-a')?.text).toBe('Paused while you choose. 0:30 left.')
 
     applyProgress(progress('asking', '2026-12-27T00:00:02Z', Date.now() + 40))
     await untilHead('progress-a', 'Time is up. Going with the defaults.')
@@ -274,7 +274,7 @@ describe('deadline spoken results', () => {
     applyProgress(progress('asking', '2026-12-27T00:00:03Z', Date.now() + 40))
     applyProgress(progress('held', '2026-12-27T00:00:04Z'))
     await sleep(80)
-    expect(deadlineHead('progress-a')?.text).toBe('Time is up. Going with the defaults.')
+    expect(deadlineHead('progress-a')?.text).toBe('Koko waits for your answer.')
     forgetProgress('progress-a')
   })
 
