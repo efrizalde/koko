@@ -87,9 +87,10 @@ repo=https://github.com/efrizalde/gpuix.git
 # fast-forwarded into `koko`.
 # perf/native-scroll-latency on both forks. Reuse parsed colors and borrow
 # child lists during scroll layout replay. KOKO_FRAME_COSTS reports root phases.
-commit=47b1666dce0a50aa56606ee2dd500e2bca3badad
+# GPUI keeps host IDs but skips empty interaction state for passive boxes.
+commit=21b3455c5a1d25bd2fcac0c3cd6b71536fa83d06
 # The zed submodule commit `commit` records; update.sh refuses a checkout that differs.
-zed=8ce0e571274109aea863adae09c155e6fd0381ab
+zed=d471df14a7e6625f4eb5bdf170f0d295ff9c2b7d
 # The upstream tag `commit` is based on. It must be `@gpuix/native@<VERSION>`.
 upstream=@gpuix/native@0.11.0
 

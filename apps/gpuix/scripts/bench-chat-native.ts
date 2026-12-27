@@ -207,6 +207,12 @@ try {
   console.log(serialized)
 }
 
+// Tail following can put the first command outside the mounted pages.
+// Every group has a distinct fixture command that disappears on collapse.
+function isWorkCommand(line: string) {
+  return line.includes('native-bench-marker-0') || /src\/part-\d+\.test\.ts/.test(line)
+}
+
 async function measureHistory() {
   const { app } = run
   const sustained = argv.includes('--sustained')
@@ -225,7 +231,7 @@ async function measureHistory() {
     const firstWork = frameLines.slice(lineMark).find((entry) => entry.kind === 'work')
     if (firstDrawAfterClickMs === null && firstWork) firstDrawAfterClickMs = firstWork.receivedAt - t0
     const painted = await app.call('getPaintedText', {}) as { text: string[] }
-    if (painted.text.some((line) => line.includes('native-bench-marker-0'))) { paintMs = performance.now() - t0; break }
+    if (painted.text.some(isWorkCommand)) { paintMs = performance.now() - t0; break }
     await Bun.sleep(60)
   }
   await Bun.sleep(900)
@@ -246,7 +252,7 @@ async function measureHistory() {
   let collapsePaintMs: number | null = null
   while (performance.now() - collapseStart < 30_000) {
     const painted = await app.call('getPaintedText', {}) as { text: string[] }
-    if (!painted.text.some((line) => line.includes('native-bench-marker-0'))) { collapsePaintMs = performance.now() - collapseStart; break }
+    if (!painted.text.some(isWorkCommand)) { collapsePaintMs = performance.now() - collapseStart; break }
     await Bun.sleep(60)
   }
   await Bun.sleep(900)
@@ -266,7 +272,7 @@ async function measureHistory() {
     const firstWork = frameLines.slice(lineMark).find((entry) => entry.kind === 'work')
     if (reopenFirstDrawMs === null && firstWork) reopenFirstDrawMs = firstWork.receivedAt - reopenStart
     const painted = await app.call('getPaintedText', {}) as { text: string[] }
-    if (painted.text.some((line) => line.includes('native-bench-marker-0'))) { reopenPaintMs = performance.now() - reopenStart; break }
+    if (painted.text.some(isWorkCommand)) { reopenPaintMs = performance.now() - reopenStart; break }
     await Bun.sleep(60)
   }
   await Bun.sleep(900)
