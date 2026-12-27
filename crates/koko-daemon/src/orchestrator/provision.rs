@@ -124,7 +124,7 @@ fn path_starts(windows: bool, path: &Path, prefix: &Path) -> bool {
 
 /// Where `path` really is: its deepest folder that exists, with links resolved, and the rest as given. A
 /// folder that does not exist yet is checked where it will be made, not where its spelling says.
-fn physical(path: &Path) -> PathBuf {
+pub(crate) fn physical(path: &Path) -> PathBuf {
     let mut existing = path;
     let mut rest = Vec::new();
     loop {
@@ -279,7 +279,7 @@ async fn check_path(dest: &Path, repos: &[RepoIdentity], rels: &[String], name: 
 }
 
 /// A folder name for a project: what the user named it, without separators or characters Windows refuses.
-fn folder_name(name: &str) -> String {
+pub(super) fn folder_name(name: &str) -> String {
     let cleaned: String =
         name.trim().chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect::<String>();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c == ' ' || c == '-').to_string();
@@ -287,7 +287,7 @@ fn folder_name(name: &str) -> String {
 }
 
 /// The parent folder most of this machine's projects live in, else `~/projects`.
-fn projects_parent(projects: &[Project], data_dir: &Path) -> Option<PathBuf> {
+pub(super) fn projects_parent(projects: &[Project], data_dir: &Path) -> Option<PathBuf> {
     let mut counts: Vec<(PathBuf, usize, chrono::DateTime<Utc>)> = Vec::new();
     let data = simple_canonical(data_dir);
     for project in projects {
@@ -464,6 +464,10 @@ pub(crate) struct CloneOptions {
     /// Koko's data folder: a clone into a new folder records it there while it runs, so a clone
     /// cut off by shutdown is cleaned up at the next start ([`sweep_interrupted_clones`]).
     pub data_dir: Option<PathBuf>,
+    /// The caller already created `dir` empty as this clone's claim on the folder, so two clones
+    /// can never aim at one folder. It counts as created here: the shutdown record is written
+    /// and a failed clone removes it. Only set it for a folder created just for this clone.
+    pub claimed: bool,
 }
 
 /// Where running clones record the folder they are filling (#461).
@@ -515,7 +519,8 @@ pub(crate) fn sweep_interrupted_clones(data_dir: &Path, in_use: impl Fn(&Path) -
     removed
 }
 
-/// Clone `url` into `dir`, whose parent exists and which does not, with this machine's own git credentials and
+/// Clone `url` into `dir`, whose parent exists and which does not (or which the caller just created
+/// empty as its claim, see [`CloneOptions::claimed`]), with this machine's own git credentials and
 /// no prompt (ssh in batch mode unless the user set their own ssh command). Progress streams to the listener,
 /// cancellation stops git and removes the partial folder, and only a folder this clone created is ever removed.
 /// A progressing clone has no total time limit; one silent for the stall timeout is stopped as network.
@@ -523,7 +528,7 @@ pub(crate) async fn clone_remote_with(dir: &Path, url: &str, options: CloneOptio
     let fail = |kind, detail: String| CloneFailure { kind, detail };
     let parent = dir.parent().ok_or_else(|| fail(CloneFailureKind::Other, "That folder has no parent.".into()))?;
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let existed = dir.exists();
+    let existed = dir.exists() && !options.claimed;
     // Recorded before git creates the folder; a clone into a folder that already exists claims nothing.
     let intent = match (&options.data_dir, existed) {
         (Some(data_dir), false) => match write_clone_intent(data_dir, dir) {
