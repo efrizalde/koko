@@ -89,7 +89,7 @@ export function BrowserPage({ threadId, machineId, view, width, height, live, dr
       if (!key) return
       event.preventDefault?.()
       event.stopPropagation?.()
-      if (key === 'paste') void readClipboardText().then(text => { if (text) send({ type: 'text', text: text.slice(0, 10_000) }) }, () => {})
+      if (key === 'paste') void readClipboardText().then(text => { if (text) send({ type: 'text', text }) }, () => {})
       else send(key)
     },
   } : {}
