@@ -19,7 +19,7 @@ import {
   type PrStateKind,
 } from "../../../../packages/koko-client/src/pullRequests";
 import { connectivitySignature, prCandidates, readFromCandidates, repoSlug, type PrCheckout } from "../state/prCandidatesModel";
-import { PR_REVIEW_WORDS, prCardLabel } from "../state/prLinkCardModel";
+import { PR_REVIEW_WORDS, prCardDestination, prCardLabel } from "../state/prLinkCardModel";
 import type { PrChecksSummary, PullRequest, PullRequestLink } from "../state/protocol";
 import { getState, rpc, useApp, useMachineView } from "../state/runtime";
 import { useLists } from "../state/useLists";
@@ -166,6 +166,12 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
   const kind = pr ? resolvePrStateKind(pr, pr.merge_state_status) : null;
   const open = pr?.state === "OPEN";
   const title = pr?.title ?? `${link.owner}/${link.repo}`;
+  const copyLink = () => void Clipboard.setStringAsync(link.url).then(() => showToast("Link copied"));
+  const openInBrowser = () => void Linking.openURL(link.url);
+  const openHere = checkout
+    ? () => openPullPage({ projectId: checkout.projectId, number: link.number, threadId, ...(checkout.repo ? { repo: checkout.repo } : {}) })
+    : null;
+  const destination = prCardDestination(openHere != null);
   const label = prCardLabel({
     number: link.number,
     title,
@@ -174,12 +180,8 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
     open,
     isDraft: pr?.is_draft,
     reviewDecision: pr?.review_decision,
+    opensHere: openHere != null,
   });
-  const copyLink = () => void Clipboard.setStringAsync(link.url).then(() => showToast("Link copied"));
-  const openInBrowser = () => void Linking.openURL(link.url);
-  const openHere = checkout
-    ? () => openPullPage({ projectId: checkout.projectId, number: link.number, threadId, ...(checkout.repo ? { repo: checkout.repo } : {}) })
-    : null;
   return (
     <ContextMenu
       items={[
@@ -193,7 +195,7 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
       {({ onLongPress }) => (
         <Tap
           label={label}
-          hint="Long-press for Copy link and Open in browser"
+          hint={destination.hint}
           actions={[
             { name: "copyLink", label: "Copy link", onPress: copyLink },
             { name: "openInBrowser", label: "Open in browser", onPress: openInBrowser },
@@ -239,7 +241,7 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
               </View>
             ) : null}
           </View>
-          <Icon name="arrow.up.right" size={14} color={colors.muted} />
+          <Icon name={destination.icon} size={14} color={colors.muted} />
         </Tap>
       )}
     </ContextMenu>
