@@ -378,12 +378,17 @@ pub fn ignored_outside_build_output(root: &Path, names: &[String], excluded: &[S
         return true;
     };
     let (removable, _) = git_guards(root, candidates_excluding(root, names, excluded));
-    let removable: Vec<String> = removable.iter().map(|path| format!("{}/", relative(root, path))).collect();
-    output
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(String::from_utf8_lossy)
-        .any(|entry| !removable.iter().any(|folder| entry.starts_with(folder.as_str())))
+    let mut accounted: Vec<String> = removable.iter().map(|path| format!("{}/", relative(root, path))).collect();
+    accounted.extend(excluded.iter().map(|folder| format!("{}/", folder.trim_end_matches('/'))));
+    output.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()).map(String::from_utf8_lossy).any(|entry| {
+        // `--directory` also lists each folder above a removable or excluded
+        // folder (`web/` above `web/node_modules/`, `api/` for an excluded
+        // `api` git ignores), and the exclude pathspec does not suppress
+        // those entries. Anything ignored in such a folder outside the
+        // build output is listed as its own entry, so only the bare
+        // ancestor folder entry is accounted for, never a file entry.
+        !accounted.iter().any(|folder| entry.starts_with(folder.as_str()) || (entry.ends_with('/') && folder.starts_with(entry.as_ref())))
+    })
 }
 
 #[cfg(test)]
@@ -462,6 +467,14 @@ mod tests {
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let names: Vec<String> = ["target", "node_modules"].map(String::from).to_vec();
         assert!(!ignored_outside_build_output(&root, &names, &[]), "only ignored build output");
+        // Beside nested build output, not hidden by the folder entry above it.
+        std::fs::write(root.join("app/.env"), "local").unwrap();
+        assert!(ignored_outside_build_output(&root, &names, &[]), "a settings file beside build output keeps the worktree");
+        std::fs::remove_file(root.join("app/.env")).unwrap();
+        std::fs::create_dir(root.join(".next")).unwrap();
+        assert!(ignored_outside_build_output(&root, &names, &[]), "an empty ignored folder keeps the worktree");
+        std::fs::remove_dir(root.join(".next")).unwrap();
+        assert!(!ignored_outside_build_output(&root, &names, &[]), "only ignored build output again");
         std::fs::write(root.join(".env"), "local").unwrap();
         assert!(ignored_outside_build_output(&root, &names, &[]), "a local settings file is not build output");
     }
