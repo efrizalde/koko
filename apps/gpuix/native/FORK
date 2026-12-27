@@ -83,9 +83,9 @@ repo=https://github.com/efrizalde/gpuix.git
 # 40483e4 / cce15e4: taffy 0.13.0 vendored in the zed fork (vendor/taffy) with two
 # measurement cache entries per slot, so deeply nested flex columns stop re-measuring
 # their subtree at every level and freezing the window. No shader change. The nested
-# columns count check runs in update.sh next to the Markdown parity test. Not yet
-# fast-forwarded into `koko`.
-# perf/native-scroll-latency on both forks. Reuse parsed colors and borrow
+# columns count check runs in update.sh next to the Markdown parity test.
+# Both forks fast-forwarded to the pins below on their `koko` branches on 2026-12-27.
+# `perf/native-scroll-latency` reuses parsed colors and borrows
 # child lists during scroll layout replay. KOKO_FRAME_COSTS reports root phases.
 # GPUI keeps host IDs but skips empty interaction state for passive boxes.
 # Offscreen work rows keep layout and keyboard order while skipping paint.
