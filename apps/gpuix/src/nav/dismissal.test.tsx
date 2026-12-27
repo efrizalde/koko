@@ -14,6 +14,7 @@ const { PickerMenu, PickerItem } = await import('../composer/Menu.tsx')
 const { AlertDialog, AlertDialogClose } = await import('../kit/AlertDialog.tsx')
 const { Sheet } = await import('../kit/Sheet.tsx')
 const { Select } = await import('../kit/Select.tsx')
+const { CrashOffer } = await import('../dialogs/CrashOffer.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -209,22 +210,28 @@ test('canClose declines pointer dismissal before the exit; onLeaving claims an a
     const [open, setOpen] = useState(true)
     return open ? <Dialog testId="dialog" canClose={() => !busy} onLeaving={() => { leaving++ }} onClose={() => { closes++; setOpen(false) }}>
       <DialogHeader title="Title" onClose={() => { closes++; setOpen(false) }} />
+      <div testId="result" />
     </Dialog> : <div testId="closed" />
   }
   try {
     h.render(<ThemeProvider><Host /></ThemeProvider>)
-    // Outside press and the X while busy: no exit starts, so an action
-    // settling fast inside the would-be exit cannot close the dialog.
-    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    // X, outside press and Escape while busy: no exit starts, onLeaving and
+    // onClose never run, so an action settling fast inside the would-be
+    // exit cannot close the dialog unseen.
     h.fire(h.find('dialog-close'), { eventType: 'click' })
+    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
     h.fire(h.find('dialog'), { eventType: 'keyDown', key: 'escape' })
     expect(leaving).toBe(0)
     expect(closes).toBe(0)
     expect(h.find('dialog')).toBeDefined()
     expect(h.props('dialog').paintTransform.animate.opacity).toBe(1)
-    // The action settles with a failure; the dialog is still present to
-    // speak it, and only a fresh dismissal leaves.
+    // The action settles inside the would-be exit window: still present,
+    // result kept, and only a fresh dismissal leaves.
     busy = false
+    expect(h.find('dialog')).toBeDefined()
+    expect(h.find('result')).toBeDefined()
+    expect(h.props('dialog').paintTransform.animate.opacity).toBe(1)
+    // An accepted outside press claims onLeaving at exit start, before onClose.
     h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
     expect(leaving).toBe(1)
     expect(closes).toBe(0)
@@ -233,6 +240,23 @@ test('canClose declines pointer dismissal before the exit; onLeaving claims an a
     h.left('dialog')
     expect(closes).toBe(1)
     expect(h.find('closed')).toBeDefined()
+    // The X after settling claims and closes the same way.
+    h.render(<ThemeProvider><Host key="again" /></ThemeProvider>)
+    h.fire(h.find('dialog-close'), { eventType: 'click' })
+    expect(leaving).toBe(2)
+    expect(closes).toBe(1)
+    expect(h.props('dialog').paintTransform.animate.opacity).toBe(0)
+    h.left('dialog')
+    expect(closes).toBe(2)
+    expect(h.find('dialog')).toBeUndefined()
+    // Outside press after settling closes the same way.
+    h.render(<ThemeProvider><Host key="third" /></ThemeProvider>)
+    h.fire(h.find('dialog'), { eventType: 'mouseDownOutside' })
+    expect(leaving).toBe(3)
+    expect(h.props('dialog').paintTransform.animate.opacity).toBe(0)
+    h.left('dialog')
+    expect(closes).toBe(3)
+    expect(h.find('dialog')).toBeUndefined()
   } finally { h.close() }
 })
 
@@ -315,5 +339,33 @@ test('a select closes at once from the keyboard and exits on a click pick', asyn
     expect(h.find('sel-popup')).toBeDefined()
     h.left('sel-popup')
     expect(h.find('sel-popup')).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('the crash offer fills when unanswered and stays silent when answered before the fill', async () => {
+  const h = harness()
+  const draft = { title: 'Draft title stays private', body: 'Draft body stays private' }
+  const view = (key: string) => <ThemeProvider><CrashOffer key={key} draft={draft} close={() => {}} /></ThemeProvider>
+  const label = () => h.props('crash-offer-announcer')['aria-label'] as string
+  try {
+    h.render(view('open'))
+    expect(label()).toBe('')
+    await Bun.sleep(80)
+    h.render(view('open'))
+    expect(label()).toContain('Koko closed unexpectedly')
+    expect(label()).not.toContain('Draft')
+    // Each pointer answer plays the exit with the children still mounted.
+    // Answering inside the fill window must cancel the pending line, so it
+    // never speaks over the choice or the report sheet opening.
+    for (const answer of ['crash-dismiss', 'crash-report', 'outside'] as const) {
+      h.render(view(answer))
+      expect(label()).toBe('')
+      if (answer === 'outside') h.fire(h.find('crash-offer'), { eventType: 'mouseDownOutside' })
+      else h.fire(h.find(answer), { eventType: 'click' })
+      await Bun.sleep(80)
+      h.render(view(answer))
+      expect(label()).toBe('')
+      if (h.find('crash-offer')) h.left('crash-offer')
+    }
   } finally { h.close() }
 })
