@@ -1279,9 +1279,14 @@ impl Orchestrator {
                     member.name
                 ));
             }
+            // Blocker only, like the main path: the source can be clean, and
+            // force cannot bypass a blocker, so `clean` stays the source state.
             if let Some(operation) = crate::github::operation_in_progress(tree_dir).await {
-                state.clean = false;
-                state.blockers.push(format!("{}: finish or abort the {operation} in this worktree before cleanup.", member.name));
+                state.blockers.push(format!(
+                    "{}: {} in this worktree before cleanup.",
+                    member.name,
+                    crate::github::paused_operation_action(&operation)
+                ));
             }
             let dirty = member_status(member, thread, &copied).await?.len();
             if dirty > 0 {

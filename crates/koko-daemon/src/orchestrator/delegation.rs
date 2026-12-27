@@ -2338,12 +2338,10 @@ impl Orchestrator {
         let missing = !Path::new(&dir).exists();
         // A paused Git operation can report clean while its state, such as a
         // rebase autostash, lives only in the worktree registration. Removing
-        // the worktree would discard it, so it counts as not clean here.
-        let clean = if missing {
-            true
-        } else {
-            Repo::new(&dir).is_clean().await? && crate::github::operation_in_progress(Path::new(&dir)).await.is_none()
-        };
+        // the worktree would discard it, so it is tracked beside `clean` and
+        // named in the refusal, never folded into the source state.
+        let clean = if missing { true } else { Repo::new(&dir).is_clean().await? };
+        let paused = if missing { Vec::new() } else { crate::github::operation_in_progress(Path::new(&dir)).await.into_iter().collect() };
         if missing {
             // Drop the stale registration so git neither lists the dead worktree nor
             // refuses to touch the branch because it looks checked out there.
@@ -2363,7 +2361,7 @@ impl Orchestrator {
             // Nothing left to protect or to delete.
             (false, true)
         };
-        Ok(WorktreeDisposition { dir, clean, merged, no_work, missing, branch_exists })
+        Ok(WorktreeDisposition { dir, clean, paused, merged, no_work, missing, branch_exists })
     }
 
     /// A group child's member worktrees, each with the parent checkout of that
@@ -2390,6 +2388,7 @@ impl Orchestrator {
         let dir = child.cwd.clone();
         let missing = !Path::new(&dir).exists();
         let (mut clean, mut merged, mut no_work, mut branch_exists) = (true, true, true, false);
+        let mut paused = Vec::new();
         let project = self.inner.store.project_get(child.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
         let copied = super::group_git::copied_entries(&project);
         // Files beside the member worktrees and edited copies are in no repository.
@@ -2399,8 +2398,10 @@ impl Orchestrator {
         for (member, source) in self.group_child_members(child, info) {
             let tree = &member.worktree.as_ref().unwrap().path;
             if Path::new(tree).exists() {
-                clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty()
-                    && crate::github::operation_in_progress(Path::new(tree)).await.is_none();
+                clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty();
+                if let Some(operation) = crate::github::operation_in_progress(Path::new(tree)).await {
+                    paused.push(format!("{operation} in {}", member.name));
+                }
             } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
                 tracing::debug!(%error, "forgetting the missing worktree failed");
             }
@@ -2416,7 +2417,7 @@ impl Orchestrator {
         if !branch_exists {
             merged = false;
         }
-        Ok(WorktreeDisposition { dir, clean, merged, no_work, missing, branch_exists })
+        Ok(WorktreeDisposition { dir, clean, paused, merged, no_work, missing, branch_exists })
     }
 
     /// The parent's checkout, whose HEAD decides whether a child branch is merged.
@@ -2543,7 +2544,7 @@ impl Orchestrator {
             return Ok(());
         }
         let state = self.worktree_disposition(&child, &info).await?;
-        if state.clean && (state.merged || state.no_work) {
+        if state.clean && state.paused.is_empty() && (state.merged || state.no_work) {
             self.remove_delegated_worktree(&child, &info, &state, false).await
         } else {
             if mark_kept && info.worktree_state != Some(WorktreeState::Kept) {
@@ -2568,9 +2569,21 @@ impl Orchestrator {
             return Ok(child);
         }
         let state = self.worktree_disposition(&child, &info).await?;
-        if !force && !(state.clean && (state.merged || state.no_work)) {
+        if !force && !(state.clean && state.paused.is_empty() && (state.merged || state.no_work)) {
+            let mut reasons = Vec::new();
+            if !state.clean {
+                reasons.push("uncommitted changes".to_string());
+            }
+            if !(state.merged || state.no_work) {
+                reasons.push("commits that are not merged yet".to_string());
+            }
+            reasons.extend(state.paused.iter().map(|paused| format!("a paused {paused}")));
+            if state.paused.is_empty() {
+                bail!("This worktree has {}. Merge the branch, or remove it anyway to discard that work.", reasons.join(" or "));
+            }
             bail!(
-                "This worktree has uncommitted changes or commits that are not merged yet. Merge the branch, or remove it anyway to discard that work."
+                "This worktree has {}. End the paused operation first, or remove it anyway to discard that work, including the paused state and any autostash it holds.",
+                reasons.join(", ")
             );
         }
         self.remove_delegated_worktree(&child, &info, &state, force).await?;
@@ -2581,6 +2594,9 @@ impl Orchestrator {
 struct WorktreeDisposition {
     dir: String,
     clean: bool,
+    /// Paused Git operations keeping the worktree, named for the refusal:
+    /// `rebase`, or `rebase in api` for a group member.
+    paused: Vec<String>,
     merged: bool,
     no_work: bool,
     missing: bool,

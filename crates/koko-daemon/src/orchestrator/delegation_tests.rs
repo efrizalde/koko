@@ -1169,11 +1169,14 @@ async fn a_paused_git_operation_keeps_a_clean_delegated_worktree() {
     std::fs::create_dir_all(git_dir.join("rebase-merge")).unwrap();
     assert!(run_git(&dir, &["status", "--porcelain"]).is_empty(), "the paused worktree reads clean");
     let error = t.fixture.orchestrator.delegation_worktree_remove(child.id, false).await.unwrap_err();
-    assert!(error.to_string().contains("uncommitted changes"), "{error}");
+    assert!(error.to_string().contains("a paused rebase"), "the refusal names the operation: {error}");
+    assert!(error.to_string().contains("autostash"), "force consent covers the autostash: {error}");
+    assert!(!error.to_string().contains("uncommitted changes"), "a clean tree is not called dirty: {error}");
     assert!(dir.exists(), "cleanup must keep a worktree with a paused operation");
 
-    std::fs::remove_dir_all(git_dir.join("rebase-merge")).unwrap();
-    let removed = t.fixture.orchestrator.delegation_worktree_remove(child.id, false).await.unwrap();
+    // Explicit force is the informed discard: it removes the worktree and
+    // its paused state, unlike the main, group, and folder blockers.
+    let removed = t.fixture.orchestrator.delegation_worktree_remove(child.id, true).await.unwrap();
     assert_eq!(removed.delegation.unwrap().worktree_state, Some(WorktreeState::Removed));
     assert!(!dir.exists());
 }
