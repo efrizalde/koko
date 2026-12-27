@@ -100,7 +100,7 @@ export function RedeemDialog({ entry, accountName, onDone, onClose }: { entry: P
       setBusy(false)
     }
   }
-  return <Dialog testId="usage-redeem" onClose={() => { if (!busyRef.current) onClose() }}>
+  return <Dialog testId="usage-redeem" canClose={() => !busyRef.current} onClose={() => { if (!busyRef.current) onClose() }}>
     <Announcer testId="usage-redeem-announcer" label={redeemSpoken({ accountName, using, answer })} />
     <DialogHeader title="Use a reset credit?" description={`This spends one banked reset credit for ${accountName} on the ${chosen?.label ?? ''} window. It cannot be undone.`} onClose={() => { if (!busyRef.current) onClose() }} />
     <Body>
@@ -212,7 +212,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
   }
   const locked = busy || loading || !doc
   const unpriced = models.filter((candidate) => !prices.some((price) => price.model === candidate))
-  return <Dialog testId="usage-pricing" width={560} onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>
+  return <Dialog testId="usage-pricing" width={560} canClose={() => !busyRef.current && !retryingRef.current} onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>
     <Announcer testId="usage-pricing-announcer" attempt={attempt} label={pricingSpoken({ loading, busy, error, result })} />
     <DialogHeader title="Model prices" description="Prices are USD per million tokens. Totals priced this way are API-equivalent estimates. A mapping counts one model's usage toward another's totals." onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }} />
     <Body>
@@ -351,7 +351,7 @@ export function QuotaSourcesDialog({ onChanged, onClose }: { onChanged: () => vo
   const failing = sources.find((source) => status[source.id] && !status[source.id].ok)
   const health = failing ? `${failing.name}: ${status[failing.id].error ?? 'Could not read this source.'}` : null
   const locked = busy || loading || !loaded
-  return <Dialog testId="usage-quota-sources" width={560} onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>
+  return <Dialog testId="usage-quota-sources" width={560} canClose={() => !busyRef.current && !retryingRef.current} onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }}>
     <Announcer testId="usage-quota-announcer" attempt={attempt} label={quotaSpoken({ loading, action, error, result, health: result ? health : null })} />
     <DialogHeader title="Quota sources" description="An HTTPS or HTTP endpoint returning versioned account windows. Its windows join the bound account's card." onClose={() => { if (!busyRef.current && !retryingRef.current) onClose() }} />
     <Body>

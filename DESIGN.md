@@ -806,8 +806,10 @@ the input that dismissed: Escape, or Enter or Space choosing a menu
 item, unmounts a menu, context menu or dialog at once with no exit;
 a pointer dismissal (clicking an item, pressing outside, the close
 button, a dialog's own buttons) plays the exit. The last input decides,
-submenus follow their root, and a busy dialog that declines Escape
-stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+submenus follow their root, and a busy dialog that declines dismissal
+(Escape, the close button, or an outside press, asked before any exit
+starts) stays fully present, so a result landing right after the press
+is still seen and heard. Desktop sheets dock to an edge with a 60% scrim;
 mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
