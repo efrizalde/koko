@@ -12,7 +12,8 @@ On first launch, **Get started** sets up this host. Choose **Connect to another 
 
 | Area | What you do there |
 | :--- | :--- |
-| Sidebar and rail | Switch Spaces and projects, and see which threads are working, waiting or done. |
+| Sidebar and rail | Switch Spaces and projects, reorder Pals in a 4-column grid, and see which threads are working, waiting or done. |
+| Pals and groups | Open persistent Pal chats, multi-Pal group chats, and the 4-tab Pal details sidebar (`Work`, `Safety`, `Mind`, `Device`). |
 | Conversation | Send, queue and steer, answer approvals and questions, go back to an earlier turn. |
 | Side dock | Changes, review, pull requests, files, notes, tasks, artifacts, browser and terminal, beside the chat. |
 | Home, Tasks, Notes, Schedules, Pull requests | Full pages for work that spans threads. |
@@ -27,6 +28,7 @@ The [field guide](../../GUIDE.md) walks through each of these.
 | Folder in `src/` | Owns |
 | :--- | :--- |
 | `composer/`, `transcript/`, `requests/` | Writing, reading and answering a turn. The [request cards](src/requests/README.md) have their own notes. |
+| `pals/` | Pals sidebar grid, drag-and-drop ordering, Pal and group chats, the 4-tab detail pane, channels, learning, and packages. |
 | `dock/`, `environment/`, `preview/` | The panels beside a chat. |
 | `notes/`, `tasks/`, `schedules/`, `pulls/` | Their pages. See the [notes reference](src/notes/README.md). |
 | `kit/`, `motion/`, `editor/` | Shared [controls](src/kit/README.md), [animation](src/motion/README.md) and the [code editor](src/editor/README.md). |

@@ -151,6 +151,13 @@ test("an edited message gets its mentioned labels back; unmentioned ones take th
     "compare this with @image2 please",
   );
   assert.deepEqual(restored.map((entry) => entry.label), ["image1", "image2"]);
+  // Restored from a sent message: borrowed from the original thread, so
+  // removing one drops only the draft reference. A fresh pick is not.
+  assert.deepEqual(restored.map((entry) => entry.borrowed), [true, true]);
+  assert.deepEqual(
+    appendDraftAttachments([], [image("fresh")]).map((entry) => entry.borrowed),
+    [undefined],
+  );
   // Only image2 was ever in the draft (image1 removed before sending).
   const only = restoreDraftAttachments([image("b")], "look at @image2");
   assert.deepEqual(only.map((entry) => entry.label), ["image2"]);

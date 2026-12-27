@@ -57,7 +57,10 @@ import {
 } from "../state/attachmentMentions";
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
+import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { openSideChat } from "./sideChatActions";
+import { sideChatRefusal } from "../state/sideChatModel";
 import { Alert } from "../ui/Alert";
 import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
@@ -70,11 +73,14 @@ import {
   selectThreads,
   supportsSessionClear,
   useAppValue,
+  useMachineView,
   useThreadValue,
 } from "../state/runtime";
+import { BorrowedPins } from "../../../../packages/koko-client/src/borrowedPin";
 import type { ErrorValue } from "../ui/Problem";
 import {
   assetExists,
+  pinBorrowedAssets,
   resolvedOwnerMachine,
   transferAsset,
   uploadAsset,
@@ -82,14 +88,18 @@ import {
 } from "../state/machineRequests";
 import {
   addPromptStash,
+  discardPromptStash,
   PROMPT_STASH_LIMIT,
   removePromptStash,
+  restorePromptStash,
   stashAttachmentAction,
   stashPreview,
   usePromptStash,
   type PromptStashEntry,
 } from "../state/promptStash";
 import { showToast } from "../ui/Toast";
+import * as Clipboard from "expo-clipboard";
+import { promptLinkHref, PROMPT_LINK_MAX } from "../../../../packages/koko-client/src/promptLinks";
 import {
   attachmentQueue,
   MAX_ATTACHMENT_BYTES,
@@ -115,6 +125,7 @@ import {
   adjustFoldedPastes,
   draftWithPasteSentinels,
   expandFoldedPastes,
+  foldableSeed,
   pastePreview,
   pastedTextName,
   scanLargePaste,
@@ -171,7 +182,8 @@ import {
 import { admitFiles, admitSeededParts, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { recordingCap, videoAttachment } from "../state/cameraRecordingModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
-import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { PdfPreviewModal } from "./PdfViewer";
+import { isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
 import {
   MorphingMenu,
@@ -214,6 +226,7 @@ import { problemText } from "../state/problems";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
+  composerInputLabel,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -320,12 +333,18 @@ function UploadChip({
     entry.state === "done" &&
     !!entry.result &&
     isTextAttachment(entry.result.name, entry.result.media_type);
+  const isPdf =
+    entry.state === "done" &&
+    !!entry.result &&
+    !!entry.meta.owner?.threadId &&
+    isPdfAttachment(entry.result.name, entry.result.media_type);
+  const canPreview = isText || isPdf;
   const mention = `@${entry.meta.label}`;
   const label =
     entry.state === "failed"
       ? `${entry.meta.name} (${mention}) couldn't attach. Tap to try again`
       : entry.state === "done"
-        ? isText
+        ? canPreview
           ? `Preview ${entry.meta.name} (${mention})`
           : `Remove ${entry.meta.name} (${mention})`
         : `Attaching ${entry.meta.name} (${mention})`;
@@ -356,7 +375,7 @@ function UploadChip({
           disabled={busy || entry.state === "queued" || entry.state === "uploading"}
           onPress={() => {
             if (entry.state === "failed") onRetry();
-            else if (isText) onPreview();
+            else if (canPreview) onPreview();
             else if (entry.state === "done") onCancel();
           }}
           style={
@@ -593,7 +612,7 @@ function QuoteChipRow({
         </Tap>
       </View>
       {!!chip.comment && !editing && (
-        <T variant="footnote" tone="secondary" style={{ paddingStart: 23 }}>
+        <T variant="footnote" tone="secondary" style={[{ paddingStart: 23 }, majorityDirection(chip.comment) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}>
           {chip.comment}
         </T>
       )}
@@ -609,7 +628,7 @@ function QuoteChipRow({
             onChangeText={(value) => setQuoteChipComment(draftKey, chip.id, value)}
             multiline
             autoFocus
-            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }]}
+            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }, majorityDirection(chip.comment) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}
           />
           <Tap
             label="Save comment"
@@ -630,6 +649,7 @@ export const Composer = memo(function Composer({
   thread,
   onSend,
   onSteer,
+  chatOnly = false,
   onStop,
   stopping,
   disabled,
@@ -644,10 +664,13 @@ export const Composer = memo(function Composer({
   focusOnOpen,
   onReveal,
   placeholder: placeholderOverride,
+  blockedReason,
 }: {
   thread?: Thread | null;
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
   onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
+  /** A Pal chat: a chat with a person, so no model, permission, send mode or workspace controls. */
+  chatOnly?: boolean;
   onStop?: () => void;
   /** A stop is already pending: the stop control reads disabled "Stopping…". */
   stopping?: boolean;
@@ -666,6 +689,12 @@ export const Composer = memo(function Composer({
   onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
+  /**
+   * Why this thread cannot take a message, spoken with the input name.
+   * Separate from the placeholder, which may instead invite a message
+   * (a working subagent), so the invitation is never spoken as a reason.
+   */
+  blockedReason?: string;
   focusOnOpen?: boolean;
   onReveal?: () => void;
 }) {
@@ -839,10 +868,19 @@ export const Composer = memo(function Composer({
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
-  const trigger = composerTrigger(text, selection);
-  const triggerKey = trigger
-    ? `${trigger.start}:${trigger.marker}:${trigger.query}`
-    : "";
+  // The `@` whose picker is open, so typing spaces in a multi-word name
+  // keeps it open. Cleared when the caret leaves that query or the picker
+  // is dismissed, so an old `@` in prose never reopens.
+  const [mentionContinuation, setMentionContinuation] = useState<
+    number | null
+  >(null);
+  const trigger = composerTrigger(text, selection, mentionContinuation);
+  const triggerKey = trigger ? `${trigger.start}:${trigger.marker}` : "";
+  const triggerMarker = trigger?.marker;
+  const triggerStart = trigger?.start;
+  useEffect(() => {
+    setMentionContinuation(triggerMarker === "@" ? (triggerStart ?? null) : null);
+  }, [triggerMarker, triggerStart]);
   const [adding, setAdding] = useState(false);
   // Draft attachments carry their stable `@image1` label with them (#244);
   // pre-uploads carry theirs in the queue manifest, across remounts.
@@ -859,6 +897,28 @@ export const Composer = memo(function Composer({
   // clears only its own snapshot, never a newer draft typed meanwhile.
   const draftRef = useRef({ text, attachments, foldedPastes, selectedParts });
   draftRef.current = { text, attachments, foldedPastes, selectedParts };
+  // Borrowed attachments pin their original upload (#1877), renewed whenever
+  // the draft holding them loads or changes. Removing one or clearing the
+  // draft only drops the reference; the pin lease expiring is what lets
+  // reclaim collect a file nothing else uses. The set counts as pinned only
+  // once the machine answers, and the effect reruns when a machine
+  // reconnects or the paired computer returns, so a pin that failed while
+  // the machine was away lands then instead of never.
+  const pinnedBorrowed = useRef(new BorrowedPins());
+  const machineView = useMachineView();
+  const connectionStatus = useAppValue((state) => state.status);
+  useEffect(() => {
+    const ids = attachments
+      .filter((entry) => entry.borrowed && entry.part.type === "attachment")
+      .map((entry) => (entry.part as { asset_id: string }).asset_id)
+      .sort();
+    const key = ids.length ? `${resolvedOwnerMachine(uploadOwner) ?? ""}:${ids.join(",")}` : "";
+    if (!key) return;
+    void pinnedBorrowed.current.ensure(key, () => pinBorrowedAssets(ids, uploadOwner));
+    // uploadOwner is rebuilt each render; the borrowed set, its owner, and
+    // the reconnect signals are the triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachments, machineView, connectionStatus, uploadOwner.machineId, uploadOwner.threadId]);
   // The prompt stash (#40): entries from the composer menu, restored into
   // this composer. A restored attachment whose upload expired (or could not
   // move machines) is flagged by asset id until it is re-attached or removed.
@@ -956,7 +1016,7 @@ export const Composer = memo(function Composer({
     <Text
       key={`${fontScale}:${textScale}`}
       maxFontSizeMultiplier={maxScale("body")}
-      style={[type.body, { letterSpacing: 0 }]}
+      style={[type.body, { letterSpacing: 0 }, majorityDirection(text) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}
     >
       {segments.map((segment, index) => {
         if (segment.kind !== "token")
@@ -1044,18 +1104,47 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (focusOnOpen && !disabled) input.current?.focus();
   }, [focusOnOpen, disabled]);
-  // Text seeded from outside the composer (a file quote) lands above
-  // whatever is drafted, unsent, and takes the keyboard.
+  // Text seeded from outside the composer (a file quote, a shared prompt
+  // link) lands above whatever is drafted, unsent, and takes the keyboard.
+  // A seed at the large-paste threshold folds into the same chip a paste
+  // makes (#41), with the same notice and inline undo, instead of landing
+  // as a wall of inline text.
   const seed = useComposerSeed(thread?.id ?? "new");
   useEffect(() => {
     if (!seed) return;
     onReveal?.();
     clearComposerSeed(thread?.id ?? "new");
-    // The seed lands above the draft, so folded pastes shift down with it.
-    setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
-    setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    const folded = foldableSeed(seed);
+    if (folded) {
+      const held = draftRef.current;
+      const paste: FoldedPaste = {
+        id: randomUUID(),
+        name: pastedTextName([
+          ...held.attachments.flatMap((entry) =>
+            entry.part.type === "attachment" ? [entry.part.name] : [],
+          ),
+          ...uploads.map((entry) => entry.meta.name),
+          ...held.foldedPastes.map((entry) => entry.name),
+        ]),
+        text: folded.text,
+        bytes: folded.bytes,
+        lines: folded.lines,
+        at: 0,
+      };
+      const separator = held.text.trim() ? 2 : 0;
+      setFoldedPastes((prev) => [
+        paste,
+        ...prev.map((entry) => ({ ...entry, at: entry.at + separator })),
+      ]);
+      setPasteNoticeId(paste.id);
+      setText((current) => (current.trim() ? `\n\n${current}` : ""));
+    } else {
+      // The seed lands above the draft, so folded pastes shift down with it.
+      setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
+      setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    }
     input.current?.focus();
-  }, [seed, thread?.id]);
+  }, [seed, thread?.id, uploads]);
   // Citation chips from long-pressed messages (#39): held in the draft
   // store, so they survive this composer remounting, and persisted on the
   // device, so they survive the app restarting; the restore is synchronous
@@ -1677,6 +1766,19 @@ export const Composer = memo(function Composer({
     !selectedParts.length &&
     !quoteChips.length &&
     !foldedPastes.length;
+  /** Copy a shareable prompt link for the draft text (#45). It only prefills a draft, never sends. */
+  function copyPromptLink() {
+    let prompt = text;
+    for (const paste of [...foldedPastes].sort((a, b) => b.at - a.at)) prompt = withPasteInline(prompt, paste).text;
+    if (!prompt.trim()) { showToast("Write a prompt first"); return; }
+    void Clipboard.setStringAsync(promptLinkHref({ text: prompt })).then(() => {
+      const notes = [
+        ...(prompt.length > PROMPT_LINK_MAX ? ["the prompt was cut to fit the link"] : []),
+        ...(attachments.length || quoteChips.length ? ["attachments and quotes are not in the link"] : []),
+      ];
+      showToast(notes.length ? `Prompt link copied, ${notes.join(", ")}` : "Prompt link copied");
+    }).catch(() => showToast("Could not copy the prompt link"));
+  }
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
    * as their uploaded parts with their labels, folded large pastes (#41)
@@ -1889,6 +1991,9 @@ export const Composer = memo(function Composer({
       ? [
           { name: "new", description: "Start a new thread in this project" },
           { name: "fork", description: "Fork from the last reply" },
+          ...(sideChatRefusal(thread) === null
+            ? [{ name: "side", description: "Ask a side question beside this thread" }]
+            : []),
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1917,6 +2022,21 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "side") {
+      // Same entry as the thread menu: most recent side chat, or a new
+      // read-only one. The draft stays exactly as typed.
+      if (trigger) {
+        const next = replaceComposerTrigger(text, trigger);
+        setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+        setText(next.text);
+        moveCaret(next.caret);
+      }
+      if (thread)
+        void openSideChat(thread, listedThreads).catch((e) =>
+          setError(problemFor(e, "open a side chat", { params: { thread_id: thread.id } })),
+        );
+      return;
+    }
     if (name === "fork") {
       // Menu fork checks the draft like the typed command: attachments
       // (including uploads still landing) or quotes would be stranded in
@@ -2004,6 +2124,8 @@ export const Composer = memo(function Composer({
       pathname: "/workspace",
       params: thread ? { threadId: thread.id, tab: "Files" } : { projectId: draft.projectId, tab: "Files" },
     });
+  const empty =
+    !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
   const addItems: MenuItem[] = [
     {
       title: "Attach",
@@ -2014,7 +2136,7 @@ export const Composer = memo(function Composer({
         { title: "Files", icon: "paperclip", onPress: () => void attach() },
       ],
     },
-    {
+    ...(chatOnly ? [] : [{
       title: "Workspace",
       inline: true,
       children: [
@@ -2029,7 +2151,7 @@ export const Composer = memo(function Composer({
             ]
           : []),
       ],
-    },
+    }] satisfies MenuItem[]),
     {
       title: "Reference",
       inline: true,
@@ -2046,7 +2168,7 @@ export const Composer = memo(function Composer({
         { title: "Skills and plugins", icon: "sparkles", onPress: () => openCapabilities("Skills") },
       ],
     },
-    {
+    ...(chatOnly ? [] : [{
       title: "Prompt",
       inline: true,
       children: [
@@ -2057,13 +2179,28 @@ export const Composer = memo(function Composer({
           onPress: () => stashCurrent(),
         },
         {
+          title: "Copy prompt link",
+          icon: "doc.on.doc",
+          disabled: draftEmpty || busy || stashBusy,
+          onPress: () => copyPromptLink(),
+        },
+        {
           title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
           icon: "tray.2",
           disabled: !stashEntries.length || busy || stashBusy,
           onPress: () => setStashOpen(true),
         },
       ],
-    },
+    }] satisfies MenuItem[]),
+    ...(chatOnly && running && onStop && !empty
+      ? [{
+          title: stopping ? "Stopping…" : "Stop agent",
+          icon: "stop.fill" as const,
+          destructive: !stopping,
+          disabled: !!stopping,
+          onPress: onStop,
+        }]
+      : []),
   ];
   const modeItems: MenuItem[] = [
     ...(onSteer
@@ -2086,8 +2223,6 @@ export const Composer = memo(function Composer({
     },
     ...(onStop ? [{ title: stopping ? "Stopping…" : "Stop agent", icon: "stop.fill" as const, destructive: !stopping, disabled: !!stopping, onPress: onStop }] : []),
   ];
-  const empty =
-    !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
   const pasteNotice = foldedPastes.find((paste) => paste.id === pasteNoticeId) ?? null;
   // The inline undo: the chip goes away and the text returns to where it
   // was pasted, anchored pastes after it shifting with the restored text.
@@ -2199,8 +2334,23 @@ export const Composer = memo(function Composer({
                       label={`Delete stashed prompt: ${stashPreview(entry)}`}
                       disabled={stashBusy}
                       onPress={() => {
-                        if (!removePromptStash(entry.id))
+                        const discarded = discardPromptStash(entry.id);
+                        if (!discarded) {
                           setError("That stashed prompt could not be deleted.");
+                          return;
+                        }
+                        showToast(
+                          "Draft discarded",
+                          {
+                            title: "Undo",
+                            icon: "arrow.uturn.backward",
+                            onPress: () => {
+                              if (!restorePromptStash(discarded.entry, discarded.index))
+                                setError("That draft could not be put back. The stash may be full.");
+                            },
+                          },
+                          5000,
+                        );
                       }}
                     />
                   </View>
@@ -2285,6 +2435,8 @@ export const Composer = memo(function Composer({
               selection,
               { type: "text", text: `@${label}` },
               true,
+              undefined,
+              mentionContinuation,
             );
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
@@ -2293,7 +2445,7 @@ export const Composer = memo(function Composer({
           }}
           onAction={runAction}
           onCatalog={setSkillCatalog}
-          onDismiss={() => setDismissed(triggerKey)}
+          onDismiss={() => { setMentionContinuation(null); setDismissed(triggerKey); }}
           onPick={(part) => {
             // An attachment picked from the menu counts against the same budget.
             if (part.type === "attachment" && partToken(part) === null) {
@@ -2308,7 +2460,7 @@ export const Composer = memo(function Composer({
               }
             }
             const literal = pickedToken(part, selectedParts) ?? undefined;
-            const next = insertComposerPart(text, selection, part, true, literal);
+            const next = insertComposerPart(text, selection, part, true, literal, mentionContinuation);
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
@@ -2420,7 +2572,7 @@ export const Composer = memo(function Composer({
                       label={
                         stale && part.type === "attachment"
                           ? `Re-attach ${part.name}${mention ? ` (${mention})` : ""}. Its upload has expired`
-                          : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                          : part.type === "attachment" && (isTextAttachment(part.name, part.media_type) || (!!thread?.id && isPdfAttachment(part.name, part.media_type)))
                             ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
                             : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
                       }
@@ -2432,8 +2584,8 @@ export const Composer = memo(function Composer({
                           void reattachStale(index);
                           return;
                         }
-                        // A text attachment previews; removal lives in the preview. Other chips remove on tap, as before.
-                        if (part.type === "attachment" && isTextAttachment(part.name, part.media_type)) {
+                        // Text and PDF attachments preview; removal lives in the preview. Other chips remove on tap, as before.
+                        if (part.type === "attachment" && (isTextAttachment(part.name, part.media_type) || (!!thread?.id && isPdfAttachment(part.name, part.media_type)))) {
                           setPreviewingAttachment(index);
                           return;
                         }
@@ -2659,6 +2811,18 @@ export const Composer = memo(function Composer({
           (() => {
             const entry = uploads.find((e) => e.id === previewingUpload);
             if (!entry?.result) return null;
+            if (isPdfAttachment(entry.result.name, entry.result.media_type) && entry.meta.owner?.threadId) {
+              return (
+                <PdfPreviewModal
+                  threadId={entry.meta.owner.threadId}
+                  assetId={entry.result.asset_id}
+                  name={entry.result.name}
+                  owner={entry.meta.owner}
+                  onRemove={() => attachmentQueue(queueKey).cancel(entry.id)}
+                  onClose={() => setPreviewingUpload(null)}
+                />
+              );
+            }
             return (
               <AttachmentTextPreview
                 assetId={entry.result.asset_id}
@@ -2673,18 +2837,33 @@ export const Composer = memo(function Composer({
 
         {previewingAttachment !== null &&
           attachments[previewingAttachment]?.part.type === "attachment" && (
-            <AttachmentTextPreview
-              assetId={attachments[previewingAttachment].part.asset_id}
-              name={attachments[previewingAttachment].part.name}
-              size={attachments[previewingAttachment].part.size}
-              owner={{ threadId: thread?.id }}
-              onRemove={() =>
-                setAttachments((previous) =>
-                  previous.filter((_, i) => i !== previewingAttachment),
-                )
-              }
-              onClose={() => setPreviewingAttachment(null)}
-            />
+            isPdfAttachment(attachments[previewingAttachment].part.name, attachments[previewingAttachment].part.media_type) && thread?.id ? (
+              <PdfPreviewModal
+                threadId={thread.id}
+                assetId={attachments[previewingAttachment].part.asset_id}
+                name={attachments[previewingAttachment].part.name}
+                owner={{ threadId: thread.id }}
+                onRemove={() =>
+                  setAttachments((previous) =>
+                    previous.filter((_, i) => i !== previewingAttachment),
+                  )
+                }
+                onClose={() => setPreviewingAttachment(null)}
+              />
+            ) : (
+              <AttachmentTextPreview
+                assetId={attachments[previewingAttachment].part.asset_id}
+                name={attachments[previewingAttachment].part.name}
+                size={attachments[previewingAttachment].part.size}
+                owner={{ threadId: thread?.id }}
+                onRemove={() =>
+                  setAttachments((previous) =>
+                    previous.filter((_, i) => i !== previewingAttachment),
+                  )
+                }
+                onClose={() => setPreviewingAttachment(null)}
+              />
+            )
           )}
 
         {!departed && pasteNotice && (
@@ -2751,7 +2930,7 @@ export const Composer = memo(function Composer({
             underlineColorAndroid="transparent"
             ref={input}
             autoFocus={autoFocus}
-            accessibilityLabel={running ? "Follow-up message" : "Message"}
+            accessibilityLabel={composerInputLabel(running, blockedReason)}
             placeholder={
               departed && sendTransition.flight
                 ? ""
@@ -2862,6 +3041,13 @@ export const Composer = memo(function Composer({
                 paddingTop: space.sm,
                 paddingBottom: space.sm,
               },
+              // A mostly Arabic or Hebrew draft reads right to left, even
+              // when it opens with an English term; a fresh empty line
+              // after it keeps that side. One input carries one direction,
+              // so the draft as a whole decides, code and URLs aside.
+              majorityDirection(text) === "rtl"
+                ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+                : null,
             ]}
           >
             {Platform.OS === "android" ? undefined : highlightedText}
@@ -2920,6 +3106,7 @@ export const Composer = memo(function Composer({
         </View>
         <ComposerControls
           thread={thread}
+          chatOnly={chatOnly}
           disabled={disabled}
           leading={
             <Animated.View ref={addButton} collapsable={false}>
@@ -2942,7 +3129,7 @@ export const Composer = memo(function Composer({
           }
           trailing={
             <View style={[styles.line, { gap: 0 }]}>
-              {running && (
+              {running && !chatOnly && (
                 <View ref={modeButton} collapsable={false}>
                   <Tap
                     label={`${steering ? "Steer now" : "Queue follow-up"}. Change send mode`}
@@ -2966,24 +3153,39 @@ export const Composer = memo(function Composer({
                 </View>
               )}
               <SendButton
-                state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
-                icon={running && !steering ? "arrow.turn.down.right" : "arrow.up"}
+                state={
+                  stopping && (empty || chatOnly)
+                    ? "stopping"
+                    : running && onStop && empty
+                      ? "stop"
+                      : empty
+                        ? "empty"
+                        : "ready"
+                }
+                icon={running && !steering && !chatOnly ? "arrow.turn.down.right" : "arrow.up"}
                 label={
-                  stopping && empty
+                  stopping && (empty || chatOnly)
                     ? "Stopping…"
                     : running && onStop && empty
-                    ? "Stop agent"
-                    : steering
-                      ? "Steer now"
-                      : running
-                        ? "Queue follow-up"
-                        : "Send message"
+                      ? "Stop agent"
+                      : steering
+                        ? "Steer now"
+                        : running && !chatOnly
+                          ? "Queue follow-up"
+                          : "Send message"
                 }
                 onPress={() => {
+                  if (stopping && (empty || chatOnly)) return;
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || stashBusy || (stopping && empty) || (empty && !(running && onStop))}
+                disabled={
+                  disabled ||
+                  busy ||
+                  stashBusy ||
+                  (stopping && (empty || chatOnly)) ||
+                  (empty && !(running && onStop))
+                }
               />
             </View>
           }
@@ -2996,7 +3198,7 @@ export const Composer = memo(function Composer({
       )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
-          {busy && running
+          {busy && running && !chatOnly
             ? steering
               ? "Steering…"
               : "Queueing follow-up…"

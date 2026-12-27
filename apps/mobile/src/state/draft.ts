@@ -105,6 +105,10 @@ export function seedComposerText(key: string, text: string) {
   seeds.set(key, text);
   listeners.forEach((fn) => fn());
 }
+/** A seed the composer has not taken yet, so a second handoff can append instead of replacing it. */
+export function composerSeed(key: string): string | null {
+  return seeds.get(key) ?? null;
+}
 export function clearComposerSeed(key: string) {
   if (!seeds.delete(key)) return;
   listeners.forEach((fn) => fn());

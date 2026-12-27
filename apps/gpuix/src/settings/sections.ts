@@ -8,7 +8,7 @@
 import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText } from '../../../../packages/koko-client/src/searchText.ts'
 
 export type SettingsTabId =
-  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'agents' | 'accounts' | 'integrations' | 'tools'
+  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'memory' | 'agents' | 'accounts' | 'integrations' | 'tools'
   | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
   | 'background' | 'storage' | 'about'
 
@@ -34,8 +34,9 @@ export const SETTINGS_SECTIONS = [
   section('preview', 'general', 'Preview', 'allowed folders preview folders pages outside projects'),
   // Appearance
   section('theme', 'appearance', 'Theme', 'light dark system appearance color scheme'),
-  section('light-theme', 'appearance', 'Light theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
-  section('dark-theme', 'appearance', 'Dark theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
+  section('window-material', 'appearance', 'Window material', 'dark theme light theme contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
+  section('color-theme', 'appearance', 'Color theme', 'palette preset custom theme koko lime catppuccin tokyo night dracula gruvbox nord rose pine import export share code'),
+  section('background-canvas', 'appearance', 'Background', 'wallpaper custom background gradient image live animated aurora mesh liquid nebula horizon reactive blur tint scrim'),
   section('icons', 'appearance', 'Icons', 'icon set use animation motion line koko duotone current hugeicons duo solid bauhaus anime kawaii kubai clay glyphs'),
   section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
   section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
@@ -48,13 +49,16 @@ export const SETTINGS_SECTIONS = [
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
   section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock share panel width across threads right sidebar resize'),
   // Notifications
-  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count spoken status screen reader finishes fails input alerts sound'),
+  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count spoken status screen reader window title finishes fails input alerts sound'),
   section('terminal-activity', 'notifications', 'Terminal', 'show terminal notifications command finishes fails program exits output stops alerts'),
   section('pull-requests', 'notifications', 'Pull requests', 'follow new pull requests auto follow checks review conflicts merge updates'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
   // Keyboard
-  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned'),
+  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned next tab previous tab rename next area previous area focus'),
   section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
+  // Memory
+  section('memory-scope', 'memory', 'Whose memories', 'pals about you saved memories remember forget scope pal memory'),
+  section('memory-entries', 'memory', 'Saved memories', 'search edit delete memory entries preferences projects references feedback'),
   // Agent providers
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
   section('omp-profiles', 'agents', 'OMP profiles', 'default profile project overrides profile name'),
@@ -69,6 +73,7 @@ export const SETTINGS_SECTIONS = [
   section('acp-agents', 'agents', 'More agents', 'browse catalog agents you can add acp registry agent client protocol add agents local command api key goose gemini'),
   section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
   section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),
+  section('muse', 'agents', 'Muse Code', 'muse meta api key billing'),
   // Tools
   section('tools-gateway', 'tools', 'MCP gateway', 'mcp gateway offer servers to agents turn on off'),
   section('tools-servers', 'tools', 'Servers', 'mcp servers add server command address token secret header environment remove scope projects agents'),
@@ -81,7 +86,7 @@ export const SETTINGS_SECTIONS = [
   section('plugins-sources', 'plugins', 'Plugins and sources', 'plugins packages marketplaces extensions sources install'),
   section('plugins-copies', 'plugins', 'Recent copies', 'copied plugins jobs history'),
   // Projects
-  section('project-settle', 'projects', 'When a thread settles', 'settle idle archive stop dev server port process clean build output target node_modules folders'),
+  section('project-settle', 'projects', 'When a thread settles', 'settle auto-settle inactive idle archive stop dev server port process clean build output target node_modules folders'),
   section('project-worktrees', 'projects', 'Worktrees', 'worktree disk space size clean remove'),
   // Computer use
   section('computer-access', 'computer', 'Access', 'cursor keyboard agent cursor ask first apps allowed without asking permission'),
@@ -106,6 +111,7 @@ export const SETTINGS_SECTIONS = [
   section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
   // Storage
   section('storage', 'storage', 'Storage', 'disk space database size vacuum compact images files reclaim'),
+  section('storage-worktrees', 'storage', 'Worktrees', 'worktrees checkouts disk space free up remove clean branches'),
   section('terminal-history', 'storage', 'Terminal command history', 'recorded commands terminal history clear'),
   // About
   section('about-app', 'about', 'About', 'app version update track daemon protocol host data folder'),
@@ -154,11 +160,15 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('archived-worktree-cleanup', 'general', 'general-worktrees', 'Remove eligible archived worktrees', 'cleanup clean merged archive automatic'),
   control('generate-titles', 'general', 'general-threads', 'Generate thread titles', 'names first message rename'),
   control('title-agent', 'general', 'general-threads', 'Title agent', 'thread agent recaps summaries'),
+  control('auto-settle', 'general', 'general-threads', 'Auto-settle inactive threads', 'settled group older inactive idle automatic'),
+  control('archive-settled', 'general', 'general-threads', 'Archive settled threads', 'archive settled automatic cleanup old threads'),
   control('tell-agents', 'general', 'general-threads', 'Tell agents about Koko', 'guide sessions images notes tasks'),
   control('ask-before-closing', 'general', 'general-threads', 'Ask before closing while threads work', 'quit confirmation close window stop agents'),
   control('wrap-lines', 'general', 'files', 'Wrap lines', 'file tabs editor sideways scroll soft wrap'),
+  control('project-auto-settle', 'projects', 'project-settle', 'Auto-settle inactive threads', 'project settle inactive idle older general setting override'),
   control('interface-size', 'appearance', 'size', 'Interface size', 'zoom scale text bigger smaller actual size'),
   control('panel-animation', 'appearance', 'motion', 'Panel animation', 'duration sidebar dock sheets instant reduce motion'),
+  control('translucent-composer', 'appearance', 'composer-style', 'Translucent composer', 'blur messages scroll behind input controls glass'),
   control('tool-calls-density', 'appearance', 'transcript', 'Tool calls', 'density hide successful failed compact detailed'),
   control('event-lines', 'appearance', 'transcript', 'Event lines', 'wavy lines between turns model permission changes new session rewind important none density'),
   control('typeset-math', 'appearance', 'reading', 'Typeset math', 'latex tex formulas render source'),
@@ -169,10 +179,25 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('autosave', 'appearance', 'editor', 'Autosave', 'save file typing editor automatic'),
   control('autosave-delay', 'appearance', 'editor', 'Delay', 'autosave pause typing writes milliseconds'),
   control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),
+  control('background-type', 'appearance', 'background-canvas', 'Backdrop', 'none gradient image live animated wallpaper background'),
+  control('background-scope', 'appearance', 'background-canvas', 'Show in', 'sidebar whole window new chat draft background scope'),
+  control('background-presets', 'appearance', 'background-canvas', 'Gradient presets', 'koko lime glow obsidian forest dusk mist gradient'),
+  control('background-angle', 'appearance', 'background-canvas', 'Angle', 'gradient direction rotation degrees'),
+  control('background-colors', 'appearance', 'background-canvas', 'Colors', 'gradient stops start end custom hex'),
+  control('background-image', 'appearance', 'background-canvas', 'Image', 'wallpaper photo custom picture png jpeg webp svg'),
+  control('background-image-fit', 'appearance', 'background-canvas', 'Image fit', 'cover contain stretch scale wallpaper'),
+  control('background-live-preset', 'appearance', 'background-canvas', 'Live effect', 'aurora mesh liquid ink nebula warm horizon living workbench animated'),
+  control('background-live-speed', 'appearance', 'background-canvas', 'Motion speed', 'live animation speed rate'),
+  control('background-live-intensity', 'appearance', 'background-canvas', 'Intensity', 'live color glow strength'),
+  control('background-live-reactive', 'appearance', 'background-canvas', 'React to agents', 'living workbench agent running approval amber pulse'),
+  control('background-live-pause', 'appearance', 'background-canvas', 'Pause in background', 'unfocused battery power save pause animation'),
+  control('background-blur', 'appearance', 'background-canvas', 'Backdrop blur', 'soften blur wallpaper live background'),
+  control('background-scrim', 'appearance', 'background-canvas', 'Readability tint', 'scrim overlay dim contrast readability background'),
   control('agent-notifications', 'notifications', 'agent-activity', 'Show agent notifications', 'finishes fails input alerts'),
   control('notifications-needs-you', 'notifications', 'agent-activity', 'Only when a thread needs you', 'skip finished turns approvals questions failures quiet done'),
   control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
   control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
+  control('window-title-status', 'notifications', 'agent-activity', 'Status in window title', 'window title taskbar task switcher screen share working needs approval needs your input prefix'),
   control('skipped-shortcuts', 'keyboard', 'keyboard-shortcuts', 'Some saved shortcuts were skipped', 'keyboard shortcuts config file malformed invalid entries open config dismiss warning'),
   control('auto-follow-pulls', 'notifications', 'pull-requests', 'Follow new pull requests', 'auto follow opened thread checks review conflicts merge updates'),
   control('pull-quiet-hours', 'notifications', 'pull-requests', 'Quiet hours', 'quiet hours night pause pull request notices checks reviews comments conflicts ready merged closed'),
@@ -181,6 +206,8 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
   control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
+  control('setup-again', 'about', 'about-app', 'Setup Again', 'onboarding welcome walkthrough restart setup first run'),
+  control('clean-on-settle', 'projects', 'project-settle', 'Clean build output when it settles', 'clean build output settle settled target node_modules folders disk space'),
   control('prewarm-new-chats', 'background', 'background', 'Prewarm new chats', 'prewarm first turn draft warm start session composing faster send'),
 ]
 

@@ -67,7 +67,7 @@ const MOVE_KEYS: [&str; 5] = ["rename", "new_path", "move_path", "new_file_path"
 const PATCH_TEXT_KEYS: [&str; 3] = ["patchText", "patch_text", "patch"];
 
 /// Canonical (lowercase, alphanumeric only) tool names that always edit files.
-const EDIT_TOOLS: [&str; 20] = [
+const EDIT_TOOLS: [&str; 21] = [
     "edit",
     "write",
     "multiedit",
@@ -78,6 +78,7 @@ const EDIT_TOOLS: [&str; 20] = [
     "strreplace",
     "strreplaceeditor",
     "strreplaceedit",
+    "searchreplace",
     "applypatch",
     "patch",
     "multipatch",
@@ -233,6 +234,9 @@ fn collect_object(obj: &serde_json::Map<String, Value>, canon: &str, depth: usiz
         _ => {}
     }
     if depth == 0 {
+        if let Some(locations) = obj.get("locations").and_then(Value::as_array) {
+            out.extend(locations.iter().filter_map(|location| non_empty(location.get("path"))));
+        }
         // OMP multi-file `edits[]` entries and Cursor ACP's `raw` input.
         if let Some(edits) = obj.get("edits").and_then(Value::as_array) {
             for edit in edits.iter().filter_map(Value::as_object) {
@@ -262,15 +266,16 @@ fn patch_text_paths(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// OMP hashline edits: a `[path]` header line starts each file and an
+/// OMP hashline edits: a `[path]` or `@@:open path` header starts each file and an
 /// `MV <path>` line renames it. Line edits in between never start with `[`.
 fn hashline_paths(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_file = false;
     for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim_end();
-        if let Some(rest) = line.strip_prefix('[') {
-            let inner = rest.strip_suffix(']').unwrap_or(rest);
+        if let Some(inner) =
+            line.strip_prefix("@@:open ").or_else(|| line.strip_prefix('[').map(|rest| rest.strip_suffix(']').unwrap_or(rest)))
+        {
             let path = unquote(strip_hash_suffix(inner.trim()));
             if !path.is_empty() {
                 out.push(path);
@@ -453,6 +458,7 @@ mod tests {
 
     #[test]
     fn omp_hashline_headers_and_renames() {
+        assert_eq!(paths("edit", json!({"input": "@@:open src/a.ts\n@@:open src/b.ts"})), vec!["src/a.ts", "src/b.ts"]);
         let input = "[src/a.ts#1a2b]\n+ 3|let x = 1;\n[\"src/with space.ts\"]\nMV src/moved.ts\n";
         assert_eq!(paths("edit", json!({"input": input})), vec!["src/a.ts", "src/with space.ts", "src/moved.ts"]);
         assert!(paths("write", json!({"input": "[nope]"})).is_empty());
@@ -480,6 +486,8 @@ mod tests {
 
     #[test]
     fn cursor_acp_start_reads_raw_input_when_present() {
+        assert_eq!(paths("search_replace", json!({"raw": {"target_file": "src/a.rs"}})), vec!["src/a.rs"]);
+        assert_eq!(paths("edit", json!({"locations": [{"path": "a.rs"}, {"path": "a.rs"}]})), vec!["a.rs"]);
         assert_eq!(paths("edit", json!({"title": "Edit a.rs", "raw": {"path": "src/a.rs"}})), vec!["src/a.rs"]);
         assert!(paths("edit", json!({"title": "Edit a.rs", "raw": null})).is_empty());
         assert!(paths("read", json!({"title": "Read a.rs", "raw": {"path": "src/a.rs"}})).is_empty());

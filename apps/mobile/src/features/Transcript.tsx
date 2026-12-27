@@ -35,6 +35,7 @@ import type { LoginRecipe } from "../../../../packages/koko-client/src/loginReci
 import { sendFollowUp } from "../state/followUp";
 import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
+import { savedMessageMarkdown } from "../state/notesModel";
 import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
@@ -42,6 +43,7 @@ import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } 
 import { agentImageSource, agentImageThumbnailSource } from "../state/machineRequests";
 import { type Block, type ThreadState } from "../state/transcript";
 import type { TurnRow } from "../state/turnRows";
+import { MemoryReceiptsRow } from "./Pals";
 import { turnFooterText } from "../state/format";
 import { regenerableTurnId, workDuration } from "../state/turnRows";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
@@ -83,7 +85,7 @@ function AccountWaitRow({ threadId, text }: { threadId: string; text: string }) 
   const run = (method: "threads.account_wait.continue" | "threads.interrupt", action: string) => {
     if (busy) return;
     setBusy(true);
-    rpc(method, { thread_id: threadId })
+    rpc(method, method === "threads.interrupt" ? { thread_id: threadId, seen_through: getState().threads.find((thread) => thread.id === threadId)?.last_seq } : { thread_id: threadId })
       .catch((e) => failedToast(e, action, { params: { thread_id: threadId } }))
       .finally(() => setBusy(false));
   };
@@ -303,7 +305,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   if (row.kind === "agents")
     return (
       <View style={{ paddingTop: space.md }}>
-        <AgentsGroupRow launches={row.launches} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
+        <AgentsGroupRow launches={row.launches} threadId={threadId} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
       </View>
     );
   if (row.kind === "processes")
@@ -318,6 +320,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <EditedFilesCard threadId={row.threadId} turnId={row.turnId} />
       </View>
     );
+  if (row.kind === "memory") return <MemoryReceiptsRow threadId={row.threadId} receipts={row.receipts} />;
   return (
     <View
       style={[
@@ -514,8 +517,9 @@ function answerMenu(
       title: "Save to note",
       icon: "note.text.badge.plus",
       onPress: () => {
-        const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
-        void createNote({ projectId, body: text })
+        const thread = getState().threads.find((candidate) => candidate.id === threadId);
+        const body = savedMessageMarkdown(text, thread?.title ?? "", threadId, seq);
+        void createNote({ projectId: thread?.project_id ?? null, body })
           .then((note) =>
             showToast("Saved to a new note", {
               title: "Open",
@@ -672,7 +676,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     }
     case "tool":
-      return orchestrationRowFor(block) ?? <ToolWorkRow block={block} threadId={threadId} signIn={signIn} expanded={expanded} onToggle={setExpanded} />;
+      return orchestrationRowFor(block, threadId) ?? <ToolWorkRow block={block} threadId={threadId} signIn={signIn} expanded={expanded} onToggle={setExpanded} />;
     case "approval": {
       // A summoned card whose turn ended unanswered reads as its record ("ended with the turn").
       const ended = !block.decision && !threadLive(threadId) && !!requestRecord(block.approval, null, false);

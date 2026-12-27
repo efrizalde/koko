@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { Tip } from '../nav/overlay.tsx'
 // The home screen's tray docked on the composer (`LandingTray` in
 // `views/Composer.tsx`, chips in `views/trayChips.tsx`, wiring in
@@ -26,6 +27,7 @@ import { PickerChip } from '../kit/PickerChip.tsx'
 import { foldSearchText, prepareSearchQuery, searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { branchSpoken } from '../kit/branchSpoken.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, muted, PickerItem, PickerLabel, PickerMenu, PickerSeparator } from './Menu.tsx'
 import { loadBranches, patchDraft, useComposer } from './store.ts'
@@ -280,6 +282,8 @@ export function BranchTrayChip({
     return exact.concat(folded)
   }, [branches, index, query])
   const start = Math.min(page, Math.max(0, Math.ceil(matches.length / PAGE_SIZE) - 1)) * PAGE_SIZE
+  const emptyText = `No branches match “${query.trim()}”`
+  const spoken = branchSpoken({ query, matches: matches.length, start, shown: Math.min(PAGE_SIZE, matches.length - start), emptyText })
   return (
     <PickerMenu
       testId="tray-branch"
@@ -316,9 +320,10 @@ export function BranchTrayChip({
             }} />
         </div>
       )}
+      <div testId="tray-branch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {branches === null ? (
         <PickerItem id="__loading" disabled onSelect={() => {}}>
-          <Label color={t.textSecondary}>Loading branches…</Label>
+          <Working size={14} label="Loading branches" />
         </PickerItem>
       ) : branches.branches.length === 0 ? (
         <>
@@ -331,7 +336,7 @@ export function BranchTrayChip({
         </>
       ) : matches.length === 0 ? (
         <PickerItem id="__nomatch" disabled onSelect={() => {}}>
-          <Label color={t.textSecondary} truncate>{`No branches match “${query.trim()}”`}</Label>
+          <Label color={t.textSecondary} truncate>{emptyText}</Label>
         </PickerItem>
       ) : (
         // Only the current page registers menu items, regardless of repository size.

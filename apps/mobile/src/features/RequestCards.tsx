@@ -53,10 +53,15 @@ import { haptics } from "../ui/haptics";
 import { MONO, inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 import { AttentionDot } from "../ui/TaskGlyphs";
 import { useForegroundNow } from "../ui/useForegroundNow";
+import { getPals } from "../state/pals";
+import { palForThread } from "../state/palsModel";
 
 /** The harness's short name in card copy ("Decline and tell Claude …"). */
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", omp: "Pi", cursor: "Cursor" };
 export function agentFor(threadId: string) {
+  // In a Pal chat the reader talks to the Pal, so card copy names the Pal, not the harness under it.
+  const palName = palForThread(getPals().pals, threadId)?.profile.name.trim();
+  if (palName) return palName;
   const provider = getState().threads.find((thread) => thread.id === threadId)?.provider.kind;
   return AGENT_NAMES[provider ?? ""] ?? "The agent";
 }
@@ -477,7 +482,7 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
   if (purpose === "ssh_host_key")
     return (
       <RequestCardShell label={copy.title}>
-        <RequestHeader icon={icon} title={copy.title} meta={passwordMeta(input, threadTitle)} />
+        <RequestHeader icon={icon} title={copy.title} meta={passwordMeta(input, threadTitle, palForThread(getPals().pals, approval.thread_id)?.profile.name)} />
         <Well
           rows={[
             ...(input.host ? [{ key: "Server", value: input.host, mono: true }] : []),
@@ -506,7 +511,7 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
         icon={icon}
         title={copy.title}
         chip={input.command ? { label: input.command, mono: true } : undefined}
-        meta={passwordMeta(input, threadTitle)}
+        meta={passwordMeta(input, threadTitle, palForThread(getPals().pals, approval.thread_id)?.profile.name)}
       />
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 48, borderRadius: radius.md, backgroundColor: colors.raised, paddingStart: space.md }}>
         <TextInput

@@ -2,66 +2,47 @@
 // notes: transcript order, one row per pin, click lands on the exact
 // message. A pin whose turn was rewound away stays listed,
 // marked, and still jumps to the message as it reads now.
-import { useMemo, useState } from 'react'
-import { messagePinReverted } from '../../../../packages/koko-client/src/messagePins.ts'
-import { rewoundTurnIds, type Block } from '../../../../packages/koko-client/src/transcript.ts'
+import { useState } from 'react'
 import type { MessagePin } from '../../../../packages/koko-client/src/types.ts'
 import { useControls } from '../kit/controls.ts'
-import { toastProblem } from '../problems/toast.ts'
-import { requireThreadClient, useApp, usePaneId } from '../state.ts'
+import { usePaneId } from '../state.ts'
 import { clockTime } from '../transcript/clock.ts'
+import { MessagePinAnnouncer } from '../transcript/MessagePinAnnouncer.tsx'
 import { requestPinJump } from '../transcript/pinJump.ts'
+import { useThreadPins, useUnpin } from '../transcript/pins.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { closeEnvironmentPanel } from './store.ts'
 
 export function PinnedMessages({ threadId, scope }: { threadId: string; scope: string }) {
   const paneId = usePaneId()
-  const pins = useApp((s) => s.open.pins ?? [])
-  const selectRewound = useMemo(() => {
-    let seenBlocks: readonly Block[] | undefined
-    let seenKey = ''
-    let seenSet = new Set<string>()
-    return (s: { open: { pins?: MessagePin[]; blocks: Block[] } }) => {
-      if (!(s.open.pins?.length)) return seenSet
-      const blocks = s.open.blocks
-      if (blocks === seenBlocks) return seenSet
-      seenBlocks = blocks
-      const next = rewoundTurnIds(blocks)
-      const key = next.size === 0 ? '' : [...next].join('\0')
-      if (key === seenKey) return seenSet
-      seenKey = key
-      seenSet = next
-      return next
-    }
-  }, [])
-  const rewound = useApp(selectRewound)
+  const { pins, reverted } = useThreadPins()
   const [all, setAll] = useState(false)
-  if (!pins.length) return <EmptyDetail id="pinned" message="No pinned messages" />
+  // Announcers outlive their row: unpinning the last message replaces the
+  // list with the empty line, and the result still has to speak.
+  const [retained, setRetained] = useState<{ threadId: string; messageId: string }[]>([])
+  const retain = (messageId: string) => setRetained((current) =>
+    [...current.filter((item) => item.threadId !== threadId || item.messageId !== messageId), { threadId, messageId }].slice(-8))
+  const announcing = [...new Set([
+    ...pins.map((pin) => pin.message_id),
+    ...retained.filter((item) => item.threadId === threadId).map((item) => item.messageId),
+  ])]
+  const announcers = announcing.map((messageId) => <MessagePinAnnouncer key={messageId} threadId={threadId} messageId={messageId} />)
+  if (!pins.length) return <>{announcers}<EmptyDetail id="pinned" message="No pinned messages" /></>
   return <DetailSection id="pins" title="Pinned messages" summary={String(pins.length)} scope={scope}>
-    {(all ? pins : pins.slice(0, 3)).map((pin) => <PinRow key={pin.message_id} threadId={threadId} pin={pin} reverted={messagePinReverted(pin, rewound)} onJump={() => { closeEnvironmentPanel(); requestPinJump(paneId, threadId, pin) }} />)}
+    {announcers}
+    {(all ? pins : pins.slice(0, 3)).map((pin) => <PinRow key={pin.message_id} threadId={threadId} pin={pin} reverted={reverted(pin)} onUnpinStart={() => retain(pin.message_id)} onJump={() => { closeEnvironmentPanel(); requestPinJump(paneId, threadId, pin) }} />)}
     {pins.length > 3 && <DetailRow label={all ? 'Show less' : `Show ${pins.length - 3} more`} onClick={() => setAll(!all)} />}
   </DetailSection>
 }
 
-function PinRow({ threadId, pin, reverted, onJump }: { threadId: string; pin: MessagePin; reverted: boolean; onJump: () => void }) {
+function PinRow({ threadId, pin, reverted, onJump, onUnpinStart }: { threadId: string; pin: MessagePin; reverted: boolean; onJump: () => void; onUnpinStart: () => void }) {
   const t = useTheme()
-  const machineId = useApp(s => s.selectedMachineId)
-  const [busy, setBusy] = useState(false)
+  const { busy, unpin } = useUnpin(threadId, pin.message_id)
   const c = useControls()
   const [hovered, setHovered] = useState(false)
   const showAction = hovered || busy
   const detail = `${pin.role === 'user' ? 'You' : 'Reply'} · pinned ${clockTime(pin.pinned_at)}${reverted ? ' · Reverted' : ''}`
-  const unpin = async () => {
-    if (busy) return
-    setBusy(true)
-    try {
-      await requireThreadClient(threadId, machineId).call('threads.pins.set', { thread_id: threadId, message_id: pin.message_id, pinned: false })
-    } catch (e) {
-      toastProblem(e, { action: 'unpin this message' })
-      setBusy(false)
-    }
-  }
   return <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, opacity: reverted ? 0.7 : 1 }}>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 }}>
       <DetailRow testId={`environment-pin-${pin.message_id}`} label={pin.preview} tooltip={`${detail} · ${pin.preview}`} onClick={onJump}
@@ -70,8 +51,8 @@ function PinRow({ threadId, pin, reverted, onJump }: { threadId: string; pin: Me
     </div>
     <div testId={`environment-unpin-${pin.message_id}`} role="button" aria-label="Unpin message" tabIndex={0} aria-disabled={busy}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
-      onClick={() => void unpin()}
-      onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') void unpin() }}
+      onClick={() => { onUnpinStart(); void unpin() }}
+      onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { onUnpinStart(); void unpin() } }}
       style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 48, height: 28, borderRadius: 6,
         cursor: 'pointer', hover: { backgroundColor: c.ghost.hover },
         focusVisible: { opacity: 1, backgroundColor: t.popover, outlineWidth: 2, outlineColor: c.focus },

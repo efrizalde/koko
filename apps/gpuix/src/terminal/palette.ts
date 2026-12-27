@@ -28,8 +28,8 @@ export function parseCss(color: string): RGBA | undefined {
 export const css = (c: RGB) => `rgb(${c[0]},${c[1]},${c[2]})`
 const rgbOf = (color: string): RGB => { const p = parseCss(color) ?? [0, 0, 0, 1]; return [p[0], p[1], p[2]] }
 /** What OSC 4/10/11/12 report: the terminal theme over the app surface. */
-export function terminalColors(variant: 'dark' | 'light', surface: string): TerminalColors {
-  const palette = terminalPalette(variant), ansi = palette.ansi.map(rgbOf)
+export function terminalColors(variant: 'dark' | 'light', surface: string, override?: TerminalPalette | null): TerminalColors {
+  const palette = override ?? terminalPalette(variant), ansi = palette.ansi.map(rgbOf)
   return { foreground: rgbOf(palette.foreground), background: rgbOf(surface), cursor: rgbOf(palette.cursor), ansi: i => ansi[i]! }
 }
 /** An ANSI palette index as CSS (0-15 theme, then the 6x6x6 cube and the grey ramp). */

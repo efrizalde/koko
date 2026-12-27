@@ -20,7 +20,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from '../settings/store.ts'
 import { toast } from '../shell/toasts.tsx'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { canvasColor } from './Grid.tsx'
+import { canvasColor } from './sceneKit.tsx'
 import { bez } from './motion.tsx'
 import { arrowTarget, MODE_PAD, modeRowHeight, modeY, warningHeight, warningLines } from './prefsLayout.ts'
 

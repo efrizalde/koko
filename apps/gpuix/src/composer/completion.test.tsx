@@ -166,3 +166,31 @@ test('a modified Tab does not accept a completion item, and plain Tab still does
   expect(api!.text).toBe('look @image1 ')
   h.root.unmount()
 })
+
+// A multi-word name keeps the open picker up, and the pick replaces the
+// whole spaced query. The same text arriving cold never opens it.
+test('typing spaces in a mention name keeps the picker open and the pick replaces it all', () => {
+  const h = harness()
+  h.render(<Probe initial="look @Pasted" />)
+  expect(h.has('completion-0')).toBe(true)
+  flushSync(() => api!.setText('look @Pasted image'))
+  expect(h.has('completion-0')).toBe(true)
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('look @image1 ')
+  h.root.unmount()
+
+  const cold = harness()
+  cold.render(<Probe initial="look @Pasted image" />)
+  expect(cold.has('completion-0')).toBe(false)
+  cold.root.unmount()
+
+  // Escape closes it, and typing on across a space does not bring it back.
+  const escaped = harness()
+  escaped.render(<Probe initial="look @Pasted" />)
+  expect(api!.onKey('escape', false)).toBe(true)
+  flushSync(() => api!.setText('look @Pasted image'))
+  expect(escaped.has('completion-0')).toBe(false)
+  expect(api!.onKey('enter', false)).toBe(false)
+  expect(api!.text).toBe('look @Pasted image')
+  escaped.root.unmount()
+})

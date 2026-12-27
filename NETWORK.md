@@ -16,6 +16,7 @@ Koko’s reviewed desktop, daemon, and mobile source contains no product analyti
 | ACP icons | Configured HTTPS sources return SVG content only. | The [icon loader](crates/koko-daemon/src/acp_agents/icons.rs) bounds redirects and size, validates SVG, caches locally, and supplies no Koko credential. |
 | Harness version or package updates | Native providers or registries receive version queries or serve packages. | Scheduled checking defaults on. Automatic installation defaults off and only runs when the harness is idle. |
 | Plugins and agent package installation | Configured registry or package source. | Review the publisher and installation before authorizing it. |
+| Pal chat channels | `https://slack.com/api`, `https://api.telegram.org`, `https://discord.com/api/v10`, and `wss://gateway.discord.gg` relay messages for connected Pals. | Off by default. Connects only for a channel you configure and enable with your own bot credentials. |
 | Koko updates | GitHub’s stable feed, distribution manifests, and release assets. | Desktop payloads are verified with minisign and daemon archives with RSA-4096. `KOKO_DISABLE_UPDATES=1` suppresses desktop checks. |
 | Icon packs | `cdn.jsdelivr.net` serves the SVG files for a downloadable desktop icon pack. | Only for a pack you choose. Versions are pinned in the [pack list](apps/gpuix/src/icons/iconPacks.ts). |
 | Mermaid and math on the phone | `cdn.jsdelivr.net` serves the renderer libraries. | Only for content that needs them. |

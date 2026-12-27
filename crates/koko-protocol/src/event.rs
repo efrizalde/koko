@@ -667,6 +667,90 @@ impl EventPayload {
             Self::HistoryImported { .. } => "history_imported",
         }
     }
+
+    /// Whether `kind` names a variant this build knows. Only consulted when a
+    /// stored payload fails to decode, to tell an event a newer daemon wrote
+    /// (skip it) from a corrupt payload of a known kind (fail). Keep this list
+    /// aligned with `kind` above when adding a variant.
+    pub fn is_known_kind(kind: &str) -> bool {
+        const KNOWN: &[&str] = &[
+            "thread_created",
+            "thread_updated",
+            "thread_archived",
+            "worktree_cleaned",
+            "worktree_restored",
+            "session_imported",
+            "message_queued",
+            "message_removed",
+            "message_queue_updated",
+            "message_queue_moved",
+            "message_queue_merged",
+            "message_pin_updated",
+            "subagent_message_updated",
+            "message_steered",
+            "thread_notes_updated",
+            "thread_goal_updated",
+            "thread_message_held",
+            "thread_message_resolved",
+            "thread_message_updated",
+            "turn_started",
+            "interaction_mode_changed",
+            "turn_resumed",
+            "provider_session_bound",
+            "provider_session_released",
+            "assistant_text_delta",
+            "image_received",
+            "assistant_thinking_delta",
+            "assistant_thinking_completed",
+            "assistant_message_completed",
+            "assistant_message_blocks_recovered",
+            "html_published",
+            "visual_answered",
+            "browser_open_requested",
+            "browser_open_resolved",
+            "mcp_app_attached",
+            "tool_call_started",
+            "tool_call_output_delta",
+            "tool_call_completed",
+            "runtime_task_started",
+            "runtime_task_updated",
+            "runtime_task_completed",
+            "async_questions_requested",
+            "async_questions_answered",
+            "user_input_requested",
+            "approval_requested",
+            "approval_resolved",
+            "approval_auto_allowed",
+            "turn_completed",
+            "turn_failed",
+            "provider_commands_updated",
+            "session_transitioned",
+            "session_cleared",
+            "turn_settings_changed",
+            "turn_context_changed",
+            "account_switched",
+            "account_wait",
+            "account_wait_ended",
+            "send_waiting_for_agent_update",
+            "send_agent_update_wait_ended",
+            "provider_usage_updated",
+            "idle_compaction_started",
+            "background_compaction_switched",
+            "background_compaction_discarded",
+            "provider_notice",
+            "checkpoint_updated",
+            "workspace_reverted",
+            "thread_forked",
+            "outside_repo_changed",
+            "outside_edits_detected",
+            "pull_request_linked",
+            "context_rotation_started",
+            "context_rotated",
+            "handoff_edited",
+            "history_imported",
+        ];
+        KNOWN.contains(&kind)
+    }
 }
 
 /// One retained native text/thinking block, placed immediately before the next
@@ -902,9 +986,11 @@ mod kind_tests {
             let wire = serde_json::to_value(&event).unwrap();
             let tag: &'static str = event.kind();
             assert_eq!(wire["kind"].as_str(), Some(tag));
+            assert!(EventPayload::is_known_kind(tag), "{tag} is known to this build");
             let restored: EventPayload = serde_json::from_value(wire).unwrap();
             assert_eq!(restored.kind(), tag);
         }
+        assert!(!EventPayload::is_known_kind("future_kind"));
     }
 
     #[test]

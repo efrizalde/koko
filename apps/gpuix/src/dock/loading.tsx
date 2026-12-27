@@ -1,9 +1,8 @@
 // Loading states for the dock (P3.7, P3.8): a skeleton that only appears if the wait is long enough to notice. A read that
-// finishes inside `ms` never shows it (no flash, like the transcript's `chat-mount-loader-in` rule); a slow one fades in under a
-// light sweep (`kit/Skeleton`, a compositor-friendly paint-only band) instead of a line of "Loading…" text.
+// finishes inside `ms` never shows it (no flash, like the transcript's `chat-mount-loader-in` rule); a slow one fades in as
+// breathing blocks (`kit/Skeleton`) instead of a line of "Loading…" text.
 import { useEffect, useState } from 'react'
 import { Skeleton } from '../kit/Skeleton.tsx'
-import { Spinner } from '../kit/Spinner.tsx'
 import { Rise } from '../motion/kit.tsx'
 
 /** The wait before a loading indicator shows (`--duration-quick`: shorter than that is not a wait). */
@@ -27,14 +26,10 @@ export function LoadingLines({ lines = 6, delay = LOADING_DELAY_MS, testId = 'do
   const late = useAfter(true, delay)
   if (!late) return null
   return (
-    <Rise kind="pane" style={{ padding: 12, gap: 10 }} testId={testId}>
-      {Array.from({ length: lines }, (_, i) => <Skeleton key={i} width={WIDTHS[i % WIDTHS.length]} height={12} radius={6} />)}
+    <Rise kind="pane" testId={testId}>
+      <div style={{ display: 'flex', flexDirection: 'column', padding: 12, gap: 10 }}>
+        {Array.from({ length: lines }, (_, i) => <Skeleton key={i} width={WIDTHS[i % WIDTHS.length]} height={12} />)}
+      </div>
     </Rise>
   )
-}
-
-/** A 12 px spinner that appears after `delay` ms of `on` (the chevron slot of a folder whose listing is loading). */
-export function DelayedSpinner({ on, size = 12, color, delay = LOADING_DELAY_MS }: { on: boolean; size?: number; color?: string; delay?: number }) {
-  const late = useAfter(on, delay)
-  return late ? <Spinner size={size} color={color} /> : null
 }

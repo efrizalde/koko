@@ -3,7 +3,7 @@ import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { router } from "expo-router";
-import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
+import { chatLink, kokoLinkRefusal, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
 import { FindText } from "./FindHighlight";
 import { Alert, confirm } from "./Alert";
@@ -54,11 +54,12 @@ import {
   wikiKey,
   type AlertKind,
 } from "../../../../packages/koko-client/src/mdDialects";
+import { requestPinJump, threadLinkSeq } from "../state/pinsModel";
 import { useNotes } from "../state/notes";
 import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
-import { seedComposerText, setDraft } from "../state/draft";
-import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../../packages/koko-client/src/types";
+import { seedComposerText } from "../state/draft";
+import { promptLinkRouteParams } from "../state/promptLinkModel";
 import { failedToast } from "./failedToast";
 import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { findFileLinkDiff } from "../features/fileLinkDiff";
@@ -205,21 +206,23 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                     pathname: "/file",
                     params: { threadId: fileContext.threadId, projectId: fileContext.projectId, path: target.path, scope: fileContext.scope ?? "thread", ...(target.line ? { line: String(target.line) } : {}) },
                   });
-                  else if (target.kind === "prompt") {
-                    if (target.provider && (NATIVE_PROVIDER_KINDS as readonly string[]).includes(target.provider))
-                      setDraft({ provider: target.provider as ProviderKind, ...(target.model ? { model: target.model } : {}) });
-                    seedComposerText("new", target.pullRequest ? `${target.text}\n\nPull request: ${target.pullRequest}` : target.text);
-                    if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
-                    router.push("/new-thread");
-                  }
+                  // The prompt route owns repo, provider, and toast handling,
+                  // so a tapped link lands exactly like one opened from
+                  // outside the app. It only prefills, never sends.
+                  else if (target.kind === "prompt")
+                    router.push({ pathname: "/prompt", params: promptLinkRouteParams(link[2]!) });
                   else if (target.kind === "thread") {
                     // Seed before navigating, so the thread opens with the prompt already in its draft.
                     // Seeding prepends, so words already drafted there stay. Nothing sends.
                     if (target.text) seedComposerText(target.threadId, target.text);
                     if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
+                    // A saved excerpt's From link names its message: land on it,
+                    // paging older history in the same way a pin jump does (#312).
+                    const seq = threadLinkSeq(link[2]!);
+                    if (seq) requestPinJump(target.threadId, { seq });
                     router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   }
-                  else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");
+                  else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : target.kind === "unsupported" && target.host ? kokoLinkRefusal(target.host) : "This link cannot be opened.");
                 }}
                 style={{
                   textDecorationLine: "underline",

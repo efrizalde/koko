@@ -1,6 +1,7 @@
 // One issue, shaped like the pull request page: the header with its repository, number and state and the one primary action,
 // "Start a thread"; the title, the description in Markdown and the comments as the pull request Timeline draws them; and the
 // sidebar with assignees, labels, milestone and the pull requests that close it. Below 832 px the sidebar leads the list.
+import { Spinner } from '../../kit/Spinner.tsx'
 import { toastProblem } from '../../problems/toast.ts'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
@@ -13,7 +14,6 @@ import { Button } from '../../kit/Button.tsx'
 import { IconButton } from '../../kit/IconButton.tsx'
 import { InspectorGroup, InspectorRow } from '../../kit/Inspector.tsx'
 import { StatusChip } from '../../kit/StatusChip.tsx'
-import { SpinIcon } from '../../kit/Spin.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Menu, MenuItem } from '../../nav/overlay.tsx'
 import { cachedMarkdownTheme as markdownTheme, alpha } from '../../transcript/kit.tsx'
@@ -173,7 +173,7 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
       <Label color={t.textSecondary} size={12.5} lineHeight={18}>{`#${number}`}</Label>
       {issue && <><Label color={t.textTertiary} size={12.5} lineHeight={18}>·</Label><StatePill word={stateWord(issue)} /></>}
       <div style={{ flexGrow: 1 }} />
-      {loading && <SpinIcon testId="issue-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
+      {loading && <Spinner testId="issue-detail-spinner" size={14} />}
       <Menu testId="issue-more" align="end" trigger={() => <IconButton icon={A.menuIssue} motion="menuIssue" label="More actions" testId="issue-more-trigger" />}>
         <MenuItem id="refresh" testId="issue-refresh-detail" label="Refresh" disabled={loading} onSelect={refresh} />
         <MenuItem id="copy" testId="issue-copy-link" label="Copy link" disabled={!issue} onSelect={() => issue && copy(issue.url)} />

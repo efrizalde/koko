@@ -32,9 +32,17 @@ export interface PreparedSearchText {
 
 export interface PreparedSearchQuery {
   raw: string;
+  /** The whole query as one phrase, surrounding quotes stripped. */
   folded: string;
   /** NFC + lowercase: accent-sensitive, normalization-insensitive. */
   exact: string;
+  /** The phrase split into separate words, folded, punctuation trimmed. */
+  terms: string[];
+  /** The terms with accents kept, for exact-accent ranking. */
+  exactTerms: string[];
+  /** Underscore pieces of a lone identifier term, so the spaced lookalike
+   * can still match below the identifier itself. Empty otherwise. */
+  parts: string[];
 }
 
 const EXPANSIONS: Record<string, string> = {
@@ -199,33 +207,89 @@ export function foldSearchText(text: string): string {
   return /[^\x00-\x7f]/.test(text) ? prepareSearchText(text).folded : text.toLowerCase();
 }
 
+const MAX_SEARCH_TERMS = 8;
+
+function searchTerms(foldedPhrase: string): string[] {
+  const terms: string[] = [];
+  for (const word of foldedPhrase.split(/\s+/)) {
+    const term = word.replace(/^[^\p{L}\p{N}_]+|[^\p{L}\p{N}_]+$/gu, "");
+    if (term && !terms.includes(term)) terms.push(term);
+    if (terms.length === MAX_SEARCH_TERMS) break;
+  }
+  return terms;
+}
+
 export function prepareSearchQuery(query: string): PreparedSearchQuery {
   const raw = query.trim();
+  // A whole query in double quotes is a phrase; the quotes are syntax, not
+  // text to find. Wider word matches still follow exact phrase matches.
+  const unquoted =
+    raw.length > 2 && raw.startsWith('"') && raw.endsWith('"') && raw.slice(1, -1).trim()
+      ? raw.slice(1, -1).trim()
+      : raw;
+  const folded = foldSearchText(unquoted);
+  const exact = unquoted.normalize("NFC").toLowerCase();
+  const terms = searchTerms(folded);
+  const parts =
+    terms.length === 1 && terms[0]!.includes("_")
+      ? [...new Set(terms[0]!.split("_").filter(Boolean))].slice(0, MAX_SEARCH_TERMS)
+      : [];
   return {
     raw,
-    folded: foldSearchText(raw),
-    exact: raw.normalize("NFC").toLowerCase(),
+    folded,
+    exact,
+    terms,
+    exactTerms: searchTerms(exact),
+    parts: parts.length > 1 ? parts : [],
   };
 }
 
-/** Match a prepared candidate against a prepared query. Null when it does not match. */
-export function matchSearchText(prepared: PreparedSearchText, query: PreparedSearchQuery): SearchTextMatch | null {
-  if (!query.folded) return null;
+function occurrenceRanges(prepared: PreparedSearchText, needle: string): SearchMatchRange[] {
   const ranges: SearchMatchRange[] = [];
   let from = 0;
   for (;;) {
-    const at = prepared.folded.indexOf(query.folded, from);
+    const at = prepared.folded.indexOf(needle, from);
     if (at < 0) break;
-    const start = prepared.starts[at]!;
-    const end = prepared.ends[at + query.folded.length - 1]!;
-    const last = ranges[ranges.length - 1];
-    if (last && start <= last.end) last.end = Math.max(last.end, end);
-    else ranges.push({ start, end });
+    ranges.push({ start: prepared.starts[at]!, end: prepared.ends[at + needle.length - 1]! });
     from = at + 1;
   }
-  if (!ranges.length) return null;
-  const exact = prepared.text.normalize("NFC").toLowerCase().includes(query.exact);
-  return { exact, ranges };
+  return ranges;
+}
+
+function mergeRanges(ranges: SearchMatchRange[]): SearchMatchRange[] {
+  const merged: SearchMatchRange[] = [];
+  for (const range of [...ranges].sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
+
+/**
+ * Match a prepared candidate against a prepared query. Null when it does not
+ * match. The exact phrase wins when present; otherwise every separate word
+ * must appear somewhere in the text (or, for a lone underscore identifier,
+ * every spaced part), and highlighting marks those words.
+ */
+export function matchSearchText(prepared: PreparedSearchText, query: PreparedSearchQuery): SearchTextMatch | null {
+  if (!query.folded) return null;
+  const exactText = prepared.text.normalize("NFC").toLowerCase();
+  const phraseRanges = occurrenceRanges(prepared, query.folded);
+  if (phraseRanges.length) {
+    return { exact: exactText.includes(query.exact), ranges: mergeRanges(phraseRanges) };
+  }
+  const words = query.terms.length > 1 ? query.terms : query.parts;
+  if (!words.length) return null;
+  const ranges: SearchMatchRange[] = [];
+  for (const word of words) {
+    const found = occurrenceRanges(prepared, word);
+    if (!found.length) return null;
+    ranges.push(...found);
+  }
+  const exactWords = query.terms.length > 1 ? query.exactTerms : [];
+  const exact = exactWords.length > 0 && exactWords.every((word) => exactText.includes(word));
+  return { exact, ranges: mergeRanges(ranges) };
 }
 
 /** One-off match of `text` against `query`; prefer the prepared forms in loops. */

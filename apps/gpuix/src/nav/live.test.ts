@@ -5,7 +5,7 @@ import type { Thread, ThreadEvent } from '../../../../packages/koko-client/src/t
 import { getState, set, subscribe } from '../state.ts'
 import { liveProgress } from '../liveProgress.ts'
 import { toast } from '../shell/toasts.tsx'
-import { handleLiveEvent, noteSnoozeWake, onLiveEvent, upsertThread } from './live.ts'
+import { handleLiveEvent, noteSnoozeWake, onLiveEvent, setSnoozeWakeNotifier, upsertThread } from './live.ts'
 import { getNav, setNav } from './store.ts'
 import { followSnoozeWakes } from './wake.ts'
 
@@ -206,6 +206,31 @@ test('deadline wakes deliver on list updates, reconnect and machine changes, onc
     stop()
     toast.dismiss()
     set({ threads: before.threads, selectedId: before.selectedId, selectedMachineId: before.selectedMachineId })
+    setNav(beforeNav)
+  }
+})
+
+test('a deadline wake notifies the system reminder once, and not for the open thread', () => {
+  const before = { selectedId: getState().selectedId, selectedMachineId: getState().selectedMachineId }
+  const beforeNav = getNav()
+  const notified: string[] = []
+  const clear = setSnoozeWakeNotifier((value) => notified.push(value.id))
+  try {
+    set({ selectedId: null, selectedMachineId: undefined })
+    setNav({ snoozeWokeSeen: {}, automaticUnread: {}, manualUnread: [] })
+    const woke = thread('wake-notify', { snooze_woke_at: '2026-12-20T01:00:00Z' })
+    noteSnoozeWake(woke)
+    noteSnoozeWake(woke)
+    expect(notified).toEqual(['wake-notify'])
+    // The open thread records its wake quietly: no toast, no system reminder.
+    set({ selectedId: 'wake-open' })
+    noteSnoozeWake(thread('wake-open', { snooze_woke_at: '2026-12-20T02:00:00Z' }))
+    expect(notified).toEqual(['wake-notify'])
+    expect(getNav().snoozeWokeSeen['wake-open']).toBe('2026-12-20T02:00:00Z')
+  } finally {
+    clear()
+    toast.dismiss()
+    set(before)
     setNav(beforeNav)
   }
 })

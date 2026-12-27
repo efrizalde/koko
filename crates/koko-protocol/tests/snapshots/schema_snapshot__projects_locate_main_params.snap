@@ -1,0 +1,34 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(ProjectsLocateMainParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProjectsLocateMainParams",
+  "description": "Point a project whose main folder is gone at that folder's new home, keeping the project id,\nname, icon, chats, settings and additional folders. Only a missing main folder can move this\nway: a main folder that is still there is the project's identity and never rebinds. The new\nhome passes the same checks as an additional folder, against the saved folders and the\neditor's unsaved `draft`, and must not already be another project's main folder. Needs\n[`crate::network::features::PROJECT_ROOTS_LOCATE_MAIN_V1`]; an older daemon answers method not\nfound before anything is written. Chats that already started keep the old path; new chats get\nthe new home.",
+  "type": "object",
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "path": {
+      "description": "Absolute folder on the daemon host: the main folder's new home.",
+      "type": "string"
+    },
+    "draft": {
+      "description": "The additional folders already in the editor's draft, so a new main that would overlap\nan unsaved folder is refused now instead of at Save. Absent means the saved folders.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "project_id",
+    "path"
+  ]
+}

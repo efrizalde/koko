@@ -1,6 +1,7 @@
 // The Coordinator's project map, read-only: the daemon-built description of the repositories (`projects.map`), stamped with the
 // commit it describes. Layout, Commands, Busy areas and Removed and renamed, one virtual list; a path row shows that path in
 // Explorer. The header's rebuild button asks for the map again (the daemon rebuilds when a repository's HEAD moved).
+import { Working } from '../kit/Working.tsx'
 import { asError, errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import path from 'node:path'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
@@ -18,7 +19,8 @@ import { TaskWindow, type TaskWindowEntry } from '../tasks/TaskWindow.tsx'
 import { DOCK_ICONS } from './icons.ts'
 import { canShowFileInExplorer, showFileInExplorer } from './explorerSelection.ts'
 import { DockSection, ScopeHeader } from './Notes.tsx'
-import { DockEmpty, ErrorLine, Section } from './parts.tsx'
+import { DockEmpty, ErrorLine } from './parts.tsx'
+import { mapSpoken } from './mapSpoken.ts'
 import { muted } from '../nav/overlay.tsx'
 
 const ROW = 28
@@ -29,13 +31,14 @@ export function MapPane({ thread }: { thread: Thread }) {
   const [map, setMap] = useState<ProjectMap | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const request = useRef(0)
   const load = useCallback(async () => {
     const mine = ++request.current
     setLoading(true); setError(null)
     try {
       const result = await requireThreadClient(thread.id).call('projects.map', { project_id: projectId })
-      if (mine === request.current) setMap(result.map)
+      if (mine === request.current) { setMap(result.map); setLoadedFor(projectId) }
     } catch (e) { if (mine === request.current) setError(asError(e)) } finally { if (mine === request.current) setLoading(false) }
   }, [projectId, thread.id])
   useEffect(() => { void load(); return () => { request.current++ } }, [load])
@@ -45,11 +48,13 @@ export function MapPane({ thread }: { thread: Thread }) {
   }
   const canReveal = (repo: ProjectMapRepo | undefined, rel: string) => !!project && canShowFileInExplorer(thread.id, thread.project_id, absolute(project.path, repo, rel))
   const entries = map ? mapEntries(map, reveal, canReveal) : []
-  return <div testId="dock-map" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+  const spoken = mapSpoken(loading, map && loadedFor === projectId ? { layout: map.layout.length, commands: map.commands.length, busy: map.busy.length, removed: map.removed.length } : null, `${COPY.mapEmptyTitle}. ${COPY.mapEmptyBody}`)
+  return <div testId="dock-map" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+    <div testId="dock-map-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <ScopeHeader thread={thread} action={<Tip label={COPY.mapRebuild} side="top" size={24}><IconButton icon={DOCK_ICONS.refresh} motion="rebuildMap" size="sm" glyph={14} label={COPY.mapRebuild} testId="dock-map-rebuild" disabled={loading} onClick={() => void load()}>{loading && !map ? <Spinner size={12} /> : undefined}</IconButton></Tip>} />
     {map && <AsOf map={map} />}
     <ErrorLine error={error} action="load the map" retry={() => void load()} />
-    {!map && !error ? (loading ? <Section label="Loading map…" /> : null)
+    {!map && !error ? (loading ? <Working size={11} label="Loading map" style={{ height: 32, flexShrink: 0, paddingLeft: 14 }} /> : null)
       : map && !entries.length ? <DockEmpty icon={DOCK_ICONS.map} title={COPY.mapEmptyTitle} body={COPY.mapEmptyBody} />
       : map ? <TaskWindow entries={entries} testId="dock-map-list" /> : null}
   </div>

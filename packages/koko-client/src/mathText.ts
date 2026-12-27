@@ -1,7 +1,7 @@
 /** A piece of a Markdown document: prose to draw as Markdown, or a display formula to typeset. */
 export type MathSegment =
   | { kind: 'markdown'; text: string }
-  /** `tex` is the formula; `source` is what the reader wrote (delimiters kept for `$$` / `\[...\]`, the body for a fence), which the source view shows and Copy reads. */
+  /** `tex` is the formula; `source` is what the reader wrote (delimiters kept for `$$` / `\[...\]`, the body for a fence, a bare environment whole), which the source view shows and Copy reads. */
   | { kind: 'math'; tex: string; source: string; fence: boolean }
 
 export const DISPLAY_TEX_LIMIT = 8192
@@ -21,9 +21,27 @@ const DISPLAY_BRACKET_OPEN = /^ {0,3}\\\[(.*)$/
 const FOOTNOTE_DEFINITION = /^ {0,3}(?:>[ \t]?)* {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?\[\^[^\]\s]+\]:/
 const MATH_FENCE_HINT = /(?:`{3,}|~{3,})[ \t]*(?:math|latex|tex|katex)\b/im
 
+/**
+ * TeX math environments agents emit bare, with no dollar delimiters: `\begin{aligned}` …
+ * `\end{aligned}`, `\begin{cases}` …, `\begin{equation}` …. Only these names typeset;
+ * text environments (`itemize`, `tabular`, `document`) stay prose. An environment opens a
+ * formula only at the start of a line, the display-block reading `$$` already uses, so an
+ * environment mentioned mid-sentence stays prose. Quoted and listed forms lift out of
+ * their container like quoted display math does.
+ */
+const MATH_ENVS = new Set([
+  'aligned', 'alignedat', 'gathered', 'cases', 'dcases', 'rcases', 'array', 'subarray',
+  'matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix',
+  'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*', 'xalignat', 'xalignat*',
+  'xxalignat', 'flalign', 'flalign*', 'gather', 'gather*', 'multline', 'multline*',
+  'eqnarray', 'eqnarray*', 'dmath', 'dgroup', 'CD',
+])
+const MATH_ENV_OPEN = /^ {0,3}\\begin\{([A-Za-z]+\*?)\}/
+const MATH_ENV_HINT = /\\begin\{(?:aligned|alignedat|gathered|cases|dcases|rcases|array|subarray|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|equation\*?|align\*?|alignat\*?|xalignat\*?|xxalignat|flalign\*?|gather\*?|multline\*?|eqnarray\*?|dmath|dgroup|CD)\}/
+
 /** A cheap test that comes before any splitting: most Markdown has no math and is left alone. */
 export function hasMath(source: string): boolean {
-  return source.includes('$') || source.includes('\\[') || source.includes('\\(') || MATH_FENCE_HINT.test(source)
+  return source.includes('$') || source.includes('\\[') || source.includes('\\(') || MATH_FENCE_HINT.test(source) || MATH_ENV_HINT.test(source)
 }
 
 /**
@@ -33,6 +51,19 @@ export function hasMath(source: string): boolean {
  */
 function isEscapedLabel(tex: string): boolean {
   return /^[A-Za-z][A-Za-z0-9-]*[A-Za-z]$/.test(tex) && tex.length >= 3
+}
+
+/**
+ * The TeX inside a same-line `$$...$$`, trimmed, or null when it is not a formula. Agents write
+ * `$$ x^2 $$` with spaces inside the delimiters, as `\[ x \]` already allows, so the spaces alone
+ * do not refuse it. The currency guard stays: a body that reads as a price pairing (`$$5 and $$10`,
+ * where each `$$` is really one price's `$` beside the next) is prose, as is an empty body.
+ */
+function displayDollarTex(raw: string): string | null {
+  const tex = raw.trim()
+  if (!tex) return null
+  if (/^\d[\d.,]*\s+(?:and|or|to|for|per|each)\b/i.test(tex)) return null
+  return tex
 }
 
 /** The closing `$$` on a line at or after `from`, or -1. An escaped `\$$` is TeX, not a delimiter. */
@@ -58,8 +89,9 @@ type NestedBlock =
 const ALERT_HEADER = /^ {0,3}(?:>[ \t]?)+\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i
 
 /**
- * A display formula or fence nested in a blockquote and/or a list item, spanning lines:
- * `> $$` … `> x` … `> $$`, `- $$` with indented body lines, `> ```math` … `> ``` `. The formula
+ * A display formula, bare TeX environment, or fence nested in a blockquote and/or a list
+ * item, spanning lines: `> $$` … `> x` … `> $$`, `> \begin{aligned}` … `> \end{aligned}`,
+ * `- $$` with indented body lines, `> ```math` … `> ``` `. The formula
  * lifts out of its container exactly as a same-line nested formula already does (`> $$x$$`), so it
  * draws with the one rendered-fence anatomy (Preview/Source, Copy) instead of raw delimiters; prose
  * after the closing delimiter re-enters the container. A non-math nested fence is consumed as prose
@@ -81,9 +113,6 @@ function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBl
     rest = item[3]!
   }
   if (!depth && !listIndent) return null
-  // Up to three spaces of indent still open a block; four is indented code.
-  const opener = /^ {0,3}(\$\$|\\\[|`{3,}|~{3,})(.*)$/.exec(rest)
-  if (!opener) return null
   if (depth && inAlert) return null
   const strip = (raw: string): string | null => {
     let text = raw
@@ -105,6 +134,41 @@ function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBl
   const tailLine = (tail: string): string | undefined =>
     tail.trim() ? `${'> '.repeat(depth)}${' '.repeat(listIndent)}${tail.trimStart()}` : undefined
 
+  // A bare TeX environment in the container, same-line or spanning quoted lines. It lifts
+  // out whole, as at the top level, so Copy reads the environment as written. Unclosed,
+  // empty, or oversized stays prose, like an unclosed display delimiter.
+  const envOpen = MATH_ENV_OPEN.exec(rest)
+  if (envOpen && MATH_ENVS.has(envOpen[1]!)) {
+    const endMark = `\\end{${envOpen[1]!}}`
+    const beginAt = rest.indexOf('\\begin')
+    const sameLine = rest.indexOf(endMark, envOpen[0].length)
+    if (sameLine >= 0) {
+      const tex = rest.slice(beginAt, sameLine + endMark.length)
+      const inner = rest.slice(envOpen[0].length, sameLine)
+      if (!inner.trim() || tex.length > DISPLAY_TEX_LIMIT) return null
+      return { kind: 'math', tex, source: tex, fence: false, end: start, tail: tailLine(rest.slice(sameLine + endMark.length)) }
+    }
+    const body = [rest.slice(beginAt)]
+    for (let end = start + 1; end < lines.length; end++) {
+      const stripped = strip(lines[end]!)
+      if (stripped === null) return null
+      const at = stripped.indexOf(endMark)
+      if (at >= 0) {
+        body.push(stripped.slice(0, at + endMark.length))
+        const tex = body.join('\n')
+        const inner = tex.slice(envOpen[0].length - beginAt, tex.length - endMark.length)
+        if (!inner.trim() || tex.length > DISPLAY_TEX_LIMIT) return null
+        return { kind: 'math', tex, source: tex, fence: false, end, tail: tailLine(stripped.slice(at + endMark.length)) }
+      }
+      body.push(stripped)
+      if (body.join('\n').length > DISPLAY_TEX_LIMIT) return null
+    }
+    return null
+  }
+
+  // Up to three spaces of indent still open a block; four is indented code.
+  const opener = /^ {0,3}(\$\$|\\\[|`{3,}|~{3,})(.*)$/.exec(rest)
+  if (!opener) return null
   const delim = opener[1]!
   if (delim[0] === '`' || delim[0] === '~') {
     if (delim[0] === '`' && opener[2]!.includes('`')) return null
@@ -183,7 +247,8 @@ function containerOf(before: string): { prefix: string; markerOnly: boolean } | 
 /**
  * `source` cut at its display formulas: `$$...$$` and `\[...\]` blocks (opened at the start of a
  * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, math fences
- * (`math`, `latex`, `tex`, `katex`), and any of those nested in a blockquote or list item across
+ * (`math`, `latex`, `tex`, `katex`), bare TeX math environments opened at the start of a line, and
+ * any of those nested in a blockquote or list item across
  * lines. Math inside another fence stays in Markdown, where its own block draws it. An unclosed
  * delimiter (streaming) stays prose until closed.
  */
@@ -243,6 +308,49 @@ export function splitMath(source: string): MathSegment[] {
       continue
     }
 
+    const envOpen = MATH_ENV_OPEN.exec(line)
+    if (envOpen && MATH_ENVS.has(envOpen[1]!)) {
+      const endMark = `\\end{${envOpen[1]!}}`
+      const start = line.indexOf('\\begin')
+      const sameLine = line.indexOf(endMark, envOpen[0].length)
+      if (sameLine >= 0) {
+        const tex = line.slice(start, sameLine + endMark.length)
+        const inner = line.slice(envOpen[0].length, sameLine)
+        if (inner.trim() && tex.length <= DISPLAY_TEX_LIMIT) {
+          pushMath(tex, tex, false)
+          const after = line.slice(sameLine + endMark.length)
+          if (after.trim()) lines.splice(i + 1, 0, after)
+          continue
+        }
+      } else {
+        const body = [line.slice(start)]
+        let close = i + 1
+        let tex: string | null = null
+        let tail = ''
+        while (close < lines.length) {
+          const curLine = lines[close]!
+          const at = curLine.indexOf(endMark)
+          if (at >= 0) {
+            body.push(curLine.slice(0, at + endMark.length))
+            tail = curLine.slice(at + endMark.length)
+            tex = body.join('\n')
+            break
+          }
+          body.push(curLine)
+          if (body.join('\n').length > DISPLAY_TEX_LIMIT) break
+          close++
+        }
+        const inner = tex?.slice(envOpen[0].length - start, tex.length - endMark.length)
+        if (tex !== null && inner?.trim() && tex.length <= DISPLAY_TEX_LIMIT) {
+          pushMath(tex, tex, false)
+          if (tail.trim()) lines.splice(close + 1, 0, tail)
+          i = close
+          continue
+        }
+      }
+      // Unclosed, empty, or oversized: prose, like an unclosed display delimiter.
+    }
+
     const openDollar = DISPLAY_DOLLAR_OPEN.exec(line)
     const openBracket = openDollar ? null : DISPLAY_BRACKET_OPEN.exec(line)
     if (openDollar || openBracket) {
@@ -253,13 +361,14 @@ export function splitMath(source: string): MathSegment[] {
       const closeDelim = isDollar ? '$$' : '\\]'
       const sameLine = findClose(rest, 0)
       if (sameLine >= 0) {
-        const tex = rest.slice(0, sameLine)
+        const raw = rest.slice(0, sameLine)
+        const tex = isDollar ? displayDollarTex(raw) : raw
         const afterClose = rest[sameLine + 2]
         const badBoundary = isDollar
-          ? /^\s|\s$/.test(tex) || (afterClose !== undefined && /[0-9]/.test(afterClose))
-          : isEscapedLabel(tex)
-        if (tex.trim() && !badBoundary && tex.length <= DISPLAY_TEX_LIMIT) {
-          pushMath(tex, `${openDelim}${tex}${closeDelim}`, false)
+          ? tex === null || (afterClose !== undefined && /[0-9A-Za-z]/.test(afterClose))
+          : isEscapedLabel(raw)
+        if (tex !== null && tex.trim() && !badBoundary && raw.length <= DISPLAY_TEX_LIMIT) {
+          pushMath(tex, `${openDelim}${raw}${closeDelim}`, false)
           const after = rest.slice(sameLine + 2)
           if (after.trim()) lines.splice(i + 1, 0, after)
           continue
@@ -353,8 +462,9 @@ function sameLineDisplay(line: string): { before: string; tex: string; source: s
       pos = at + 2
       continue
     }
-    const tex = line.slice(at + 2, close)
-    if (!tex.trim() || tex.length > DISPLAY_TEX_LIMIT || (kind === 'dollar' ? /^\s|\s$/.test(tex) : isEscapedLabel(tex))) {
+    const raw = line.slice(at + 2, close)
+    const tex = kind === 'dollar' ? displayDollarTex(raw) : raw
+    if (tex === null || !tex.trim() || raw.length > DISPLAY_TEX_LIMIT || (kind === 'bracket' && isEscapedLabel(raw))) {
       pos = at + 2
       continue
     }
@@ -363,7 +473,7 @@ function sameLineDisplay(line: string): { before: string; tex: string; source: s
       pos = close + 2
       continue
     }
-    const source = kind === 'dollar' ? `$$${tex}$$` : `\\[${tex}\\]`
+    const source = kind === 'dollar' ? `$$${raw}$$` : `\\[${raw}\\]`
     return { before: line.slice(0, at), tex, source, after: line.slice(close + 2) }
   }
   return null
@@ -384,27 +494,39 @@ const UNICODE_COMMANDS: Record<string, string> = {
   circ: '∘', bullet: '•', oplus: '⊕', otimes: '⊗', odot: '⊙', ominus: '⊖',
   sum: '∑', prod: '∏', coprod: '∐', int: '∫', iint: '∬', iiint: '∭', oint: '∮',
   nabla: '∇', partial: '∂', infty: '∞', aleph: 'ℵ', hbar: 'ℏ', ell: 'ℓ',
-  prime: '′', deg: '°', angle: '∠', triangle: '△', square: '□',
+  prime: '′', deg: '°', angle: '∠', triangle: '△', square: '□', Box: '□',
+  blacksquare: '■', Diamond: '◇', diamond: '⋄', checkmark: '✓',
+  imath: 'ı', jmath: 'ȷ', Re: 'ℜ', Im: 'ℑ', wp: '℘',
+  bigcup: '⋃', bigcap: '⋂', bigvee: '⋁', bigwedge: '⋀', bigoplus: '⨁',
+  bigotimes: '⨂', bigodot: '⨀', biguplus: '⨄', bigsqcup: '⨆',
   // Logic & sets
   forall: '∀', exists: '∃', nexists: '∄', in: '∈', notin: '∉', ni: '∋',
   subset: '⊂', subseteq: '⊆', supset: '⊃', supseteq: '⊇', nsubset: '⊄',
+  subsetneq: '⊊', supsetneq: '⊋', nsubseteq: '⊈', nsupseteq: '⊉',
   cup: '∪', cap: '∩', setminus: '∖', emptyset: '∅', varnothing: '∅',
   land: '∧', wedge: '∧', lor: '∨', vee: '∨', lnot: '¬', neg: '¬', top: '⊤', bot: '⊥',
-  vdash: '⊢', vDash: '⊨',
+  vdash: '⊢', vDash: '⊨', dashv: '⊣', models: '⊨',
   // Relations
   leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠',
-  approx: '≈', equiv: '≡', cong: '≅', sim: '∼', simeq: '≃', propto: '∝',
+  approx: '≈', equiv: '≡', cong: '≅', sim: '∼', simeq: '≃', propto: '∝', asymp: '≍',
+  leqslant: '≤', geqslant: '≥',
   ll: '≪', gg: '≫', prec: '≺', succ: '≻', preceq: '⪯', succeq: '⪰',
   perp: '⊥', parallel: '∥', mid: '∣',
   // Arrows
   to: '→', rightarrow: '→', leftarrow: '←', gets: '←', leftrightarrow: '↔',
   Rightarrow: '⇒', implies: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', iff: '⇔',
   mapsto: '↦', uparrow: '↑', downarrow: '↓', Uparrow: '⇑', Downarrow: '⇓',
+  longrightarrow: '⟶', longleftarrow: '⟵', longleftrightarrow: '⟷',
+  Longrightarrow: '⟹', Longleftarrow: '⟸', Longleftrightarrow: '⟺',
+  nearrow: '↗', searrow: '↘', swarrow: '↙', nwarrow: '↖',
+  hookrightarrow: '↪', hookleftarrow: '↩', twoheadrightarrow: '↠',
+  rightleftharpoons: '⇌', leadsto: '⇝',
   // Dots & spacing
   cdots: '⋯', ldots: '…', dots: '…', vdots: '⋮', ddots: '⋱',
   quad: ' ', qquad: '  ', ',': ' ', ';': ' ', ':': ' ', '!': '',
+  thinspace: ' ', medspace: ' ', thickspace: ' ', enspace: ' ',
   langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
-  Vert: '‖', bmod: 'mod', mod: 'mod',
+  Vert: '‖', '|': '‖', bmod: 'mod', mod: 'mod',
 }
 
 /** Combining marks for TeX accents, applied to the accented character. */
@@ -412,6 +534,7 @@ const ACCENTS: Record<string, string> = {
   hat: '̂', widehat: '̂', check: '̌', breve: '̆', acute: '́', grave: '̀',
   tilde: '̃', widetilde: '̃', bar: '̄', overline: '̅', underline: '̲',
   vec: '⃗', dot: '̇', ddot: '̈', mathring: '̊',
+  overrightarrow: '⃗', overleftarrow: '⃖', overleftrightarrow: '⃡',
   cancel: '̸', bcancel: '̸', xcancel: '̸',
 }
 
@@ -431,6 +554,28 @@ const SUBSCRIPTS: Record<string, string> = {
 
 const BLACKBOARD: Record<string, string> = {
   R: 'ℝ', N: 'ℕ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ', P: 'ℙ', E: '𝔼', H: 'ℍ', F: '𝔽',
+}
+
+/**
+ * Fraktur and script letters with a letterlike form the text fonts carry (ℜ, ℒ).
+ * The rest of those alphabets lives in the math alphanumeric block, which the
+ * code face has no glyphs for, so those letters read plain instead of as tofu.
+ */
+const FONT_FORMS: Record<string, Record<string, string>> = {
+  fraktur: { C: 'ℭ', H: 'ℌ', I: 'ℑ', R: 'ℜ', Z: 'ℨ' },
+  script: { B: 'ℬ', E: 'ℰ', F: 'ℱ', H: 'ℋ', I: 'ℐ', L: 'ℒ', M: 'ℳ', R: 'ℛ', e: 'ℯ', g: 'ℊ', o: 'ℴ' },
+}
+
+/** `\mathfrak{g}` and `\mathscr{L}` keep their letter, in its letterlike form where one renders. */
+function mapFont(inner: string, kind: 'fraktur' | 'script'): string {
+  return [...inner].map(c => FONT_FORMS[kind]![c] ?? c).join('')
+}
+
+/** Arrows that carry a label over (and optionally under) the shaft: `\xrightarrow{f}`. */
+const LABELLED_ARROWS: Record<string, string> = {
+  xrightarrow: '→', xleftarrow: '←', xleftrightarrow: '↔',
+  xRightarrow: '⇒', xLeftarrow: '⇐', xLeftrightarrow: '⇔',
+  xmapsto: '↦', xhookrightarrow: '↪', xtwoheadrightarrow: '↠',
 }
 
 const VULGAR_FRACTIONS: Record<string, string> = {
@@ -474,6 +619,24 @@ function readBalancedArg(input: string, from: number): { value: string; next: nu
   return { value: input[i]!, next: i + 1 }
 }
 
+/** Fences an inline environment keeps, by name: a matrix keeps its brackets, cases keep their brace. */
+const ENV_FENCES: Record<string, readonly [string, string]> = {
+  pmatrix: ['(', ')'], bmatrix: ['[', ']'], Bmatrix: ['{', '}'],
+  vmatrix: ['|', '|'], Vmatrix: ['‖', '‖'], cases: ['{', ''], dcases: ['{', ''], rcases: ['', '}'],
+}
+
+/** One environment body as inline rows: `\\` ends a row, `&` ends a cell, alignment cells join plainly. */
+function envToUnicode(env: string, body: string, depth: number): string {
+  const rows = body
+    .split(/\\\\(?:\[[^\]]*\])?/)
+    .map(row => row.split(/(?<!\\)&/).map(cell => texToUnicode(cell, depth + 1)).filter(Boolean))
+    .filter(cells => cells.length)
+  const matrix = /matrix$/.test(env) || env === 'array' || env === 'subarray' || env.endsWith('cases')
+  const text = rows.map(cells => cells.join(matrix ? ', ' : ' ')).join('; ')
+  const fence = ENV_FENCES[env]
+  return fence ? `${fence[0]}${text}${fence[1]}` : text
+}
+
 /** Convert inline TeX/LaTeX markup into crisp Unicode typography via a single linear pass. */
 export function texToUnicode(tex: string, depth = 0): string {
   const input = tex.trim()
@@ -494,7 +657,50 @@ export function texToUnicode(tex: string, depth = 0): string {
       while (end < input.length && /[A-Za-z]/.test(input[end]!)) end++
       const cmd = input.slice(i + 1, end)
       i = end
-      if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
+      if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'scriptscriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
+      // An environment inside an inline formula (`$\begin{pmatrix}…$`) reads as its rows;
+      // without this the name glues to the body (`beginpmatrix a & b`). Unknown names stay
+      // literal, and an unclosed environment keeps the plain reading while it streams.
+      if (cmd === 'begin') {
+        const name = readBalancedArg(input, i)
+        const env = name.value.trim()
+        if (MATH_ENVS.has(env)) {
+          let bodyStart = name.next
+          // Column specs and placement hints are layout, not content: `\begin{array}{cc}`, `\begin{aligned}[t]`.
+          if ((env === 'array' || env === 'subarray') && input[bodyStart] === '{') bodyStart = readBalancedArg(input, bodyStart).next
+          else if (input[bodyStart] === '[') {
+            const close = input.indexOf(']', bodyStart + 1)
+            if (close > bodyStart) bodyStart = close + 1
+          }
+          const endMark = `\\end{${env}}`
+          let scan = bodyStart
+          let nested = 1
+          let bodyEnd = -1
+          while (scan < input.length) {
+            const openAt = input.indexOf(`\\begin{${env}}`, scan)
+            const closeAt = input.indexOf(endMark, scan)
+            if (closeAt < 0) break
+            if (openAt >= 0 && openAt < closeAt) { nested++; scan = openAt + env.length + 8; continue }
+            nested--
+            if (!nested) { bodyEnd = closeAt; break }
+            scan = closeAt + endMark.length
+          }
+          if (bodyEnd >= 0) {
+            out += envToUnicode(env, input.slice(bodyStart, bodyEnd), depth)
+            i = bodyEnd + endMark.length
+            continue
+          }
+        }
+        out += cmd
+        continue
+      }
+      if (cmd === 'underbrace' || cmd === 'overbrace') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        out += /[+\-\s/]/.test(inner) ? `(${inner})` : inner
+        continue
+      }
       if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigl' || cmd === 'bigr') {
         while (i < input.length && input[i] === ' ') i++
         if (input[i] === '.') i++
@@ -530,14 +736,18 @@ export function texToUnicode(tex: string, depth = 0): string {
         out += inner.length <= 1 ? `${rootPrefix}${inner}` : `${rootPrefix}(${inner})`
         continue
       }
-      if (cmd === 'mathbb') {
+      if (cmd === 'mathbb' || cmd === 'mathfrak' || cmd === 'mathcal' || cmd === 'mathscr') {
         const arg = readBalancedArg(input, i)
         i = arg.next
         const inner = texToUnicode(arg.value, depth + 1)
-        out += [...inner].map(c => BLACKBOARD[c] ?? c).join('')
+        out += cmd === 'mathbb'
+          ? [...inner].map(c => BLACKBOARD[c] ?? c).join('')
+          : mapFont(inner, cmd === 'mathfrak' ? 'fraktur' : 'script')
         continue
       }
-      if (cmd === 'text' || cmd === 'mathrm' || cmd === 'mathbf' || cmd === 'mathit' || cmd === 'mathcal' || cmd === 'mathsf' || cmd === 'operatorname') {
+      if (cmd === 'text' || cmd === 'mathrm' || cmd === 'mathbf' || cmd === 'mathit' || cmd === 'mathsf' || cmd === 'operatorname' || cmd === 'boldsymbol' || cmd === 'bm' || cmd === 'pmb') {
+        // `\operatorname*{arg max}` keeps its limits under the name; the star is not text.
+        if (cmd === 'operatorname' && input[i] === '*') i++
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += cmd === 'text' ? arg.value : texToUnicode(arg.value, depth + 1)
@@ -552,7 +762,7 @@ export function texToUnicode(tex: string, depth = 0): string {
         const inner = texToUnicode(arg.value, depth + 1)
         // A line over or under the whole argument marks every character; a
         // point accent marks its one character, or the first of several.
-        out += cmd === 'overline' || cmd === 'underline' || cmd === 'cancel' || cmd === 'bcancel' || cmd === 'xcancel'
+        out += cmd === 'overline' || cmd === 'underline' || cmd === 'cancel' || cmd === 'bcancel' || cmd === 'xcancel' || cmd === 'overrightarrow' || cmd === 'overleftarrow' || cmd === 'overleftrightarrow'
           ? [...inner].map(c => (c === ' ' ? c : c + accent)).join('')
           : inner ? inner[0]! + accent + inner.slice(1) : inner
         continue
@@ -573,13 +783,46 @@ export function texToUnicode(tex: string, depth = 0): string {
         out += `${texToUnicode(base.value, depth + 1)}${mapped.startsWith('^') || mapped.startsWith('_') ? `(${mark})` : mapped}`
         continue
       }
+      const labelledArrow = LABELLED_ARROWS[cmd]
+      if (labelledArrow !== undefined) {
+        let below = ''
+        while (i < input.length && input[i] === ' ') i++
+        if (input[i] === '[') {
+          const close = input.indexOf(']', i + 1)
+          if (close > i) {
+            below = texToUnicode(input.slice(i + 1, close), depth + 1)
+            i = close + 1
+          }
+        }
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const above = texToUnicode(arg.value, depth + 1)
+        const script = (mark: string, table: Record<string, string>, marker: '^' | '_') => {
+          if (!mark) return ''
+          const mapped = mapScript(mark, table, marker)
+          return mapped.startsWith(marker) ? `(${mark})` : mapped
+        }
+        out += `${labelledArrow}${script(above, SUPERSCRIPTS, '^')}${script(below, SUBSCRIPTS, '_')}`
+        continue
+      }
+      if (cmd === 'substack') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        out += arg.value.split('\\\\').map(row => texToUnicode(row, depth + 1)).filter(Boolean).join('; ')
+        continue
+      }
+      if (cmd === 'phantom' || cmd === 'hphantom' || cmd === 'vphantom') {
+        // Invisible spacing: the argument holds the space, it is not read.
+        i = readBalancedArg(input, i).next
+        continue
+      }
       if (cmd === 'pmod') {
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += `(mod ${texToUnicode(arg.value, depth + 1)})`
         continue
       }
-      if (cmd === 'boxed') {
+      if (cmd === 'boxed' || cmd === 'fbox' || cmd === 'framebox') {
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += `[${texToUnicode(arg.value, depth + 1)}]`
@@ -591,7 +834,7 @@ export function texToUnicode(tex: string, depth = 0): string {
         if (cmd === 'hspace') out += ' '
         continue
       }
-      if (cmd === 'textcolor') {
+      if (cmd === 'textcolor' || cmd === 'colorbox') {
         const color = readBalancedArg(input, i)
         const arg = readBalancedArg(input, color.next)
         i = arg.next

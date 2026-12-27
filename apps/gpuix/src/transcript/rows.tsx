@@ -1,3 +1,5 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
+import { useControls } from '../kit/controls.ts'
 import { nativeLaunchState } from '../subagents/nativeLaunch.ts'
 import { ProviderMark } from '../ui.tsx'
 import { WorkWindow } from './WorkWindow.tsx'
@@ -34,7 +36,7 @@ import type { LoginRecipe } from '../../../../packages/koko-client/src/loginReci
 // compact subagent and delegation groups. Labels and icons come from the
 // desktop's own helpers.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { toolLine, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { shellWriteContent, toolLine, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { toolDiff } from '../../../../packages/koko-client/src/toolDiff.ts'
 import { toolPreview, rawToolOutput } from '../../../../packages/koko-client/src/toolPreview.ts'
 import { numberedSource, previewText, previewTitle } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
@@ -53,12 +55,12 @@ import { isPreviewOpenTool, previewToolLabel } from '../../../../packages/koko-c
 import { record, computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import { shouldRevealLiveText, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { findSubagentFor, subagentCounts, subagentGroupDefaultOpen, subagentGroupTitle, subagentStatusSegments, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } from '../../../../packages/koko-client/src/delegations.ts'
+import { findDelegationChild, launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } from '../../../../packages/koko-client/src/delegations.ts'
 import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, RuntimeTask, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
 import { Icon, ICONS } from '../icons.tsx'
-import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
 import { isRetryNotice, retryNoticeText, retryRemainingMs } from '../../../../packages/koko-client/src/retryNotice.ts'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { FONT_UI } from '../theme.ts'
@@ -72,8 +74,8 @@ import { markTreeOpen, TICK_GAP, TreeBox, TreeGroup, TreeItem, TreeLines, useTre
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
 import { copyText, hydrateToolOutput, useSavedDisclosure, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
-import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
-import { narrationVisible, useTranscriptDensity } from './density.ts'
+import { useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
+import { matchesWork, useTranscriptDensity, visibleChunks, visibleMembers } from './density.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -93,9 +95,22 @@ export interface RowContext {
   signIn?: ReadonlyMap<string, LoginRecipe>
 }
 
-export function matchesWork(block: Block, seq: number, ctx: RowContext): boolean {
-  return block.seq === seq || (block.kind === 'tool' &&
-    !!ctx.childrenByParent.get(block.call.id)?.some(child => child.seq === seq))
+export function useFindInWork(blocks: readonly Block[] | null, ctx: RowContext) {
+  return useFind(session => {
+    const target = session?.target
+    return target && blocks?.some(block => matchesWork(block, target.seq, ctx.childrenByParent)) ? target.generation : 0
+  })
+}
+
+export function useToolChildren(block: ToolBlock, ctx: RowContext) {
+  const children = ctx.childrenByParent.get(block.call.id)
+  const nestedTarget = useFindInWork(children ?? null, ctx)
+  const density = useTranscriptDensity()
+  const nested = useMemo(() => {
+    if (!children) return []
+    return nestedTarget || density === 'all' ? children : visibleMembers(children, density, null, ctx.childrenByParent)
+  }, [children, nestedTarget, density, ctx.childrenByParent])
+  return { children: nested, nestedTarget }
 }
 
 /** The child thread a launch started: a subagent by its task or call
@@ -104,14 +119,8 @@ export function launchThread(block: Block, ctx: RowContext): Thread | undefined 
   if (block.kind === 'runtime_task') return findSubagentFor(ctx.children, { toolCallId: block.task.tool_call_id, taskId: block.task.id })
   if (block.kind !== 'tool') return undefined
   if (isDelegationLaunchBlock(block)) {
-    const parsed = parseDelegateResult(block.output)
-    if (parsed?.threadId) return ctx.children.find((thread) => thread.id === parsed.threadId)
-    // A child on another machine, added there first, has no thread id in the result: its task id finds it, so the row follows it
-    // to Done instead of staying on "Working".
-    const byTask = parsed?.taskId ? ctx.children.find((thread) => thread.delegation?.task_id === parsed.taskId) : undefined
-    if (byTask) return byTask
     const operationId = block.isError ? null : parseDelegateInput(block.call.input).operationId
-    return operationId ? ctx.children.find((thread) => thread.delegation?.operation_id === operationId) : undefined
+    return findDelegationChild(ctx.children, parseDelegateResult(block.output), operationId)
   }
   return findSubagentFor(ctx.children, { toolCallId: block.call.id, taskId: ctx.tasksByToolCall.get(block.call.id)?.id })
 }
@@ -246,7 +255,7 @@ export const WorkRows = memo(function WorkRows({
   // rows skip the render (only the run that grew, or whose call settled, recounts its summary).
   const saved = useSavedDisclosure()
   const previous = useRef(new Map<string, WorkChunk>())
-  const chunks = useMemo<WorkChunk[]>(() => {
+  const allChunks = useMemo<WorkChunk[]>(() => {
     if (!compact) return blocks.map((block) => ({ kind: 'single', block }))
     const next = chunkRuns(blocks, ctx.tasksByToolCall).map((chunk) => {
       if (chunk.kind === 'single') return chunk
@@ -256,9 +265,17 @@ export const WorkRows = memo(function WorkRows({
     previous.current = new Map(next.flatMap((chunk) => (chunk.kind === 'single' ? [] : [[chunkKey(chunk), chunk] as const])))
     return next
   }, [blocks, ctx.tasksByToolCall, compact])
+  const density = useTranscriptDensity()
+  const targetSeq = useFind(session => session?.target?.seq)
+  const chunks = useMemo(() => visibleChunks(allChunks, density, liveThinkingId, targetSeq, ctx.childrenByParent), [allChunks, density, liveThinkingId, targetSeq, ctx.childrenByParent])
   // Inside a disclosure (`TreeGroup`) every row hangs from the parent's stem; outside one `TreeItem` adds nothing.
   const places = useMemo(() => {
-    const list = chunks.map(treePlace)
+    const list = chunks.map((chunk, i) => {
+      // A combined thought and message already has a branch for its reasoning in the preceding run.
+      const prior = chunks[i - 1]
+      const textOnly = chunk.kind === 'single' && prior?.kind === 'run' && prior.blocks.at(-1) === chunk.block
+      return { ...treePlace(chunk, textOnly), textOnly }
+    })
     let lastNode = list.length - 1
     while (lastNode >= 0 && list[lastNode]!.joint === 'pass') lastNode--
     return list.map((place, i) => ({ ...place, last: i >= lastNode }))
@@ -267,7 +284,7 @@ export const WorkRows = memo(function WorkRows({
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2 }}>
       <WorkWindow count={chunks.length} gap={2} pageSize={4} rowKey={i => chunkKey(chunks[i]!)} matches={(i, seq) => {
         const chunk = chunks[i]!
-        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx) : chunk.blocks.some(b => matchesWork(b, seq, ctx))
+        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx.childrenByParent) : chunk.blocks.some(b => matchesWork(b, seq, ctx.childrenByParent))
       }} estimate={i => {
         const chunk = chunks[i]!
         if (chunk.kind !== 'run' && chunk.kind !== 'tools') return 26
@@ -279,17 +296,14 @@ export const WorkRows = memo(function WorkRows({
           return (
             <TreeItem key={chunk.kind === 'single' ? chunk.block.id : chunkKey(chunk)} index={i} count={chunks.length} {...places[i]!}>
               {chunk.kind === 'single' ? (
-                <NarrationGate block={chunk.block}>
-                  <WorkRow
-                    block={chunk.block}
-                    ctx={ctx}
-                    tone={tone}
-                    live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
-                    thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
-                    // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
-                    textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
-                  />
-                </NarrationGate>
+                <WorkRow
+                  block={chunk.block}
+                  ctx={ctx}
+                  tone={tone}
+                  live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
+                  thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
+                  textOnly={places[i]!.textOnly}
+                />
               ) : chunk.kind === 'run' || chunk.kind === 'tools' ? (
                 // Streaming reasoning is always a run's last member: only that run hears about it.
                 <WorkRunRow blocks={chunk.blocks} ctx={ctx} liveThinkingId={chunk.blocks.at(-1)?.id === liveThinkingId ? liveThinkingId : null} waiting={waiting && i === chunks.length - 1} />
@@ -307,14 +321,14 @@ export const WorkRows = memo(function WorkRows({
 /** Where a work row meets its group's stem: the y of its icon's centre and the x its tick stops at (3px short of the
  *  icon). Prose, images and mid-turn messages are not steps, so the stem runs past them (`pass`); a reasoning block
  *  is a step through its "Thought" row. */
-function treePlace(chunk: WorkChunk): { joint: Joint; anchor: number; tickEnd?: number } {
+function treePlace(chunk: WorkChunk, textOnly: boolean): { joint: Joint; anchor: number; tickEnd?: number } {
   if (chunk.kind === 'run' || chunk.kind === 'tools') return { joint: 'node', anchor: RUN_ANCHOR, tickEnd: RUN_TICK_END }
   // `LaunchGroupRow`: 6px padding, then a 36px header around its 24px badge (its 4px margins sit outside the box).
   if (chunk.kind !== 'single') return { joint: 'node', anchor: 24, tickEnd: -TICK_GAP }
   const block = chunk.block
   switch (block.kind) {
     case 'assistant':
-      return block.thinking.trim() ? { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP } : { joint: 'pass', anchor: 16 }
+      return !textOnly && block.thinking.trim() ? { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP } : { joint: 'pass', anchor: 16 }
     case 'image':
     case 'user':
       return { joint: 'pass', anchor: 16 }
@@ -338,14 +352,14 @@ export const HEADER_STEM: TreeShape = { anchor: 12, below: { x: 8, from: 19 + TI
 export const GROUP_TREE = { x: 8 - 22, tickEnd: 1 - TICK_GAP } as const
 
 /** Muted label that brightens on hover, like `TONE`. */
-/** The generic approval's `IconSwap`: the matrix loader, then `<CheckIcon className="t-success" />` once answered. The check
+/** The generic approval's `IconSwap`: the working glyph, then `<CheckIcon className="t-success" />` once answered. The check
  *  plays only when the answer arrives while the row is mounted (a row first rendered answered shows it at rest). */
 function ApprovalStatus({ decided, color }: { decided: boolean; color: string }) {
   const [answeredAtMount] = useState(decided)
   return (
     <SwapOnChange kind="icon" active={decided ? 'done' : 'waiting'} style={{ flexShrink: 0 }}>
       <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {decided ? <SuccessCheck size={16} color={color} play={!answeredAtMount} /> : <MatrixLoader />}
+        {decided ? <SuccessCheck size={16} color={color} play={!answeredAtMount} /> : <WorkingGlyph size={16} />}
       </div>
     </SwapOnChange>
   )
@@ -427,14 +441,6 @@ function RowLine({
       ) : null}
     </div>
   )
-}
-
-/** Minimal density drops intermediate narration (the prompt and the final reply carry the turn); Find reveals it. */
-function NarrationGate({ block, children }: { block: Block; children: React.ReactNode }) {
-  const density = useTranscriptDensity()
-  const findInside = useFindInside(block.kind === 'assistant' ? [block] : null)
-  if (block.kind === 'assistant' && !narrationVisible(density) && !findInside) return null
-  return <>{children}</>
 }
 
 /** A notice's words. A retry counts down once a second while its turn runs, on one clipped line. */
@@ -612,14 +618,13 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
   const task = ctx.tasksByToolCall.get(block.call.id)
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
-  const children = ctx.childrenByParent.get(block.call.id) ?? []
+  const { children, nestedTarget } = useToolChildren(block, ctx)
   // A launch whose child thread is known opens it (`SubagentLaunchRow`, `DelegationLaunchRow`).
   const child = isAgentLaunchBlock(block, task) || isDelegationLaunchBlock(block) ? launchThread(block, ctx) : undefined
   const opensActivity = isAgentLaunchBlock(block, task) || !!child
   const canExpand = !opensActivity && (children.length > 0 || view.hasOutput)
   // Find in thread: a match in this call's result, or in a call nested under it, opens it; one in its input marks the line.
   const outputTarget = useFindTarget(block.seq, 'tool_output')
-  const nestedTarget = useFindInside(children)
   useOpenForFind(canExpand ? (outputTarget?.generation ?? nestedTarget) : 0, open, setOpen)
   const inputTarget = useFindTarget(block.seq, 'tool_input')
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
@@ -673,30 +678,28 @@ export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock
   if (!open) return null
   const label = view.activity.kind === 'delegate' ? 'Subagent activity' : 'Nested activity'
   return (
-    <div testId={`tool-panel-${block.call.id}`} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
-      <div style={{ display: 'flex', flexDirection: 'column', marginLeft: 22, paddingTop: 6, minWidth: 0 }}>
-        {nested.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: view.hasOutput ? 10 : 0 }}>
-            <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 2 }}>
-              {label}
+    <div testId={`tool-panel-${block.call.id}`} style={{ flexShrink: 0, minWidth: 0, paddingLeft: 22, paddingTop: 6 }}>
+      {nested.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: view.hasOutput ? 10 : 0 }}>
+          <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 2 }}>
+            {label}
+          </Label>
+          {/* The stem passes the label: the first child's slice reaches up over the panel's padding and the label. */}
+          <TreeGroup {...GROUP_TREE} inset={6 + 22} gap={2} open={open}>
+            <WorkRows blocks={nested} ctx={ctx} />
+          </TreeGroup>
+        </div>
+      )}
+      {view.hasOutput && (
+        <div style={{ minWidth: 0 }}>
+          {nested.length > 0 && (
+            <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 4 }}>
+              Result
             </Label>
-            {/* The stem passes the label: the first child's slice reaches up over the panel's padding and the label. */}
-            <TreeGroup {...GROUP_TREE} inset={6 + 22} gap={2} open={open}>
-              <WorkRows blocks={nested} ctx={ctx} />
-            </TreeGroup>
-          </div>
-        )}
-        {view.hasOutput && (
-          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            {nested.length > 0 && (
-              <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 4 }}>
-                Result
-              </Label>
-            )}
-            <ToolResult block={block} threadId={ctx.threadId} view={view} />
-          </div>
-        )}
-      </div>
+          )}
+          <ToolResult block={block} threadId={ctx.threadId} view={view} />
+        </div>
+      )}
     </div>
   )
 }
@@ -732,16 +735,19 @@ const lineCountBefore = (text: string, at: number) => { let n = 0; for (let i = 
 function ToolResult({ block, threadId, view: { surface, item, screenshots, activity, visual, label } }: { block: ToolBlock; threadId: ThreadId; view: ReturnType<typeof toolView> }) {
   const t = useTheme()
   const [all, setAll] = useRowState(`result:${block.id}`, false)
-  const [raw, setRaw] = useState(false)
+  const [raw, setRaw] = useRowState(`result-raw:${block.id}`, false)
+  const [terminal, setTerminal] = useRowState(`result-terminal:${block.id}`, false)
   useEffect(() => {
     if (block.outputOmitted || block.streamOmitted) void hydrateToolOutput(threadId, block)
   }, [threadId, block])
   // Wait for the saved result before falling back to the edit arguments.
-  const diff = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
+  const patch = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
     ? null : toolDiff(activity.kind, block.call.input, block.output), [surface, item, activity.kind, block])
+  const shellWrite = useMemo(() => !!patch && !!shellWriteContent(block.call.input), [patch, block.call.input])
+  const target = useFindTarget(block.seq, 'tool_output')
+  const diff = shellWrite && (terminal || target) ? null : patch
   const rich = useMemo(() => diff || surface || block.outputOmitted || block.streamOmitted
     ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, block])
-  const target = useFindTarget(block.seq, 'tool_output')
   const out = useMemo(() => {
     if (raw) return rawToolOutput(block.output, block.stream) || 'No output'
     if (diff) return diff
@@ -772,7 +778,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
   const { preview, hidden } = view
   const path = !raw && rich?.kind === 'read' ? rich.path : undefined
   const numberedDiff = !!diff && typeof record(record(block.output).details).diff === 'string'
-  const title = raw ? 'Raw output' : diff ? 'Changes' : previewTitle(rich)
+  const title = raw ? 'Raw output' : diff ? shellWrite ? 'Lines written' : 'Changes' : previewTitle(rich)
   const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 8, minWidth: 0 }}>
@@ -802,12 +808,13 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6, paddingTop: 5, paddingBottom: 5, borderBottomWidth: 1, borderColor: t.borderLight, backgroundColor: t.surface }}>
             <Icon source={glyph} size={14} color={muted(t)} />
             <Label size={12} weight={600} color={fg(t, 0.9)} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+            {shellWrite && !raw && !target && <Button size="sm" variant="ghost" onClick={() => setTerminal(!terminal)}>{terminal ? 'Lines written' : 'Terminal'}</Button>}
             <Button size="sm" variant="ghost" onClick={() => setRaw(!raw)}>{raw ? 'Back to preview' : 'View raw'}</Button>
             <IconButton size="sm" icon={T.copyOutput} motion="copyOutput" label="Copy output" onClick={() => copyText(out)} />
             <IconButton size="sm" icon={A.expandOutput} motion="expandOutput" label="Expand output" onClick={() => setAll(true)} />
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
-            <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
+            <ToolPreviewBody stateKey={block.id} preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
           </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap numbered={numberedDiff} /> : <code
             showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
             code={path && !target && rich?.kind === 'read' && rich.startLine > 1
@@ -865,6 +872,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
   const paneId = usePaneId()
   block = usePacedAssistant(block)
   const t = useTheme()
+  const controls = useControls()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
   const hasThinking = !textOnly && block.thinking.trim().length > 0
   const hasText = block.text.trim().length > 0
@@ -904,7 +912,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
             <SwapOnChange kind="icon" active={thinkingLive ? 'live' : 'done'} style={{ flexShrink: 0 }}>
               {thinkingLive ? (
                 <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                  <MatrixLoader />
+                  <WorkingGlyph size={16} color={controls.accent} />
                 </div>
               ) : (
                 <RowIcon box={20} size={16} source={T.brain} color={muted(t)} />
@@ -989,7 +997,7 @@ const LaunchGroupRow = memo(function LaunchGroupRow({ kind, blocks, ctx }: { kin
         const title = thread?.title || task?.title || (call ? toolLine(call.call, call.complete).detail : '') || (kind === 'subagents' ? 'Subagent' : 'Delegated agent')
         let phase: SubagentPhase = nativeLaunchState(thread, task?.status, call).phase
         if (kind === 'delegations' && call) {
-          const state = launchState(thread, call)
+          const state = launchState(thread, call, undefined, parseDelegateResult(call.output)?.status)
           phase = state.phase === 'working' || state.phase === 'waiting' ? 'working' : state.phase === 'failed' ? 'failed' : state.phase === 'stopped' ? 'stopped' : 'done'
         }
         // The harness a delegation runs on, resolved as its member row does: the child thread, else the call's result, else its input.

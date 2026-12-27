@@ -28,6 +28,7 @@ import {
   daysLeft,
   filterNotes,
   groupNotes,
+  noteAuthor,
   notePreviewText,
   noteProjectChips,
   noteTitle,
@@ -60,7 +61,7 @@ import { Toast } from "../src/ui/Toast";
 import { useLists } from "../src/state/useLists";
 
 /** One pinned card: its note, where it lives, and a search snippet if any. */
-type PinnedItem = { note: NoteSummary; context: string; snippet?: string };
+type PinnedItem = { note: NoteSummary; context: string; author: string; snippet?: string };
 
 type Row =
   | {
@@ -77,6 +78,7 @@ type Row =
       key: string;
       kind: "note";
       note: NoteSummary;
+      author: string;
       /** Draw the inset hairline under it (not after a section's last row). */
       separator: boolean;
       context?: string;
@@ -144,6 +146,7 @@ function swipeFor(note: NoteSummary): { leading: SwipeAction[]; trailing: SwipeA
 
 const NoteRow = memo(function NoteRow({
   note,
+  author,
   separator,
   context,
   snippet,
@@ -156,7 +159,7 @@ const NoteRow = memo(function NoteRow({
   // An untitled note borrows its first line as the title: don't repeat it underneath.
   const body = note.title.trim() ? preview : "";
   const where = deleted ? note.origin || context : context;
-  const subtitle = [where, badge ? `${badge} done` : "", body].filter(Boolean).join(" · ");
+  const subtitle = [author, where, badge ? `${badge} done` : "", body].filter(Boolean).join(" · ");
   return (
     <ListRow
       title={title}
@@ -191,7 +194,7 @@ const PinnedCard = memo(function PinnedCard({
   onMeasure: (id: string, height: number) => void;
 }) {
   const { colors } = useTheme();
-  const { note, context, snippet } = item;
+  const { note, context, author, snippet } = item;
   const badge = checklistBadge(note);
   const title = noteTitle(note);
   const preview = notePreviewText(note, snippet);
@@ -213,7 +216,7 @@ const PinnedCard = memo(function PinnedCard({
         <ContextMenu items={noteMenuItems(note)} title={title} surface={colors.accentSoft} radius={radius.md}>
           {({ onLongPress }) => (
             <Tap
-              label={[title, preview, badge ? `${badge} done` : "", context, age, "pinned"]
+              label={[title, preview, badge ? `${badge} done` : "", author, context, age, "pinned"]
                 .filter(Boolean)
                 .join(", ")}
               onPress={() => router.push({ pathname: "/note", params: { id: note.id } })}
@@ -246,7 +249,7 @@ const PinnedCard = memo(function PinnedCard({
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <ProjectDot projectId={note.scope === "global" ? null : note.project_id} />
                   <T variant="footnote" tone="muted" numberOfLines={1} style={{ flex: 1 }}>
-                    {context}
+                    {`${author} · ${context}`}
                   </T>
                   <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
                     {age}
@@ -417,6 +420,7 @@ export default function Notes() {
     const out: Row[] = [];
     const header = (row: Omit<Extract<Row, { kind: "header" }>, "kind" | "first">) =>
       out.push({ ...row, kind: "header", first: out.length === 0 });
+    const authorOf = (n: NoteSummary) => noteAuthor(n, app.threads);
     const list = (
       prefix: string,
       items: NoteSummary[],
@@ -427,6 +431,7 @@ export default function Notes() {
           key: `${prefix}:${note.id}`,
           kind: "note",
           note,
+          author: authorOf(note),
           separator: i < items.length - 1,
           context: options.context?.(note),
           snippet: snippets.get(note.id),
@@ -446,6 +451,7 @@ export default function Notes() {
       header({ key: "h:pinned", title: "Pinned", count: groups.pinned.length });
       const cards = groups.pinned.map<PinnedItem>((note) => ({
         note,
+        author: authorOf(note),
         context: placeOf(note),
         snippet: snippets.get(note.id),
       }));
@@ -532,7 +538,7 @@ export default function Notes() {
       }
     }
     return out;
-  }, [notes, hits, query, open, lists.projects, scope, scopeProject, hasNotes, connected, searching, newNote, inSpace, columns]);
+  }, [notes, hits, query, open, lists.projects, app.threads, scope, scopeProject, hasNotes, connected, searching, newNote, inSpace, columns]);
 
   const nothing = loaded && !unsupported && !hasNotes;
   const noMatch = searching && !rows.some((r) => r.kind === "note" || r.kind === "gallery");
@@ -609,6 +615,7 @@ export default function Notes() {
                 return (
                   <NoteRow
                     note={item.note}
+                    author={item.author}
                     separator={item.separator}
                     context={item.context}
                     snippet={item.snippet}

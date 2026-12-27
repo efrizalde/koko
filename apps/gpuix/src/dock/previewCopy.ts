@@ -217,9 +217,10 @@ export function wholePreviewCopy(selection: string | null, source: string): stri
 // would arm and the last handler to run would win, copying the wrong file
 // whole. The source is read at copy time, so unsaved buffer edits ride along. Arming
 // survives the copy itself (copying twice copies the same whole file) and
-// ends when the selection collapses, a new selection starts in a preview, or
-// Escape is pressed. The owner keeps one preview's unmount from releasing
-// or disarming another preview's claim or Select All.
+// ends when the selection collapses, a new selection starts in a preview, a
+// press lands outside the preview, or Escape is pressed. The owner keeps one
+// preview's unmount or outside press from releasing or disarming another
+// preview's claim or Select All.
 interface PreviewClaim {
   source: () => string
   owner: object

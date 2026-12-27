@@ -10,7 +10,7 @@
 import { partToken } from "./composerTokens.ts";
 import { clipGraphemes } from "./text.ts";
 import { queuedPhase } from "./pendingSends.ts";
-import type { MachineId, MessageId, OutboxItem, PermissionMode, ProjectId, ProviderInstance, QuotedFrom, Thread, ThreadId, UserMessage } from "./types.ts";
+import type { InteractionMode, MachineId, MessageId, OutboxItem, PermissionMode, ProjectId, ProviderInstance, QuotedFrom, Thread, ThreadId, UserMessage } from "./types.ts";
 
 /** The quiet status line under the first message while the daemon makes a worktree. */
 export const PREPARING_WORKTREE = "Preparing worktree…";
@@ -65,6 +65,8 @@ export interface OptimisticThreadInput {
   model?: string | null;
   effort?: string | null;
   permissionMode: PermissionMode;
+  /** Interaction mode the thread starts in (#111), so its composer names Plan or Debug at once. */
+  interactionMode?: InteractionMode;
   message: UserMessage;
   /** A task run keeps the task's title; a Coordinator its own. */
   title?: string;
@@ -90,6 +92,7 @@ export function optimisticThread(input: OptimisticThreadInput): Thread {
     model: input.model ?? null,
     effort: input.effort ?? null,
     permission_mode: input.permissionMode,
+    interaction_mode: input.interactionMode ?? "default",
     status: "running",
     worktree: null,
     cwd: "",

@@ -1,4 +1,5 @@
 import type { UsageRow } from '../../../../packages/koko-client/src/types.ts'
+import { amount } from './activity.ts'
 
 /** One hour of one local day on the Active hours grid. */
 export type HourCell = {
@@ -51,7 +52,7 @@ export function hourGrid(rows: readonly UsageRow[], dayCount: number, now = new 
       const key = `${day}T${String(hour).padStart(2, '0')}`
       const row = byKey.get(key)
       const unmeasured = Math.min(row?.unmeasured_turns ?? 0, row?.turns ?? 0)
-      const tokens = row ? row.usage.input_tokens + row.usage.output_tokens : 0
+      const tokens = row ? amount(row, 'tokens') : 0
       maxTokens = Math.max(maxTokens, tokens)
       totals[hour]! += row?.turns ?? 0
       cells.push({ key, hour, row, turns: row?.turns ?? 0, tokens, unmeasured })
@@ -83,5 +84,5 @@ export function cellSummary(cell: HourCell, dayLabel: string, tokenLabel: (n: nu
 export function tokensText(row: UsageRow, tokenLabel: (n: number) => string): string {
   const unmeasured = row.unmeasured_turns ?? 0
   if (row.turns > 0 && unmeasured >= row.turns) return 'Unknown'
-  return tokenLabel(row.usage.input_tokens + row.usage.output_tokens)
+  return tokenLabel(amount(row, 'tokens'))
 }

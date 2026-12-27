@@ -201,7 +201,7 @@ pub fn parse_page_path(path: &str) -> Option<(String, bool)> {
         return None;
     }
     match root {
-        "preview-proxy" | "preview-files" => {
+        "preview-proxy" | "preview-files" | "pdf" => {
             segments[2..].iter().all(|segment| plain_segment(segment)).then(|| (format!("/{root}/{id}/"), false))
         }
         "visual-frame" | "artifact-preview" => (segments.len() == 2).then(|| (format!("/{root}/{id}"), true)),
@@ -228,7 +228,7 @@ pub fn open(state: &AppState, principal: &Principal, params: NetworkRelayPageOpe
     }
     let Some((bound, document)) = parse_page_path(&params.path) else {
         return Err(RpcError::invalid_params(
-            "path is /preview-proxy/<id>/…, /preview-files/<id>/…, /visual-frame/<id> or /artifact-preview/<id>",
+            "path is /preview-proxy/<id>/…, /preview-files/<id>/…, /pdf/<id>/…, /visual-frame/<id> or /artifact-preview/<id>",
         ));
     };
     route_check(state, &params.machine_id).map_err(|(status, message)| mint_error(status, message))?;

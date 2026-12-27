@@ -9,6 +9,29 @@ import {TranscriptSlot,useTranscriptRowLease,useTranscriptWindow} from './Window
 const entry=createRequire(import.meta.url).resolve('@gpuix/react')
 const {createRoot,flushSync}=await import(pathToFileURL(path.join(path.dirname(entry),'reconciler/reconciler.js')).href)
 
+test('a large transcript mounts the saved reading position or the tail before the first native observation', () => {
+  const keys = Array.from({ length: 10000 }, (_, i) => `turn-${i}`)
+  const renderer = { applyBatch: () => [], setWindowKeyEvents() {}, setWindowSelectionChange() {} }
+  const root = createRoot(renderer)
+  const initial: { start: number; end: number }[] = []
+  function List({ anchor }: { anchor: string }) {
+    const list = useRef<PublicInstance | null>(null)
+    const window = useTranscriptWindow(keys, list, 800, 'large', 0, [], undefined, anchor)
+    initial.push(window.range)
+    return null
+  }
+  try {
+    flushSync(() => root.render(<List key="tail" anchor={keys.at(-1)!} />))
+    expect(initial[0]!.end).toBe(keys.length)
+    expect(initial[0]!.start).toBeGreaterThan(9950)
+    flushSync(() => root.render(<List key="middle" anchor="turn-5000" />))
+    const middle = initial.at(-1)!
+    expect(middle.start).toBeLessThanOrEqual(5000)
+    expect(middle.end).toBeGreaterThan(5000)
+    expect(middle.end - middle.start).toBeLessThan(50)
+  } finally { root.unmount() }
+})
+
 test('native anchor changes dispose rich bodies, preserve selected/overlay owners with sparse slots',async()=>{
  let anchor=[1,0],selection:string|null=null,token=0,position=0,listId=0
  const targets=new Map<number,unknown>(),observers=new Map<number,(error:null,event:unknown)=>void>(),hosts=new Set<number>(),mounted=new Set<number>()

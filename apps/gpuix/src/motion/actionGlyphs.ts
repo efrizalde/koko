@@ -8,6 +8,8 @@
 import { glyph, identityGlyph } from '../icons.tsx'
 
 export const A = {
+  /** Clone a repository from its web address into a new project (#461). */
+  cloneRepository: glyph('globe'),
   agentMenu: glyph('more'),
   machineMenu: glyph('more'),
   menuIssue: glyph('more'),
@@ -46,6 +48,7 @@ export const A = {
   lineage: glyph('hierarchy'),
   panelLineage: glyph('flowchart-01'),
   removeWorktree: glyph('trash'),
+  mergeBranch: glyph('git-compare-arrows'),
   sideChat: glyph('bubble-chat-add'),
   newChatSelection: glyph('chat-add-01'),
   openDownstream: glyph('arrow-up-right-01'),
@@ -143,7 +146,7 @@ export const A = {
   previousMatch: glyph('chevron-up'),
   pushCommits: glyph('cloud-upload'),
   reorderSections: glyph('drag-drop-vertical'),
-  showCommitHistory: glyph('git-commit'),
+  showCommitHistory: glyph('git-graph'),
   customizeThreadDetails: glyph('layout-panel-top'),
   scheduleMoreOptions: glyph('more'),
   createRepository: glyph('plus-sign'),
@@ -153,6 +156,9 @@ export const A = {
   threadMoreActions: glyph('more'),
   moveFollowUpDown: glyph('arrow-down-01'),
   nextMatch: glyph('chevron-down'),
+  // Show or hide the replace row: opposing repeat arrows name replace, and
+  // keep a contour apart from menu lines, unfold, and the match chevrons.
+  toggleReplace: glyph('refresh-cw'),
   pullFastForward: glyph('download-02'),
   deleteScript: glyph('trash'),
   deleteSchedule: glyph('trash'),

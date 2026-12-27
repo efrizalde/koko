@@ -61,6 +61,7 @@ import {
   quoteChipPreview,
   quoteChipsFor,
   removeQuoteChip,
+  selectedCodeLanguage,
   selectedQuoteText,
   restoreQuoteChips,
   serializeQuoteChips,
@@ -114,6 +115,27 @@ test("a selection picks its part, clamped and trimmed", () => {
   assert.equal(selectedQuoteText(text, { start: -5, end: 999 }), text);
   assert.equal(selectedQuoteText(text, { start: 3, end: 4 }), "");
   assert.equal(selectedQuoteText(text, { start: 5, end: 5 }), "");
+});
+
+test("a selection inside a fenced block names its language for Save to note", () => {
+  const text = "Try this:\n\n```rust\nlet warm = true;\nship(warm);\n```\n\nThen rest.";
+  const at = (part) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length });
+  assert.equal(selectedCodeLanguage(text, at("let warm = true;\nship(warm);")), "rust");
+  assert.equal(selectedCodeLanguage(text, at("warm = true")), "rust", "mid-line edges still count");
+  assert.equal(selectedCodeLanguage(text, at("ship(warm);")), "rust");
+  assert.equal(selectedCodeLanguage(text, at("Then rest.")), null, "prose is not code");
+  assert.equal(selectedCodeLanguage(text, at("ship(warm);\n```\n\nThen")), null, "spanning out of the block is not code");
+  assert.equal(selectedCodeLanguage(text, at("```rust\nlet warm = true;")), null, "picking the fence itself stays plain");
+  assert.equal(selectedCodeLanguage(text, { start: 0, end: 0 }), null);
+});
+
+test("an unnamed or unclosed fence is code with no language named", () => {
+  const unnamed = "```\nmake build\n```";
+  assert.equal(selectedCodeLanguage(unnamed, { start: 4, end: 14 }), "");
+  const unclosed = "run:\n\n```sh\nmake build";
+  assert.equal(selectedCodeLanguage(unclosed, { start: 12, end: 22 }), "sh");
+  const tilde = "~~~go\nrun()\n~~~";
+  assert.equal(selectedCodeLanguage(tilde, { start: 6, end: 11 }), "go");
 });
 
 test("different parts of one message are separate chips, the same part is one", () => {
@@ -354,4 +376,18 @@ test("the cap still splits between whole characters, combining marks included", 
   assert.equal(chip.text.length, MAX_QUOTE_CHARS);
   assert.ok(chip.text.endsWith("e"));
   assert.equal(chip.truncated, true);
+});
+
+test("a selection seeded into a side chat is held there, not in the source thread", () => {
+  const sideKey = "side-thread-test";
+  const chip = makeQuoteChip("this claim is wrong", source(31));
+  assert.equal(addQuoteToDraft(sideKey, chip), "added");
+  assert.deepEqual(quoteChipsFor(sideKey).map((held) => held.text), ["this claim is wrong"]);
+  assert.equal(quoteChipsFor(sideKey)[0].sourceThreadId, "thread-1");
+  assert.equal(quoteChipsFor("thread-1").some((held) => held.id === chip.id), false);
+  assert.equal(
+    serializeQuoteChips(quoteChipsFor(sideKey)),
+    "Quoting the assistant's earlier reply:\n> this claim is wrong",
+  );
+  takeQuoteChips(sideKey);
 });

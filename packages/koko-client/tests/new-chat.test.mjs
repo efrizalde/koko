@@ -18,6 +18,8 @@ test("the optimistic thread reads like the daemon's: its title is the first line
   const record = thread("t1");
   assert.equal(record.title, "Fix the login flow");
   assert.equal(record.status, "running");
+  assert.equal(record.interaction_mode, "default");
+  assert.equal(thread("t2", { interactionMode: "plan" }).interaction_mode, "plan");
   assert.equal(titleFromMessage(text("x".repeat(61))), `${"x".repeat(60)}…`);
   assert.equal(titleFromMessage(text("  \n ")), "New thread");
 });

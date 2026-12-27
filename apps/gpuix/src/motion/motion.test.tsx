@@ -95,6 +95,8 @@ native('enter kinds start where the desktop classes start and end at rest', () =
   expect(enterTransform('send')!.origin).toEqual([1, 1])
   expect(enterTransform('pane')!.initial).toEqual({ opacity: 0, translateY: 4, scale: 0.995 })
   expect(enterTransform('surface')!.transition!.duration).toBe(0.16)
+  expect(enterTransform('sidebarRow', 5)!.initial).toEqual({ opacity: 0, translateY: 4 })
+  expect(enterTransform('sidebarRow', 5)!.transition!.delay).toBeCloseTo(0.04)
   expect(enterTransform('image')!.initial).toEqual({ opacity: 0, scale: 0.985, blur: 8 })
 })
 

@@ -98,10 +98,13 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Whether every folder worktree of `thread` is clean, and whether each one's branch has
-    /// landed in its checkout. A folder whose worktree is gone counts as both.
-    pub(super) async fn root_worktrees_state(&self, thread: &Thread) -> Result<(bool, bool)> {
-        let (mut clean, mut merged) = (true, true);
+    /// Whether every folder worktree of `thread` is clean, whether each one's branch has
+    /// landed in its checkout, and the ignored files in them. A folder whose worktree is
+    /// gone counts as clean and landed, with no ignored files. Ignored files block removal
+    /// exactly as the main worktree's do: `git worktree remove` without force deletes them
+    /// silently, so a local `.env` in a folder worktree must keep it.
+    pub(super) async fn root_worktrees_state(&self, thread: &Thread) -> Result<(bool, bool, u32, Vec<String>)> {
+        let (mut clean, mut merged, mut ignored_files, mut blockers) = (true, true, 0, Vec::new());
         for root in &thread.roots {
             let Some(tree) = &root.worktree else { continue };
             if !Path::new(&tree.path).exists() {
@@ -110,13 +113,24 @@ impl Orchestrator {
             clean &= Repo::new(&tree.path).is_clean().await?;
             let landed = Repo::new(&root.source_path).branch_landing(&tree.branch, "HEAD").await;
             merged &= matches!(landed, Ok(Some(_)));
+            let ignored =
+                crate::github::run(Path::new(&tree.path), "git", &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])
+                    .await?;
+            let count = ignored.bytes().filter(|b| *b == 0).count() as u32;
+            if count > 0 {
+                blockers
+                    .push(format!("{}: move or delete ignored files (including build output) before removing this worktree.", root.alias));
+            }
+            ignored_files += count;
         }
-        Ok((clean, merged))
+        Ok((clean, merged, ignored_files, blockers))
     }
 
-    /// Remove `thread`'s folder worktrees, keeping each one's work in recovery refs of its
-    /// repository first. Called after the main worktree's own checks passed.
-    pub(super) async fn remove_root_worktrees(&self, thread: &Thread, force: bool, delete_branch: bool) -> Result<()> {
+    /// Keep each folder worktree's work in recovery refs of its repository,
+    /// without removing anything. Removal saves these before its marker, so
+    /// finishing a cut-short removal never deletes a folder whose recovery
+    /// refs were not yet written.
+    pub(super) async fn save_root_worktrees_recovery(&self, thread: &Thread) -> Result<()> {
         for root in &thread.roots {
             let Some(tree) = &root.worktree else { continue };
             let dir = Path::new(&tree.path);
@@ -130,6 +144,21 @@ impl Orchestrator {
             let base = format!("{}/folders/{}", recovery_ref(thread.id), root.root_id);
             source.update_ref(&format!("{base}/head"), &head).await?;
             source.update_ref(&format!("{base}/source"), &commit).await?;
+        }
+        Ok(())
+    }
+
+    /// Remove `thread`'s folder worktrees, keeping each one's work in recovery refs of its
+    /// repository first. Called after the main worktree's own checks passed.
+    pub(super) async fn remove_root_worktrees(&self, thread: &Thread, force: bool, delete_branch: bool) -> Result<()> {
+        self.save_root_worktrees_recovery(thread).await?;
+        for root in &thread.roots {
+            let Some(tree) = &root.worktree else { continue };
+            let dir = Path::new(&tree.path);
+            if !dir.exists() {
+                continue;
+            }
+            let source = Repo::new(&root.source_path);
             source.worktree_remove(dir, force).await.map_err(|error| anyhow!("Couldn’t remove the worktree of {}: {error}", root.alias))?;
             if delete_branch {
                 source.delete_branch_landed(&tree.branch, "HEAD").await?;
@@ -145,8 +174,8 @@ async fn discard_tree(checkout: &Path, dir: &Path, branch: &str, source: Option<
     if dir.exists() {
         let _ = repo.worktree_remove(dir, true).await;
         let _ = std::fs::remove_dir_all(dir);
-        let _ = repo.worktree_prune().await;
     }
+    let _ = repo.worktree_forget_missing(dir).await;
     if let Some(source) = source {
         repo.delete_created_branch(branch, source, Some(dir)).await;
     }

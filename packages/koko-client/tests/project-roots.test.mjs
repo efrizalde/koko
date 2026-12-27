@@ -14,6 +14,7 @@ import {
   setRootAccess,
   setRootAlias,
   supportsProjectRoots,
+  supportsLocateMain,
   supportsProjectRootsLocate,
   withIssues,
   writableCount,
@@ -136,6 +137,8 @@ test("Locate keeps the saved id, name and access, and counts as a change", () =>
   assert.deepEqual(applyParams(draft).roots, [{ id: "r1", path: "/new/api", alias: "api", access: "read_only" }]);
   assert.equal(supportsProjectRootsLocate(["projects.roots.v1"]), false);
   assert.equal(supportsProjectRootsLocate(["projects.roots.locate.v1"]), true);
+  assert.equal(supportsLocateMain(["projects.roots.locate.v1"]), false);
+  assert.equal(supportsLocateMain(["projects.roots.locate_main.v1"]), true);
 });
 
 test("a Locate target with a problem blocks Save", () => {

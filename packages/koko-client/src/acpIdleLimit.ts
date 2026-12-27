@@ -1,9 +1,9 @@
-// The ACP idle-progress watchdog setting, shared by the desktop and mobile
-// settings screens. The daemon resolves the choice against each ACP agent's own
+// The idle-progress watchdog setting, shared by the desktop and mobile
+// settings screens. The daemon resolves the choice against each agent's own
 // default bound when a turn is sent; a change applies to new turns only.
 import type { AcpIdleLimit } from "./types.ts";
 
-/** The choices of "Stop silent ACP agents", in menu order. */
+/** The choices of "Stop silent agents", in menu order. */
 export const ACP_IDLE_LIMIT_CHOICES: readonly { value: AcpIdleLimit; label: string }[] = [
   { value: "provider_default", label: "Agent default" },
   { value: "five_minutes", label: "5 minutes" },
@@ -23,5 +23,5 @@ export const acpIdleLimit = (settings: { acp_idle_limit?: AcpIdleLimit | null } 
 /** The row's description; choosing Off states the hang risk it accepts. */
 export const acpIdleLimitHint = (value: AcpIdleLimit): string =>
   value === "off"
-    ? "Off: an ACP agent that stops responding can hold its turn, and the messages queued behind it, until you stop it yourself."
-    : "An ACP agent that makes no progress for this long has its turn failed as stopped responding, so queued messages can run. Waiting on you or on a running tool never counts. Applies to new turns.";
+    ? "Off: an agent that stops responding can hold its turn, and the messages queued behind it, until you stop it yourself."
+    : "An agent that makes no progress for this long has its turn failed as stopped responding, so queued messages can run. Waiting on you or on a running tool never counts. Applies to new turns.";

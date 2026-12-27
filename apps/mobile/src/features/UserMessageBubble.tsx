@@ -27,6 +27,7 @@ import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
 import { InlineRuns } from "./InlineToken";
 import { createNote } from "../state/notes";
+import { savedMessageMarkdown } from "../state/notesModel";
 import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { errorText, getState, useThreadValue } from "../state/runtime";
 import { isMessagePinned, setMessagePin } from "../state/pins";
@@ -35,10 +36,12 @@ import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { AttachmentPreviewPager } from "./AttachmentPreviewPager";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { PdfPreviewModal } from "./PdfViewer";
 import { previewableAttachments } from "../state/attachmentPager";
 import { LongPressArea } from "./LongPressArea";
 import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
+import { interactionModeLabel } from "../state/interactionMode";
 import { updateWaitingLabel, waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
 import {
   USER_MESSAGE_CLAMP_LINES,
@@ -91,8 +94,9 @@ function bubbleMenu(
             title: "Save to note",
             icon: "note.text.badge.plus" as const,
             onPress: () => {
-              const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
-              void createNote({ projectId, body: text })
+              const thread = getState().threads.find((candidate) => candidate.id === threadId);
+              const body = savedMessageMarkdown(text, thread?.title ?? "", threadId, block.seq);
+              void createNote({ projectId: thread?.project_id ?? null, body })
                 .then((note) => showToast("Saved to a new note", { title: "Open", onPress: () => router.push({ pathname: "/note", params: { id: note.id } }) }))
                 .catch((e) => showToast(errorText(e, "save the note")));
             },
@@ -270,6 +274,7 @@ export function UserMessageBubble({
       )
     : null;
   const runNodes = runs ? <InlineRuns runs={runs} /> : null;
+  const modeLabel = interactionModeLabel(block.interactionMode);
   const tileSize = Math.min(220, (width - 48) * 0.72);
   const register = (index: number, view: View | null) => {
     const part = matching
@@ -302,6 +307,16 @@ export function UserMessageBubble({
           assetId={part.asset_id}
           name={part.name}
           size={part.size}
+          owner={{ threadId }}
+          onClose={() => setViewing(null)}
+        />
+      );
+    if ((part.type === "attachment" || part.type === "media") && items[0]?.kind === "pdf")
+      return (
+        <PdfPreviewModal
+          threadId={threadId}
+          assetId={part.type === "attachment" ? part.asset_id : part.media.hash}
+          name={part.type === "attachment" ? part.name : "Document.pdf"}
           owner={{ threadId }}
           onClose={() => setViewing(null)}
         />
@@ -460,6 +475,18 @@ export function UserMessageBubble({
           </LongPressArea>
             )}
           </ContextMenu>
+        )}
+        {modeLabel && (
+          // The mode this turn ran in (#111), named under the bubble the way
+          // the desktop footer names it. Default turns carry no mark.
+          <T
+            variant="caption"
+            tone="accent"
+            accessibilityLabel={`${modeLabel} mode`}
+            style={{ alignSelf: "flex-end", marginTop: -space.xs, fontWeight: "500" }}
+          >
+            {modeLabel}
+          </T>
         )}
         {failed?.state === "failed" && !failed.dismissed && (
           <View style={{ alignItems: "flex-end", gap: space.xs }} accessibilityLiveRegion="polite">

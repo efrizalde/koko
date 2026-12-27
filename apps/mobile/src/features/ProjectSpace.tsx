@@ -11,7 +11,7 @@ import {
   projectSpaceNotes,
 } from "../../../../packages/koko-client/src/projectSpace";
 import { useNotes } from "../state/notes";
-import { noteTitle } from "../state/notesModel";
+import { noteAuthor, noteTitle } from "../state/notesModel";
 import type { NoteSummary, Thread } from "../state/protocol";
 import { errorText, rpc, useApp } from "../state/runtime";
 import { moveProjectToSpace, SPACE_COPY, useSpaces } from "../state/spaces";
@@ -119,19 +119,12 @@ function BriefSection({ projectId, briefId }: { projectId: string; briefId: stri
   );
 }
 
-/** Who wrote a note: the agent thread's name, or you. */
-function author(note: NoteSummary, threads: readonly Thread[]): string {
-  if (!note.created_by_thread) return "You";
-  const thread = threads.find((item) => item.id === note.created_by_thread);
-  return thread?.coordinator_project_id ? "Coordinator" : thread?.title?.trim() || "An agent";
-}
-
 const NoteRow = memo(function NoteRow({ note, threads }: { note: NoteSummary; threads: readonly Thread[] }) {
   const preview = notePreviewLine(note);
   return (
     <ListRow
       title={noteTitle(note)}
-      subtitle={`${author(note, threads)}${preview ? ` · ${preview}` : ""}`}
+      subtitle={`${noteAuthor(note, threads)}${preview ? ` · ${preview}` : ""}`}
       subtitleLines={1}
       meta={relativeTime(note.updated_at)}
       onPress={() => router.push({ pathname: "/note", params: { id: note.id } })}

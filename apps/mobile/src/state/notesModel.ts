@@ -1,7 +1,8 @@
 // Pure note logic: ordering, change folding, search, and grouping for the list.
 // Keep this file free of React and native imports so it stays unit-testable.
-import type { NoteSummary, Project } from "./protocol";
+import type { NoteSummary, Project, Thread } from "./protocol";
 import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
+import { capQuoteChars } from "../../../../packages/koko-client/src/quoteText.ts";
 
 /** Matches RpcError CONFLICT from the daemon. */
 export const NOTES_CONFLICT = -32004;
@@ -27,10 +28,64 @@ export function noteTitle(note: Pick<NoteSummary, "title"> & { preview?: string 
 export const isEmptyNote = (note: Pick<NoteSummary, "title" | "preview" | "checklist">) =>
   !note.title.trim() && !note.preview.trim() && !(note.checklist?.total ?? 0);
 
+/** Who wrote a note: the agent thread's name, or you. */
+export function noteAuthor(
+  note: Pick<NoteSummary, "created_by_thread">,
+  threads: readonly Pick<Thread, "id" | "title" | "coordinator_project_id">[],
+): string {
+  if (!note.created_by_thread) return "You";
+  const thread = threads.find((item) => item.id === note.created_by_thread);
+  return thread?.coordinator_project_id ? "Coordinator" : thread?.title?.trim() || "An agent";
+}
+
 /** "3/7" for notes with checklist items, otherwise nothing. */
 export function checklistBadge(note: Pick<NoteSummary, "checklist">) {
   const { done, total } = note.checklist ?? { done: 0, total: 0 };
   return total > 0 ? `${done}/${total}` : "";
+}
+
+/** A selection excerpt, as opposed to a whole message: bounded, and code stays code (#312). */
+export interface SavedExcerpt {
+  /** Set when the selection came from a fenced code block: its language, "" when unnamed. */
+  codeLanguage?: string;
+  /** The saver's own words, kept between the quote and the link. */
+  comment?: string;
+}
+
+/**
+ * What "Save to note" writes for a message: the text as a quote, then a
+ * "From <thread>" link naming the source message by seq, so opening it can
+ * jump back to that message. Same shape desktop writes. A whole message
+ * saves whole. An excerpt is bounded to the quote cap and says so when
+ * shortened; a code excerpt keeps its fence inside the quote so the note
+ * renders it as code, language included. An optional comment sits between
+ * the quote and the link, after any shortened line, as desktop writes it.
+ */
+export function savedMessageMarkdown(
+  text: string,
+  threadTitle: string,
+  threadId: string,
+  seq?: number,
+  excerpt?: SavedExcerpt,
+): string {
+  const trimmed = text.trim();
+  const bounded = excerpt ? capQuoteChars(trimmed) : trimmed;
+  const shortened = bounded.length < trimmed.length;
+  let body = bounded;
+  if (excerpt?.codeLanguage !== undefined) {
+    const runs = bounded.match(/`+/g) ?? [];
+    const fence = "`".repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
+    body = `${fence}${excerpt.codeLanguage}\n${bounded}\n${fence}`;
+  }
+  const quote = body
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">"))
+    .join("\n");
+  const label = threadTitle.replace(/\s+/g, " ").replace(/[\\[\]]/g, "\\$&").trim() || "Untitled thread";
+  const anchor = seq && Number.isSafeInteger(seq) && seq > 0 ? `?seq=${seq}` : "";
+  const note = shortened ? "\n\nExcerpt shortened." : "";
+  const said = excerpt?.comment?.trim() ? `\n\n${excerpt.comment.trim()}` : "";
+  return `${quote}${note}${said}\n\n[From ${label}](koko://thread/${threadId}${anchor})`;
 }
 
 /** Pinned first, then most recently edited. */

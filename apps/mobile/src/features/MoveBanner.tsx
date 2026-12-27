@@ -2,7 +2,7 @@
 // (design §7.2): "Moving to satyamas…", "This thread continues on satyamas · Open". A move whose answer never came
 // back offers "Keep here", which asks the other machine and gives the thread back.
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { moveBanner } from "../../../../packages/koko-client/src/continueOn";
 import { parseThreadLink } from "../../../../packages/koko-client/src/forkMachine";
@@ -11,22 +11,33 @@ import { errorText, rpc } from "../state/runtime";
 import { showToast } from "../ui/Toast";
 import { Button, T, Tap } from "../ui/primitives";
 import { space } from "../ui/theme";
+import { beginMoveKeep, endMoveKeep, moveKeepBusy, moveKeepKey, subscribeMoveKeep } from "./moveKeepClaim";
 
 export function MoveBanner({ thread }: { thread?: Thread | null }) {
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
   const banner = moveBanner(thread);
+  const claimKey = thread ? moveKeepKey(thread.id, thread.moved?.operation_id) : null;
+  const busy = useSyncExternalStore(
+    subscribeMoveKeep,
+    () => moveKeepBusy(claimKey),
+    () => moveKeepBusy(claimKey),
+  );
   if (!thread || !banner) return null;
   const target = banner.open ? parseThreadLink(banner.open.href) : null;
   async function keep(force: boolean) {
-    setBusy(true);
+    const key = moveKeepKey(thread!.id, thread!.moved?.operation_id);
+    if (!beginMoveKeep(key)) return;
+    const machineName = banner!.machineName;
     try {
-      const result = await rpc("threads.move_abandon", { thread_id: thread!.id, force });
-      if (result.outcome === "completed") showToast(`${banner!.machineName} already had the thread. The move is done.`);
+      const result = await rpc("threads.move_abandon", { thread_id: thread!.id, operation_id: thread!.moved?.operation_id, force });
+      if (result.outcome === "completed") showToast(`${machineName} already had the thread. The move is done.`);
+      else if (result.outcome === "released") showToast(`Thread kept here. ${machineName} gave it back.`);
+      else if (result.outcome === "nothing") showToast("That move is already finished.");
+      else showToast("That move already changed, so nothing was abandoned.");
     } catch (e) {
       showToast(errorText(e, "give the thread back"));
     } finally {
-      setBusy(false);
+      endMoveKeep(key);
     }
   }
   return (

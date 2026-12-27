@@ -53,6 +53,8 @@ interface State {
   holderErrors: Record<Holder, Failure | undefined>
   /** The home machine's time zone, for new schedules. */
   timeZone: string
+  /** Each keeper's time zone from its own schedule list, only while it has answered: `''` is this computer. */
+  timeZones: Record<Holder, string>
   /** The open schedule's list key. */
   openId: string | null
   creating: NewSchedule | null
@@ -82,6 +84,7 @@ let state: State = {
   error: null,
   holderErrors: {},
   timeZone: '',
+  timeZones: {},
   openId: null,
   creating: null,
   deleting: null,
@@ -204,9 +207,9 @@ export function newSchedule(prompt = '', projectId: ProjectId | null = null, opt
   setSchedules({ openId: null, creating: { prompt, projectId, nonce: Date.now(), ...options } })
 }
 
-/** Newest first by creation, as the list shows them. */
+/** Newest first by creation, as the list shows them, with finished one-time schedules due for cleanup after the rest (#1523). */
 export function sortedSchedules(map: Record<string, ListedSchedule>): ListedSchedule[] {
-  return Object.values(map).sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return Object.values(map).sort((a, b) => Number(!!a.cleanup_at) - Number(!!b.cleanup_at) || b.created_at.localeCompare(a.created_at))
 }
 
 // ---- the machines ----
@@ -258,10 +261,11 @@ async function readList(holder: Holder, token: number): Promise<void> {
     const { schedules, again } = finishScheduleRead(holder, read, result.schedules)
     if (token !== generation) return
     lists[holder] = { schedules, offline: false }
-    if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
+    const timeZones = result.time_zone ? { ...state.timeZones, [holder]: result.time_zone } : state.timeZones
+    if (!holder) publish({ timeZone: result.time_zone, timeZones, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
     else {
       saveCache()
-      publish({ holderErrors: { ...state.holderErrors, [holder]: undefined } })
+      publish({ timeZones, holderErrors: { ...state.holderErrors, [holder]: undefined } })
     }
     // A change confirmed during this read gets one follow-up read, so fields
     // the replay does not carry (a new name, say) land without another event.
@@ -269,11 +273,14 @@ async function readList(holder: Holder, token: number): Promise<void> {
   } catch (error) {
     const { again } = finishScheduleRead(holder, read, [])
     if (token !== generation) return
-    if (!holder) publish({ loaded: true, error: failure('load the schedules', error) })
+    // No answer, no zone: a cached zone from before it went away could mislead a new schedule.
+    const timeZones = { ...state.timeZones }
+    delete timeZones[holder]
+    if (!holder) publish({ timeZone: '', timeZones, loaded: true, error: failure('load the schedules', error) })
     else {
       // Away (or a Koko without schedules): its last list stays, marked unavailable.
       if (lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
-      publish({ holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
+      publish({ timeZones, holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
     }
     if (again) await readList(holder, token)
   }
@@ -306,7 +313,7 @@ export function useProposalFeed(holder: Holder | null) {
         const { schedules, again } = finishScheduleRead(holder, read, Array.isArray(result.schedules) ? result.schedules : [])
         if (!live || !Array.isArray(result.schedules)) return
         lists[holder] = { schedules, offline: false }
-        publish()
+        publish(result.time_zone ? { timeZones: { ...state.timeZones, [holder]: result.time_zone } } : {})
         setReady(holder)
         if (again) readOnce()
       }).catch(() => { finishScheduleRead(holder, read, []) /* Older daemons may not support schedules. */ })
@@ -356,6 +363,9 @@ export function useSchedulesFeed(focused?: Holder) {
       saveCache()
     }
     for (const holder of members) if (!machines.find((m) => m.machineId === holder && !m.offline) && lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
+    // Away or gone machines lose their zone at once, before a new schedule can follow a stale one.
+    const timeZones = Object.fromEntries(Object.entries(state.timeZones).filter(([holder]) => !holder || (members.has(holder) && machines.some((m) => m.machineId === holder && !m.offline))))
+    if (Object.keys(timeZones).length !== Object.keys(state.timeZones).length) publish({ timeZones })
     void refreshSchedules(focused)
     return () => {
       offs.forEach((off) => off())
@@ -443,23 +453,27 @@ function settle(before: ListedSchedule, schedule: Schedule, open: boolean): List
  * run starts a new kept thread, then resume it. The daemon re-checks the thread at that run, so resuming a
  * schedule whose thread is still moved pauses it again instead of firing into a replacement.
  */
-export async function repointSchedule(schedule: ListedSchedule, target: { thread_id: string; machine_id?: string } | null) {
+export async function repointSchedule(schedule: ListedSchedule, target: { thread_id: string; machine_id?: string } | null): Promise<boolean> {
   try {
     const client = holderClient(schedule.holder)
     const pointed = await client.call('schedules.keep_thread', { id: schedule.id, thread_id: target?.thread_id ?? null, machine_id: target?.machine_id ?? '' })
     putIn(schedule.holder, await client.call('schedules.set_enabled', { id: pointed.id, enabled: true }))
     publish()
+    return true
   } catch (error) {
     toastProblem(error, { action: target ? 'point the schedule at the moved thread' : 'start a new thread for the schedule' })
+    return false
   }
 }
 
-export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean) {
+export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean): Promise<boolean> {
   try {
     putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.set_enabled', { id: schedule.id, enabled }))
     publish()
+    return true
   } catch (error) {
     toastProblem(error, { action: enabled ? 'resume the schedule' : 'pause the schedule' })
+    return false
   }
 }
 

@@ -42,7 +42,7 @@ import { useMachineTarget } from "../src/state/machineTarget";
 import { useProviders } from "../src/state/machineProviders";
 import { providerMachine, threadProviderMachine } from "../src/state/providerSource";
 import { useTheme } from "../src/ui/theme";
-import { modelChoices } from "../../../packages/koko-client/src/models";
+import { findModel, modelChoices } from "../../../packages/koko-client/src/models";
 import { useLists } from "../src/state/useLists";
 import {
   applyBranchReadFailure,
@@ -53,6 +53,7 @@ import {
   shouldReloadBranchesOnOpen,
   type BranchListState,
 } from "../src/state/branchListModel";
+import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
 
 const permissions: { value: PermissionMode; title: string; detail: string }[] =
   [
@@ -120,7 +121,8 @@ export default function Configure() {
   // A new thread's agents are those of the machine it will run on (`state/machineTarget.ts`); an open thread keeps its own.
   const target = useMachineTarget(threadId ? undefined : project);
   const connection = useThreadConnection(threadId);
-  const providers = useProviders(threadId ? threadProviderMachine(connection) : providerMachine(target));
+  const listed = useProviders(threadId ? threadProviderMachine(connection) : providerMachine(target));
+  const providers = selectableProviders(listed, thread && !handoff ? thread.provider.kind : null);
   const provider = providers.find((p) => p.kind === options.provider);
   const { models: visibleModels, customId } = modelChoices(
     provider?.models ?? [],
@@ -372,7 +374,7 @@ export default function Configure() {
       <Group title="Model">
         <Row
           title={
-            provider?.models?.find((m) => m.id === options.model)
+            findModel(provider?.models ?? [], options.model)
               ?.display_name ??
             (options.model || "Agent default")
           }
@@ -396,7 +398,7 @@ export default function Configure() {
               </T>
             )}
             {visibleModels.map((m) =>
-              choose(m.display_name, m.id, options.model === m.id, () =>
+              choose(m.display_name, m.id, (findModel(provider?.models ?? [], options.model)?.id ?? options.model) === m.id, () =>
                 patch({
                   model: m.id,
                   ...(!m.custom &&
@@ -425,7 +427,7 @@ export default function Configure() {
           patch({ effort: "" }),
         )}
         {(
-          provider?.models?.find((m) => m.id === options.model)?.efforts ??
+          findModel(provider?.models ?? [], options.model)?.efforts ??
           provider?.supported_efforts ??
           []
         ).map((e) =>

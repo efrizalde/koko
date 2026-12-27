@@ -328,3 +328,29 @@ test('separates threads and never writes into another open transcript', async ()
   expect(h.published.length).toBe(2)
   expect(h.sessions.get('tb')).toEqual({ different: sessionA })
 })
+
+test('a quiet read that fails reports nothing and is not retried on remount', async () => {
+  const h = harness()
+  const block = tool('delegate-1', 1)
+  h.open('t1', [block])
+  const pending = h.hydrator.hydrate('t1', block, { quiet: true })
+  await tick()
+  expect(h.fetches.length).toBe(1)
+  h.fetches[0]!.done.reject(new Error('offline'))
+  await pending
+  expect(h.errors).toEqual([])
+  // The row remounts with the result still omitted: once per call, no second fetch, still no error.
+  await h.hydrator.hydrate('t1', block, { quiet: true })
+  await tick()
+  expect(h.fetches.length).toBe(1)
+  expect(h.errors).toEqual([])
+  // A reader who opens the result still gets a fresh read.
+  const opened = h.hydrator.hydrate('t1', block)
+  await tick()
+  expect(h.fetches.length).toBe(2)
+  h.fetches[1]!.done.resolve({ output: 'saved', is_error: false })
+  await tick()
+  h.flushFrame()
+  await opened
+  expect((h.opens.get('t1')!.blocks[0] as HydrateToolBlock).output).toBe('saved')
+})

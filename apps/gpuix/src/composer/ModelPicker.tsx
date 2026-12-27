@@ -5,6 +5,8 @@
 // (sections, favorites, recents, "Show more"), and the effort card of the
 // selected model. The panel keeps one size whichever agent is selected. The pure list logic comes from the shared
 // `packages/koko-client/src/models.ts` and the desktop's `lib/accountUi.ts`.
+import { Working } from '../kit/Working.tsx'
+import { PixelRefresh } from '../kit/PixelRefresh.tsx'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { followLine, pickerTabs, type PickerTab } from '@/lib/accountUi'
@@ -46,7 +48,6 @@ import type {
 import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts, refusedEffortsFor } from '../../../../packages/koko-client/src/pickerRefusals.ts'
 import { effortStatus, effortStatusLine } from '../../../../packages/koko-client/src/effortStatus.ts'
 import { Icon } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { useLoopRunning } from '../native/loop-visibility.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
@@ -59,6 +60,7 @@ import { PickerChip } from '../kit/PickerChip.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useFooterFit } from './footerWidth.tsx'
+import { modelPickerSpoken } from './modelPickerSpoken.ts'
 import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { G } from './glyphs.ts'
@@ -814,19 +816,34 @@ function ModelPickerPanel({
     )
   }
   // The empty states and the result cap, after the rows in either list.
+  const customAvailable = blocks.some((b) => b.key === 'custom')
+  const emptyText = showFavorites
+    ? search ? `No favorites match “${search}”` : 'Star a model to keep it here, whichever agent it belongs to.'
+    : `No models match “${search}”`
+  const modelCount = rows.filter((row) => row.kind === 'model').length
+  const spoken = modelPickerSpoken({
+    query,
+    favorites: showFavorites,
+    loading: !showFavorites && catalogLoading && catalog.length === 0,
+    count: modelCount,
+    total: showFavorites ? modelCount : results.length,
+    shown: Math.min(SEARCH_RESULT_LIMIT, results.length),
+    custom: customAvailable,
+    emptyText,
+  })
   const notes: [string, ReactNode][] = []
   if (showFavorites && !rows.length)
     notes.push(['note:favorites', (
       <div style={{ display: 'flex', justifyContent: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 28, paddingBottom: 28 }}>
         <Label color={muted(t, 0.7)} style={{ textAlign: 'center' }}>
-          {query.trim() ? `No favorites match “${query.trim()}”` : 'Star a model to keep it here, whichever agent it belongs to.'}
+          {emptyText}
         </Label>
       </div>
     )])
-  if (!showFavorites && query.trim() && results.length === 0 && !blocks.some((b) => b.key === 'custom'))
+  if (!showFavorites && search && results.length === 0 && !customAvailable)
     notes.push(['note:none', (
       <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24, paddingBottom: 24 }}>
-        <Label color={muted(t, 0.7)}>{`No models match “${query.trim()}”`}</Label>
+        <Label color={muted(t, 0.7)}>{emptyText}</Label>
       </div>
     )])
   if (!showFavorites && results.length > SEARCH_RESULT_LIMIT)
@@ -838,9 +855,9 @@ function ModelPickerPanel({
   if (!showFavorites && catalog.length === 0 && !query.trim())
     notes.push(['note:empty', (
       <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 8 }}>
-        <Label color={muted(t, 0.6)} size={13} lineHeight={17.875} style={{ flexShrink: 1, minWidth: 0 }}>
-          {catalogLoading ? 'Loading models…' : (status?.available && status.unavailable_reason) || `${agentName} didn’t list any models. It uses its own setting until you reload or enter an ID.`}
-        </Label>
+        {catalogLoading ? <Working label="Loading models" /> : <Label color={muted(t, 0.6)} size={13} lineHeight={17.875} style={{ flexShrink: 1, minWidth: 0 }}>
+          {(status?.available && status.unavailable_reason) || `${agentName} didn’t list any models. It uses its own setting until you reload or enter an ID.`}
+        </Label>}
       </div>
     )])
 
@@ -860,6 +877,7 @@ function ModelPickerPanel({
     <div style={{ display: 'flex', flexDirection: 'row', height: PANEL_HEIGHT }}>
       {rail}
       <div style={{ display: 'flex', flexDirection: 'column', width: PANE_WIDTH, minWidth: 0, height: '100%' }}>
+        <div testId="model-picker-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {follow && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, paddingLeft: 12, paddingRight: 12, flexShrink: 0 }}>
             <Label color={t.textSecondary} size={13} truncate>
@@ -997,7 +1015,7 @@ function ReloadButton({ loading, tipPriority, onReload }: { loading: boolean; ti
           ...(hover && !loading ? { backgroundColor: t.buttonSecondaryHover } : {}),
         }}
       >
-        {loading ? <MatrixLoader /> : <Icon source={G.refresh} size={14} color={hover ? t.text : muted(t, 0.6)} />}
+        {loading ? <PixelRefresh /> : <Icon source={G.refresh} size={14} color={hover ? t.text : muted(t, 0.6)} />}
       </div>
     </Tip>
   )

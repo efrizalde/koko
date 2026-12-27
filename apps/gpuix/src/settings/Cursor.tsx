@@ -10,6 +10,7 @@ import { loadProviders } from '../nav/live.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { Row, Section } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
+import { cursorAccountSpoken } from './cursorAccountSpoken.ts'
 
 export type CursorSetup = ReturnType<typeof useCursorSetup>
 
@@ -71,14 +72,22 @@ export function CursorSdkAction({ setup }: { setup: CursorSetup }) {
 /** Sign-in for the SDK, shown once it is installed. */
 export function CursorAccountSection({ setup }: { setup: CursorSetup }) {
   const { status, busy, error, act, check } = setup
-  if (!status?.installed) return null
+  const spoken = cursorAccountSpoken({
+    installed: !!status?.installed,
+    signingIn: !!status?.signing_in,
+    email: status?.email,
+    account: status?.account,
+    error,
+  })
+  const announcer = <div testId="cursor-account-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   const description = error
-    || (status.signing_in ? (status.progress_message ?? 'Finish signing in in your browser. This page updates when you’re done.')
-      : status.email ? `Signed in as ${status.email}`
-      : status.account === 'api_key' ? 'Signed in with CURSOR_API_KEY.'
+    || (status?.signing_in ? (status.progress_message ?? 'Finish signing in in your browser. This page updates when you’re done.')
+      : status?.email ? `Signed in as ${status.email}`
+      : status?.account === 'api_key' ? 'Signed in with CURSOR_API_KEY.'
       : 'Sign in with your Cursor account to run Cursor here.')
-  return (
-    <Section id="cursor-account" title="Cursor account">
+  return (<>
+    {announcer}
+    {status?.installed && <Section id="cursor-account" title="Cursor account">
       <Row title="Account" description={description}>
         {status.signing_in
           ? <><Button variant="primary" disabled={!status.login_url} onClick={() => status.login_url && openUrl(status.login_url)}>Open sign-in page</Button><Button testId="cursor-cancel" variant="ghost" disabled={busy} onClick={() => void act('cancel_sign_in')}>Cancel</Button></>
@@ -87,6 +96,6 @@ export function CursorAccountSection({ setup }: { setup: CursorSetup }) {
           : null}
         <Button testId="cursor-check" variant="ghost" disabled={busy} onClick={() => void check()}>Check again</Button>
       </Row>
-    </Section>
-  )
+    </Section>}
+  </>)
 }

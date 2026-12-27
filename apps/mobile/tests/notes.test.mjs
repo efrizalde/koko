@@ -427,3 +427,81 @@ test("pinned card preview does not repeat an untitled note's first line", () => 
     "a search snippet shows as found",
   );
 });
+
+test("a saved message quotes the text and anchors the From link to its seq", () => {
+  assert.equal(
+    model.savedMessageMarkdown("first\n\nsecond", "Fix [parser]", "thread-1", 7),
+    "> first\n>\n> second\n\n[From Fix \\[parser\\]](koko://thread/thread-1?seq=7)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("hi", "", "thread-1"),
+    "> hi\n\n[From Untitled thread](koko://thread/thread-1)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("hi", "T", "thread-1", 0),
+    "> hi\n\n[From T](koko://thread/thread-1)",
+    "a non-positive seq anchors nothing",
+  );
+});
+
+test("an excerpt comment sits between the quote and the link", () => {
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, { comment: "  this fixed the cold start  " }),
+    "> warm the cache\n\nthis fixed the cold start\n\n[From Thread](koko://thread/thread-1?seq=7)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, { comment: "   " }),
+    "> warm the cache\n\n[From Thread](koko://thread/thread-1?seq=7)",
+    "a blank comment writes nothing",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("let warm = true;", "Thread", "thread-1", 7, { codeLanguage: "rust", comment: "the fix" }),
+    "> ```rust\n> let warm = true;\n> ```\n\nthe fix\n\n[From Thread](koko://thread/thread-1?seq=7)",
+    "a code excerpt keeps its fence and its comment",
+  );
+});
+
+test("a whole message saves whole, however long", () => {
+  const text = "word ".repeat(2000).trim();
+  const body = model.savedMessageMarkdown(text, "Thread", "thread-1", 7);
+  assert.ok(body.includes(text));
+  assert.ok(body.endsWith("[From Thread](koko://thread/thread-1?seq=7)"));
+  assert.ok(!body.includes("Excerpt shortened."));
+});
+
+test("an excerpt is bounded to the quote cap and says so", () => {
+  const body = model.savedMessageMarkdown("x".repeat(5000), "Thread", "thread-1", 7, {});
+  assert.ok(body.includes("x".repeat(4000)));
+  assert.ok(!body.includes("x".repeat(4001)));
+  assert.ok(body.includes("\n\nExcerpt shortened.\n\n[From Thread]"));
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, {}),
+    "> warm the cache\n\n[From Thread](koko://thread/thread-1?seq=7)",
+    "a short excerpt quotes as before, with no shortened line",
+  );
+});
+
+test("a code excerpt keeps its fence and language inside the quote", () => {
+  assert.equal(
+    model.savedMessageMarkdown("let warm = true;\nship(warm);", "Thread", "thread-1", 7, { codeLanguage: "rust" }),
+    "> ```rust\n> let warm = true;\n> ship(warm);\n> ```\n\n[From Thread](koko://thread/thread-1?seq=7)",
+  );
+  assert.ok(
+    model.savedMessageMarkdown("echo ```done```", "Thread", "thread-1", 7, { codeLanguage: "" })
+      .startsWith("> ````\n> echo ```done```\n> ````"),
+    "backticks in the code lengthen the fence",
+  );
+});
+
+test("a note names its author: you, the Coordinator, its thread, or an agent", () => {
+  const threads = [
+    { id: "lead", title: "Lead", coordinator_project_id: "p1" },
+    { id: "work", title: "  Fix login  ", coordinator_project_id: null },
+    { id: "blank", title: "   ", coordinator_project_id: null },
+  ];
+  assert.equal(model.noteAuthor(summary("mine"), threads), "You");
+  assert.equal(model.noteAuthor(summary("a", { created_by_thread: "lead" }), threads), "Coordinator");
+  assert.equal(model.noteAuthor(summary("b", { created_by_thread: "work" }), threads), "Fix login");
+  assert.equal(model.noteAuthor(summary("c", { created_by_thread: "blank" }), threads), "An agent");
+  assert.equal(model.noteAuthor(summary("d", { created_by_thread: "gone" }), threads), "An agent");
+});

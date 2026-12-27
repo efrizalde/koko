@@ -25,12 +25,10 @@ import { AccountAvatar, AccountDot, AccountUsageRing } from '../usage/AccountMar
 import { limitDualLabel } from '../shared/lib/providerUsage.ts'
 import { askAccountLimits, setUsageAnchor, updateProviderSettings, useAccountFlash } from '../usage/accounts.ts'
 import { Checkbox } from '../kit/Checkbox.tsx'
-import { Skeleton } from '../kit/Skeleton.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { useControls } from '../kit/controls.ts'
-import { PATCHED_NATIVE } from '../native/local-build.ts'
-import { DURATION } from '../motion/tokens.ts'
+import { SKELETON_FADE, SkeletonBar } from './skeletons.tsx'
 import { PageBlock, Select, selectOwnsEscape, useSettingsModal } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -50,9 +48,8 @@ import { IDLE_COMPACTION_HARNESSES } from '../../../../packages/koko-client/src/
 import { retryMachineUpdate, useUpdateRun } from '../machines/network.ts'
 import { leftOf, outdatedMachineLabel, outdatedMachines, standings, type HarnessGroup, type MachineAccounts, type UnifiedAccount } from '../accounts/unified.ts'
 import { A } from '../motion/actionGlyphs.ts'
-
-/** Skeleton rows fade in after 150 ms (the fade's own `delay`, no timer), so a fast answer never flashes them. */
-const SKELETON_DELAY = PATCHED_NATIVE ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { delay: 0.15, duration: DURATION.quick, ease: [0.23, 1, 0.32, 1] as [number, number, number, number] } } : undefined
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
+import { accountsSpoken } from './accountsSpoken.ts'
 
 const list = (names: readonly string[]) => new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(names)
 const agentName = (kind: ProviderKind) => PROVIDER_NAMES[kind] ?? kind
@@ -64,6 +61,7 @@ export const TERMINAL_COMMANDS: Partial<Record<ProviderKind, { signIn: string; s
   cursor: { signIn: 'cursor-agent login', signOut: 'cursor-agent logout' },
   antigravity: { signIn: 'agy', signOut: 'agy' },
   'grok-build': { signIn: 'grok login', signOut: 'grok logout' },
+  muse: { signIn: 'muse login', signOut: 'muse logout' },
 }
 const copyCommand = (command: string) => { void copyText(command); toast.success(`Copied ${command}`) }
 
@@ -95,13 +93,15 @@ export function Accounts() {
   useSettingsModal(!!pending)
   // Read every machine's accounts and usage while this tab opens.
   useEffect(() => { void refreshAllAccounts(); askAccountLimits() }, [])
-  const groups = useMemo(() => orderGroups(view, providers.map((p) => p.kind)), [view.groups, view.machines, providers])
+  const groups = useMemo(() => orderGroups(view, providers.map((p) => p.kind))
+    // Cursor's rows stay while one of them is signed in, for the chats that run on it; new accounts are Grok Build's.
+    .filter((group) => group.kind !== 'cursor' || group.accounts.some((account) => standings(account).some((s) => s.state === 'signed_in')) || selectableProviders(providers).some((p) => p.kind === 'cursor')), [view.groups, view.machines, providers])
   const items = useMemo(() => groups.flatMap((group): Item[] => group.accounts.length
     ? group.accounts.map((account) => ({ id: account.id, kind: group.kind, account, group }))
     : [{ id: `${group.kind}:@agent`, kind: group.kind, group }]), [groups])
   const listed = listedOffers(offers)
   const outdated = useMemo(() => outdatedMachines(view.machines), [view.machines])
-  const missing = providers.filter((p) => !withoutSignIn(p.kind) && view.machines.every((m) => m.providers?.find((x) => x.kind === p.kind)?.available === false))
+  const missing = selectableProviders(providers).filter((p) => !withoutSignIn(p.kind) && view.machines.every((m) => m.providers?.find((x) => x.kind === p.kind)?.available === false))
   const [selected, setSelected] = useState<string | null>(lastSelected)
   const current = items.find((item) => item.id === selected) ?? items[0]
   const select = (id: string) => { lastSelected = id; setSelected(id) }
@@ -110,8 +110,9 @@ export function Accounts() {
   const close = (opened?: Pending | null) => setPending((current) => (opened === undefined || current === opened ? null : current))
   const loading = !(view.loaded && providersLoaded) && items.length === 0
   return <>
+    <div testId="accounts-announcer" role="status" aria-live="polite" aria-label={accountsSpoken({ loading, accounts: items.filter((item) => item.account).length, agentsWithoutAccount: items.filter((item) => !item.account).length, outdated: outdated.map((machine) => outdatedMachineLabel(machine.name)) })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     {listed.length > 0 && <OfferRows offers={listed} view={view} />}
-    {loading && outdated.length === 0 && <PageBlock><div testId="accounts-loading" role="status" paintTransform={SKELETON_DELAY} style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30 }}>{[0, 1].map((i) => <Skeleton key={i} height={72} radius={12} />)}</div></PageBlock>}
+    {loading && outdated.length === 0 && <AccountsLoadingSkeleton />}
     {current && <PageBlock testId="accounts-split"><div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 30 }}>
       <SplitCard>
         <AccountList items={items} selected={current.id} view={view} onSelect={select} />
@@ -166,6 +167,105 @@ function UpdateButton({ machine, testId }: { machine: Pick<MachineAccounts, 'mac
 }
 
 // ── The list ─────────────────────────────────────────────────────────────────
+
+function AccountsLoadingSkeleton() {
+  const t = useTheme()
+  const g = useGlass()
+  return (
+    <PageBlock>
+      <div
+        testId="accounts-loading"
+        aria-busy="true"
+        paintTransform={SKELETON_FADE}
+        style={{ display: 'flex', flexDirection: 'column', paddingBottom: 30 }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'stretch',
+            minHeight: 420,
+            ...settingsCardStyle(t, g),
+            overflow: 'hidden',
+          }}
+        >
+          <GlassEdge radius={12} color={g.highlight} />
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              width: LIST_WIDTH,
+              flexShrink: 0,
+              gap: 4,
+              paddingLeft: 10,
+              paddingRight: 10,
+              paddingTop: 12,
+              paddingBottom: 12,
+              borderRightWidth: 1,
+              borderColor: t.v('--app-settings-card-border'),
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 4, paddingBottom: 6 }}>
+              <SkeletonBar width={12} height={12} radius={4} />
+              <SkeletonBar width={74} height={11} radius={4} />
+            </div>
+            {[
+              [96, 128],
+              [82, 108],
+            ].map(([nameW, subW], i) => (
+              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 9, minHeight: 44, paddingLeft: 4, paddingRight: 4 }}>
+                <SkeletonBar width={28} height={28} radius={14} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flexGrow: 1, minWidth: 0 }}>
+                  <SkeletonBar width={nameW} height={12} radius={4} />
+                  <SkeletonBar width={subW} height={11} radius={4} />
+                </div>
+              </div>
+            ))}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 4, paddingTop: 10, paddingBottom: 6 }}>
+              <SkeletonBar width={12} height={12} radius={4} />
+              <SkeletonBar width={54} height={11} radius={4} />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minHeight: 44, paddingLeft: 4, paddingRight: 4 }}>
+              <SkeletonBar width={28} height={28} radius={14} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flexGrow: 1, minWidth: 0 }}>
+                <SkeletonBar width={88} height={12} radius={4} />
+                <SkeletonBar width={116} height={11} radius={4} />
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 22, paddingLeft: 22, paddingRight: 22, paddingTop: 20, paddingBottom: 22 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <SkeletonBar width={40} height={40} radius={20} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexGrow: 1, minWidth: 0 }}>
+                <SkeletonBar width={132} height={16} radius={5} />
+                <SkeletonBar width={188} height={12} radius={4} />
+              </div>
+              <SkeletonBar width={84} height={28} radius={8} />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <SkeletonBar width={72} height={11} radius={4} style={{ marginLeft: 2 }} />
+              <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.v('--app-settings-card-border'), borderRadius: 10 }}>
+                {[0, 1].map((i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 44, paddingLeft: 14, paddingRight: 12, borderTopWidth: i ? 1 : 0, borderColor: t.v('--app-settings-card-border') }}>
+                    <SkeletonBar width={i ? 116 : 138} height={13} radius={4} />
+                    <SkeletonBar width={76} height={26} radius={7} />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <SkeletonBar width={88} height={11} radius={4} style={{ marginLeft: 2 }} />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 44, paddingLeft: 14, paddingRight: 12, borderWidth: 1, borderColor: t.v('--app-settings-card-border'), borderRadius: 10 }}>
+                <SkeletonBar width={176} height={13} radius={4} />
+                <SkeletonBar width={34} height={20} radius={10} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </PageBlock>
+  )
+}
 
 const LIST_WIDTH = 248
 

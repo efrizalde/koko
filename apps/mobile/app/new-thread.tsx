@@ -31,6 +31,7 @@ import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/th
 import { useSendTransition } from "../src/components/liquid/SendTransition";
 import { DRAFT_SEND_THREAD, outgoingBlock } from "../src/state/sendTransition";
 import { UserMessageBubble } from "../src/features/UserMessageBubble";
+import { savedProvider, selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
 
 const STARTERS: readonly { icon: IconName; title: string; prompt: string; projectPrompt?: string }[] = [
   { icon: "hammer", title: "Build", prompt: "Help me build " },
@@ -135,7 +136,7 @@ function NewThreadScreen() {
   // Another machine, or the computer the phone is at while it is away: a send there goes through the network (and waits in the outbox when that machine cannot take it now).
   const chosenMachine = target.remote || !target.reachable ? target.chosen : undefined;
   // The agents follow the machine: another machine's come from that machine.
-  const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
+  const providers = selectableProviders(useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined));
   useEffect(() => {
     // Reconciliation, not a choice: the saved defaults may still be loading,
     // and these fills must not block them (`state/draft.ts`).
@@ -144,7 +145,8 @@ function NewThreadScreen() {
       providers.length &&
       !providers.some((p) => p.kind === draft.provider && p.available)
     ) {
-      const first = providers.find((p) => p.available);
+      const available = providers.filter((p) => p.available);
+      const first = savedProvider(available, draft.provider) ?? available[0];
       if (first)
         setDraft({
           provider: first.kind,

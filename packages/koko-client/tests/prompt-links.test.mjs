@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePromptLink, promptLinkHref } from "../src/promptLinks.ts";
-import { chatLink } from "../src/chatLinks.ts";
+import { findPromptLinkProject, parsePromptLink, promptLinkFromParams, promptLinkHref, promptLinkRepoLabel, promptLinkRepoRemote } from "../src/promptLinks.ts";
+import { chatLink, kokoLinkRefusal } from "../src/chatLinks.ts";
 import { parseThreadLink, threadLinkHref } from "../src/forkMachine.ts";
 
 test("prompt links round trip and only prefill", () => {
@@ -38,7 +38,13 @@ test("a fragment never injects query parameters", () => {
 test("unknown hosts and empty prompts are refused", () => {
   for (const href of ["koko://evil?text=hi", "koko://prompt", "koko://prompt?text=%20", "https://example.com/?text=hi", "koko://prompt/extra?text=hi"])
     assert.equal(parsePromptLink(href), null, href);
-  assert.deepEqual(chatLink("koko://evil?text=hi"), { kind: "unsupported" });
+  // The refusal names the unknown host, so a crafted link cannot hide behind a generic failure.
+  assert.deepEqual(chatLink("koko://evil?text=hi&repo=koko"), { kind: "unsupported", host: "evil" });
+  assert.deepEqual(chatLink("koko://PROMPTS?text=hi"), { kind: "unsupported", host: "prompts" });
+  assert.equal(kokoLinkRefusal("evil"), 'This link names the host "evil", which Koko does not know. Nothing was opened.');
+  // A known host with a bad shape is a plain refusal, never called unknown.
+  assert.deepEqual(chatLink("koko://prompt/extra?text=hi"), { kind: "unsupported" });
+  assert.deepEqual(chatLink("koko://note/not-a-uuid"), { kind: "unsupported" });
 });
 
 test("a thread link can carry a prompt for that thread's draft", () => {
@@ -59,4 +65,61 @@ test("thread prompt links strip invisible characters and ignore dangerous parame
   assert.deepEqual(parseThreadLink(`koko://thread/${id}#?text=hi`), { threadId: id });
   assert.deepEqual(parseThreadLink(`koko://thread/${id}?text=%20#&send=1`), { threadId: id });
   assert.equal(parseThreadLink(`koko://thread/not-a-uuid?text=hi`), null);
+});
+
+test("router-decoded prompt link params follow the same rules as the raw link", () => {
+  // How a mobile deep link arrives: query already decoded, repeats as arrays.
+  const parsed = promptLinkFromParams({
+    text: ["hi\u200bthere", "second value is not read"],
+    repo: "koko", provider: "codex", model: "gpt-5", pr: "efrizalde/koko#45",
+    permission: "full-access", branch: "main", worktree: "1", send: "1",
+  });
+  assert.deepEqual(parsed, {
+    text: "hithere", repo: "koko", provider: "codex", model: "gpt-5",
+    pullRequest: "efrizalde/koko#45", removedInvisible: 1,
+  });
+  assert.equal(promptLinkFromParams({}), null);
+  assert.equal(promptLinkFromParams({ text: "  " }), null);
+  assert.equal(promptLinkFromParams({ text: [] }), null);
+});
+
+test("vendor codebase URLs resolve to their origin repository", () => {
+  for (const value of [
+    "https://github.com/Efrizalde/Koko",
+    "https://github.com/efrizalde/koko/pull/45",
+    "https://www.github.com/efrizalde/koko/tree/main/apps",
+    "git@github.com:efrizalde/koko.git",
+    "ssh://git@ssh.github.com:443/efrizalde/koko.git",
+    "github.com/efrizalde/koko",
+    "https://bitbucket.org/team/api/pull-requests/7",
+    "https://codeberg.org/team/api/src/branch/main",
+  ]) assert.match(promptLinkRepoRemote(value), /^(github\.com\/efrizalde\/koko|bitbucket\.org\/team\/api|codeberg\.org\/team\/api)$/, value);
+  // GitLab keeps subgroups and stops at the web marker.
+  assert.equal(promptLinkRepoRemote("https://gitlab.com/team/sub/app/-/merge_requests/3"), "gitlab.com/team/sub/app");
+  assert.equal(promptLinkRepoRemote("git@gitlab.com:team/sub/app.git"), "gitlab.com/team/sub/app");
+  // A self-hosted clone URL keeps its whole path, as the daemon stores it.
+  assert.equal(promptLinkRepoRemote("https://code.example.org:8443/team/sub/app.git"), "code.example.org/team/sub/app");
+  // Plain names and paths are not origins.
+  for (const value of ["koko", "efrizalde/koko", "/Users/efri/dev/koko", "dev/koko", "https://github.com/efrizalde", "ftp://github.com/efrizalde/koko", undefined])
+    assert.equal(promptLinkRepoRemote(value), undefined, String(value));
+  // A credential in the link is neither matched nor shown.
+  assert.equal(promptLinkRepoRemote("https://user:secret@github.com/efrizalde/koko"), "github.com/efrizalde/koko");
+  assert.equal(promptLinkRepoLabel("https://user:secret@github.com/efrizalde/koko/pull/45"), "github.com/efrizalde/koko");
+  assert.ok(!promptLinkRepoLabel("https://user:secret@example.com/").includes("secret"));
+});
+
+test("a vendor URL matches only the project whose origin it is", () => {
+  const projects = [
+    { id: "p1", name: "koko", path: "/Users/efri/dev/koko", repo: { remote: "github.com/efrizalde/koko" } },
+    { id: "p2", name: "group", path: "/Users/efri/dev/group", repos: [{ remote: "gitlab.com/team/sub/app" }] },
+    { id: "p3", name: "plain", path: "/Users/efri/dev/plain" },
+  ];
+  assert.equal(findPromptLinkProject(projects, "https://github.com/efrizalde/koko/pull/45")?.id, "p1");
+  assert.equal(findPromptLinkProject(projects, "https://gitlab.com/team/sub/app/-/issues/1")?.id, "p2");
+  // Same repo name, another owner or host: no fallback to the local name.
+  assert.equal(findPromptLinkProject(projects, "https://github.com/someone-else/koko"), undefined);
+  assert.equal(findPromptLinkProject(projects, "https://evil.example/efrizalde/koko"), undefined);
+  // Plain names still resolve as before.
+  assert.equal(findPromptLinkProject(projects, "Koko")?.id, "p1");
+  assert.equal(findPromptLinkProject(projects, "dev/plain")?.id, "p3");
 });

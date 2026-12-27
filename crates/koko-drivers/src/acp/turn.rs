@@ -1,7 +1,7 @@
 //! A prompt's life: how it settles (its answer, the agent's own completion notice, or a Stop the agent
 //! ignores), steering by a follow-up prompt, and the wait for a resumed session's replay.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -19,9 +19,17 @@ use crate::{DriverError, DriverEvent, Result, SessionConfig};
 pub(crate) const LOAD_REPLAY_IDLE: Duration = Duration::from_secs(2);
 /// The longest Koko waits for `session/load` (or a quiet replay) before giving up.
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a `session/load` may make no replay progress before it counts as wedged, for an
+/// agent whose load has no total bound because a big conversation replays for a long time.
+/// Progress resets it, so a long replay is never cut off; only silence fails. The same
+/// generous bound as a silent turn.
+pub(crate) const LOAD_STALL: Duration = DEFAULT_INACTIVITY;
 
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a completion notice waits for the prompt's own answer before it ends the turn without it.
+pub(crate) const NOTICE_GRACE: Duration = Duration::from_millis(1500);
 
 /// How long one startup step (`initialize`, `session/new`, the first mode/model) may go
 /// unanswered before the start fails: a process that starts but never reaches its ready
@@ -44,16 +52,22 @@ pub(crate) async fn within<T>(limit: Option<Duration>, future: impl Future<Outpu
 /// activity and nothing waiting on the user. Generous, so a slow model thinking in silence is
 /// not killed; housekeeping updates do not count as progress (see the update handler).
 pub(crate) const DEFAULT_INACTIVITY: Duration = Duration::from_secs(15 * 60);
-/// Overrides [`DEFAULT_INACTIVITY`] in seconds, for slow local models and field diagnosis.
-/// `0` turns the watchdog off; an unreadable value keeps the default.
+/// Pins the watchdog limit in seconds, for slow local models and field diagnosis.
+/// A pinned value wins over the user's setting and the flavor default: `0` turns
+/// the watchdog off. An unreadable or absurd value (over about a year, which
+/// would disable the watchdog by accident) pins nothing, so the setting and
+/// the flavor default decide as usual.
 pub(crate) const INACTIVITY_ENV: &str = "KOKO_TURN_IDLE_TIMEOUT_SECS";
+/// The longest pin [`INACTIVITY_ENV`] may set: about a year.
+const MAX_INACTIVITY_SECS: u64 = 365 * 24 * 60 * 60;
 
-/// The watchdog limit `raw` asks for, over a flavor's `default`.
-fn inactivity_override(raw: Option<&str>, default: Option<Duration>) -> Option<Duration> {
+/// The watchdog limit `raw` pins, when it pins one: `Some(None)` is a pinned
+/// off, `Some(Some(limit))` a pinned bound, `None` no pin at all.
+fn inactivity_pin(raw: Option<&str>) -> Option<Option<Duration>> {
     match raw.map(str::trim).filter(|raw| !raw.is_empty()).map(str::parse::<u64>) {
-        Some(Ok(0)) => None,
-        Some(Ok(secs)) => Some(Duration::from_secs(secs)),
-        _ => default,
+        Some(Ok(0)) => Some(None),
+        Some(Ok(secs)) if secs <= MAX_INACTIVITY_SECS => Some(Some(Duration::from_secs(secs))),
+        _ => None,
     }
 }
 
@@ -65,6 +79,9 @@ pub(crate) struct Timings {
     pub(crate) replay_idle: Option<Duration>,
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     pub(crate) load_timeout: Option<Duration>,
+    /// How long `session/load` may make no replay progress before it fails as wedged;
+    /// `None` only for a flavor whose total load bound already covers silence.
+    pub(crate) load_stall: Option<Duration>,
     pub(crate) cancel_grace: Duration,
     /// The longest one startup step may go unanswered; `None` waits as long as the agent takes.
     pub(crate) startup: Option<Duration>,
@@ -72,6 +89,9 @@ pub(crate) struct Timings {
     /// that makes no real progress for this long unless the setting names a fixed bound or
     /// turns the watchdog off; `None` never fails it for silence on the default.
     pub(crate) inactivity: Option<Duration>,
+    /// The [`INACTIVITY_ENV`] pin for this session, when one is set and readable.
+    /// It wins over the setting and the provider default alike.
+    pub(crate) inactivity_pin: Option<Option<Duration>>,
 }
 
 #[cfg(test)]
@@ -89,9 +109,11 @@ impl Timings {
         let timings = Self {
             replay_idle: F::REPLAY_IDLE,
             load_timeout: F::LOAD_TIMEOUT,
+            load_stall: F::LOAD_STALL,
             cancel_grace: CANCEL_GRACE,
             startup: F::STARTUP_TIMEOUT,
-            inactivity: inactivity_override(idle.as_deref(), F::INACTIVITY_LIMIT),
+            inactivity: F::INACTIVITY_LIMIT,
+            inactivity_pin: inactivity_pin(idle.as_deref()),
         };
         #[cfg(test)]
         let timings = {
@@ -100,12 +122,21 @@ impl Timings {
                 // Only a flavor that has a quiet rule can shorten it.
                 replay_idle: timings.replay_idle.map(|idle| ms(TEST_REPLAY_IDLE_MS).unwrap_or(idle)),
                 load_timeout: timings.load_timeout,
+                load_stall: timings.load_stall,
                 cancel_grace: ms(TEST_CANCEL_GRACE_MS).unwrap_or(timings.cancel_grace),
                 startup: ms(TEST_STARTUP_MS).map(Some).unwrap_or(timings.startup),
                 inactivity: timings.inactivity,
+                inactivity_pin: timings.inactivity_pin,
             }
         };
         timings
+    }
+
+    /// One prompt's idle bound: the env pin when there is one, else the
+    /// setting as it stood when the prompt was sent, resolved against the
+    /// provider default.
+    pub(crate) fn inactivity_for(&self, setting: AcpIdleLimit) -> Option<Duration> {
+        self.inactivity_pin.unwrap_or_else(|| setting.resolve(self.inactivity))
     }
 }
 
@@ -131,6 +162,12 @@ pub(crate) struct Activity {
     pub(crate) background: bool,
     /// Running tool calls, and whether each goes on after its prompt answers (a backgrounded command).
     pub(crate) tools: HashMap<String, bool>,
+    /// Tool calls announced in the open turn, running or done.
+    seen_tools: HashSet<String>,
+    /// Tool calls from turns that already ended. A late update naming one is
+    /// stale: it must not refresh or pause the current turn's watchdog, or a
+    /// tool whose completion never came would hold every later turn open.
+    stale_tools: HashSet<String>,
     /// Output arrived after the agent last closed a reply (with `usage_update`, or a prompt's answer).
     pub(crate) reply_open: bool,
     /// Cards waiting for the user.
@@ -148,6 +185,8 @@ impl Activity {
             turn_open: false,
             background: false,
             tools: HashMap::new(),
+            seen_tools: HashSet::new(),
+            stale_tools: HashSet::new(),
             reply_open: false,
             cards: 0,
             last_progress: tokio::time::Instant::now(),
@@ -159,6 +198,54 @@ impl Activity {
     pub(crate) fn progressed(&mut self) {
         self.last_progress = tokio::time::Instant::now();
         self.last_heard = self.last_progress;
+    }
+
+    /// A tool call the agent announced in this turn. A fresh announcement
+    /// makes even a reused id current again; only updates can be stale.
+    pub(crate) fn tool_announced(&mut self, id: &str, outlives: Option<bool>) {
+        self.stale_tools.remove(id);
+        self.seen_tools.insert(id.to_owned());
+        match outlives {
+            Some(outlives) => {
+                self.tools.insert(id.to_owned(), outlives);
+            }
+            None => {
+                self.tools.remove(id);
+            }
+        }
+    }
+
+    /// Whether an update names a tool from an earlier turn that this turn
+    /// never announced: stale, so it neither counts as progress nor pauses
+    /// the watchdog as a running tool.
+    pub(crate) fn is_stale_tool(&self, id: &str) -> bool {
+        self.stale_tools.contains(id) && !self.seen_tools.contains(id)
+    }
+
+    /// An update for a current tool: `Some(outlives)` while it runs, `None`
+    /// once it completed or failed.
+    pub(crate) fn tool_updated(&mut self, id: &str, outlives: Option<bool>) {
+        self.seen_tools.insert(id.to_owned());
+        match outlives {
+            Some(outlives) => {
+                self.tools.entry(id.to_owned()).or_insert(outlives);
+            }
+            None => {
+                self.tools.remove(id);
+            }
+        }
+    }
+
+    /// The turn ended: its tools stop pausing the watchdog, and their ids
+    /// stay known so a late update for one reads as stale, not as work.
+    pub(crate) fn end_turn_tools(&mut self) {
+        self.tools.clear();
+        // Bounded: only recent turns matter, a very late update for a
+        // forgotten id is indistinguishable from a new tool anyway.
+        if self.stale_tools.len() > 1024 {
+            self.stale_tools.clear();
+        }
+        self.stale_tools.extend(self.seen_tools.drain());
     }
 
     fn outliving(&self) -> bool {
@@ -263,6 +350,12 @@ pub(crate) enum SessionCommand {
         blocks: Vec<ContentBlock>,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Put a message in the running turn through the agent's own method (`AcpFlavor::INTERJECTS`).
+    Interject {
+        id: String,
+        text: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
     Cancel,
     /// `session/set_mode` to `id`; Koko's own policy follows `mode` when the flavor says so.
     SetMode {
@@ -308,6 +401,10 @@ pub(crate) trait PromptControl<'a> {
     /// this agent doesn't steer that way.
     fn steer(&mut self, _blocks: Vec<ContentBlock>) -> Option<(String, PromptAnswer<'a>)> {
         None
+    }
+    /// Put `text` in the running turn, and `reply` once the agent has taken it (or not).
+    fn interject(&mut self, _id: String, _text: String, reply: oneshot::Sender<Result<()>>) {
+        let _ = reply.send(Err(DriverError::SteerFallback));
     }
 }
 
@@ -422,7 +519,14 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     if let (Some(silent_for), Some(watch)) = (silent_for, watch.as_ref()) {
                         return Settled { event: (watch.silent)(silent_for), close, next: None };
                     }
-                    let event = complete.event(started.elapsed().as_millis() as u64);
+                    let notice = complete.event(started.elapsed().as_millis() as u64);
+                    // The answer usually follows at once, and only it carries the usage and the context size.
+                    let event = match (&notice, cancelled) {
+                        (DriverEvent::TurnCompleted { .. }, false) => {
+                            tokio::time::timeout(NOTICE_GRACE, &mut answer).await.unwrap_or(notice)
+                        }
+                        _ => notice,
+                    };
                     return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
                 }
             }
@@ -511,6 +615,14 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                         let _ = reply.send(sent);
                         continue;
                     }
+                    Some(SessionCommand::Interject { id, text, reply }) => {
+                        if cancelled {
+                            let _ = reply.send(Err(DriverError::SteerFallback));
+                        } else {
+                            control.interject(id, text, reply);
+                        }
+                        continue;
+                    }
                     Some(SessionCommand::SetMode { reply, .. } | SessionCommand::SetConfig { reply, .. }) => {
                         let _ = reply.send(Err(DriverError::Protocol("busy".into())));
                         continue;
@@ -536,13 +648,16 @@ pub(crate) enum LoadOutcome<T> {
 }
 
 /// Wait for `load`, but count it done once a replay has started and been quiet for `idle_gap`; give up after
-/// `timeout`. `None` for either turns that rule off.
+/// `timeout`, or after `stall` with no replay progress (counted from the wait's start until the
+/// first replay chunk). `None` for any of them turns that rule off.
 pub(crate) async fn await_session_load<T>(
     load: impl Future<Output = T>,
     last_replay: &std::sync::Mutex<Option<tokio::time::Instant>>,
     idle_gap: Option<Duration>,
     timeout: Option<Duration>,
+    stall: Option<Duration>,
 ) -> LoadOutcome<T> {
+    let started = tokio::time::Instant::now();
     let mut load = std::pin::pin!(load);
     let mut deadline = std::pin::pin!(async {
         match timeout {
@@ -556,10 +671,12 @@ pub(crate) async fn await_session_load<T>(
             answered = &mut load => return LoadOutcome::Answered(answered),
             _ = &mut deadline => return LoadOutcome::TimedOut,
             _ = tick.tick() => {
-                let quiet = idle_gap
-                    .is_some_and(|gap| last_replay.lock().ok().and_then(|last| *last).is_some_and(|last| last.elapsed() >= gap));
-                if quiet {
+                let last = last_replay.lock().ok().and_then(|last| *last);
+                if idle_gap.is_some_and(|gap| last.is_some_and(|last| last.elapsed() >= gap)) {
                     return LoadOutcome::ReplayIdle;
+                }
+                if stall.is_some_and(|stall| last.unwrap_or(started).elapsed() >= stall) {
+                    return LoadOutcome::TimedOut;
                 }
             }
         }
@@ -615,6 +732,33 @@ mod tests {
                 }),
             ))
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replay_progress_resets_the_load_stall_bound() {
+        // A replay longer than the stall bound in total, with no silent gap reaching it,
+        // is a big conversation, not a wedge: the answer still lands.
+        let stall = Duration::from_secs(900);
+        let last = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let replaying = last.clone();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                *replaying.lock().unwrap() = Some(tokio::time::Instant::now());
+            }
+        });
+        let late = async {
+            tokio::time::sleep(Duration::from_secs(2000)).await;
+            7
+        };
+        assert_eq!(await_session_load(late, &last, None, None, Some(stall)).await, LoadOutcome::Answered(7));
+
+        // The same bound with progress that stops: the load fails one stall after the
+        // last replay chunk, not one stall after the wait began.
+        let last = std::sync::Mutex::new(Some(tokio::time::Instant::now()));
+        let started = tokio::time::Instant::now();
+        assert_eq!(await_session_load(std::future::pending::<()>(), &last, None, None, Some(stall)).await, LoadOutcome::TimedOut);
+        assert!(started.elapsed() >= stall);
     }
 
     #[tokio::test(start_paused = true)]
@@ -934,6 +1078,25 @@ mod tests {
         assert!(settled.close, "the agent never settled, so the session ends");
     }
 
+    #[test]
+    fn a_tool_from_an_ended_turn_is_stale_until_announced_again() {
+        let mut activity = Activity::new();
+        activity.tool_updated("t1", Some(false));
+        activity.tool_announced("t2", Some(true));
+        assert!(!activity.is_stale_tool("t1"), "announced this turn");
+        activity.end_turn_tools();
+        assert!(activity.tools.is_empty(), "ended tools stop pausing the watchdog");
+        assert!(activity.is_stale_tool("t1"), "a late update for t1 is stale");
+        assert!(activity.is_stale_tool("t2"), "even a tool that outlived its prompt");
+        assert!(!activity.is_stale_tool("t3"), "an unknown id is a new tool");
+        // The agent announces the same id afresh: it is this turn's work again.
+        activity.tool_announced("t1", Some(false));
+        assert!(!activity.is_stale_tool("t1"));
+        assert!(activity.tools.contains_key("t1"));
+        activity.end_turn_tools();
+        assert!(activity.is_stale_tool("t1"), "and stale again once that turn ends");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn steady_progress_keeps_a_long_turn_alive_past_the_bound() {
         let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
@@ -989,14 +1152,36 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_budget_can_be_raised_or_turned_off_but_not_broken_by_a_bad_value() {
-        let default = Some(DEFAULT_INACTIVITY);
-        assert_eq!(inactivity_override(None, default), default);
-        assert_eq!(inactivity_override(Some(""), default), default);
-        assert_eq!(inactivity_override(Some("soon"), default), default);
-        assert_eq!(inactivity_override(Some("-5"), default), default);
-        assert_eq!(inactivity_override(Some(" 3600 "), default), Some(Duration::from_secs(3600)));
-        assert_eq!(inactivity_override(Some("0"), default), None, "zero turns the watchdog off");
-        assert_eq!(inactivity_override(Some("60"), None), Some(Duration::from_secs(60)), "and can turn one on");
+    fn the_idle_budget_can_be_pinned_but_not_broken_by_a_bad_value() {
+        assert_eq!(inactivity_pin(None), None, "unset pins nothing");
+        assert_eq!(inactivity_pin(Some("")), None);
+        assert_eq!(inactivity_pin(Some("soon")), None, "unreadable pins nothing");
+        assert_eq!(inactivity_pin(Some("-5")), None);
+        assert_eq!(inactivity_pin(Some(" 3600 ")), Some(Some(Duration::from_secs(3600))));
+        assert_eq!(inactivity_pin(Some("0")), Some(None), "zero pins the watchdog off");
+        let year = MAX_INACTIVITY_SECS.to_string();
+        assert_eq!(inactivity_pin(Some(&year)), Some(Some(Duration::from_secs(MAX_INACTIVITY_SECS))));
+        let absurd = (MAX_INACTIVITY_SECS + 1).to_string();
+        assert_eq!(inactivity_pin(Some(&absurd)), None, "over about a year pins nothing");
+    }
+
+    #[test]
+    fn a_pinned_idle_budget_wins_over_the_setting_and_the_flavor_default() {
+        let timings = |pin| Timings {
+            replay_idle: None,
+            load_timeout: None,
+            load_stall: None,
+            cancel_grace: CANCEL_GRACE,
+            startup: None,
+            inactivity: Some(DEFAULT_INACTIVITY),
+            inactivity_pin: pin,
+        };
+        // A pinned off stays off even when the setting names a fixed bound,
+        // and a pinned bound stays even when the setting turns it off.
+        assert_eq!(timings(Some(None)).inactivity_for(AcpIdleLimit::FiveMinutes), None);
+        assert_eq!(timings(Some(Some(Duration::from_secs(3600)))).inactivity_for(AcpIdleLimit::Off), Some(Duration::from_secs(3600)));
+        // No pin: the setting resolves against the flavor default as before.
+        assert_eq!(timings(None).inactivity_for(AcpIdleLimit::ProviderDefault), Some(DEFAULT_INACTIVITY));
+        assert_eq!(timings(None).inactivity_for(AcpIdleLimit::Off), None);
     }
 }

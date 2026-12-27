@@ -5,6 +5,7 @@ import {
   adjustFoldedPastes,
   draftWithPasteSentinels,
   expandFoldedPastes,
+  foldableSeed,
   pastePreview,
   pastedTextName,
   scanLargePaste,
@@ -137,4 +138,16 @@ test("tokens inside a folded paste stay literal, draft tokens still build", () =
   assert.deepEqual(expandFoldedPastes([{ type: "text", text: "plain" }], []), [
     { type: "text", text: "plain" },
   ]);
+});
+
+test("a seeded text at the threshold folds, a small seed stays inline", () => {
+  const folded = foldableSeed(big);
+  assert.equal(folded.text, big);
+  assert.equal(folded.bytes, LARGE_PASTE_BYTES);
+  assert.equal(folded.lines, 1);
+  assert.equal(foldableSeed("x".repeat(LARGE_PASTE_BYTES - 1)), null);
+  assert.equal(foldableSeed("quote this"), null);
+  // The threshold counts UTF-8 bytes for seeds too.
+  assert.equal(foldableSeed("é".repeat(LARGE_PASTE_BYTES / 2)).bytes, LARGE_PASTE_BYTES);
+  assert.equal(foldableSeed("line\n".repeat(820)).lines, 821);
 });

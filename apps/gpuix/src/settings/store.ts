@@ -5,13 +5,14 @@ import { changedSharedFields } from '../../../../packages/koko-client/src/shared
 import { getClient, useApp } from '../state.ts'
 import { shareSettings } from './shared.ts'
 
-let state: { settings: Settings | null; error: Failure | null; saving: boolean } = { settings: null, error: null, saving: false }
+let state: { settings: Settings | null; error: Failure | null; readError: Failure | null; saving: boolean } = { settings: null, error: null, readError: null, saving: false }
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 const emit = (patch: Partial<typeof state>) => { state = { ...state, ...patch }; for (const listener of listeners) listener() }
 let revision = 0
 export const latestSettings = () => state.settings
 export const latestError = () => state.error
+export const latestReadError = () => state.readError
 
 /** The last document the daemon confirmed; the page shows it plus the writes still in flight. */
 let confirmed: Settings | null = null
@@ -60,7 +61,7 @@ export function setProviderEnabled(kind: ProviderKind, enabled: boolean) {
 }
 
 /** Adopt a settings document the daemon just returned (another surface changed it). */
-export function setSettings(settings: Settings) { revision++; emit({ settings, error: null }) }
+export function setSettings(settings: Settings) { revision++; emit({ settings, error: null, readError: null }) }
 
 /** Read the daemon's settings again (a page whose values another surface may have changed, like "Always allow" on an approval). */
 export async function refreshSettings() {
@@ -69,8 +70,22 @@ export async function refreshSettings() {
   const at = revision
   try {
     const settings = await client.call('settings.get', {})
-    if (getClient() === client && revision === at) emit({ settings, error: null })
+    if (getClient() === client && revision === at) emit({ settings, error: null, readError: null })
   } catch { /* the page keeps what it has */ }
+}
+
+/** Retry the initial settings read after a failure, clearing the error so skeletons show while waiting. */
+export async function retrySettingsRead() {
+  const client = getClient()
+  if (!client) return
+  emit({ readError: null })
+  const at = revision
+  try {
+    const settings = await client.call('settings.get', {})
+    if (getClient() === client && revision === at) emit({ settings, error: null, readError: null })
+  } catch (error) {
+    if (getClient() === client) emit({ readError: failure('read the settings', error) })
+  }
 }
 
 export function useSettings() { return useSyncExternalStore(subscribe, () => state) }
@@ -83,17 +98,18 @@ export function useSettingsConnection() {
     if (!client || status !== 'open') return
     let live = true
     const at = revision
+    emit({ readError: null })
     const off = client.onNotification('settings.changed', (params) => {
       const settings = (params as { settings?: Settings })?.settings
       if (!live || !settings) return
       revision++
       // Our own write echoes back before it resolves; while writes are in flight the page keeps its newer document.
       if (inFlight) confirmed = settings
-      else emit({ settings, error: null })
+      else emit({ settings, error: null, readError: null })
     })
     void client.call('settings.get', {}).then((settings) => {
-      if (live && revision === at) emit({ settings, error: null })
-    }, (error) => { if (live) emit({ error: failure('read the settings', error) }) })
+      if (live && revision === at) emit({ settings, error: null, readError: null })
+    }, (error) => { if (live) emit({ readError: failure('read the settings', error) }) })
     return () => { live = false; off() }
   }, [status])
 }

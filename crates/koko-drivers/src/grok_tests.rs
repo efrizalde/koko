@@ -476,18 +476,18 @@ async fn a_load_finishes_when_answered_or_once_its_replay_goes_quiet_and_never_h
     let gap = Duration::from_secs(2);
     let timeout = Duration::from_secs(90);
     let last = std::sync::Mutex::new(None);
-    assert_eq!(await_session_load(async { 7 }, &last, Some(gap), Some(timeout)).await, LoadOutcome::Answered(7));
+    assert_eq!(await_session_load(async { 7 }, &last, Some(gap), Some(timeout), None).await, LoadOutcome::Answered(7));
 
     // Replayed, then silent: done after the quiet gap, long before the timeout.
     *last.lock().unwrap() = Some(tokio::time::Instant::now());
     let started = tokio::time::Instant::now();
-    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout)).await, LoadOutcome::ReplayIdle);
+    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout), None).await, LoadOutcome::ReplayIdle);
     assert!(started.elapsed() < Duration::from_secs(3));
 
     // Nothing replayed and no answer: give up at the timeout.
     let last = std::sync::Mutex::new(None);
     let started = tokio::time::Instant::now();
-    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout)).await, LoadOutcome::TimedOut);
+    assert_eq!(await_session_load(std::future::pending::<()>(), &last, Some(gap), Some(timeout), None).await, LoadOutcome::TimedOut);
     assert!(started.elapsed() >= timeout);
 }
 
@@ -998,7 +998,7 @@ async fn a_flooded_backlog_never_stalls_permission_answers_or_cancellation() {
 #[test]
 fn missing_binary_hint_names_the_shell_command_and_keeps_the_website_on_windows() {
     assert_eq!(install_hint_for(false), "Install Grok Build with: curl -fsSL https://x.ai/cli/install.sh | bash, then restart Koko.");
-    assert_eq!(install_hint_for(true), "Install Grok Build from https://x.ai/cli, then restart Koko.");
+    assert_eq!(install_hint_for(true), "Install Grok Build in PowerShell with: irm https://x.ai/cli/install.ps1 | iex, then restart Koko.");
 }
 
 /// An empty Grok model list says why, and the provider stays available for its configured model.

@@ -12,6 +12,17 @@ const status = (...models: [id: string, resolved: string, name: string][]) => ({
 const before = status(['opus', 'claude-opus-5-5', 'Claude Opus 5.5'])
 const after = status(['opus', 'claude-opus-5-6', 'Claude Opus 5.6'], ['claude-opus-5-5', 'claude-opus-5-5', 'Claude Opus 5.5'])
 
+test('a Grok Build id reads as a name before its catalog loads', () => {
+  expect(modelNameIn([], 'grok-4.7[context=500000,fast=true]')).toBe('Grok 4.7')
+  expect(modelNameIn([], 'composer-2.5')).toBe('Composer 2.5')
+  expect(modelNameIn([], 'grok-4.7-high-fast')).toBe('grok-4.7-high-fast')
+})
+
+test('a Muse Code id reads as a name before its catalog loads', () => {
+  expect(modelNameIn([], 'muse-spark-1.3')).toBe('Muse Spark 1.3')
+  expect(modelNameIn([], 'muse-spark-1.3[x=1]')).toBe('muse-spark-1.3[x=1]')
+})
+
 describe('threadModels', () => {
   const data = { providers: [before], remote: {}, catalog: { key: threadCatalogKey('t1', claude), status: after } }
 

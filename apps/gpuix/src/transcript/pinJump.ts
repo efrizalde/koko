@@ -5,11 +5,14 @@ import { useSyncExternalStore } from 'react'
 import type { MessagePin } from '../../../../packages/koko-client/src/types.ts'
 import type { TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
 import { usePaneId } from '../state.ts'
-import type { FindRowInfo } from '../find/jump.ts'
+import { turnHolds, type FindRowInfo } from '../find/jump.ts'
+
+/** A jump target: a pin (message id known), or a saved excerpt's message seq (#312). */
+export type JumpTarget = Pick<MessagePin, 'seq'> & Partial<MessagePin>
 
 export interface PinJump {
   threadId: string
-  pin: MessagePin
+  pin: JumpTarget
   generation: number
 }
 
@@ -17,8 +20,16 @@ const jumps = new Map<string, PinJump>()
 const listeners = new Set<() => void>()
 let generation = 0
 
-export function requestPinJump(paneId: string, threadId: string, pin: MessagePin) {
+export function requestPinJump(paneId: string, threadId: string, pin: JumpTarget) {
   jumps.set(paneId, { threadId, pin, generation: ++generation })
+  for (const listener of listeners) listener()
+}
+
+// A Settings round trip remounts the pane. A completed jump must not
+// override its saved scroll position, or clear a newer request.
+export function finishPinJump(paneId: string, jump: PinJump) {
+  if (jumps.get(paneId) !== jump) return
+  jumps.delete(paneId)
   for (const listener of listeners) listener()
 }
 
@@ -42,10 +53,10 @@ export function turnHoldsPin(turn: TurnGroup, messageId: string): boolean {
  * The row to reveal for a pin: for an answer, its first rendered piece (the
  * main row is the prompt and work above it); otherwise the turn's main row.
  */
-export function pinRowIndex(rows: readonly FindRowInfo[], pin: MessagePin): number {
-  const turnAt = rows.findIndex((row) => row.main && turnHoldsPin(row.turn, pin.message_id))
+export function pinRowIndex(rows: readonly FindRowInfo[], pin: JumpTarget): number {
+  const turnAt = rows.findIndex((row) => row.main && (pin.message_id ? turnHoldsPin(row.turn, pin.message_id) : turnHolds(row.turn, pin.seq)))
   if (turnAt < 0) return -1
-  if (pin.role === 'assistant') {
+  if (pin.role === 'assistant' || (!pin.message_id && rows[turnAt]!.turn.answer?.seq === pin.seq)) {
     for (let i = turnAt + 1; i < rows.length && rows[i]!.turn === rows[turnAt]!.turn; i++) {
       if (rows[i]!.answer) return i
     }

@@ -1,9 +1,12 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
 import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { visibleTurnRecap } from '../../../../packages/koko-client/src/turnRecap.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
@@ -21,7 +24,8 @@ import { beginThreadDrag, trackThreadDrag, consumeThreadDrag, finishSplitDrag } 
 import { copyText } from '../transcript/store.ts'
 import { threadCopyReference } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { showDialog } from '../dialogs/store.ts'
-import { addGroup, addRepository } from '../groups/add.ts'
+import { addGroup, addRepository, cloneProject, cloneSupported } from '../groups/add.ts'
+import { CLONE_COPY } from '../../../../packages/koko-client/src/projectClone.ts'
 import { useGroupsSupported } from '../groups/store.ts'
 import { GROUP_COPY, groupRowLabel, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
 import { RepoBadge } from '../groups/RepoBadge.tsx'
@@ -30,6 +34,8 @@ import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
 import { dropFilesOnRow } from './fileDrop.ts'
 import { nameIsTruncated } from './projectNameTooltip.ts'
+import { threadHasProblem } from '../../../../packages/koko-client/src/threadProblem.ts'
+import { threadStatusLabel } from './statusLabel.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
 // `lib/kit/sidebarRowStyles.ts`). Rows are 28px with an 8px radius, 14px text,
@@ -45,7 +51,6 @@ import { childState, canStopDelegation } from '../../../../packages/koko-client/
 import { SUBAGENT_SIDEBAR_HOLD_MS, subagentThreadPhase, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread, type ThreadActivityState } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, togglePin, updateThread, wakeThread } from '../nav/actions.ts'
 import { isSnoozed, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
 import { SnoozeMenuItems } from './snoozeMenu.tsx'
@@ -82,6 +87,7 @@ import { pressRow } from '../shell/motion.ts'
 import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
+import { worktreeFoldKey } from './worktreeGroups.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** `DisclosureChevron`: a chevron that turns down with its content (220 ms, `motion/Chevron.tsx`). Rows re-export it for their callers. */
@@ -172,7 +178,8 @@ const focusRing = highlightRing
 
 /**
  * Roving focus for one row: only the cursor row is tabbable, focus leases the
- * row so the windowed list keeps it mounted, F2 renames and Shift+F10 (or the
+ * row so the windowed list keeps it mounted, the Rename chord (F2 by
+ * default) renames and Shift+F10 (or the
  * context-menu key) opens the row's menu; everything else goes to the list.
  * While the row's rename field is open the field keeps its keys.
  */
@@ -189,7 +196,8 @@ function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { ren
       onBlur: () => setFocused(false),
       onKeyDown: (e: RowKeyEvent) => {
         if (!active || !kb) return
-        if (e.key === 'f2' && actions.rename) { actions.rename(); return }
+        const renameChord = commandChord('rename-thread')
+        if (renameChord && chordMatches(renameChord, e) && actions.rename) { actions.rename(); return }
         if (e.key === 't' && !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && actions.tags) { actions.tags(); return }
         if (((e.key === 'f10' && e.modifiers?.shift) || e.key === 'contextmenu') && actions.menu) { actions.menu(); return }
         kb.onKey(rowKey, e)
@@ -230,23 +238,34 @@ type GlyphState = 'pending' | 'working' | 'failed' | 'monitoring' | 'unread' | '
  * the way `IconSwap` does (the old glyph shrinks and blurs out while the new one grows in, 250 ms), and a failed or unread dot that
  * appears after the row first rendered also pops, like "Pending". The box keeps its size, so the swap never moves the row.
  */
-export function StatusGlyph({ status, activity, unread, pinned = false }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean }) {
+export function StatusGlyph({ status, activity, unread, pinned = false, badge, problem = false, tipOpen }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean; badge?: string | null; problem?: boolean; tipOpen?: boolean }) {
   const t = useTheme()
-  const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
+  const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : problem || status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
   // Every state owns a silhouette, not a dot told apart by colour alone:
   // hourglass waits, octagon failed, radar watches, envelope is unread.
   const glyph =
     state === 'pending' ? <Icon source={N.statusPending} size={13} color={amberText(t)} />
-    : state === 'working' ? <MatrixLoader cycle={1600} />
+    : state === 'working' ? <WorkingGlyph />
     : state === 'failed' ? <Icon source={N.statusFailed} size={13} color={t.red} />
     : state === 'monitoring' ? <Icon source={N.statusMonitoring} size={13} color={muted(t, 0.75)} />
     : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : state === 'pinned' ? <Icon source={N.pinFilled} size={12} color={muted(t, 0.34)} />
     : null
-  return (
+  const label = threadStatusLabel(status, activity, unread, pinned, badge, problem)
+  const box = (
     <SwapOnChange kind="icon" active={state} style={{ width: 15, height: 15 }}>
       {glyph}
     </SwapOnChange>
+  )
+  if (!label || state === 'none') return box
+  // The glyph is never icon-only: its words ride a tooltip on hover (or while
+  // its row holds keyboard focus) and an accessible name of its own.
+  return (
+    <Tip label={label} size={15} open={tipOpen}>
+      <div aria-label={label} style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        {box}
+      </div>
+    </Tip>
   )
 }
 
@@ -336,7 +355,8 @@ function AddProjectButton() {
   const groups = useGroupsSupported()
   const [open, setOpen] = useState(false)
   useSidebarRowLease(open)
-  if (!groups) return <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
+  const clone = cloneSupported()
+  if (!groups && !clone) return <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
   return (
     <Menu
       open={open}
@@ -347,7 +367,8 @@ function AddProjectButton() {
       trigger={() => <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip={open ? undefined : 'Add project'} active={open} />}
     >
       <MenuItem id="repository" testId="add-project-repository" icon={N.folder} motion="addRepository" label={GROUP_COPY.addMenuRepository} description={GROUP_COPY.addMenuRepositoryDetail} onSelect={() => void addRepository(renderer)} />
-      <MenuItem id="group" testId="add-project-group" icon={N.folders} motion="addGroup" label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />
+      {groups && <MenuItem id="group" testId="add-project-group" icon={N.folders} motion="addGroup" label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />}
+      {clone && <MenuItem id="clone" testId="add-project-clone" icon={A.cloneRepository} motion="cloneRepository" label={CLONE_COPY.menu} description={CLONE_COPY.menuDetail} onSelect={cloneProject} />}
     </Menu>
   )
 }
@@ -391,6 +412,7 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
   const hideEmptyProjects = useNav((s) => s.hideEmptyProjects)
+  const groupByWorktree = useNav((s) => s.groupByWorktree)
   const threads = useApp((s) => s.threads)
   const unread = useNav((s) => s.unread)
   // Fixed in the header either way, dimmed when a sweep would clear nothing:
@@ -461,6 +483,8 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
                   <MenuSeparator />
                   <MenuCheckboxItem id="hide-empty-projects" testId="filter-hide-empty-projects" label="Hide empty projects" checked={hideEmptyProjects}
                     onCheckedChange={(checked) => setNav({ hideEmptyProjects: checked })} />
+                  <MenuCheckboxItem id="group-by-worktree" testId="filter-group-by-worktree" label="Group by worktree" checked={groupByWorktree}
+                    onCheckedChange={(checked) => setNav({ groupByWorktree: checked })} />
                 </>
               )}
               {agents.length > 1 && (
@@ -855,6 +879,36 @@ function TagChips({ thread }: { thread: Thread }) {
   )
 }
 
+/**
+ * "Compare 1 of 3" with tabular digits: GPUIX text has no font-variant-numeric, so each digit
+ * sits in a fixed cell (the Elapsed pattern) and the run number pads to the total's digit
+ * count. Every row of a set then reserves the same label width, so identical titles truncate
+ * identically; the label itself never truncates, since it tells same-title runs apart.
+ */
+function CompareLabel({ label, color, testId }: { label: string; color: string; testId: string }) {
+  const match = label.match(/^Compare (\d+) of (\d+)$/)
+  if (!match) return <div testId={testId} style={{ display: 'flex', flexShrink: 0 }}><Label color={color} size={11}>{label}</Label></div>
+  const [, index, total] = match as unknown as [string, string, string]
+  const digits = (text: string, pad: number) => (
+    <>
+      {Array.from({ length: pad }, (_, i) => <div key={`pad-${i}`} style={{ width: 7, flexShrink: 0 }} />)}
+      {[...text].map((digit, i) => (
+        <div key={i} style={{ display: 'flex', justifyContent: 'center', width: 7, flexShrink: 0 }}>
+          <Label color={color} size={11}>{digit}</Label>
+        </div>
+      ))}
+    </>
+  )
+  return (
+    <div testId={testId} style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{'Compare '}</Label>
+      {digits(index, total.length - index.length)}
+      <Label color={color} size={11} style={{ flexShrink: 0 }}>{' of '}</Label>
+      {digits(total, 0)}
+    </div>
+  )
+}
+
 export const ThreadRow = memo(function ThreadRow({
   thread,
   depth,
@@ -864,6 +918,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject,
   activityProjectName,
   settle,
+  compareLabel,
   last = false,
   rails = 0,
   selected,
@@ -882,6 +937,7 @@ export const ThreadRow = memo(function ThreadRow({
   activityProject?: Project | null
   activityProjectName?: string
   settle?: 'settle' | 'reopen'
+  compareLabel?: string
   last?: boolean
   rails?: number
   selected: boolean
@@ -941,7 +997,15 @@ export const ThreadRow = memo(function ThreadRow({
   // apart from the unread dot; it stays until the mention is seen or dismissed.
   const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
-  const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
+  const problem = threadHasProblem(thread)
+  const snoozed = isSnoozed(thread)
+  // The latest turn's recap (#178), only while the thread needs attention for it: unseen, failed or waiting.
+  // The pending badge, the snooze wake time, damage and a running turn each name the state already, so they win.
+  const recapLine = visibleTurnRecap(thread.recap ?? undefined, unread || !!badge || thread.status === 'failed', !!badge || snoozed || problem || thread.status === 'running' || activity === 'working')
+  const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
+  // Spoken once: a shown recap already says Failed or that the turn finished unseen.
+  const spokenStatus = recapLine && (statusLabel === 'Failed' || statusLabel === 'Unread') ? (thread.pinned ? 'Pinned' : null) : statusLabel
+  const hasGlyph = thread.status !== 'idle' || problem || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
   const dim = settle === 'reopen' && !selected && !hover && !rowFocus.focused && !renaming
   const secondary = dim ? settledInk(t) : t.textSecondary
@@ -971,7 +1035,8 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', snoozed ? `Snoozed ${wakeLabel(thread)}` : '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-description={spokenStatus ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -1056,14 +1121,22 @@ export const ThreadRow = memo(function ThreadRow({
               </div>
             )}
             {!renaming && !tagging && <TagChips thread={thread} />}
-            {!renaming && !tagging && isSnoozed(thread) && (
-              <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
+            {!renaming && !tagging && snoozed && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
                 {`Snoozed ${wakeLabel(thread)}`}
               </Label>
             )}
-            {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
+            {recapLine && !renaming && !tagging && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
+                {recapLine}
+              </Label>
+            )}
+            {compareLabel && !renaming && !tagging && (
+              <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
+            )}
+            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
             {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
+              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
                 {badge}
               </Label>
             )}
@@ -1107,7 +1180,7 @@ export const ThreadRow = memo(function ThreadRow({
         {!reveal && (
           <div style={{ position: 'absolute', top: 0, bottom: activityView ? 18 : 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
             <FadeBack play={wasRevealed} style={{ width: 15 }}>
-              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} />
+              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} problem={problem} tipOpen={rowFocus.focused ? true : undefined} />
             </FadeBack>
           </div>
         )}
@@ -1124,7 +1197,7 @@ export const ThreadRow = memo(function ThreadRow({
                 testId={`pin-${thread.id}`}
                 onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
-              {isSnoozed(thread) ? (
+              {snoozed ? (
                 <SidebarIconButton icon={N.wake} motion="wake" size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
                   onClick={() => void wakeThread(thread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: thread.project_id }))} />
               ) : settleAction ? (
@@ -1341,9 +1414,9 @@ export const ChildRow = memo(function ChildRow({
           <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
             {/* A little quieter than its parent, so the parent stays dominant. */}
             <MarqueeLabel hover={hover} text={thread.title || (delegated ? 'Agent' : 'Subagent')} color={dim ? settledInk(t) : selected ? t.text : ink(t, 0.82)} />
-            {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
+            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
             {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
+              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
                 {badge}
               </Label>
             )}
@@ -1389,7 +1462,7 @@ export const ChildRow = memo(function ChildRow({
             <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
           )}
           {canStopDelegation(thread) && (
-            <MenuItem id="stop-delegated" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'threads.interrupt', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+            <MenuItem id="stop-delegated" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'threads.interrupt', { thread_id: thread.id, seen_through: thread.last_seq }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
           )}
           {delegated && <MenuItem id="archive" icon={N.archive} motion="archive" label="Archive" onSelect={() => void archiveThread(thread.id)} />}
         </ContextMenu>
@@ -1447,6 +1520,42 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
 })
 
 /** The Older group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
+/** Fold or unfold one worktree cluster (#267); the choice is kept across restarts. */
+export function toggleWorktreeFold(projectId: string, cluster: string) {
+  markDisclosure()
+  const key = worktreeFoldKey(projectId, cluster)
+  const folded = { ...getNav().worktreeFolded }
+  if (folded[key]) delete folded[key]
+  else folded[key] = true
+  setNav({ worktreeFolded: folded })
+}
+
+/** A worktree's cluster heading inside its project: the branch, and how many chats run there. */
+export const WorktreeRow = memo(function WorktreeRow({ rowKey, projectId, cluster, label, count, open, kb, cursorFocused }: { rowKey: string; projectId: string; cluster: string; label: string; count: number; open: boolean; kb?: RowKeyboard; cursorFocused?: boolean }) {
+  const t = useTheme()
+  const rowFocus = useRowFocus(kb, rowKey, {}, cursorFocused)
+  const chats = count === 1 ? '1 chat' : `${count} chats`
+  return (
+    <div style={{ paddingTop: 2, ...INSET }}>
+      <div
+        testId={`worktree-${projectId}-${label}`}
+        ref={(el) => kb?.registerRef(rowKey, el)}
+        {...rowFocus.props}
+        aria-label={`Worktree ${label}, ${chats}, ${open ? 'expanded' : 'collapsed'}`}
+        onClick={() => toggleWorktreeFold(projectId, cluster)}
+        style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 28, paddingLeft: rowIndent(0), paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
+      >
+        <div style={markSlot}>
+          <Chevron open={open} size={12} color={muted(t, 0.65)} />
+        </div>
+        <Icon source={N.worktree} size={13} color={muted(t, 0.58)} />
+        <Label color={muted(t, 0.72)} truncate>{label}</Label>
+        {!open && <Label color={muted(t, 0.5)} size={12}>{String(count)}</Label>}
+      </div>
+    </div>
+  )
+})
+
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)

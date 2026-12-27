@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OLDER_AFTER_CHOICES, inOlder, olderAfter, splitOlder } from "../src/older.ts";
+import { ARCHIVE_SETTLED_AFTER_CHOICES, OLDER_AFTER_CHOICES, archiveSettledAfter, inOlder, olderAfter, splitOlder } from "../src/older.ts";
 
 const thread = (id, extra = {}) => ({ id, status: "idle", pinned: false, last_seq: 10, updated_at: "2026-10-24T10:00:00Z", ...extra });
 const older = (id, extra = {}) => thread(id, { older_at: "2026-11-01T00:00:00Z", ...extra });
@@ -39,4 +39,11 @@ test("the auto-settle setting defaults to 7 days and offers short and long choic
   assert.equal(olderAfter({}), "seven_days");
   assert.equal(olderAfter({ older_after: "never" }), "never");
   assert.deepEqual(OLDER_AFTER_CHOICES.map((c) => c.label), ["Never", "30 minutes", "2 hours", "1 day", "3 days", "7 days", "30 days"]);
+});
+
+test("archiving settled threads is off unless a time is picked", () => {
+  assert.equal(archiveSettledAfter(null), "never");
+  assert.equal(archiveSettledAfter({}), "never");
+  assert.equal(archiveSettledAfter({ archive_settled_after: "thirty_days" }), "thirty_days");
+  assert.deepEqual(ARCHIVE_SETTLED_AFTER_CHOICES.map((c) => c.value), ["never", "seven_days", "thirty_days", "ninety_days"]);
 });

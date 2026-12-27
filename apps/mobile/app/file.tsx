@@ -14,6 +14,8 @@ import { addContext, seedComposerText } from "../src/state/draft";
 import { capFileQuoteText, fileQuoteLabel, serializeFileQuote } from "../../../packages/koko-client/src/quoteText";
 import { useLists } from "../src/state/useLists";
 import { useDownload } from "../src/features/Download";
+import { PdfViewerBody, sharePdf } from "../src/features/PdfViewer";
+import { isPdfFile } from "../../../packages/koko-client/src/mediaTypes";
 import { HeaderActions, type HeaderButton } from "../src/ui/ActionMenu";
 import { Alert, confirm } from "../src/ui/Alert";
 import { Markdown } from "../src/ui/Markdown";
@@ -60,13 +62,15 @@ export default function FileScreen() {
   const name = path.split("/").at(-1) ?? "File";
   const language = path.split(".").at(-1)?.toLowerCase() ?? "";
   const markdown = /^(md|mdx|markdown)$/.test(language);
+  const pdf = isPdfFile(path);
   const dirty = editing && !!file && text !== file.content;
-  const editable = !!file && !file.binary && !file.truncated;
+  const editable = !pdf && !!file && !file.binary && !file.truncated;
   const read = () =>
     thread
       ? rpc("threads.files.read", { thread_id: threadId!, path, max_bytes: MAX_BYTES })
       : rpc("files.read", { project_id: projectId, path, max_bytes: MAX_BYTES });
   useEffect(() => {
+    if (pdf) return;
     let alive = true;
     setError("");
     setFile(undefined);
@@ -80,7 +84,7 @@ export default function FileScreen() {
     return () => {
       alive = false;
     };
-  }, [projectId, threadId, scope, path, retry]);
+  }, [pdf, projectId, threadId, scope, path, retry]);
 
   async function save(overwrite = false, convertToUtf8 = false) {
     if (!file) return;
@@ -168,7 +172,25 @@ export default function FileScreen() {
     ? [
         { title: "Save", prominent: true, disabled: !dirty || saving, onPress: () => void save() },
       ]
-    : [
+    : pdf
+      ? [
+          ...(ownerId && originalPath
+            ? [{
+                icon: "square.and.arrow.up" as const,
+                label: "Open in another app",
+                onPress: () => void sharePdf({ threadId: ownerId, path: originalPath, name }),
+              }]
+            : []),
+          {
+            icon: "arrow.down.circle",
+            label: downloading ? "Downloading" : "Download",
+            disabled: downloading || !(ownerId && originalPath),
+            onPress: () => {
+              if (ownerId && originalPath) void download({ name, threadId: ownerId, path: originalPath });
+            },
+          },
+        ]
+      : [
         {
           icon: "arrow.down.circle",
           label: downloading ? "Downloading" : "Download",
@@ -257,7 +279,11 @@ export default function FileScreen() {
           )}
           <ErrorBanner error={error} onRetry={editing ? undefined : () => setRetry((n) => n + 1)} />
         </View>
-        {editing ? (
+        {pdf ? (
+          <View style={{ flex: 1 }}>
+            <PdfViewerBody threadId={ownerId} path={originalPath} name={name} />
+          </View>
+        ) : editing ? (
           <TextInput
             value={text}
             onChangeText={setText}

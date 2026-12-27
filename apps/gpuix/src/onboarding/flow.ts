@@ -4,9 +4,15 @@ import { load, save } from '../shell/persist.ts'
 import { createStore } from './store.ts'
 import { isReturningUser, shouldOnboard, type GateInput } from './model.ts'
 
-export type SceneId = 'hero' | 'agents' | 'projects' | 'prefs'
-export const SCENE_ORDER: readonly SceneId[] = ['hero', 'agents', 'projects', 'prefs']
-export const SCENE_TITLE: Record<Exclude<SceneId, 'hero'>, string> = { agents: 'Agents', projects: 'Projects', prefs: 'Preferences' }
+export type SceneId = 'hero' | 'agents' | 'projects' | 'style' | 'connect'
+export const SCENE_ORDER: readonly SceneId[] = ['hero', 'agents', 'projects', 'style', 'connect']
+export const STEP_SCENES: readonly Exclude<SceneId, 'hero'>[] = ['agents', 'projects', 'style', 'connect']
+export const SCENE_TITLE: Record<Exclude<SceneId, 'hero'>, string> = {
+  agents: 'Agents & Tools',
+  projects: 'Projects & Workflow',
+  style: 'Look & Feel',
+  connect: 'Connect',
+}
 
 /** How the flow ended, which the app's first screen and the toast read. */
 export type HandoffKind = 'built' | 'later' | 'free'
@@ -22,7 +28,9 @@ interface Flow {
   scene: SceneId
   /** +1 forward, -1 back: which way the scenes push. */
   dir: 1 | -1
-  /** The hero's one-time setpiece has played (it never replays on Back). */
+  /** Steps the user has already passed through, for checkmarks in the top stepper. */
+  visited: Partial<Record<SceneId, boolean>>
+  /** The hero's one-time entrance has played (it never replays on Back). */
   introPlayed: boolean
   /** Set when the flow ends: the real app is on screen and this run never opens it again. */
   finished: boolean
@@ -32,7 +40,17 @@ interface Flow {
   shellReady: boolean
   handoff: Handoff | null
 }
-const INITIAL: Flow = { open: false, scene: 'hero', dir: 1, introPlayed: false, finished: false, releasing: false, shellReady: false, handoff: null }
+const INITIAL: Flow = {
+  open: false,
+  scene: 'hero',
+  dir: 1,
+  visited: {},
+  introPlayed: false,
+  finished: false,
+  releasing: false,
+  shellReady: false,
+  handoff: null,
+}
 export const flow = createStore<Flow>(INITIAL)
 
 const KEY = 'koko.onboarding.completed'
@@ -41,7 +59,6 @@ let completedCache: boolean | null = null
 /** `onboarding.completed`: finished or skipped once on this environment. */
 export const isCompleted = () => (completedCache ??= readCompleted())
 function readCompleted() {
-  // A pre-release build kept a Get-started card's state here; the card is gone, so is its key.
   save('koko.getstarted', undefined)
   return load<boolean>(KEY, false)
 }
@@ -62,9 +79,13 @@ export function wantsOnboarding(input: Omit<GateInput, 'completed' | 'forced'>):
   return shouldOnboard({ ...input, completed: isCompleted(), forced: FORCED })
 }
 
-/** Called from an effect when the gate first says yes. */
-/** `KOKO_ONBOARDING_SCENE=agents|projects|prefs`: start on a later scene (screenshots, development). */
-const START = (['agents', 'projects', 'prefs'] as const).find((id) => id === process.env.KOKO_ONBOARDING_SCENE)
+/** `KOKO_ONBOARDING_SCENE=agents|projects|style|prefs|connect`: start on a later scene (screenshots, development). */
+function resolveStartScene(raw: string | undefined): SceneId | undefined {
+  if (raw === 'prefs') return 'style'
+  return (['agents', 'projects', 'style', 'connect'] as const).find((id) => id === raw)
+}
+const START = resolveStartScene(process.env.KOKO_ONBOARDING_SCENE)
+
 export function openFlow() {
   if (!flow.get().open) flow.set({ ...INITIAL, open: true, ...(START ? { scene: START, introPlayed: true } : {}) })
 }
@@ -77,8 +98,12 @@ export function noteReturningUser(input: Pick<GateInput, 'projects' | 'threads'>
 export function go(scene: SceneId) {
   const state = flow.get()
   if (state.scene === scene) return
-  flow.set({ scene, dir: SCENE_ORDER.indexOf(scene) >= SCENE_ORDER.indexOf(state.scene) ? 1 : -1 })
+  const fromIdx = SCENE_ORDER.indexOf(state.scene)
+  const toIdx = SCENE_ORDER.indexOf(scene)
+  const visited = { ...state.visited, [state.scene]: true }
+  flow.set({ scene, dir: toIdx >= fromIdx ? 1 : -1, visited, introPlayed: true })
 }
+
 /**
  * Move from `from` to `to`, and only while `from` is the scene on screen. A button that is pressed twice (a double click, a key
  * repeat, a click and ⌘↵ together) moves once, and a late press from a scene that has already gone is ignored.
@@ -89,11 +114,6 @@ export function goFrom(from: SceneId, to: SceneId): boolean {
   return true
 }
 
-/**
- * The welcome fades out once the shell mounted under it has drawn and settled (`shellReady`), not after a fixed head start: the
- * mount and the app's first draws cost 20–35 ms each, and landing in the fade they were its stutter. If no frame is reported (a
- * hidden window, a stock addon) or the app keeps drawing, it fades after this long anyway.
- */
 export const RELEASE_MAX_MS = 900
 
 let releaseTimer: ReturnType<typeof setTimeout> | undefined
@@ -108,13 +128,20 @@ export function resetFlow() {
   flow.reset(INITIAL)
 }
 
+/** Reopen onboarding cleanly from Settings › About at Welcome (`hero`), leaving saved user data intact. */
+export function reopenFlow() {
+  clearTimeout(releaseTimer)
+  stopReleaseWait?.()
+  stopReleaseWait = undefined
+  flow.set({ ...INITIAL, open: true, scene: 'hero' })
+}
+
 /** End the flow: the app is mounted under the welcome, then the welcome dissolves into it. `finished` keeps it from reopening this run. */
 export function finishFlow(kind: HandoffKind, projectId: string | null) {
   if (flow.get().releasing || flow.get().finished) return
   markCompleted()
   flow.set({ releasing: true, shellReady: false })
   const dissolve = () => {
-    // Frame-cost runs (`scripts/onboarding-perf.ts`) split the handoff here: before it the welcome is still opaque.
     if (process.env.KOKO_FRAME_COSTS) console.error('[koko-onboarding] fade')
     clearTimeout(releaseTimer)
     stopReleaseWait?.()

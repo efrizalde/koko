@@ -4,6 +4,7 @@
 // surface below, so there is no second picker or Open button to keep in
 // step. Pages append as the reader scrolls; search runs in the daemon
 // over the unfiltered walk, so matches keep their branch lanes.
+import { Working } from '../kit/Working.tsx'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { GitLogEntry } from '../../../../packages/koko-client/src/types.ts'
@@ -14,12 +15,14 @@ import { Button } from '../kit/Button.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
-import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, HISTORY_PAGE, HISTORY_ROW_HEIGHT } from './commitHistory.ts'
+import { commitBody, commitDetail, commitMeta, graphSvg, graphWidth, historySpoken, HISTORY_PAGE, HISTORY_ROW_HEIGHT } from './commitHistory.ts'
 
 type Scope = 'current' | 'all'
 
-export function CommitHistory({ threadId, selected, onSelect, refreshKey, height }: {
+export function CommitHistory({ threadId, rootId, selected, onSelect, refreshKey, height }: {
   threadId: string
+  /** One of the chat's additional Git folders (#997); absent reads the main checkout. */
+  rootId?: string | null
   selected: string
   onSelect: (commit: GitLogEntry) => void
   /** Bumped by the diff pane when the workspace changes under the history. */
@@ -34,6 +37,12 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
   const [commits, setCommits] = useState<GitLogEntry[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
+  // Which walk the loaded commits belong to, as a thread, root, scope,
+  // and query key. The spoken count waits until it matches the walk on
+  // screen, so the debounce handoff render, where the new query has
+  // landed but the fresh walk has not started, cannot speak the
+  // previous count under the new query.
+  const [settledWalk, setSettledWalk] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
   const listRef = useRef<PublicInstance | null>(null)
   const request = useRef(0)
@@ -53,10 +62,12 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     const client = threadClientOrNull(threadId)
     if (!client) return
     const mine = ++request.current
+    const walk = JSON.stringify([threadId, rootId ?? '', state.current.scope, state.current.debounced])
     setLoading(true)
     try {
       const result = await client.call('git.log', {
         thread_id: threadId,
+        ...(rootId ? { root_id: rootId } : {}),
         limit,
         offset,
         all_branches: state.current.scope === 'all',
@@ -70,6 +81,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
         const seen = new Set(previous.map((commit) => commit.hash))
         return [...previous, ...result.commits.filter((commit) => !seen.has(commit.hash))]
       })
+      setSettledWalk(walk)
       if (!append && offset === 0) {
         if (!state.current.debounced && result.commits[0]) {
           const first = result.commits[0]
@@ -89,7 +101,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     } finally {
       if (request.current === mine) setLoading(false)
     }
-  }, [threadId, onSelect])
+  }, [threadId, rootId, onSelect])
 
   // Scope and search restart the walk from the newest match. Clearing a
   // search restores the reader's place in the full graph.
@@ -110,7 +122,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
       scrollTo(index >= 0 ? index : restore.index)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, debounced, threadId])
+  }, [scope, debounced, threadId, rootId])
 
   // The workspace changed (a turn landed, a commit was made here):
   // reload as much as the reader had loaded and keep their place.
@@ -133,7 +145,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     const timer = setInterval(() => {
       const client = threadClientOrNull(threadId)
       if (!client || state.current.loading) return
-      void client.call('git.log', { thread_id: threadId, limit: 1, all_branches: state.current.scope === 'all' }).then((result) => {
+      void client.call('git.log', { thread_id: threadId, ...(rootId ? { root_id: rootId } : {}), limit: 1, all_branches: state.current.scope === 'all' }).then((result) => {
         const first = result.commits[0]
         const next = first ? `${first.hash}:${(first.refs ?? []).join(',')}:${first.is_head ? 'head' : ''}` : ''
         if (!next || next === signature.current) return
@@ -148,7 +160,7 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
       }, () => { /* the next probe retries */ })
     }, 5000)
     return () => clearInterval(timer)
-  }, [threadId, load, scrollTo])
+  }, [threadId, rootId, load, scrollTo])
 
   const onVisibleRange = useCallback((event: { startIndex?: number; endIndex?: number }) => {
     if (event.startIndex != null) anchor.current = event.startIndex
@@ -163,7 +175,13 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     if (next) { onSelect(next); scrollTo(from + delta) }
   }, [onSelect, scrollTo])
 
-  return <div testId="commit-history" style={{ display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+  // One shared empty line, so the spoken form cannot drift from the visible one.
+  const emptyText = debounced ? `No commits match “${debounced}”.` : 'No commits yet.'
+  const walk = JSON.stringify([threadId, rootId ?? '', scope, debounced])
+  const spoken = historySpoken({ query, debounced, allBranches: scope === 'all', count: commits.length, hasMore, pending: settledWalk !== walk, failed: error != null, emptyText })
+
+  return <div testId="commit-history" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+    <div testId="history-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
       <div style={{ flexGrow: 1, minWidth: 0 }}>
         <SearchField label="Search history" testId="history-search" value={query} onChange={setQuery} placeholder="Message, author, or hash" size="sm" width="100%" />
@@ -175,17 +193,17 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
     </div>
     {error != null
       ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height, justifyContent: 'center' }}>
-          <Label color={t.textSecondary} size={12}>{errorMessage(error)}</Label>
+          <div role="alert"><Label color={t.textSecondary} size={12}>{errorMessage(error)}</Label></div>
           <Button size="sm" variant="ghost" testId="history-retry" onClick={() => void load(0, HISTORY_PAGE, false)}>Retry</Button>
         </div>
       : commits.length === 0
         ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height }}>
-            <Label color={t.textSecondary} size={12} style={{ opacity: 0.7 }}>{loading ? 'Loading history…' : debounced ? `No commits match “${debounced}”.` : 'No commits yet.'}</Label>
+            {loading ? <Working size={12} label="Loading history" /> : <Label color={t.textSecondary} size={12} style={{ opacity: 0.7 }}>{emptyText}</Label>}
           </div>
         : <virtual-list {...PR_SCROLL_LAYOUT} overdraw={0} ref={listRef} testId="history-list" estimatedItemHeight={HISTORY_ROW_HEIGHT} onVisibleRange={onVisibleRange} style={{ height, width: '100%' }}>
             {commits.map((commit, index) => <HistoryRow key={commit.hash} commit={commit} index={index} width={width} selected={commit.hash === selected} onSelect={onSelect} onMove={move} />)}
             {hasMore && <div testId="history-more" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 28 }}>
-              <Label color={t.textTertiary} size={11}>{loading ? 'Loading…' : 'Scroll for older commits'}</Label>
+              {loading ? <Working size={11} label="Loading older commits" /> : <Label color={t.textTertiary} size={11}>Scroll for older commits</Label>}
             </div>}
           </virtual-list>}
     {selectedCommit && <div testId="history-detail" style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 8, paddingRight: 8 }}>

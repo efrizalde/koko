@@ -344,7 +344,9 @@ The two accent roles share Koko lime in dark mode and differ in light mode.
 - **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
   `#526d28` in light. It seeds the desktop chrome theme (links, focus
   ring derivation, status colours) and appears as the dark-mode primary
-  fill on mobile (`prominent`). It is Koko's identity colour.
+  fill on mobile (`prominent`). It is Koko's identity colour. With any
+  other desktop color theme, transcript waves and compaction marks use
+  that theme's accent instead.
 - **Interaction accent** (`accent`) uses Koko lime `#D8F795` in dark
   mode on desktop and mobile. Light mode keeps desktop blue `#0169CC`
   and mobile blue `#0969DA`. Use these for primary tints, selection,
@@ -478,6 +480,24 @@ their trigger corner; sheets slide with the platform drawer curve.
 (new messages, live tool rows, opened folds) animate; scrolling back
 through a transcript is still. Live labels shimmer; settled ones stop.
 
+**The Loading Rule.** Desktop and phone share one set of marks, chosen
+by what is waiting. A busy control or slot shows the ring, a quarter arc
+in the accent. A wait with words shows three sparkles beside its label,
+with no trailing dots. An agent, tool, or task at work shows a sparkle
+breathing in a ring. A first load shows breathing blocks in the shape of
+what is coming; on desktop only the thread adds the ring above them. A
+refresh arrow turns into the pixel ring. Known progress is a thin accent
+line. Connecting shows the pixel logo with light running through it on
+desktop and the pixel TV on the phone. Desktop adds pixel marks where
+the drawing says something: beside "Working for", the mark is what the
+agent is doing (read, search, run, edit, web, agents), and compacting,
+setting up a worktree, and uploading each own one. A new mark needs a
+job of its own, never decoration. Marks in the conversation take the
+accent; status lists (sidebar, tasks, subagents) keep the running blue
+beside green, amber, and red. Do not add another spinner: on desktop
+the marks are `kit/Spinner`, `kit/Working`, `kit/PixelMark`,
+`kit/Skeleton`, and `kit/PixelRefresh`.
+
 **The Reduced-Motion Rule.** Under Reduce Motion, spatial motion
 (translate, scale, blur, slide) is replaced by a short opacity fade or
 nothing, on both platforms, read live from the OS setting. Mobile
@@ -564,7 +584,11 @@ reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. One quiet header control, Show
+28px with radius 8; menu rows 26px. A thread row's status glyph is never
+icon-only: the same status words show in its tooltip on hover or keyboard
+focus and ride the row as its accessible description, while the row's
+accessible name stays the thread title; a collapsed project's summary glyph
+carries the same words. One quiet header control, Show
 current thread, opens only the group holding the open thread, scrolls
 only the sidebar to its row, and outlines it briefly; it is absent with
 no current thread, while searching, or when the thread is outside the
@@ -601,13 +625,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. Steering is the one action that does
-not wait for hover when more than one follow-up is queued: while the running
-turn can take a steer, each queued row keeps its Steer control showing at
-rest, and edit, merge, remove, move and pause still reveal around it without
-moving it. A lone queued row with no images stays pinned and shows all its
-actions at rest, as before. A paused row, or a row on a turn
-that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+they will send before anything merges. Queued row actions stay hidden at rest across single and multi-row queues,
+matching Background tasks and Subagents so resting rows show metadata only.
+On hover or keyboard focus, edit, merge, move, pause and remove reveal as
+icon buttons beside a labelled Steer pill on the right while the running
+turn can take a steer. A paused row, or a row on a turn that cannot steer,
+omits Steer and keeps the same hover reveal for its remaining actions. When the latest turn stops, fails, or
 hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
@@ -616,8 +639,9 @@ sending manually, or emptying the queue clears the pause. One follow-up
 can also pause on its own, from the same revealed actions on desktop
 (a quiet Pause/Resume beside Merge, no new glyph) and the long-press
 menu on mobile: dispatch skips it, later follow-ups send in their
-relative order, and the row stays in place with one Paused label in
-place of its detail line. The summary counts it ("3 queued · 1
+relative order, and the row stays in place with its detail beside
+one Paused label, the detail giving way first when the row narrows.
+The summary counts it ("3 queued · 1
 paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
@@ -626,6 +650,30 @@ merge. Editing an earlier message refuses while follow-ups are queued,
 including ones queued from another device: the daemon names the queue,
 the person handles it first, and no queued row is discarded or sent
 into the rewound conversation ahead of the edited message.
+
+**Pal chats take a message at any time.** While a Pal works, what you send
+joins the running turn on its own and reads as an ordinary sent bubble:
+no Steer control, no send mode, no waiting state. A row stays queued only
+when it cannot join, and it says why in place of the "Queued" label:
+"Vega reads this next" when the agent cannot take it, "Answer above and
+Vega reads this" while a card is open (Vega stands for the Pal's name).
+Edit and remove stay. Stop is still the only interrupt. Do not promise
+"instant": the agent reads a joined message at its next step. Other
+threads keep Queue and Steer, and so does a Pal chat on a daemon without
+`pals.queue.join.v1`.
+
+A Pal composer is a chat box: attach, text, send. It shows no model,
+effort, permission, context, project, branch or delivery control, on
+desktop or phone; the Pal's settings hold its model. While a Pal works,
+the single action button stays Stop when the draft is empty and animates
+into Send as soon as text or attachments are ready, while Escape on
+desktop and the phone's add menu keep Stop reachable mid-draft. The
+phone's Pal chat also drops the thread menu, the inspector and the
+workspace entries of the add menu.
+
+A Pal runs only on a model the person picked. Nothing preselects one and no
+Pal screen offers a default. Until then its chat asks for a model and takes
+no message: desktop picks in place, the phone opens the Pal's model setting.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -760,8 +808,10 @@ the input that dismissed: Escape, or Enter or Space choosing a menu
 item, unmounts a menu, context menu or dialog at once with no exit;
 a pointer dismissal (clicking an item, pressing outside, the close
 button, a dialog's own buttons) plays the exit. The last input decides,
-submenus follow their root, and a busy dialog that declines Escape
-stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+submenus follow their root, and a busy dialog that declines dismissal
+(Escape, the close button, or an outside press, asked before any exit
+starts) stays fully present, so a result landing right after the press
+is still seen and heard. Desktop sheets dock to an edge with a 60% scrim;
 mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
@@ -987,7 +1037,7 @@ highlight, frost classes, readability floors), not a blur filter.
   bodies opt into selection.
 - **File editor.** Save state reads at a glance and stays quiet, in
   the one slot that already carries it: the tab's close slot holds
-  the unsaved dot, a spinner while a save or an explicit reload is
+  the unsaved dot, the busy ring while a save or an explicit reload is
   in flight (closing waits), and a brief check once a save lands
   (the slot stays clickable) before it clears — no extra badge, no
   success toast, no "Saved" banner. The file header still says
@@ -1041,6 +1091,12 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Window title status.** Off by default, one switch in Settings ›
+  Notifications next to Spoken status. While on, the window title prefixes
+  the open thread's status (Working, Needs approval, Needs your input),
+  then the thread and project, ahead of "<machine> · Koko", and clears when
+  the turn ends. The row's description says the title shows in taskbars and
+  screen shares, because naming a thread there is the user's call.
 - **Generated source-control text.** Commit messages and pull request
   text are generated in the writing style chosen in Settings › General
   › Source control: repository conventions by default (inferred from
@@ -1184,7 +1240,9 @@ the same values on both platforms.
   threads sit below the sidebar's fold, one small pill floats over the
   list naming the count (waiting before unread, one mark per thread)
   and scrolls to the first; it tracks rows entering and leaving live
-  and disappears when none remain below. A personal mention in a group
+  and, once none remain below, it shrinks into the unread mark of the
+  thread it named (fading in place when that row is not in view).
+  A personal mention in a group
   thread is addressed to the reader, so it outranks every fold: its row
   carries a quiet `@` hint (counted past one) beside the title, the group
   leads the triage lists newest mention first, and settled, snoozed, and

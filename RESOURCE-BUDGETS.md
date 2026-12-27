@@ -22,7 +22,8 @@ Update this file in the same change that moves a number.
 
 Authorization runs after parsing and before dispatch on every request, and a revoked or
 expired principal is refused per request and disconnected. Malformed frames get a parse
-error with no frame content in it.
+error carrying line and column only, never frame content: the parser's own message is
+not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 
 ## Machine relay (`crates/koko-daemon/src/network/relay.rs`)
 
@@ -34,11 +35,42 @@ error with no frame content in it.
 | Stream flow control | Credit window per stream; one oversized message may overdraw once | Sender waits for credit; cancellation wakes it |
 | Stream chunk size | 16 KiB | Bodies are cut into chunks, never buffered whole |
 
+## HTTP (`crates/koko-daemon/src/http.rs`, `lib.rs`, `native_tools_mcp.rs`, `previews/proxy.rs`)
+
+| Surface | Budget | Past the budget |
+| :--- | :--- | :--- |
+| Any buffered request body, daemon wide | 64 MiB | Body extractor refuses it before the handler runs |
+| Pairing, pair claim, and thread snapshot JSON | 16 KiB | Refused before parsing or authentication |
+| Asset upload (`POST /assets`) | 50 MiB, buffered whole | Refused with 413; nothing is written |
+| Attachments per message (every composer, `packages/koko-client/src/attachmentBudget.ts`) | 20 files, 100 MiB in total, 50 MiB for one file, on every route including local and LAN | Refused in the composer before reading or uploading, with the reason; a bigger file is given to the agent by its path on the chat's computer |
+| Session exchange (`POST /session`) | No body is read; the bearer header is the whole input | A body is never buffered or parsed |
+| Native tools, askpass, and browser routes | 1 MiB request body | Body extractor refuses it |
+| Native tools answer | 2 MiB total, 256 KiB of text | Replaced with a too large error |
+| Native tool sessions | 1024 | New session refused until one is released |
+| Preview proxy request and answer | Streamed both ways, never buffered whole; no byte cap | Connect waits 2 s; a read idle for 30 s ends the stream |
+| Preview tickets | 64 held, 10 min sliding expiry, 2 h hard cap | Oldest ticket is evicted; expired tickets answer 404 |
+
+Typed path segments and query strings settle inside the handler, after
+authentication where the route has it, with one fixed line (`invalid path`, `invalid query`): the extractor's own rejection quotes the
+value it could not parse, and malformed input never echoes content. The small JSON
+routes carry their own budget because the daemon wide limit is sized for
+asset uploads, and a body extractor buffers the whole body before a handler can
+authenticate. Pairing, pair claim, and the machine network offer, merge, and session
+routes parse their JSON by hand after their cheap refusals (origin, offer rate limit,
+shutdown), never through an extractor that would answer first: a malformed body gets
+one fixed line and never echoes its content, since parser messages quote supplied
+values such as an unknown enum variant. The preview proxy is the one surface with no
+byte cap: it forwards a dev server page to a ticket holder, and buffering or capping
+it would break large pages and uploads to that dev server. Its cost is bandwidth and
+an open stream, not daemon memory.
+
 ## Verification
 
 - Deterministic mutation stress over the client-frame parsers runs in the daemon test suite
   (`resource_budget_tests` in `ws.rs`): a fixed seed mutates seed frames 20,000 ways and
   asserts no panic and no frame content in parse errors, plus nesting-bomb rejection.
+  The same shape covers the snapshot body and the pairing, offer, merge, and session
+  JSON bodies in `http.rs`.
 - Lane, outbox, and relay limits carry their own unit tests beside the code.
 
 ## Not yet covered
@@ -49,4 +81,6 @@ error with no frame content in it.
   time; reconnect churn and cancelled sessions are covered by the existing connection
   tests, not by a soak run.
 - There is no global cap on simultaneous client connections; per-connection budgets bound
-  what each one costs, and connection count is tracked for the idle-exit decision.
+  what each one costs, and connection count is tracked for the idle-exit decision. The
+  same holds for HTTP requests, asset uploads, and preview proxy streams: each one is
+  bounded in memory, their count is not.

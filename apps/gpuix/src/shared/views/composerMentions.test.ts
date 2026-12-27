@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
+import { fuzzyScore, hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
 import type { PullRequest } from '../../../../../packages/koko-client/src/types.ts'
 
 const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): PullRequest => ({
@@ -15,6 +15,15 @@ const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): Pu
   ...extra,
 })
 
+test('mention scores prefer a later word start and treat query punctuation literally', () => {
+  for (const separator of [' ', '\t', '\u3000', ':', '_', '-']) {
+    expect(fuzzyScore('xa+b' + separator + 'A+B', ' a+b ')).toBe(2.04)
+  }
+  expect(fuzzyScore('za+b', 'a+b')).toBe(4.01)
+  expect(fuzzyScore('aaab', 'a+b')).toBeNull()
+  expect(fuzzyScore('x---', '--')).toBe(2.01)
+})
+
 describe('mentionAtCaret', () => {
   test('opens after full-width punctuation and opening brackets, emails stay closed', () => {
     for (const text of ['你好，@file', '你好。@file', '（@file', '(@file'])
@@ -23,6 +32,24 @@ describe('mentionAtCaret', () => {
     expect(mentionAtCaret('你好，@file。', 8)).toEqual({ start: 3, query: 'file' })
     for (const text of ['mail@company.com', '你好，mail@company', '@file，', '，@file。'])
       expect(mentionAtCaret(text, text.length)).toBeNull()
+  })
+})
+
+describe('mentionAtCaret with spaces', () => {
+  test('an open picker stays open across spaces, an old @ never reopens', () => {
+    const text = 'see @Release notes draft'
+    const at = text.indexOf('@')
+    expect(mentionAtCaret(text, text.length, at)).toEqual({ start: at, query: 'Release notes draft' })
+    expect(mentionAtCaret('see @Release ', 13, at)).toEqual({ start: at, query: 'Release ' })
+    // No continuation, or a different one: prose stays prose.
+    expect(mentionAtCaret(text, text.length)).toBeNull()
+    expect(mentionAtCaret(text, text.length, 0)).toBeNull()
+    // A new line, a double space, or a leading space ends it.
+    for (const closed of ['@Release\nnotes', '@Release  notes', '@ Release', '@Release\tnotes'])
+      expect(mentionAtCaret(closed, closed.length, 0)).toBeNull()
+    // An email never opens, continuation or not.
+    expect(mentionAtCaret('mail@company.com', 16, 4)).toBeNull()
+    expect(mentionAtCaret('mail me at a@b.co please', 24, 11)).toBeNull()
   })
 })
 
@@ -104,5 +131,6 @@ describe('parseMentionQuery', () => {
     expect(parseMentionQuery('folder:src')).toEqual({ kind: 'folder', prefixLength: 7, term: 'src' })
     expect(parseMentionQuery('folders:')).toEqual({ kind: 'folder', prefixLength: 8, term: '' })
     expect(parseMentionQuery('src')).toEqual({ kind: null, prefixLength: 0, term: 'src' })
+    expect(parseMentionQuery('note:Release notes ')).toEqual({ kind: 'note', prefixLength: 5, term: 'Release notes' })
   })
 })

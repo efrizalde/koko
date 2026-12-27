@@ -63,6 +63,16 @@ export function homeFor(view: ScheduleMachine, current: Holder | undefined, m: M
   return current ?? ''
 }
 
+/**
+ * The zone a draft carries: a new schedule takes its keeper's zone, once that computer has answered with one (`zones`,
+ * from its own schedule list). An unknown keeper leaves the current zone, and an existing schedule always keeps its saved
+ * zone, even when Runs on changes.
+ */
+export function draftZone({ editing, keeper, current, zones }: { editing: boolean; keeper: Holder; current: string; zones: Record<Holder, string> }): string {
+  if (editing) return current
+  return zones[keeper] || current
+}
+
 /** A schedule made before machines kept their own: it runs on a machine that could keep it, but lives elsewhere. */
 export function moveOffer(schedule: ListedSchedule, m: Machines, online: (id: string) => boolean): string | null {
   if (schedule.unavailable || schedule.machine.kind !== 'fixed') return null

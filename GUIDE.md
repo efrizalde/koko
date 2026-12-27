@@ -12,14 +12,17 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Give an agent the right amount of access | [Permissions](#full-access) |
 | Work across repositories and folders elsewhere | [Project folders](#project-folders) |
 | Organize an ongoing project | [Coordinator](#the-project-coordinator) |
+| Work with persistent teammates | [Koko Pals](#koko-pals) |
 | Run from a phone or another desktop | [Device pairing](#connect-to-another-machine-over-tailscale) |
 | Understand disk use | [Storage](#check-storage) |
 
 ## Keep the thread list short
 
-Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread or stops what it started.
+Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread. It stops what the thread started, and cleans its worktree's build output, only when the project asks for that under **Settings, Projects, When a thread settles**.
 
-**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A project can use its own time instead under **Settings, Projects, When a thread settles**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+
+**Settings → General → Archive settled threads** is off by default. Pick 7, 30 or 90 days and a thread that stays settled that long archives on its own, with its finished children, like archiving it by hand. Snoozed and failed threads stay settled, and so does a thread an enabled scheduled task keeps. Archived threads can be brought back from the Archived list.
 
 <a id="while-it-works"></a>
 
@@ -30,7 +33,7 @@ A running turn does not lock the composer.
 | You want to | Do this |
 | :--- | :--- |
 | Send something for later | **Queue follow-up**. It goes when the current work finishes. You can edit a queued message in place. |
-| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
+| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Grok Build, Cursor, Pi, Oh My Pi, Antigravity and Muse Code. Other agents queue instead. |
 | Ask without interrupting | `/btw` asks a side question, answered from the transcript so far. The running agent never sees it. |
 | Stop | **Stop generation**, or `/stop`. |
 | Keep it on one objective | Set a thread goal. It is sent with every turn until you pause or clear it. |
@@ -107,6 +110,8 @@ A project can include more folders than its main one: a service in another check
 
 Open the project's **Folders**: on the desktop, use **Add projects or folders…** in the project's menu, or the same command in the palette; on the phone, use **Folders** on the project's screen. Then add the folders, and choose an access for each:
 
+**Add a project…** in **Folders** adds another project on the same computer by its main folder alone. Its own additional folders, chats and settings stay its own, and a project that already includes this one is refused, so access never goes through a cycle.
+
 | Access | What an agent can do |
 | :--- | :--- |
 | Read and write | Read and edit the folder. This is the default for a Git checkout. |
@@ -117,9 +122,9 @@ A new chat gets every folder that can be reached, at the project's access. The c
 - **Harnesses.** Claude Code and Codex receive additional folders, and both enforce read-only access. Other harnesses don't receive them, so the default leaves the folders out, and an explicit choice is refused.
 - **Full access** can't keep a folder read-only, so read-only folders stay out of a Full access chat.
 - **Worktree chats** never write to a folder's shared checkout. Each read-write Git folder gets the chat's own worktree, on the chat's `koko/<thread>` branch. A plain folder can't be isolated, so it is read only. Removing the chat's worktree removes these worktrees too. Their work is kept first in the folder repository's `refs/koko/worktree-recovery/<thread>/folders/<folder>` refs.
-- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push and staging rows use. A read-only folder shows its status, but refuses commits, pushes and staging.
+- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push, staging, stash, branch and pull request rows use. In the Changes tab, the **Commit** source has a folder picker when the chat has Git folders, so its history and commit diffs read the folder you pick. Switching branches works in a folder's shared checkout; a folder with its own worktree for the chat keeps the chat's branch. A read-only folder shows its status, branches and stashes, but refuses commits, pushes, staging, stashes, branch switches and pull requests.
 
-If a folder moves, **Locate** in **Folders** points the same folder record at its new home, keeping its name and access. Chats that already started keep the old path and lose the folder; new chats get the new home.
+If a folder moves, **Locate** in **Folders** points the same folder record at its new home, keeping its name and access. Chats that already started keep the old path and lose the folder; new chats get the new home. The same goes for the main folder: when it is missing, **Locate** on the Main row points the same project at its new home, keeping its name, icon, chats and additional folders. A main folder that is still there never moves this way.
 
 From a shell:
 
@@ -128,14 +133,19 @@ koko projects folders list <project>
 koko projects folders add <project> ~/src/api ~/docs/specs --read-only
 koko projects folders access <project> specs read-write
 koko projects folders locate <project> specs ~/docs/specs
+koko projects folders locate-main <project> ~/src/web
 koko projects folders remove <project> specs
+koko projects folders import-workspace <project> ~/src/checkout.code-workspace
 koko new -p <project> --folder api --folder specs:ro "Update the checkout flow and its spec."
 koko new -p <project> --no-folders "Only the main folder this time."
 koko git <thread> --folder api
 koko commit <thread> --folder api -m "Add the checkout route"
+koko pr create <thread> --folder api
 ```
 
 `--folder` takes a folder's alias or id. Add `:ro` for read only. Older daemons without folder support reject these commands with a message, and nothing is changed.
+
+`import-workspace` reads only the folder entries of a `.code-workspace` file, resolving relative paths against the file. It previews each folder with its access and asks before saving, unless `--yes` is given. The main folder and folders already in the project are skipped. Settings, tasks and extension lists in the file are ignored and never run.
 
 **Mixed versions.** Each part works only where the daemon advertises it: `projects.roots.v1` for the folder list and new-chat choices, `projects.roots.files.v1` for files, search and terminals, and `projects.roots.git.v1` for folder worktrees and Git. An app connected to an older daemon hides these controls. An older app connected to a newer daemon gives new chats the project's default folders, and doesn't show the folder views. Removing a folder from a project never deletes its files.
 
@@ -149,8 +159,10 @@ Enable the terminal command from **Settings → About**. The Mac symlink goes to
 koko status
 koko providers
 koko new -p . --worktree "Trace how the first screen opens."
+koko new -p . --interaction plan "Plan the export change before touching code."
 koko threads
 koko send <thread-id> "Summarize the changes and their checks."
+koko send --interaction debug <thread-id> "Reproduce the failure before fixing it."
 koko ls <project-id> src
 koko terminal run <thread-id> "git status"
 koko watch
@@ -170,7 +182,7 @@ koko watch
 
 Use **Resume session**, `/resume`, `/sessions`, the project menu, or the command palette. Filter saved sessions by harness and project, then search by title, directory, or native ID. Choosing an already imported session reopens its Koko thread, including archived ones. The import reads existing messages and tool history up to 64 MB. It keeps the original working directory and does not rerun tools, reconstruct old checkpoints, or attribute historical costs to Koko.
 
-Claude Code, Codex, OpenCode, Pi, Oh My Pi, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
+Claude Code, Codex, OpenCode, Pi, Oh My Pi, Grok Build, Cursor, and Muse Code are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
 
 ```sh
 koko sessions --provider codex --query "session picker"
@@ -182,7 +194,7 @@ koko send <returned-thread-id> "Pick up the investigation from here."
 
 ## Decide how much authority each agent gets
 
-The default for new threads and imports is Supervised where supported. Explicit permission requests either map to an enforceable provider mode or fail. A provider that lacks a restricted mode cannot silently obtain Full access. This is relevant for legacy Antigravity, Pi/OMP Auto, and interactive approval modes on Cursor SDK.
+The default for new threads and imports is Supervised where supported. Explicit permission requests either map to an enforceable provider mode or fail. A provider that lacks a restricted mode cannot silently obtain Full access. This is relevant for legacy Antigravity, Pi/OMP Auto, Muse Code's edits, and interactive approval modes on Cursor SDK.
 
 | Harness | Full access behavior |
 | :--- | :--- |
@@ -191,6 +203,7 @@ The default for new threads and imports is Supervised where supported. Explicit 
 | OpenCode | Applies a wildcard allow rule. |
 | Pi and OMP | Uses their yolo approval behavior. |
 | Cursor SDK | Disables its sandbox and automatic review. |
+| Muse Code | Starts with `--disable-sandbox` and allows every request. |
 
 Koko records automatic tool approvals in Full access. Provider questions, plan confirmation, forms, elicitations, and secret delivery still await an answer. For idle threads, Claude and OMP resume under the new mode, while Codex, Pi, Cursor, and OpenCode 2 can switch in place. OpenCode 1 keeps its launch-time rules and Koko handles resulting approvals. During a running turn, the new launch mode begins after the turn while Koko allows permission requests already arriving.
 
@@ -217,9 +230,45 @@ Koko supports OpenCode 1.10+ in the 1.x line and 2.2+ in the 2.x line. OpenCode 
 
 OpenCode 2 accepts session instruction entries and in-place mode changes. Its forms use the standard question UI. Neither branch offers Koko effort controls.
 
+<a id="grok-build"></a>
+
+### Grok Build, and moving from Cursor
+
+Cursor's agent is Grok Build now, so Koko lists them as one harness. Install the `grok` CLI on the daemon host, version 2.0 or later for the Cursor models, then sign in under **Settings → Accounts → Add account → Grok Build**. Each account keeps its own login, so you can add several.
+
+The model picker shows Grok's own names, reasoning efforts, speed and context sizes. All four permission modes, Plan, questions, steering and subagents work.
+
+Chats you started on Cursor keep running on Cursor's SDK with their sign-in. New chats, schedules and delegated agents that still ask for Cursor run on Grok Build with the same model. They stay on Cursor while the host has no signed-in Grok Build that lists that model.
+
+<a id="muse-code"></a>
+
+### Muse Code
+
+Install Meta's `muse` CLI on the daemon host, version 1.4.3 or later:
+
+```sh
+curl -fsSL https://dev.meta.ai/install.sh | bash
+```
+
+On Windows, run `irm https://dev.meta.ai/install.ps1 | iex` in PowerShell, then `muse sandbox windows setup` once. Until that is done, Muse refuses every command outside Full access.
+
+Sign in under **Settings → Accounts → Add account → Muse Code**. The page shows a code: check that it matches the one Koko shows. Each account keeps its own login and shares your skills and conversations. Muse finds a second account's login through `XDG_CONFIG_HOME`, so commands it runs there, such as `gh`, look for their settings in that account's folder too. To pay by API key instead, set `META_API_KEY` in Muse Code's environment under **Settings → Agent providers**. A key that is only in your shell is ignored, so it is never billed by accident.
+
+None of Muse's permission profiles ask before it edits a file in the project, so Koko does not offer Ask for approval:
+
+| Mode | What Muse does |
+| :--- | :--- |
+| Approve edits | Edits files freely and asks before commands and other tools. |
+| Approve for me | Muse's own reviewer decides, and asks you when it is unsure. |
+| Full access | No sandbox and no questions. |
+
+New chats use Approve edits when your default is Ask for approval. Plan mode writes nothing. A side chat starts in Plan mode for the same reason.
+
+Muse's skills appear when you type `/`, with `/goal` to set, pause, resume or clear its goal. Koko can compact, steer, fork and rewind a Muse chat, and follows its subagents and background commands. A workflow's agents show their progress only.
+
 <a id="cursor-sdk"></a>
 
-### Authenticate Cursor’s SDK
+### Keep older Cursor chats signed in
 
 Install Node.js 22.13+ and npm on the daemon host. **Settings → Agent providers → Cursor** installs and signs in the local SDK. The browser opens on the client machine. The process uses the official SDK login independent from Cursor app or CLI sign-in, or the configured `CURSOR_API_KEY`, which takes precedence.
 
@@ -293,6 +342,19 @@ koko history read <thread-id> --limit 50
 
 Opening again returns the existing thread. `--message-file -` reads an opening message from standard input. History can page backward or within long content with `--before-seq`, `--message-seq`, and `--text-offset`.
 
+<a id="koko-pals"></a>
+
+## Work with Koko Pals
+
+A **Pal** is a named, long-lived agent with its own profile, avatar, `SOUL` personality instructions, user context, scoped memory, routines, and one continuous conversation. Ordinary thread lists keep Pal conversations separate so your project feed stays uncluttered.
+
+- **Create and pick a model.** Start from a preset portrait (including built-in **Riri**), upload a square avatar or choose an emoji, or describe a Pal in plain words to draft its profile and personality. Every Pal requires an explicit model choice before its first turn rather than falling back silently to a default agent.
+- **Memory, routines, and learning.** Pals read and save scoped memories, show memory receipts under replies, and support nightly review and weekly tidy routines. Pause, resume, restart, duplicate, hide, export, or delete a Pal (with an option to keep its chat as an ordinary thread).
+- **Desktop layout.** The left sidebar shows Pals in a 4-column grid that you can reorder by drag and drop or via **Move up** and **Move down** in the right-click menu. Inside a Pal chat, sending delivers directly without interrupting active background work; a floating avatar and status chip sit above the transcript, clickable delegation and relay cards open child threads, and a bottom desk strip tracks live background work. Clicking the avatar or chip opens the 4-tab **Pal details** sidebar (`PAL · v0.1`): **Work**, **Safety**, **Mind**, and **Device** (with **Computer use** controls and **Browser use** listed as coming soon).
+- **Group chats.** Put multiple Pals in one conversation with member avatars, `@mentions`, shared plans, attachments, and Pal-to-Pal handoffs. Groups open directly in the main chat area.
+- **Chat channels and packages.** Connect Slack, Telegram, or Discord in Pal settings to talk to a Pal outside Koko (outbound connections are listed in [where traffic goes](NETWORK.md)). Export a Pal as a portable package or move it between paired computers.
+- **Mobile companion.** On the phone, **Pals** sits beside **Home** in the default bottom bar (`Home`, `Pals`, `Tasks`, `Menu`, plus `Search`), using the bot icon, with **Schedules** waiting in **Menu**. See the [mobile Pals guide](apps/mobile/README.md#pals).
+
 <a id="asking-for-secrets"></a>
 
 ## Enter a credential through its own card
@@ -337,7 +399,7 @@ The borrowing host keeps active credentials in memory and can supply them to the
 
 ## Review changes and rich output
 
-Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host.
+Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host. If the instance serves HTTPS on a nonstandard port, register `host:port` instead. SSH remotes then use that port for the web and API address, since an SSH remote cannot name it.
 
 ```sh
 git config --global --add koko.gitLabHost gitlab.example.com

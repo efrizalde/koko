@@ -12,6 +12,7 @@ import { SearchField } from "../src/ui/Search";
 import { ProviderMark } from "../src/ui/ProviderMark";
 import { space, useTheme } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
+import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
 
 /** The model a project's Coordinator delegates one kind of work to: an agent, a model, an effort, or the default. */
 export default function CoordinatorModelScreen() {
@@ -23,7 +24,7 @@ export default function CoordinatorModelScreen() {
   const project = lists.projects.find((item) => item.id === projectId);
   const known = COORDINATOR_ROLES.find((item) => item.role === role);
   const current = known ? cleanRoleDefault(project?.coordinator?.role_defaults?.[known.role]) : null;
-  const available = app.providers.filter((provider) => provider.available);
+  const available = selectableProviders(app.providers, current?.provider?.kind).filter((provider) => provider.available);
   const [kind, setKind] = useState<ProviderKind | undefined>(current?.provider?.kind ?? available[0]?.kind);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);

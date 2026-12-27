@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { defaultMachine, machineChoices, machineMemoryKey, queuedCreate, resolveMachine, showMachinePicker } from "../src/machineTarget.ts";
+import { defaultMachine, machineChoices, machineMemoryKey, queuedCreate, resolveMachine, resolveTarget, showMachinePicker } from "../src/machineTarget.ts";
 
 const machines = [
   { machineId: "mac", name: "Mac", status: "online", isLocal: true },
@@ -108,4 +108,79 @@ test("a local group remains usable before git identity refresh", () => {
   assert.equal(choices[0].selectable, true);
   assert.equal(showMachinePicker(choices, {}), true);
   assert.equal(choices[1].state, "no-checkout");
+});
+
+const allChoices = () => machineChoices({
+  machines,
+  project: project(instance("mac", "p1"), instance("sat", "p2"), instance("vps", "p3", true)),
+});
+const eligibility = (entries) => new Map(Object.entries(entries));
+
+test("balancing off: a default known to lack an account opens on a checkout that can run the model", () => {
+  const resolved = resolveTarget(allChoices(), {
+    remembered: "mac",
+    eligibility: eligibility({ mac: "no", sat: "yes", vps: "yes" }),
+  });
+  assert.equal(resolved.choice.machineId, "sat");
+  assert.equal(resolved.auto, false);
+});
+
+test("balancing off: a default whose accounts are still being read keeps the thread", () => {
+  const resolved = resolveTarget(allChoices(), {
+    remembered: "mac",
+    eligibility: eligibility({ mac: "unknown", sat: "yes" }),
+  });
+  assert.equal(resolved.choice.machineId, "mac");
+});
+
+test("balancing off: a machine picked by hand is never overridden", () => {
+  const resolved = resolveTarget(allChoices(), {
+    manual: "mac",
+    remembered: "sat",
+    eligibility: eligibility({ mac: "no", sat: "yes" }),
+  });
+  assert.equal(resolved.choice.machineId, "mac");
+});
+
+test("balancing off: an unread checkout counts as usable, and online beats offline", () => {
+  // The phone never knows a yes for another machine, so unknown must still move the thread.
+  const unread = resolveTarget(allChoices(), {
+    remembered: "mac",
+    eligibility: eligibility({ mac: "no", sat: "unknown", vps: "no" }),
+  });
+  assert.equal(unread.choice.machineId, "sat");
+  // Online and unread beats offline and known, as balancing tiers it.
+  const onlineFirst = resolveTarget(allChoices(), {
+    remembered: "mac",
+    eligibility: eligibility({ mac: "no", sat: "unknown", vps: "yes" }),
+  });
+  assert.equal(onlineFirst.choice.machineId, "sat");
+});
+
+test("balancing off: every checkout known to lack an account keeps the ordinary default", () => {
+  const resolved = resolveTarget(allChoices(), {
+    remembered: "sat",
+    eligibility: eligibility({ mac: "no", sat: "no", vps: "no" }),
+  });
+  assert.equal(resolved.choice.machineId, "sat");
+});
+
+test("balancing on: picks and reasons are unchanged, including the fallback", () => {
+  const known = eligibility({ mac: "yes", sat: "yes", vps: "yes" });
+  const resolved = resolveTarget(allChoices(), {
+    remembered: "mac",
+    eligibility: known,
+    balance: { prefs: { enabled: true, weights: { sat: "prefer" } }, eligibility: known },
+  });
+  assert.equal(resolved.choice.machineId, "sat");
+  assert.equal(resolved.auto, true);
+  assert.match(resolved.reason, /marked Prefer/);
+  const strandedEligibility = eligibility({ mac: "no", sat: "yes", vps: "no" });
+  const stranded = resolveTarget(allChoices(), {
+    remembered: "mac",
+    eligibility: strandedEligibility,
+    balance: { prefs: { enabled: true, weights: { sat: "manual" } }, eligibility: strandedEligibility },
+  });
+  assert.equal(stranded.choice.machineId, "mac");
+  assert.equal(stranded.auto, false);
 });

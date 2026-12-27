@@ -15,6 +15,8 @@ import { useMaskSensitive } from '../privacy/setting.ts'
 
 export interface TokenTextareaHandle {
   selection(): InputSelection
+  /** Select a source range (the edit menu's Select All), in source offsets like `selection`. */
+  select(start: number, end: number): void
   /** `added`: the chips this edit introduces. The caller registers them in `references` only on its next render, so the
    * native text is written with them already applied; otherwise it holds the raw token while the decorations (computed
    * from the next render's references) no longer match it, and the chip shows only after the next keystroke. */
@@ -136,7 +138,15 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     if (range) { nativeCapabilities(renderer).setInputSelection(id, range.start, range.end, wanted.reversed); eventRange.current = null }
     return true
   }
-  useImperativeHandle(editorRef, () => ({ selection: read, edit: (start, end, text, added) => {
+  useImperativeHandle(editorRef, () => ({ selection: read, select: (start, end) => {
+    if (!node.current) return
+    const range = nativeRange(live.current, { start, end })
+    if (!range) return
+    eventRange.current = null
+    try { nativeCapabilities(renderer).setInputSelection(node.current.id, range.start, range.end, false) } catch { return }
+    caret.current = { start, end, reversed: false }
+    history.selection(start, end, false)
+  }, edit: (start, end, text, added) => {
     const value = live.current.source
     return install(value.slice(0, start) + text + value.slice(end), start + text.length, true, undefined, added)
   } }))

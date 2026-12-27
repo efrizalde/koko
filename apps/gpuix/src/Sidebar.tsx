@@ -7,13 +7,15 @@ import { iconGap, markSlot, rowIndent } from './sidebar/marks.tsx'
 import { Icon } from './icons.tsx'
 import { N } from './nav/glyphs.ts'
 import { newThread, openThread } from './nav/history.ts'
+import { chordCaps, useCommandChord } from './nav/keybindings.ts'
 import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
-import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
+import { buildRows, filterSummary, isFiltering, type Row, type SidebarInput } from './sidebar/model.ts'
+import { sidebarFilterSpoken } from './sidebar/filterSpoken.ts'
 import { planOpens, revealPlan } from './sidebar/reveal.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
@@ -25,7 +27,9 @@ import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
 import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
-import { Rise } from './motion/kit.tsx'
+import { enterTransform, Rise } from './motion/kit.tsx'
+import { Presence } from './motion/Presence.tsx'
+import { pillExit } from './sidebar/pillExit.ts'
 import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
 import {
@@ -43,6 +47,8 @@ import {
   GoneCopyRow,
   OlderRow,
   SnoozedRow,
+  toggleWorktreeFold,
+  WorktreeRow,
   ArchivedRow,
   ProjectHeader,
   RecentsHeader,
@@ -61,6 +67,8 @@ import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
 import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
 import { A } from './motion/actionGlyphs.ts'
+import { PalsSection } from './pals/PalsSection.tsx'
+import { usePals } from './pals/store.ts'
 
 // ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
 function childLayoutSelector() {
@@ -89,9 +97,12 @@ function childLayoutSelector() {
 const LAUNCH_MS = 3000
 const surfaceEnters = () => performance.now() > LAUNCH_MS && !getNav().keyboardNav && !getNav().panelInstant
 
-export function Sidebar() {
+export function Sidebar({ returning = false }: { returning?: boolean }) {
   const allProjects = useApp((s) => s.projects)
-  const allThreads = useApp((s) => s.threads)
+  const everyThread = useApp((s) => s.threads)
+  // A Pal's threads list under the Pal (`pals/PalsSection.tsx`), never as ordinary chats.
+  const palThreadIds = usePals((s) => s.threadIds)
+  const allThreads = useMemo(() => (palThreadIds.size ? everyThread.filter((thread) => !palThreadIds.has(thread.id)) : everyThread), [everyThread, palThreadIds])
   const chosen = useNav((s) => s.machineFilter)
   const machines = useMachines()
   const machineFilter = activeMachineFilter(machines, chosen)?.machineId ?? null
@@ -101,6 +112,7 @@ export function Sidebar() {
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
   const paletteOpen = useNav((s) => s.paletteOpen)
+  const searchChord = useCommandChord('open-search')
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
@@ -123,6 +135,8 @@ export function Sidebar() {
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
   const snoozedOpen = useNav((s) => s.snoozedOpen)
+  const groupByWorktree = useNav((s) => s.groupByWorktree)
+  const worktreeFolded = useNav((s) => s.worktreeFolded)
   // Advances at each failed-attention expiry so rows rebuild and markers clear live.
   const attentionNow = useNav((s) => s.attentionNow)
   const archivedCounts = useApp((s) => s.archivedCounts)
@@ -143,15 +157,18 @@ export function Sidebar() {
       showAll,
       omitted,
       expanded,
-      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
+      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, groupByWorktree, worktreeFolded, heldProjects, activityCollapsed, settled, pending },
       archivedCounts,
       goneCopies: goneCopiesOf,
       now: Date.now(),
       space: { id: space?.id ?? null, count: spaceCount },
     }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, groupByWorktree, worktreeFolded, heldProjects, activityCollapsed, settled, pending],
   )
   const rows = useMemo(() => buildRows(rowInput), [rowInput])
+  const filterShowing = rows.filter((row) => row.kind === 'thread').length
+  const filterEmpty = rows.find((row) => row.kind === 'message' && row.clearFilter)
+  const filterSpoken = sidebarFilterSpoken(isFiltering(filter), filterSummary(filter), filterShowing, filterEmpty?.kind === 'message' ? filterEmpty.text : '')
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
     setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
@@ -287,6 +304,7 @@ export function Sidebar() {
         else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
         else if (row.kind === 'older') toggleOlder(row.projectId)
         else if (row.kind === 'snoozed') toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree') toggleWorktreeFold(row.projectId, row.cluster)
         else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
         return
       case 'right':
@@ -295,6 +313,7 @@ export function Sidebar() {
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
         else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
         else if (row.kind === 'snoozed' && !row.open) toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree' && !row.open) toggleWorktreeFold(row.projectId, row.cluster)
         return
       case 'left':
         if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
@@ -302,6 +321,7 @@ export function Sidebar() {
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
         else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
         else if (row.kind === 'snoozed' && row.open) toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree' && row.open) toggleWorktreeFold(row.projectId, row.cluster)
         return
     }
   }, [moveCursor, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
@@ -464,12 +484,15 @@ export function Sidebar() {
   }, [entries, listNode, renderer])
   const activeRegion = useActiveRegion()
   const keyboardNav = useNav((s) => s.keyboardNav)
+  const newChatChord = useCommandChord('new-chat')
   const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
-  const [enter] = useState(surfaceEnters)
+  // After Settings the panel is already at full width. Include the header and
+  // footer in one entrance instead of snapping them in around the rising rows.
+  const [enter] = useState(() => returning ? 'panel' : surfaceEnters() ? 'rows' : null)
   // The below-the-fold pill (#50): waiting threads below the viewport take
   // precedence over unread ones; it tracks rows entering and leaving both
-  // sets live and disappears when none remain below.
+  // sets live, and once none remain below it shrinks into the thread it named.
   const belowFold = useMemo(() => {
     const visible = new Set(visibleKeys)
     const rowByKey = new Map(rows.map((row) => [row.key, row]))
@@ -481,9 +504,19 @@ export function Sidebar() {
       { unread, manualUnread: manualRecord, attentionDismissals, pending, now: attentionNow },
     )
   }, [entries, rows, visibleKeys, unread, manualRecord, attentionDismissals, pending, attentionNow])
+  const pill = useRef<PublicInstance | null>(null)
+  const named = useRef('')
+  if (belowFold) named.current = belowFold.threadId
+  // Measured once, on the render where nothing is left below: the named row has just come into view.
+  const nothingBelow = !belowFold
+  const pillLeave = useMemo(() => {
+    const boundsOf = (node: PublicInstance | null | undefined) => node ? renderer?.getElementBounds?.(node.id) : null
+    return pillExit(boundsOf(pill.current), boundsOf(rowRefs.current.get(named.current)), boundsOf(boxNode))
+  }, [nothingBelow])
 
   return (
-    <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
+    <div paintTransform={enter === 'panel' ? enterTransform('surface') : undefined}
+      onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <div style={{ display: 'flex', alignItems: 'center', paddingTop: 8, paddingBottom: 4, paddingLeft: 6, paddingRight: 8 }}>
         <MachineFilter />
         {currentPlan && (
@@ -505,20 +538,20 @@ export function Sidebar() {
           size="sm"
           glyph={15}
           label="Search"
-          tooltip={['Search (⌘K)']}
+          tooltip={[searchChord ? `Search (${chordCaps(searchChord).join('')})` : 'Search']}
           tooltipSide="bottom"
           onClick={() => setNav({ paletteOpen: true })}
           testId="sidebar-search"
         />
         <NotificationBell />
       </div>
-      <Rise kind="surface" play={enter} style={{ flexGrow: 1, minHeight: 0 }}>
+      <Rise kind="surface" play={enter === 'rows'} style={{ flexGrow: 1, minHeight: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 6 }}>
         <PrimaryAction
           icon={N.newThread}
           motion="newThread"
           label="New chat"
-          shortcut={['⌘', 'N']}
+          shortcut={newChatChord ? chordCaps(newChatChord) : undefined}
           active={freeDraftSelected}
           draft={!!composerDrafts['free:main']}
           onClick={() => newThread()}
@@ -526,13 +559,17 @@ export function Sidebar() {
         />
         <PrimaryAction icon={N.resume} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
+      <PalsSection />
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+        <div testId="sidebar-filter-announcer" role="status" aria-live="polite" aria-label={filterSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SidebarMachines.Provider value={machineNames}>
-          <StickyViewport key={sidebarView} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
+          <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
+        <Presence show={!!belowFold} exit={pillLeave} style={{ position: 'absolute', bottom: 10, alignSelf: 'center' }}>
         {belowFold && (
           <div
+            ref={pill}
             testId="sidebar-below-fold-pill"
             role="button"
             tabIndex={0}
@@ -542,7 +579,7 @@ export function Sidebar() {
             onClick={() => focusRow(belowFold.threadId)}
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') focusRow(belowFold.threadId) }}
             style={{
-              position: 'absolute', bottom: 10, alignSelf: 'center', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 248,
+              display: 'flex', alignItems: 'center', gap: 6, maxWidth: 248,
               height: 26, paddingLeft: 10, paddingRight: 10, borderRadius: 999, cursor: 'pointer',
               backgroundColor: t.surface, borderWidth: 1, borderColor: t.border,
               boxShadow: [{ offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.18)' }],
@@ -556,6 +593,7 @@ export function Sidebar() {
             </Label>
           </div>
         )}
+        </Presence>
       </div>
       </Rise>
       <MachinesFooter />
@@ -565,6 +603,7 @@ export function Sidebar() {
 
 /** Clips the sticky header's footprint out of the list without resizing the virtual list. */
 function StickyViewport({
+  returning,
   entries,
   list,
   box,
@@ -573,6 +612,7 @@ function StickyViewport({
   rowForKey,
   onReturn,
 }: {
+  returning: boolean
   entries: SidebarWindowEntry[]
   list: PublicInstance | null
   box: PublicInstance | null
@@ -589,7 +629,7 @@ function StickyViewport({
     <>
       <div style={{ position: 'absolute', left: 0, right: 0, top: clip, bottom: 0, overflow: 'hidden' }}>
         <div style={{ position: 'absolute', left: 0, right: 0, top: -clip, bottom: 0, display: 'flex', flexDirection: 'column' }}>
-          <SidebarWindow list={list} box={box} setList={setList} onVisible={onVisible} onSticky={setSticky} entries={entries} />
+          <SidebarWindow returning={returning} list={list} box={box} setList={setList} onVisible={onVisible} onSticky={setSticky} entries={entries} />
         </div>
       </div>
       {active && clip > 0 && (
@@ -662,7 +702,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
       const o = b as typeof a
       return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
         a.activityProject === o.activityProject && a.activityProjectName === o.activityProjectName && a.settle === o.settle &&
-        a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails
+        a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails && a.compareLabel === o.compareLabel
     }
     case 'child': {
       const o = b as typeof a
@@ -675,6 +715,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
     }
     case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
     case 'snoozed': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
+    case 'worktree': { const o = b as typeof a; return a.projectId === o.projectId && a.cluster === o.cluster && a.label === o.label && a.count === o.count && a.open === o.open }
     case 'archived': return a.projectId === (b as typeof a).projectId
     case 'no-threads': return true
     case 'empty-space': return a.onlySpace === (b as typeof a).onlySpace
@@ -724,6 +765,7 @@ function renderRow(row: Row, ctx: RowContext) {
           activityProject={row.activityProject}
           activityProjectName={row.activityProjectName}
           settle={row.settle}
+          compareLabel={row.compareLabel}
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
@@ -757,6 +799,8 @@ function renderRow(row: Row, ctx: RowContext) {
       return <MoreRow key={row.key} projectId={row.projectId} projectName={row.projectName} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
       return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
+    case 'worktree':
+      return <WorktreeRow key={row.key} rowKey={row.key} projectId={row.projectId} cluster={row.cluster} label={row.label} count={row.count} open={row.open} kb={ctx.kb} cursorFocused={focused} />
     case 'snoozed':
       return <SnoozedRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleSnoozed} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':
@@ -783,8 +827,9 @@ function NotificationBell() {
   const allThreads = useApp((s) => s.threads)
   const everyProject = useApp((s) => s.projects)
   const spaceId = useCurrentSpaceId()
-  // The bell covers the active space; the rail's dots cover the others.
-  const threads = useMemo(() => allThreads.filter((thread) => inSpace(thread.project_id, everyProject, spaceId)), [allThreads, everyProject, spaceId])
+  const palThreadIds = usePals((s) => s.threadIds)
+  // The bell covers the active space; the rail's dots cover the others. A Pal's threads stay out: its row carries their marks.
+  const threads = useMemo(() => allThreads.filter((thread) => !palThreadIds.has(thread.id) && inSpace(thread.project_id, everyProject, spaceId)), [allThreads, everyProject, spaceId, palThreadIds])
   const unread = useNav((s) => s.unread)
   const manualUnread = useNav((s) => s.manualUnread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)

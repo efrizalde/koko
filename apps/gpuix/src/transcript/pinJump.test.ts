@@ -34,6 +34,20 @@ describe('pin jump rows', () => {
     expect(pinRowIndex(rows, pin('a1', 'assistant'))).toBe(1)
   })
 
+  test('a saved excerpt seq lands on its turn, an answer seq on its first piece', () => {
+    const seqTurn = turn({
+      user: { kind: 'user', id: 'u1', seq: 3 } as TurnGroup['user'],
+      answer: { kind: 'assistant', id: 'answer:a1', messageId: 'a1', seq: 5 } as TurnGroup['answer'],
+    })
+    const seqRows: FindRowInfo[] = [
+      { turn: seqTurn, main: true },
+      { turn: seqTurn, answer: { start: 0, end: 10, partKey: 'p0' } },
+    ]
+    expect(pinRowIndex(seqRows, { seq: 3 })).toBe(0)
+    expect(pinRowIndex(seqRows, { seq: 5 })).toBe(1)
+    expect(pinRowIndex(seqRows, { seq: 99 })).toBe(-1)
+  })
+
   test('an unloaded pin has no row yet', () => {
     expect(pinRowIndex(rows, pin('gone', 'user'))).toBe(-1)
   })

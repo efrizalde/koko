@@ -15,6 +15,17 @@ pub const SLIDING_EXPIRY: Duration = Duration::from_secs(10 * 60);
 pub const HARD_CAP: Duration = Duration::from_secs(2 * 60 * 60);
 pub const MAX_TICKETS: usize = 64;
 
+/// Where a ticketed PDF's bytes live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PdfOrigin {
+    /// Inside a canonical workspace or project root (re-verified on every read).
+    Root { anchor: PathBuf, target: PathBuf },
+    /// An explicitly allowed outside file (outside policy re-checked on every read).
+    Outside { target: PathBuf },
+    /// An immutable uploaded asset or content-addressed media file.
+    Asset { path: PathBuf },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TicketKind {
     /// Serve files under this canonical root.
@@ -23,6 +34,8 @@ pub enum TicketKind {
     Proxy { port: u16 },
     /// Play this one video file (canonical path) in a reply's video viewer (`thread_video.rs`).
     Video { path: PathBuf, mime: &'static str },
+    /// View this one PDF document in Koko's self-hosted PDF.js viewer (`thread_pdf.rs`).
+    Pdf { origin: PdfOrigin },
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +134,7 @@ impl PreviewTickets {
             .filter(|entry| self.live(entry, now))
             .filter_map(|entry| match entry.info.kind {
                 TicketKind::Proxy { port } => Some(port),
-                TicketKind::Files { .. } | TicketKind::Video { .. } => None,
+                TicketKind::Files { .. } | TicketKind::Video { .. } | TicketKind::Pdf { .. } => None,
             })
             .collect()
     }

@@ -93,7 +93,7 @@ KokoClient.prototype.connect = () => {}
 const listeners = new Set<(event: ThreadEvent) => void>()
 KokoClient.prototype.subscribeEvents = (options, handler) => {
   if (options.include_tool_output === false) listeners.add(handler)
-  return { unsubscribe() { listeners.delete(handler) }, lastSeq: 0 }
+  return { unsubscribe() { listeners.delete(handler) }, setPaused() {}, lastSeq: 0 }
 }
 KokoClient.prototype.call = (async (method: string, params: Record<string, unknown> = {}) => {
   const { open } = getState()

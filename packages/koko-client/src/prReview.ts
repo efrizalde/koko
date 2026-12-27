@@ -155,10 +155,28 @@ export function toggleReviewFinding(
   return { ...draft, selected, findings }
 }
 
-/** Loading a local draft treats malformed data as absent, never as executable input. */
-export function readReviewDraft(value: unknown): ReviewDraft {
-  if (!value || typeof value !== "object") return emptyReviewDraft()
+export interface RestoredReviewDraft {
+  draft: ReviewDraft
+  /** A draft was stored, but part of it could not be read back. Saving the
+   * restored draft would overwrite the stored copy and lose that part, so
+   * callers keep it read-only until the user discards it. */
+  unreadable: boolean
+}
+
+/**
+ * Loading a local draft treats malformed data as absent, never as executable
+ * input, and reports when stored data had to be dropped or cut short. A
+ * missing draft (null or undefined) is a normal first visit, not unreadable.
+ */
+export function restoreReviewDraft(value: unknown): RestoredReviewDraft {
+  if (value === null || value === undefined)
+    return { draft: emptyReviewDraft(), unreadable: false }
+  if (typeof value !== "object" || Array.isArray(value))
+    return { draft: emptyReviewDraft(), unreadable: true }
   const draft = value as Partial<ReviewDraft>
+  let unreadable = false
+  const known = ["sourceHead", "body", "inline", "pendingInline", "selected", "findings", "threadId"]
+  if (Object.keys(draft).some((key) => !known.includes(key))) unreadable = true
   const validComment = (comment: unknown): comment is PrInlineComment => {
     if (!comment || typeof comment !== "object") return false
     const c = comment as PrInlineComment
@@ -173,37 +191,81 @@ export function readReviewDraft(value: unknown): ReviewDraft {
   }
   const findings: Record<string, PrReviewEntry> = {}
   const selected: string[] = []
+  if (draft.selected !== undefined && !Array.isArray(draft.selected)) unreadable = true
+  if (Array.isArray(draft.selected) && draft.selected.length > 100) unreadable = true
+  if (
+    draft.findings !== undefined &&
+    (!draft.findings || typeof draft.findings !== "object" || Array.isArray(draft.findings))
+  )
+    unreadable = true
   for (const id of Array.isArray(draft.selected)
     ? draft.selected.slice(0, 100)
     : []) {
-    const entry = draft.findings?.[id]
+    const entry =
+      draft.findings && typeof draft.findings === "object"
+        ? draft.findings[id as string]
+        : undefined
     if (
       typeof id === "string" &&
       entry &&
       typeof entry.body === "string" &&
-      typeof entry.author === "string" &&
-      entry.body.length <= 65536
+      typeof entry.author === "string"
     ) {
       findings[id] = entry
       selected.push(id)
-    }
+    } else unreadable = true
   }
+  if (draft.findings && typeof draft.findings === "object" && !Array.isArray(draft.findings)) {
+    const kept = new Set(selected)
+    if (Object.keys(draft.findings).some((id) => !kept.has(id))) unreadable = true
+  }
+  if (
+    draft.sourceHead !== undefined &&
+    draft.sourceHead !== null &&
+    !(typeof draft.sourceHead === "string" && draft.sourceHead.length <= 128)
+  )
+    unreadable = true
+  if (draft.body !== undefined && !(typeof draft.body === "string" && draft.body.length <= 65536))
+    unreadable = true
+  if (draft.inline !== undefined && !Array.isArray(draft.inline)) unreadable = true
+  if (Array.isArray(draft.inline) && draft.inline.length > 100) unreadable = true
+  if (Array.isArray(draft.inline) && draft.inline.some((comment) => !validComment(comment)))
+    unreadable = true
+  if (
+    draft.pendingInline !== undefined &&
+    draft.pendingInline !== null &&
+    !validComment(draft.pendingInline)
+  )
+    unreadable = true
+  if (
+    draft.threadId !== undefined &&
+    draft.threadId !== null &&
+    typeof draft.threadId !== "string"
+  )
+    unreadable = true
   return {
-    sourceHead:
-      typeof draft.sourceHead === "string" && draft.sourceHead.length <= 128
-        ? draft.sourceHead
+    unreadable,
+    draft: {
+      sourceHead:
+        typeof draft.sourceHead === "string" && draft.sourceHead.length <= 128
+          ? draft.sourceHead
+          : null,
+      body: typeof draft.body === "string" ? draft.body.slice(0, 65536) : "",
+      inline: Array.isArray(draft.inline)
+        ? draft.inline.filter(validComment).slice(0, 100)
+        : [],
+      pendingInline: validComment(draft.pendingInline)
+        ? draft.pendingInline
         : null,
-    body: typeof draft.body === "string" ? draft.body.slice(0, 65536) : "",
-    inline: Array.isArray(draft.inline)
-      ? draft.inline.filter(validComment).slice(0, 100)
-      : [],
-    pendingInline: validComment(draft.pendingInline)
-      ? draft.pendingInline
-      : null,
-    selected,
-    findings,
-    threadId: typeof draft.threadId === "string" ? draft.threadId : null,
+      selected,
+      findings,
+      threadId: typeof draft.threadId === "string" ? draft.threadId : null,
+    },
   }
+}
+
+export function readReviewDraft(value: unknown): ReviewDraft {
+  return restoreReviewDraft(value).draft
 }
 
 /**

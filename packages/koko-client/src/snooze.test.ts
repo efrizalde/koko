@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeCountdown, wakeLabel } from "./snooze.ts";
+import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, snoozeStripText, wakeCountdown, wakeLabel } from "./snooze.ts";
 import type { Thread } from "./types.ts";
 
 const thread = (patch: Partial<Thread>): Thread => ({ id: "t", updated_at: "2026-12-15T00:00:00Z", ...patch }) as Thread;
@@ -38,6 +38,13 @@ describe("isSnoozed and ordering", () => {
     expect(isSnoozed(thread({ snoozed_indefinitely: true }), now)).toBe(true);
     expect(isSnoozed(thread({}), now)).toBe(false);
   });
+  test("undo restores a live snooze, never an expired one", () => {
+    expect(snoozeRestorePatch(thread({ snoozed_until: "2026-12-15T13:00:00Z" }), now)).toEqual({ snoozed_until: "2026-12-15T13:00:00Z" });
+    expect(snoozeRestorePatch(thread({ snoozed_indefinitely: true }), now)).toEqual({ snooze_indefinitely: true });
+    // The deadline passed while the Undo toast was up: it ended on time.
+    expect(snoozeRestorePatch(thread({ snoozed_until: "2026-12-15T11:00:00Z" }), now)).toBeNull();
+    expect(snoozeRestorePatch(thread({}), now)).toBeNull();
+  });
   test("soonest wake first, indefinite last", () => {
     const rows = [
       thread({ id: "forever", snoozed_indefinitely: true }),
@@ -72,5 +79,11 @@ describe("wake labels", () => {
     expect(wakeCountdown(thread({ snoozed_until: "2026-12-15T12:25:00Z" }), now)).toBe("in 25m");
     expect(wakeCountdown(thread({ snoozed_indefinitely: true }), now)).toBe("indefinitely");
     expect(wakeLabel(thread({ snoozed_indefinitely: true }))).toBe("indefinitely");
+  });
+  test("strip text names the wake and that sending cancels", () => {
+    const now = new Date(2026, 11, 15, 12, 0).getTime();
+    const until = new Date(2026, 11, 15, 12, 25).toISOString();
+    expect(snoozeStripText(thread({ snoozed_until: until }), now)).toMatch(/^Snoozed until .+ \(in 25m\)\. Sending cancels the reminder\.$/);
+    expect(snoozeStripText(thread({ snoozed_indefinitely: true }), now)).toBe("Snoozed indefinitely. Sending cancels the snooze.");
   });
 });

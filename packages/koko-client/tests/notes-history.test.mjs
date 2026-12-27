@@ -6,6 +6,7 @@ import {
   groupNotes,
   mapHead,
   monthDay,
+  noteAuthor,
   noteSnippet,
   staleSnippet,
   supersededDate,
@@ -68,4 +69,18 @@ test("the map is stamped with its first repository and aged in whole units", () 
     date: "Oct 22",
   });
   assert.equal(changeRow({ kind: "deleted", path: "a.ts", commit: "abcdefg1", date: "2026-10-25" }).status, "D");
+});
+
+test("a note names its author: you, the Coordinator, its thread, or an agent", () => {
+  const threads = [
+    { id: "lead", title: "Lead", coordinator_project_id: "p1" },
+    { id: "work", title: "  Fix login  ", coordinator_project_id: null },
+    { id: "blank", title: "   ", coordinator_project_id: null },
+  ];
+  assert.equal(noteAuthor({}, threads), "You");
+  assert.equal(noteAuthor({ created_by_thread: null }, threads), "You");
+  assert.equal(noteAuthor({ created_by_thread: "lead" }, threads), "Coordinator");
+  assert.equal(noteAuthor({ created_by_thread: "work" }, threads), "Fix login");
+  assert.equal(noteAuthor({ created_by_thread: "blank" }, threads), "An agent");
+  assert.equal(noteAuthor({ created_by_thread: "gone" }, threads), "An agent");
 });

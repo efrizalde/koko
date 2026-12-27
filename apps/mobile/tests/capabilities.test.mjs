@@ -141,6 +141,30 @@ test("mention and pull request triggers open after full-width punctuation", () =
     assert.equal(at(text), null, text);
 });
 
+test("an open mention picker stays open across spaces, an old @ never reopens", () => {
+  const at = text => composerTrigger(text, { start: text.length, end: text.length });
+  const text = "see @Release notes draft";
+  const start = text.indexOf("@");
+  assert.deepEqual(composerTrigger(text, { start: text.length, end: text.length }, start), {
+    marker: "@",
+    query: "Release notes draft",
+    start,
+    end: text.length,
+  });
+  assert.equal(at(text), null);
+  assert.equal(composerTrigger(text, { start: text.length, end: text.length }, 0), null);
+  for (const closed of ["@Release\nnotes", "@Release  notes", "@ Release", "@Release\tnotes"])
+    assert.equal(composerTrigger(closed, { start: closed.length, end: closed.length }, 0), null, closed);
+  // An email never opens, continuation or not.
+  assert.equal(composerTrigger("mail@company.com", { start: 16, end: 16 }, 4), null);
+  // The other pickers still end at a space.
+  for (const other of ["/review now", "$review now", "#42 done"]) assert.equal(at(other), null, other);
+  // Picking replaces the whole spaced query, leaving no stray words.
+  const file = { type: "file_mention", path: "docs/release notes.md" };
+  const picked = insertComposerPart(text, { start: text.length, end: text.length }, file, true, undefined, start);
+  assert.equal(picked.text, "see @docs/release notes.md ");
+});
+
 test("connector login links wait for complete lines and reject credential-bearing URLs", async () => {
   const { connectorLoginOutput } = await import("../../../packages/koko-client/src/connectorLogin.ts");
   const read = connectorLoginOutput();

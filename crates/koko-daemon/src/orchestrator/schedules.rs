@@ -104,7 +104,8 @@
 //! clears the count. The run result carrying its reason, the count, and the pause commit in one
 //! transaction, so a restart between counting and recording cannot lose the notice or the pause, and a
 //! stale writer cannot overwrite a committed result. Pausing never deletes the schedule or its
-//! history. Run now is attended and waits as an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
+//! history. Run now is attended and waits as an ordinary chat does, and a timer run steered into a
+//! turn someone else started does not make that turn unattended. A run on another machine carries `unattended` only to a machine listing
 //! `schedules.permission_block.v1`, and its block comes home in the reported failure.
 //!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
@@ -145,6 +146,31 @@ pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
 /// The loop looks at the clock at least this often.
 const LOOP_TICK: Duration = Duration::from_secs(30);
+/// How long a finished one-time schedule stays once it first becomes eligible for cleanup (#1523). The date is
+/// persisted then, so a backlog from before this feature gets the full visible grace instead of going at once.
+pub(crate) const CLEANUP_GRACE: chrono::Duration = chrono::Duration::days(7);
+/// How often the scheduler loop looks for finished schedules to remove.
+const CLEANUP_EVERY: Duration = Duration::from_secs(10 * 60);
+/// The most finished schedules one loop pass removes, so a backlog never holds up firing.
+const CLEANUP_BATCH: usize = 20;
+
+/// Whether a finished one-time schedule may start its cleanup grace (#1523): nothing about it still needs a
+/// person or may run. That means no recurring timing, no run still due, no pause (by the person or the
+/// daemon), no unseen failed run, no latest run still going, no proposal waiting for approval, and no
+/// repository schedule (the file owns those). The store repeats this check over every run when it persists
+/// the date and again when it deletes, so an older run still going keeps the schedule too.
+pub(crate) fn cleanup_eligible(schedule: &Schedule) -> bool {
+    let finished_once = matches!(schedule.timing, ScheduleTiming::Once { .. }) && schedule.next_run_at.is_none();
+    let needs_a_person = !schedule.enabled
+        || schedule.unseen_failed_runs > 0
+        || schedule.repo.is_some()
+        || schedule.proposal.as_ref().is_some_and(|proposal| !proposal.approved());
+    let latest_still_going = schedule
+        .last_run
+        .as_ref()
+        .is_some_and(|run| run.ended_at.is_none() && !matches!(run.outcome, ScheduleRunOutcome::Skipped | ScheduleRunOutcome::Failed));
+    finished_once && !needs_a_person && !latest_still_going
+}
 /// Missed due times are counted up to this many.
 const CATCH_UP_CAP: u32 = 10_000;
 /// The most schedule runs executing at once on this machine (#299); due runs past it wait for a slot.
@@ -381,7 +407,11 @@ impl Orchestrator {
             .store
             .project_get(draft.project_id)?
             .ok_or_else(|| ScheduleError::Invalid("Choose a project for this schedule.".into()))?;
-        if is_free_chat_project(project.id) {
+        // Free chat holds no repository; only a Pal's routine (#248), which keeps one conversation on this
+        // machine, runs there.
+        if is_free_chat_project(project.id)
+            && !(draft.thread_policy == ScheduleThreadPolicy::Continue && draft.machine == ScheduleMachine::Home)
+        {
             return Err(ScheduleError::Invalid("Choose a project for this schedule.".into()).into());
         }
         if let ScheduleMachine::Fixed { machine_id, .. } = &draft.machine
@@ -443,7 +473,56 @@ impl Orchestrator {
         } else {
             None
         };
+        schedule.cleanup_at = cleanup_eligible(&schedule).then_some(schedule.cleanup_at).flatten();
         schedule
+    }
+
+    /// Persist the cleanup date for one eligible schedule that has none yet. Returns whether this call set it.
+    pub(crate) fn schedule_cleanup_anchor(&self, schedule: &Schedule, now: DateTime<Utc>) -> Result<bool> {
+        if schedule.cleanup_at.is_some() || !cleanup_eligible(schedule) {
+            return Ok(false);
+        }
+        self.inner.store.schedule_cleanup_anchor(schedule.id, schedule.updated_at, now + CLEANUP_GRACE)
+    }
+
+    /// Anchor newly eligible finished one-time schedules and remove the ones whose persisted grace date has
+    /// passed (#1523), at most [`CLEANUP_BATCH`] removals a pass. Anchoring comes first and gives every
+    /// schedule, including an upgrade backlog, the full grace with the date visible before removal. Removal
+    /// is one conditional store transaction over the selected `updated_at` and cleanup date, so an edit, run
+    /// or pause since selection aborts it cleanly. Threads and files are kept; only the schedule row and its
+    /// run history go.
+    pub(crate) async fn schedules_clean_up(&self, now: DateTime<Utc>) -> Result<usize> {
+        let schedules = self.inner.store.schedules_list(None)?;
+        let mut due = Vec::new();
+        for schedule in &schedules {
+            if !cleanup_eligible(schedule) {
+                continue;
+            }
+            match schedule.cleanup_at {
+                Some(at) if at <= now && due.len() < CLEANUP_BATCH => due.push((schedule.id, schedule.updated_at, at)),
+                Some(_) => {}
+                None => {
+                    if self.schedule_cleanup_anchor(schedule, now)? {
+                        self.publish_schedule(schedule.id);
+                    }
+                }
+            }
+        }
+        let mut removed = 0;
+        for (id, updated_at, cleanup_at) in due {
+            match self.inner.store.schedule_cleanup_delete(id, updated_at, cleanup_at, now) {
+                Ok(true) => {
+                    removed += 1;
+                    self.publish_schedule(id);
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%id, error = format!("{error:#}"), "could not remove a finished schedule"),
+            }
+        }
+        if removed > 0 {
+            tracing::info!(removed, "removed finished one-time schedules after their grace period");
+        }
+        Ok(removed)
     }
 
     /// Feed one clock/session sample to the confirmed-wake gate (#419) and log its changes.
@@ -747,6 +826,7 @@ impl Orchestrator {
         schedule.last_run = None;
         schedule.home_machine_id.clear();
         schedule.waiting_reason = None;
+        schedule.cleanup_at = None;
         let follows_keeper = schedule.time_zone.trim().is_empty();
         let mut draft = schedule.draft();
         let zone = self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
@@ -832,6 +912,7 @@ impl Orchestrator {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -1272,12 +1353,20 @@ impl Orchestrator {
     /// The scheduler loop. Finishes the runs a restart cut off, then fires due runs until `shutdown`.
     pub async fn schedules_run(self, shutdown: CancellationToken) {
         self.schedules_recover().await;
+        // Cleanup works in days, so it reads the list once every few minutes, not every tick.
+        let mut cleaned_at: Option<std::time::Instant> = None;
         loop {
             self.schedules_sync_repos();
             self.schedules_observe_wake(wake::sample_now());
             let now = Utc::now();
             if let Err(error) = self.schedules_fire_due(now).await {
                 tracing::warn!(error = format!("{error:#}"), "could not run due schedules");
+            }
+            if cleaned_at.is_none_or(|at| at.elapsed() >= CLEANUP_EVERY) {
+                cleaned_at = Some(std::time::Instant::now());
+                if let Err(error) = self.schedules_clean_up(now).await {
+                    tracing::warn!(error = format!("{error:#}"), "could not clean up finished schedules");
+                }
             }
             let wait = self
                 .inner
@@ -1776,6 +1865,9 @@ impl Orchestrator {
             .ok_or_else(|| anyhow!("The schedule's project was removed. Choose another project."))?;
         let keep = schedule.thread_policy.keeps_thread();
         let kept = schedule.thread_id.filter(|_| keep);
+        if let Some(thread_id) = kept {
+            self.ensure_pal_awake(thread_id)?;
+        }
         // A late run carries its timing to the model; the prompt itself is never rewritten.
         let (late_context, late_label) = match (run.late_note.as_ref(), run.due_at) {
             (Some(_), Some(due)) => {
@@ -2186,6 +2278,7 @@ impl Orchestrator {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }))
         .await?;
         Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output, queued: false })
@@ -2374,6 +2467,12 @@ impl Orchestrator {
         Ok(false)
     }
 
+    /// Whether a queued row is a schedule run's prompt, which keeps the queued delivery its run tracks.
+    pub(super) fn is_schedule_message(&self, message_id: MessageId) -> Result<bool> {
+        Ok(self.inner.store.meta_get(&queued_key(message_id))?.is_some()
+            || self.inner.store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}"))?.is_some())
+    }
+
     /// Before a queued message starts its turn: a `fresh_session` run clears the session first.
     pub(super) async fn schedule_before_queued_send(&self, thread_id: ThreadId, message_id: MessageId) {
         let key = queued_key(message_id);
@@ -2481,6 +2580,11 @@ impl Orchestrator {
         Ok(true)
     }
 
+    /// Whether a schedule run started `turn_id` and is still followed under it.
+    pub(super) fn is_schedule_turn(&self, turn_id: TurnId) -> bool {
+        matches!(self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{turn_id}")), Ok(Some(value)) if !value.is_empty())
+    }
+
     /// Follow the turn `message_id` starts, so the run records how it ended.
     fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId, unattended: bool) {
         self.follow_run_message(message_id, &run_id.to_string(), unattended);
@@ -2542,11 +2646,17 @@ impl Orchestrator {
                 current = parent;
             }
         }
-        // The marker was missed (a run a restart recovered): the run row itself says how it fired.
-        let value = self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{}", approval.turn_id)).ok().flatten()?;
-        let run_id: ScheduleRunId = value.parse().ok()?;
-        let run = self.inner.store.schedule_run_get(run_id).ok().flatten()?;
-        if run.trigger == ScheduleRunTrigger::Manual {
+        // The in-memory map was missed (a run a restart recovered): only a turn the run itself
+        // started carries this marker. A timer run steered into a turn someone else is attending
+        // is also followed under that turn, and it must not make the turn unattended.
+        let marked = self
+            .inner
+            .store
+            .meta_get(&format!("{UNATTENDED_TURN_PREFIX}{}", approval.turn_id))
+            .ok()
+            .flatten()
+            .is_some_and(|value| !value.is_empty());
+        if !marked {
             return None;
         }
         self.inner
@@ -2675,6 +2785,9 @@ impl Orchestrator {
                 .and_then(|run_id| store.schedule_run_get(run_id).ok().flatten())
                 .is_some_and(|run| run.trigger != ScheduleRunTrigger::Manual);
             if own_turn && (marked || by_trigger) {
+                // Persisted for the turn, so a restart still knows this turn is unattended while
+                // a steered run in someone else's turn never marks that turn.
+                store.meta_set(&format!("{UNATTENDED_TURN_PREFIX}{turn_id}"), "1")?;
                 self.inner
                     .schedules
                     .unattended_threads
@@ -2708,6 +2821,7 @@ impl Orchestrator {
             }
         }
         let failure = blocked.map(Some).unwrap_or(failure);
+        store.meta_delete_prefix(&format!("{UNATTENDED_TURN_PREFIX}{turn_id}"))?;
         let key = format!("{RUN_TURN_PREFIX}{turn_id}");
         let Some(saved) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
         store.meta_delete_prefix(&key)?;
@@ -2954,7 +3068,7 @@ impl Orchestrator {
             && schedule.next_run_at.is_none()
             && run.started_at >= at
             && schedule.last_run.as_ref().is_some_and(|last| last.id == run.id)
-            && store.schedule_delete(schedule.id).unwrap_or(false)
+            && store.schedule_delete_if_unchanged(schedule.id, schedule.updated_at, schedule.cleanup_at).unwrap_or(false)
         {
             self.publish_schedule(schedule.id);
         }
@@ -3014,6 +3128,9 @@ fn turn_has_reply(events: &[ThreadEvent]) -> bool {
 }
 /// `meta` key of a timer-fired run's message (#460), until its turn starts.
 const UNATTENDED_MESSAGE_PREFIX: &str = "schedule_unattended_message:";
+/// `meta` key of a turn a timer-fired run itself started (#460), until the turn ends. A run
+/// steered into a turn someone else started never sets it.
+const UNATTENDED_TURN_PREFIX: &str = "schedule_unattended_turn:";
 /// `meta` key of a schedule's blocked runs in a row (#460).
 const PERMISSION_BLOCKS_PREFIX: &str = "schedule_permission_blocks:";
 /// Every blocked run's reason starts this way (#460), so the home machine recognizes a block reported

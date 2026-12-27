@@ -3,7 +3,7 @@
 //   bun scripts/frame-baseline.tsx [blurred|opaque]
 import { render, useGpuixRequired } from '@gpuix/react'
 import { useEffect } from 'react'
-import { MatrixLoader } from '../src/MatrixLoader.tsx'
+import { WorkingGlyph } from '../src/kit/Working.tsx'
 import { startPerfProbe } from '../src/perf/probe.ts'
 import { ThemeProvider } from '../src/ui.tsx'
 
@@ -12,7 +12,7 @@ function App() {
   useEffect(() => startPerfProbe(renderer), [renderer])
   return (
     <div style={{ display: 'flex', width: '100%', height: '100%', backgroundColor: '#181818', alignItems: 'center', justifyContent: 'center' }}>
-      <MatrixLoader cycle={1600} />
+      <WorkingGlyph />
     </div>
   )
 }

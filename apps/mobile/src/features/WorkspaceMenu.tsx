@@ -27,7 +27,9 @@ import { failedToast } from "../ui/failedToast";
 import { type InspectorTab, useLayout } from "../state/layout";
 import { prPlan, repoPullRows } from "../state/groups";
 import { useLists } from "../state/useLists";
+import { sideChatRefusal } from "../state/sideChatModel";
 import { pinThread, useThreadMachineItems } from "./threadActions";
+import { openSideChat } from "./sideChatActions";
 
 // Tabs that have a live inspector pane on wide layouts, so the menu reveals them
 // in the dock instead of pushing a full-screen route.
@@ -269,6 +271,17 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
             ),
         },
         ...machineMoves,
+        ...(thread && sideChatRefusal(thread) === null
+          ? [{
+              title: "Side chat",
+              subtitle: "Ask beside this thread",
+              icon: "bubble.left.and.bubble.right" as const,
+              onPress: () =>
+                void openSideChat(thread, lists.threads).catch((e) =>
+                  failedToast(e, "open a side chat", { params: { thread_id: thread.id } }),
+                ),
+            }]
+          : []),
         { title: "Details", icon: "info.circle", onPress: () => navigate("More") },
         { title: "Agents", subtitle: "Delegated agents and processes", icon: "person.2", onPress: () => openAgents(threadId!, "agents") },
         { title: "Preview", subtitle: "Dev servers and pages", icon: "globe", onPress: () => navigate("Preview") },

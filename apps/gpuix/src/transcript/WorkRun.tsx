@@ -8,7 +8,8 @@
 // the first block's, so a growing run never remounts. No height reveal: GPUIX has no analytic row heights.
 import { memo, useMemo, useRef, useState } from 'react'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
-import { toolLineCounts, toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolLineCounts } from '../../../../packages/koko-client/src/toolDiff.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
@@ -30,11 +31,11 @@ import { WorkWindow } from './WorkWindow.tsx'
 import { arrivalTransform, ARRIVAL, TICK_GAP, TreeGroup, TreeItem, TreeLines, useTreeSlot, type TreeShape } from '../tree/Tree.tsx'
 import { Chevron, destructive, fg, muted, TEXT } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
-import { isTaskActive, matchesWork, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
+import { isTaskActive, useFindInWork, useToolChildren, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
 import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type ToolBlock } from './store.ts'
 import { BoundedMarkdown } from './markdown.tsx'
-import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
-import { foldThoughts, useTranscriptDensity, visibleMembers } from './density.ts'
+import { useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
+import { foldThoughts, matchesWork, useTranscriptDensity, visibleMembers } from './density.ts'
 import { basename, fileLabel, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
 
 /** The summary line: 13 px at 22 px, 2 px above and below. */
@@ -45,7 +46,7 @@ export const RUN_ANCHOR = PAD + LINE / 2
 /** The chevron's 16 px slot: its 12 px glyph is inset 2. */
 export const RUN_TICK_END = 2 - TICK_GAP
 /** The open run's stem: down from under the chevron. */
-const RUN_STEM: TreeShape = { anchor: RUN_ANCHOR, below: { x: 8, from: RUN_ANCHOR + 6 + TICK_GAP } }
+const RUN_STEM: TreeShape = { anchor: LINE / 2, below: { x: 8, from: LINE / 2 + 6 + TICK_GAP } }
 /** Members sit 22 px in; ticks stop short of the verb. */
 const MEMBER_INSET = 22
 const MEMBER_LINE = 24
@@ -58,13 +59,13 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const first = blocks[0]!
   const [open, setOpen] = useRowState(`group:${first.id}`, false)
   // Find in thread: a match in one of its members opens the run, and reveals what density hid.
-  const findInside = useFindInside(blocks)
+  const findInside = useFindInWork(blocks, ctx)
   useOpenForFind(findInside, open, setOpen)
   // Density (`density.ts`): filtered modes show only the members that stay (running, failed), expanded, so a failure
   // appears with its error instead of waiting behind the fold.
   const density = useTranscriptDensity()
   const filtered = density !== 'all' && !findInside
-  const members = useMemo(() => filtered ? visibleMembers(blocks, density, liveThinkingId) : blocks, [blocks, filtered, density, liveThinkingId])
+  const members = useMemo(() => filtered ? visibleMembers(blocks, density, liveThinkingId, ctx.childrenByParent) : blocks, [blocks, filtered, density, liveThinkingId, ctx.childrenByParent])
   const [showThoughts, setShowThoughts] = useRowState('thoughts:' + first.id, false)
   const { rows, count } = useMemo(() => foldThoughts(members, liveThinkingId, showThoughts || !!findInside), [members, liveThinkingId, showThoughts, findInside])
   // Output deltas change block identity but leave the summary's inputs intact.
@@ -85,16 +86,17 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const fresh = useFresh(first.at)
   const [enter] = useState(() => (fresh && !tree.inTree ? arrivalTransform(ARRIVAL.first) : undefined))
   const tone = muted(t)
-  // Everything in the run folded away by density: no row, only the tree's stem continues past it.
-  if (filtered && members.length === 0) return <>{tree.lines}</>
   const shown = filtered || open
+  const hasToggle = count > 0 && !findInside
   return (
-    <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
-      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
+    <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
+      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, paddingLeft: filtered ? 2 : 0, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
         {shown && <TreeLines shape={RUN_STEM} />}
-        <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          {!filtered && <Chevron open={open} size={12} color={muted(t, 0.7)} />}
-        </div>
+        {!filtered && (
+          <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Chevron open={open} size={12} color={muted(t, 0.7)} />
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
           {summary.label && (
             // Counts change in place as calls settle: the old words rise out, the new ones in (no blur: a live row).
@@ -125,8 +127,8 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
         </div>
       </div>
       {shown && (
-        <div testId={`work-run-panel-${first.id}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
-          {count > 0 && !findInside && (
+        <div testId={`work-run-panel-${first.id}`} style={{ paddingTop: 2, marginLeft: MEMBER_INSET }}>
+          {hasToggle && (
             <div testId="thoughts-toggle" role="button" tabIndex={0} aria-expanded={showThoughts}
               aria-label={showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}
               onClick={() => setShowThoughts(!showThoughts)}
@@ -136,8 +138,8 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
               <Chevron open={showThoughts} size={12} color={muted(t, 0.55)} />
             </div>
           )}
-          <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={shown} arrive>
-            <WorkWindow count={rows.length} pageSize={10} matches={(i, seq) => matchesWork(rows[i]!, seq, ctx)}
+          <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2 + (hasToggle ? MEMBER_LINE : 0)} open={shown} arrive>
+            <WorkWindow count={rows.length} pageSize={10} matches={(i, seq) => matchesWork(rows[i]!, seq, ctx.childrenByParent)}
               estimate={i => 26 + (saved('tool:' + rows[i]!.id) ? 110 : 0)} rowKey={i => rows[i]!.id}>
               {i => {
                 const block = rows[i]!
@@ -167,7 +169,9 @@ const RunMember = memo(function RunMember({ block, ctx, index, count, live }: { 
     </TreeItem>
   )
 }, (a, b) => {
-  if (a.block !== b.block || a.index !== b.index || a.count !== b.count || a.live !== b.live) return false
+  // `count` only moves the elbow off the old last row (`TreeItem` also reads it on leave, which this group never does:
+  // it unmounts instead), so a call arriving in the run leaves the earlier rows alone.
+  if (a.block !== b.block || a.index !== b.index || (a.index === a.count - 1) !== (b.index === b.count - 1) || a.live !== b.live) return false
   if (a.ctx === b.ctx) return true
   if (a.block.kind !== 'tool' || a.ctx.threadId !== b.ctx.threadId) return false
   // Nested calls consume the full context. A leaf chip only reads its task.
@@ -192,11 +196,11 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
-  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call) : null, [block.call, block.isError, view.activity.kind])
-  const children = ctx.childrenByParent.get(block.call.id) ?? []
+  const resultImage = view.activity.kind === 'read' && !block.isError && view.screenshots.length === 1 ? view.screenshots[0] : undefined
+  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call, block.output) : null, [block.call, block.output, block.isError, view.activity.kind])
+  const { children, nestedTarget } = useToolChildren(block, ctx)
   const canExpand = children.length > 0 || view.hasOutput
   const outputTarget = useFindTarget(block.seq, 'tool_output')
-  const nestedTarget = useFindInside(children)
   useOpenForFind(canExpand ? (outputTarget?.generation ?? nestedTarget) : 0, open, setOpen)
   const inputTarget = useFindTarget(block.seq, 'tool_input')
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
@@ -208,7 +212,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const skill = !target && toolVisualKind(block.call, view.activity) === 'skill' && view.activity.detail ? view.activity.detail : null
   const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError && !block.resultUnknown)
   return (
-    <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
+    <div paintTransform={tree.rise} style={{ position: 'relative', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
         <div
           role={toggle ? 'button' : undefined}
@@ -227,7 +231,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
         >
           {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError && !block.resultUnknown ? tone : t.text } }}>{verb}</Label>}
         </div>
-        {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
+        {target?.kind === 'files' && <FileChips paths={target.paths} resultImage={resultImage} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
         {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
         {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError && !block.resultUnknown} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
         {target?.kind === 'query' && (
@@ -255,12 +259,12 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
 })
 
 /** Up to two file chips, then "+N". */
-function FileChips({ paths, threadId, failed }: { paths: string[]; threadId: ThreadId; failed: boolean }) {
+function FileChips({ paths, resultImage, threadId, failed }: { paths: string[]; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
   const shown = paths.slice(0, 2)
   return (
     <>
-      {shown.map((path) => <FileChip key={path} path={path} threadId={threadId} failed={failed} />)}
+      {shown.map((path) => <FileChip key={path} path={path} resultImage={paths.length === 1 ? resultImage : undefined} threadId={threadId} failed={failed} />)}
       {paths.length > shown.length && <Label color={muted(t, 0.75)} size={12} lineHeight={MEMBER_LINE} style={{ flexShrink: 0 }}>{`+${paths.length - shown.length}`}</Label>}
     </>
   )
@@ -268,7 +272,7 @@ function FileChips({ paths, threadId, failed }: { paths: string[]; threadId: Thr
 
 /** zeron's file badge: a 22 px ink well holding a 20 px icon well (14 px file-type icon) and the file's name. Opens the
  *  file as a tab beside the chat (`openTabFromPane`, like a chat file link), relative to the thread's workspace. */
-function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId; failed: boolean }) {
+function FileChip({ path, resultImage, threadId, failed }: { path: string; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
   const g = useGlass()
   const pane = usePaneAccess()
@@ -318,7 +322,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       </div>
       <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
-    {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
+    {image && <ThreadImagePreview threadId={threadId} source={path} resultImage={resultImage} onClose={() => setImage(false)} />}
     </>
   )
 }

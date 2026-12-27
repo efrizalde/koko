@@ -64,6 +64,7 @@ const EDIT_TOOLS = new Set([
   "multiedit",
   "applypatch",
   "strreplaceeditor",
+  "searchreplace",
   "patch",
   "filechange",
 ])
@@ -84,13 +85,21 @@ const AGENT_LAUNCH_TOOLS = new Set([
   "subagent",
   "delegate",
   "spawnagent",
+  "spawnsubagent",
 ])
 const DELEGATE_TOOLS = new Set([
   ...AGENT_LAUNCH_TOOLS,
   "sendmessagetoagent",
+  "sendsubagentmessage",
   "followuptask",
   "waitagent",
   "listagents",
+  // Muse Code's
+  "subagentwait",
+  "subagentstatus",
+  "subagentreadresult",
+  "subagentsendmessage",
+  "subagentcancel",
 ])
 const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan", "taskcreate", "taskupdate"])
 const IMAGE_GENERATION_TOOLS = new Set(["imagegeneration", "generateimage", "imagegen"])
@@ -151,7 +160,8 @@ function directText(record: JsonRecord, key: string): string | undefined {
 }
 
 /** Provider payloads differ mostly in how deeply they wrap the original tool input. */
-function inputRecords(input: JsonValue): JsonRecord[] {
+/** An input and the records providers nest it in (`raw`, `input`, `arguments`, ...), outermost first. */
+export function inputRecords(input: JsonValue): JsonRecord[] {
   const root = asRecord(input)
   if (!root) return []
   const records: JsonRecord[] = []
@@ -1478,6 +1488,18 @@ function positionalArgs(args: readonly string[]): string[] {
   return positional
 }
 
+// Only a quoted delimiter gives us literal file text. Stop at its closing
+// line, since Claude often runs tests in the same Bash call.
+export function shellWriteContent(input: JsonValue): string | null {
+  const command = inputText(input, ["command", "cmd"])
+  if (!command?.includes("<<")) return null
+  const [header, ...body] = command.split(/\r?\n/)
+  const match = /^(?:cd\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s*&&\s*)?cat\s*>\s*(?:"[^"]+"|'[^']+'|[^\s;&|<>]+)\s*<<\s*(['"])(\w+)\1\s*$/.exec(header!)
+  if (!match) return null
+  const end = body.indexOf(match[2]!)
+  return end > 0 ? body.slice(0, end).join("\n") + "\n" : null
+}
+
 /** The file a command writes through `>`/`>>`, if any. */
 function redirectTarget(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i += 1) {
@@ -2231,69 +2253,6 @@ export function toolOutputDiff(output: JsonValue | null): string | null {
     patches.push(patch.startsWith("diff --git ") ? patch : `diff ${path}${label}\n${patch}`)
   }
   return patches.join("\n") || null
-}
-
-/**
- * Lines an edit adds and removes, from its input: `old_string`/`new_string` (and `edits[]`), a written file's
- * `content`, or unified diffs in a patch. Lines both sides keep are not counted (a line diff). Null when the input
- * carries no text to count.
- */
-export function toolLineCounts(call: ToolCall): { additions: number; deletions: number } | null {
-  let additions = 0
-  let deletions = 0
-  let found = false
-  const pair = (before: string, after: string) => {
-    const a = before ? before.split("\n") : []
-    const b = after ? after.split("\n") : []
-    let start = 0
-    while (start < a.length && start < b.length && a[start] === b[start]) start++
-    let end = 0
-    while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++
-    const common = sharedLines(a.slice(start, a.length - end), b.slice(start, b.length - end))
-    deletions += a.length - start - end - common
-    additions += b.length - start - end - common
-    found = true
-  }
-  const patch = (text: string) => {
-    for (const line of text.split("\n")) {
-      if (line.startsWith("+++") || line.startsWith("---")) continue
-      if (line.startsWith("+")) additions++
-      else if (line.startsWith("-")) deletions++
-    }
-    found = true
-  }
-  const record = inputRecords(call.input)[0]
-  if (!record) return null
-  const text = (value: unknown) => (typeof value === "string" ? value : undefined)
-  const edits = Array.isArray(record.edits) ? record.edits.map((edit) => asRecord(edit)).filter((edit): edit is JsonRecord => !!edit) : [record]
-  for (const edit of edits) {
-    const before = text(edit.old_string) ?? text(edit.oldString)
-    const after = text(edit.new_string) ?? text(edit.newString)
-    if (before !== undefined || after !== undefined) pair(before ?? "", after ?? "")
-  }
-  if (!found && text(record.content) !== undefined && toolLine(call).kind === "write") pair("", text(record.content)!.replace(/\n$/, ""))
-  if (!found && Array.isArray(record.changes))
-    for (const change of record.changes) {
-      const entry = asRecord(change)
-      const diff = entry && (text(entry.diff) ?? text(entry.unified_diff) ?? text(entry.patch))
-      if (diff) patch(diff)
-      else if (entry && text(entry.content) !== undefined) pair("", text(entry.content)!.replace(/\n$/, ""))
-    }
-  if (!found && typeof record.patch === "string") patch(record.patch)
-  if (!found && typeof record.input === "string" && /^\*\*\* Begin Patch/m.test(record.input)) patch(record.input)
-  return found ? { additions, deletions } : null
-}
-
-/** Lines two texts keep in common (longest common subsequence); 0 past 250,000 comparisons, so a huge edit counts whole. */
-function sharedLines(a: readonly string[], b: readonly string[]): number {
-  if (a.length === 0 || b.length === 0 || a.length * b.length > 250_000) return 0
-  let previous = new Array<number>(b.length + 1).fill(0)
-  for (const line of a) {
-    const row = new Array<number>(b.length + 1).fill(0)
-    for (let j = 0; j < b.length; j++) row[j + 1] = line === b[j] ? previous[j]! + 1 : Math.max(previous[j + 1]!, row[j]!)
-    previous = row
-  }
-  return previous[b.length]!
 }
 
 /** The connector consent an approval carries, when it is one (`connectorApproval`). */

@@ -93,12 +93,39 @@ const NO_PREFIX_SPACE = new RegExp(`[\\s${COMPOSER_TRIGGER_BEFORE}]$`);
 const NO_SUFFIX_SPACE = new RegExp(`^[\\s${COMPOSER_TRIGGER_AFTER}]`);
 /** Closing punctuation or a closing bracket right after the insertion point. */
 const CLOSING_AFTER = new RegExp(`^[${COMPOSER_TRIGGER_AFTER}]`);
-/** Match the token at the caret, never email addresses or a selected range. */
+/** Words joined by single spaces, with one trailing space while the next word is typed. */
+const SPACED_MENTION_QUERY = new RegExp(
+  String.raw`^[^\s$@#${FULLWIDTH_PUNCTUATION}]+(?: [^\s$@#${FULLWIDTH_PUNCTUATION}]+)* ?$`,
+);
+/**
+ * Match the token at the caret, never email addresses or a selected range.
+ * Spaces stay in an `@` query only when `continuationStart` names that same
+ * `@`: the picker was already open there and a multi-word name is still
+ * being typed. Without it, an old `@` in prose never reopens.
+ */
 export function composerTrigger(
   text: string,
   selection: { start: number; end: number },
+  continuationStart?: number | null,
 ): ComposerTrigger | null {
   if (selection.start !== selection.end) return null;
+  if (
+    continuationStart != null &&
+    text[continuationStart] === "@" &&
+    (continuationStart === 0 ||
+      new RegExp(`[\\s${COMPOSER_TRIGGER_BEFORE}]`).test(
+        text[continuationStart - 1]!,
+      ))
+  ) {
+    const query = text.slice(continuationStart + 1, selection.start);
+    if (SPACED_MENTION_QUERY.test(query))
+      return {
+        marker: "@",
+        query,
+        start: continuationStart,
+        end: selection.start,
+      };
+  }
   const match = COMPOSER_TRIGGER.exec(text.slice(0, selection.start));
   if (!match) return null;
   // Full-width punctuation and opening brackets open the skill, mention and
@@ -131,10 +158,11 @@ export function insertComposerPart(
   part: ContentPart,
   replaceTrigger = true,
   literalOverride?: string,
+  continuationStart?: number | null,
 ) {
   const literal = literalOverride ?? (part.type === "text" ? part.text : partToken(part));
   if (literal === null) return { text, caret: selection.end };
-  const trigger = replaceTrigger ? composerTrigger(text, selection) : null;
+  const trigger = replaceTrigger ? composerTrigger(text, selection, continuationStart) : null;
   const start = Math.min(trigger?.start ?? selection.start, text.length);
   const end = Math.min(trigger?.end ?? selection.end, text.length);
   // A pick made with the caret inside (or directly after) a fenced code block

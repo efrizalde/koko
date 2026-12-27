@@ -56,8 +56,173 @@ pub fn scrub_git_env_std(cmd: &mut std::process::Command) {
     }
 }
 
+/// A `git` command that is safe to spawn.
+///
+/// On macOS a stub `/usr/bin/git` sits on PATH even when the command line
+/// developer tools are not installed, and spawning it raises the system
+/// install prompt. So on macOS the program is resolved first: a standalone
+/// git on PATH wins, the system git runs only when a valid developer
+/// directory proves the tools are present, and otherwise this fails with
+/// `NotFound` without spawning anything, which callers already report as
+/// git unavailable. The answer is cached for 30 seconds, so installing git
+/// or the tools is picked up without a restart. Other platforms spawn bare
+/// `git` exactly as before.
+pub fn git_command() -> std::io::Result<Command> {
+    Ok(Command::new(git_program()?).no_window())
+}
+
+/// [`git_command`] for a blocking command.
+pub fn git_command_std() -> std::io::Result<std::process::Command> {
+    Ok(std::process::Command::new(git_program()?).no_window())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn git_program() -> std::io::Result<PathBuf> {
+    Ok(PathBuf::from("git"))
+}
+
+#[cfg(target_os = "macos")]
+fn git_program() -> std::io::Result<PathBuf> {
+    macos_git().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "git is not installed"))
+}
+
+/// The macOS system git shim, which is also the install-prompt stub.
+#[cfg(any(target_os = "macos", test))]
+const SYSTEM_GIT: &str = "/usr/bin/git";
+
+/// How long a macOS git resolution is reused before PATH and the developer
+/// directory are checked again.
+#[cfg(target_os = "macos")]
+const MACOS_GIT_CACHE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(target_os = "macos")]
+fn macos_git() -> Option<PathBuf> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    {
+        let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, git)) = &*cache
+            && at.elapsed() < MACOS_GIT_CACHE
+        {
+            return git.clone();
+        }
+    }
+    let path = std::env::var_os("PATH");
+    let developer_dir = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()).map(PathBuf::from);
+    // Asking xcode-select is only needed when PATH has no standalone git and
+    // no DEVELOPER_DIR override already settles the answer.
+    let git = match resolve_macos_git(path.as_deref(), developer_dir.as_deref(), None) {
+        Some(git) => Some(git),
+        None if developer_dir.is_some() => None,
+        None => resolve_macos_git(path.as_deref(), None, selected_developer_dir().as_deref()),
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = Some((std::time::Instant::now(), git.clone()));
+    git
+}
+
+/// The active developer directory from `xcode-select -p`. That tool is not
+/// a developer-tools stub, so asking it never raises the install prompt;
+/// the answer still has to pass [`resolve_macos_git`]'s check, because it
+/// can name a directory that is not installed.
+#[cfg(target_os = "macos")]
+fn selected_developer_dir() -> Option<PathBuf> {
+    let out = std::process::Command::new("/usr/bin/xcode-select").arg("-p").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+/// Which git may run on macOS, from the pieces that decide it. The first
+/// executable `git` on PATH that is not the system shim wins, returned
+/// canonicalized so a relative PATH entry cannot drift with the command's
+/// working folder. With no standalone git, the system git runs only when
+/// the developer directory (the `DEVELOPER_DIR` override when set, else
+/// the `xcode-select` selection) really holds `usr/bin/git`; a developer
+/// directory that points nowhere means the tools are absent. `None` means
+/// spawn nothing and report git unavailable.
+#[cfg(any(target_os = "macos", test))]
+fn resolve_macos_git(path: Option<&std::ffi::OsStr>, developer_dir: Option<&Path>, selected_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = path {
+        for dir in std::env::split_paths(path) {
+            // An empty PATH entry means the working folder; never run a
+            // git that happens to sit in the folder being probed.
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join("git");
+            if candidate == Path::new(SYSTEM_GIT) || !is_executable(&candidate) || links_to_system_git(&candidate) {
+                continue;
+            }
+            if let Ok(real) = candidate.canonicalize()
+                && real != Path::new(SYSTEM_GIT)
+            {
+                return Some(real);
+            }
+        }
+    }
+    let developer = developer_dir.filter(|dir| !dir.as_os_str().is_empty()).or(selected_dir)?;
+    is_executable(&developer.join("usr/bin/git")).then(|| PathBuf::from(SYSTEM_GIT))
+}
+
+/// Whether following `path`'s symbolic links passes through the system
+/// shim: a link to `/usr/bin/git` is the stub by another name, even though
+/// canonicalizing it lands wherever the shim itself points.
+#[cfg(any(target_os = "macos", test))]
+fn links_to_system_git(path: &Path) -> bool {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&current) else { return false };
+        current =
+            if target.is_absolute() { target } else { current.parent().map_or_else(|| target.clone(), |parent| parent.join(&target)) };
+        let mut normalized = PathBuf::new();
+        for part in current.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => {}
+                part => normalized.push(part.as_os_str()),
+            }
+        }
+        current = normalized;
+        if current == Path::new(SYSTEM_GIT) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `path` is a file this process could execute.
+#[cfg(any(target_os = "macos", test))]
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub const AUTHOR_NAME: &str = "Koko";
 pub const AUTHOR_EMAIL: &str = "checkpoint@koko.local";
+/// One-command config (`git -c` value) that points git at a hooks folder
+/// holding no hooks, so the command runs none of the repository's hooks.
+/// Internal ref writes use it: checkpoint, transfer, recovery and safety
+/// refs are Koko's own bookkeeping, and writing them must not execute
+/// repository code the user never asked to run, nor fail or stall on a
+/// slow or failing `reference-transaction` hook. Git actions the user asks
+/// for (commit, push, fetch, checkout, stash, deleting a landed branch)
+/// do not pass it and keep running hooks exactly as before.
+pub const NO_HOOKS_CONFIG: &str = "core.hooksPath=/dev/null";
 /// Keep a single diff response bounded so JSON parsing and rendering cannot
 /// monopolize a desktop client's main thread. Metadata is never truncated.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
@@ -125,6 +290,55 @@ const STALL_LOW_SPEED_TIME: &str = "30";
 /// `http.lowSpeedTime` window.
 fn is_stall_abort(stderr: &str) -> bool {
     stderr.contains("Operation too slow")
+}
+
+/// How long to wait before the one retry of a command that tripped over a
+/// sibling worktree being registered (see
+/// [`is_worktree_registration_race`]): registration is a few small file
+/// writes, so a short pause is enough for it to finish.
+const REGISTRATION_RACE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether a failed git command failed only because it read another
+/// worktree's registration files while that worktree was still being
+/// created: the `commondir` file exists but its content has not landed
+/// yet, or the new worktree's `HEAD` is not readable as an object yet.
+/// The match is exact, one fatal line of either shape with no other
+/// output beyond git's own `Preparing worktree` line and fetch's
+/// follow-up error, so a real failure (a hook that ran, a checkout that
+/// started, a corrupt repository) never reads as this race and is never
+/// retried. Nothing has been checked out when this fires, so retrying
+/// once after a pause cannot run a hook twice.
+fn is_worktree_registration_race(error: &str) -> bool {
+    // Errors from the checked runners read `git <args> failed: <stderr>`.
+    let stderr = error.split_once(" failed: ").map_or(error, |(_, rest)| rest);
+    let mut lines = stderr.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(mut line) = lines.next() else { return false };
+    if line.starts_with("Preparing worktree (") && line.ends_with(')') {
+        let Some(next) = lines.next() else { return false };
+        line = next;
+    }
+    if !is_registration_fatal(line) {
+        return false;
+    }
+    match lines.next() {
+        None => true,
+        // Fetch reports the aborted transfer after the fatal line.
+        Some(rest) => rest.starts_with("error: ") && rest.ends_with(" did not send all necessary objects") && lines.next().is_none(),
+    }
+}
+
+/// One fatal line of the registration race: reading a half-written
+/// `commondir`, or a half-registered worktree's `HEAD` as a bad object.
+fn is_registration_fatal(line: &str) -> bool {
+    if let Some(path) = line.strip_prefix("fatal: failed to read ").and_then(|rest| rest.strip_suffix("/commondir: Success")) {
+        let mut segments = path.rsplit(['/', '\\']);
+        let (Some(id), Some(parent)) = (segments.next(), segments.next()) else { return false };
+        return !id.is_empty() && parent == "worktrees";
+    }
+    if let Some(id) = line.strip_prefix("fatal: bad object worktrees/").and_then(|rest| rest.strip_suffix("/HEAD")) {
+        return !id.is_empty() && !id.contains(['/', '\\']);
+    }
+    false
 }
 
 /// A git command that ran past its limit and was stopped, tree and all.
@@ -521,6 +735,40 @@ pub fn simplify_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Spellings of `path` that name the same folder: as written, and with
+/// its parent resolved, since git records a worktree under the resolved
+/// parent while a caller may hold a symlinked spelling of it. The folder
+/// itself may be gone, so only the parent can be resolved.
+fn path_spellings(path: &Path) -> Vec<String> {
+    fn normalized(path: &Path) -> String {
+        let text = simplify_path(path).to_string_lossy().replace('\\', "/");
+        let mut parts: Vec<&str> = Vec::new();
+        for part in text.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if parts.last().is_some_and(|last| *last != ".." && !last.ends_with(':')) => {
+                    parts.pop();
+                }
+                part => parts.push(part),
+            }
+        }
+        let joined = parts.join("/");
+        let joined = if text.starts_with('/') { format!("/{joined}") } else { joined };
+        #[cfg(windows)]
+        let joined = joined.to_lowercase();
+        joined
+    }
+    let mut spellings = vec![normalized(path)];
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = parent.canonicalize()
+    {
+        spellings.push(normalized(&parent.join(name)));
+    }
+    spellings.sort();
+    spellings.dedup();
+    spellings
+}
+
 /// An untracked path too large to snapshot.
 #[derive(Debug, Clone)]
 struct SkippedPath {
@@ -745,7 +993,7 @@ impl Repo {
     /// carries file content in the file's own encoding, which
     /// `legacy_encoding` decodes for display.
     async fn git_env_bytes(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -762,7 +1010,7 @@ impl Repo {
     /// Run a Git command where a non-zero status is meaningful output rather
     /// than a transport failure (for example `update-index --really-refresh`).
     async fn git_env_allow_nonzero(&self, args: &[&str], env: &[(&str, &str)]) -> Result<()> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -784,7 +1032,10 @@ impl Repo {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RepoState::Missing,
             Err(error) => return RepoState::Failed(format!("the folder could not be read ({})", error.kind())),
         }
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = match git_command() {
+            Ok(cmd) => cmd,
+            Err(error) => return RepoState::GitUnavailable(error.kind()),
+        };
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]);
         cmd.envs(PROBE_LOCALE);
@@ -821,7 +1072,7 @@ impl Repo {
     /// Whether git ignores `path` (relative to the workdir). A tracked file is
     /// not ignored: its changes would still be committed.
     pub async fn is_ignored(&self, path: &str) -> Result<bool> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         let out = cmd
             .arg("-C")
@@ -844,7 +1095,7 @@ impl Repo {
 
     /// Whether git tracks `path` (in the index), so writing a secret to it would put the secret in commits.
     pub async fn is_tracked(&self, path: &str) -> Result<bool> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         let out = cmd
             .arg("-C")
@@ -951,9 +1202,19 @@ impl Repo {
     }
 
     /// Fetch every remote and prune branches deleted there. Never prompts: a
-    /// remote that needs credentials fails instead.
+    /// remote that needs credentials fails instead. A fetch that only
+    /// tripped over a sibling worktree being registered retries once
+    /// after a short pause; every other failure returns at once.
     pub async fn fetch_all(&self) -> Result<()> {
-        self.git_env(&["fetch", "--all", "--prune", "--quiet"], &[("GIT_TERMINAL_PROMPT", "0")]).await.map(|_| ())
+        let args = ["fetch", "--all", "--prune", "--quiet"];
+        match self.git_env(&args, &[("GIT_TERMINAL_PROMPT", "0")]).await {
+            Ok(_) => Ok(()),
+            Err(error) if is_worktree_registration_race(&format!("{error:#}")) => {
+                tokio::time::sleep(REGISTRATION_RACE_PAUSE).await;
+                self.git_env(&args, &[("GIT_TERMINAL_PROMPT", "0")]).await.map(|_| ())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The remote counterpart of a base branch: `(remote, branch on that
@@ -1020,9 +1281,22 @@ impl Repo {
             // The bound is the whole point: a slow remote delays creation by
             // at most this long, then the last fetched tip is used. The
             // bounded runner stops the fetch's whole tree (an ssh or
-            // credential helper included), not just git itself.
-            let _ =
-                self.output_with(&["fetch", "--quiet", "--no-tags", &remote, &refspec], &[("GIT_TERMINAL_PROMPT", "0")], Some(bound)).await;
+            // credential helper included), not just git itself. A fetch
+            // that only tripped over a sibling worktree being registered
+            // retries once inside the same bound, so a batch of thread
+            // starts still forks from the fresh tip.
+            let started = std::time::Instant::now();
+            let args = ["fetch", "--quiet", "--no-tags", &remote, &refspec];
+            let first = self.output_with(&args, &[("GIT_TERMINAL_PROMPT", "0")], Some(bound)).await;
+            if let Ok(out) = first
+                && !out.success
+                && is_worktree_registration_race(&out.stderr)
+                && let Some(remaining) = bound.checked_sub(started.elapsed() + REGISTRATION_RACE_PAUSE)
+                && !remaining.is_zero()
+            {
+                tokio::time::sleep(REGISTRATION_RACE_PAUSE).await;
+                let _ = self.output_with(&args, &[("GIT_TERMINAL_PROMPT", "0")], Some(remaining)).await;
+            }
         }
         if !fetch && self.rev_parse(&format!("refs/heads/{base}")).await.is_ok() {
             return base.to_string();
@@ -1292,7 +1566,7 @@ impl Repo {
         if input.is_empty() {
             return Ok(());
         }
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(["update-index", "-z", "--index-info"]);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -1338,7 +1612,7 @@ impl Repo {
 
     /// Paths a snapshot left out (see `snapshot`), from its commit message.
     pub async fn snapshot_skipped(&self, commit: &str) -> Result<Vec<String>> {
-        let message = self.git(&["log", "-1", "--format=%B", commit]).await?;
+        let message = self.git(&["log", "--no-show-signature", "-1", "--format=%B", commit]).await?;
         Ok(message
             .lines()
             .filter_map(|line| line.strip_prefix(SKIPPED_TRAILER))
@@ -1346,23 +1620,33 @@ impl Repo {
             .collect())
     }
 
+    /// Point `name` at `commit`. Callers write Koko's own refs here
+    /// (checkpoint, transfer, recovery, safety, and branches Koko creates
+    /// for a thread), so repository hooks do not run: see
+    /// [`NO_HOOKS_CONFIG`].
     pub async fn update_ref(&self, name: &str, commit: &str) -> Result<()> {
-        self.git(&["update-ref", name, commit]).await.map(|_| ())
+        self.git(&["-c", NO_HOOKS_CONFIG, "update-ref", name, commit]).await.map(|_| ())
     }
 
+    /// Delete one of Koko's own refs, without running repository hooks
+    /// (see [`Repo::update_ref`]). A ref that is already gone is fine.
     pub async fn delete_ref(&self, name: &str) -> Result<()> {
-        let _ = self.git(&["update-ref", "-d", name]).await;
+        let _ = self.git(&["-c", NO_HOOKS_CONFIG, "update-ref", "-d", name]).await;
         Ok(())
     }
 
     /// Reset the working tree and index to exactly the snapshot. Untracked,
     /// non-ignored files that are not in the snapshot are removed.
     /// Paths the snapshot left out for their size, and untracked paths that
-    /// are that large now, are kept.
+    /// are that large now, are kept. Ignored files staged since the
+    /// snapshot (force-added during the turn) are kept too: the snapshot
+    /// never held them, so they become untracked again instead of being
+    /// deleted with the rest of the index.
     pub async fn restore(&self, commit: &str) -> Result<()> {
         let (skipped, large) = tokio::join!(self.snapshot_skipped(commit), self.large_untracked(&[]));
         let mut keep = skipped?;
         keep.extend(large?.into_iter().map(|entry| entry.path));
+        self.keep_staged_ignored_files(commit, None).await?;
         self.git(&["read-tree", "--reset", "-u", commit]).await?;
         let excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         let mut clean = vec!["clean", "-fd", "--", "."];
@@ -1380,6 +1664,7 @@ impl Repo {
         let (skipped, large) = tokio::join!(self.snapshot_skipped(commit), self.large_untracked(exclude));
         let mut keep = skipped?;
         keep.extend(large?.into_iter().map(|entry| entry.path));
+        self.keep_staged_ignored_files(commit, Some(exclude)).await?;
         let mut excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         excludes.extend(exclude_pathspecs(exclude));
         // The full checkout step fails with a pathspec error when its scope
@@ -1399,6 +1684,44 @@ impl Repo {
         let mut clean = vec!["clean", "-fd", "--", "."];
         clean.extend(excludes.iter().map(String::as_str));
         self.git(&clean).await?;
+        Ok(())
+    }
+
+    /// Unstage ignored files that are staged now but absent from `commit`,
+    /// so the restore leaves them on disk as plain ignored files. Both
+    /// restore forms delete index entries the snapshot does not hold, and
+    /// `clean` without `-x` then leaves ignored files alone, so unstaging
+    /// first is the whole protection. `None` covers the whole repository
+    /// (the plain restore resets the whole index, even from a folder);
+    /// `Some(exclude)` covers only this folder minus `exclude`, matching
+    /// what the pathspec restore would delete. A failure here aborts the
+    /// restore before anything is deleted, instead of reporting success
+    /// after losing the file.
+    async fn keep_staged_ignored_files(&self, commit: &str, exclude: Option<&[String]>) -> Result<()> {
+        let location = self.git(&["rev-parse", "--show-toplevel", "--show-prefix"]).await?;
+        let mut lines = location.lines();
+        let toplevel = PathBuf::from(lines.next().unwrap_or_default());
+        let prefix = lines.next().unwrap_or_default();
+        let top = Repo { workdir: toplevel, env: self.env.clone() };
+        let ls_tree = ["ls-tree", "-r", "-z", "--name-only", commit];
+        let (staged, in_commit) = tokio::try_join!(top.git(&["ls-files", "-z", "-c", "-i", "--exclude-standard"]), top.git(&ls_tree))?;
+        let in_commit = in_commit.split('\0').filter(|path| !path.is_empty()).collect::<std::collections::HashSet<_>>();
+        let excluded = exclude.unwrap_or_default().iter().map(|path| format!("{prefix}{}", path.trim_end_matches('/'))).collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        let keep = staged
+            .split('\0')
+            .filter(|path| !path.is_empty() && seen.insert(*path))
+            .filter(|path| !in_commit.contains(path))
+            .filter(|path| exclude.is_none() || path.starts_with(prefix))
+            .filter(|path| !excluded.iter().any(|entry| *path == entry || path.starts_with(&format!("{entry}/"))))
+            .map(|path| format!(":(literal){path}"))
+            .collect::<Vec<_>>();
+        if keep.is_empty() {
+            return Ok(());
+        }
+        let mut rm = vec!["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--"];
+        rm.extend(keep.iter().map(String::as_str));
+        top.git(&rm).await?;
         Ok(())
     }
 
@@ -1553,7 +1876,7 @@ impl Repo {
             return Err(BlobReadError::InvalidArg);
         }
         let spec = format!("{rev}:{path}");
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(|error| BlobReadError::Failed(error.to_string()))?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C")
             .arg(&self.workdir)
@@ -1594,7 +1917,7 @@ impl Repo {
 
     async fn read_blob_bounded(&self, oid: &str, limit: usize) -> Result<Vec<u8>, BlobReadError> {
         use tokio::io::AsyncReadExt;
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(|error| BlobReadError::Failed(error.to_string()))?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C")
             .arg(&self.workdir)
@@ -1913,7 +2236,9 @@ impl Repo {
         if worktrees.stdout.lines().any(|line| line == format!("branch {reference}")) {
             return false;
         }
-        self.git_checked(&["update-ref", "-d", &reference, expected], PLUMBING_TIMEOUT).await.is_ok()
+        // Koko created this branch and is undoing its own work, so the
+        // delete runs no repository hooks (see `NO_HOOKS_CONFIG`).
+        self.git_checked(&["-c", NO_HOOKS_CONFIG, "update-ref", "-d", &reference, expected], PLUMBING_TIMEOUT).await.is_ok()
     }
 
     /// Files and lines changed from `base` to `head` (binary files count as a file).
@@ -1959,7 +2284,7 @@ impl Repo {
         timeout: Option<std::time::Duration>,
         progress: Option<CheckoutProgressCallback>,
     ) -> Result<GitOutput> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -2066,18 +2391,24 @@ impl Repo {
         env
     }
 
-    /// A worktree checkout whose first attempt gives up on a stalled
-    /// transfer (see [`STALL_LOW_SPEED_LIMIT`]) and retries once without
-    /// the low-speed limit, inside the same total `limit`: a dead socket
-    /// fails in about half a minute and the retry either finishes on a
-    /// slow-but-alive remote or surfaces git's error for creation to
-    /// show, instead of one attempt sitting on the socket until the
-    /// whole checkout timeout. `created_branch` names a branch the
-    /// attempt itself creates (`worktree add -b`): git removes the
-    /// folder when a checkout fails but leaves that branch, so it is
-    /// deleted before the retry recreates it. A stall can only happen
-    /// once checkout is running, so a pre-existing branch of that name
-    /// (which fails before any transfer) is never deleted here.
+    /// A worktree checkout with two narrow one-time retries inside the
+    /// same total `limit`. A stalled transfer (see
+    /// [`STALL_LOW_SPEED_LIMIT`]) retries once without the low-speed
+    /// limit: a dead socket fails in about half a minute and the retry
+    /// either finishes on a slow-but-alive remote or surfaces git's
+    /// error for creation to show, instead of one attempt sitting on
+    /// the socket until the whole checkout timeout. A failure that only
+    /// tripped over a sibling worktree being registered (see
+    /// [`is_worktree_registration_race`]) retries once after a short
+    /// pause, so starting several worktree threads at once does not
+    /// fail some of them. `created_branch` names a branch the attempt
+    /// itself creates (`worktree add -b`): git removes the folder when
+    /// a checkout fails but leaves that branch, so it is deleted before
+    /// a retry recreates it. A stall can only happen once checkout is
+    /// running, and the registration race only before it starts, so a
+    /// pre-existing branch of that name (which fails with its own
+    /// error) is never deleted here. Every other failure returns at
+    /// once with git's own message.
     async fn checkout_stall_retry(
         &self,
         args: &[&str],
@@ -2088,25 +2419,39 @@ impl Repo {
         let started = std::time::Instant::now();
         let limited = self.config_env(&[("http.lowSpeedLimit", STALL_LOW_SPEED_LIMIT), ("http.lowSpeedTime", STALL_LOW_SPEED_TIME)]);
         let limited: Vec<(&str, &str)> = limited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        let error = match self.checkout_env(args, limit, &limited, progress.clone()).await {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
-        };
-        if !is_stall_abort(&format!("{error:#}")) {
-            return Err(error);
-        }
-        if let Some((branch, expected, dir)) = created_branch {
-            // Git removed the folder when the checkout failed; the branch
-            // goes only if it is still the one this attempt created.
-            self.delete_created_branch(branch, expected, Some(dir)).await;
-        }
-        let remaining = limit.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err(error);
-        }
         let unlimited = self.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
         let unlimited: Vec<(&str, &str)> = unlimited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        self.checkout_env(args, remaining, &unlimited, progress).await
+        let mut race_retried = false;
+        let mut stall_retried = false;
+        loop {
+            // The retries share the checkout's total time budget.
+            let remaining = limit.saturating_sub(started.elapsed());
+            let env = if stall_retried { &unlimited } else { &limited };
+            let error = match self.checkout_env(args, remaining, env, progress.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            };
+            let text = format!("{error:#}");
+            if !race_retried && is_worktree_registration_race(&text) {
+                race_retried = true;
+                // Pause first: the sibling registration has to finish
+                // before the branch cleanup below can list worktrees.
+                tokio::time::sleep(REGISTRATION_RACE_PAUSE).await;
+            } else if !stall_retried && is_stall_abort(&text) {
+                stall_retried = true;
+            } else {
+                return Err(error);
+            }
+            if let Some((branch, expected, dir)) = created_branch {
+                // Git removed the folder when the checkout failed; the
+                // branch goes only if it is still the one this attempt
+                // created.
+                self.delete_created_branch(branch, expected, Some(dir)).await;
+            }
+            if limit.saturating_sub(started.elapsed()).is_zero() {
+                return Err(error);
+            }
+        }
     }
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
@@ -2134,7 +2479,7 @@ impl Repo {
             return Ok(Vec::new());
         }
         let count = limit.max(1).to_string();
-        let out = self.git(&["log", "-n", &count, "--format=%H%x1f%an%x1f%aI%x1f%s"]).await?;
+        let out = self.git(&["log", "--no-show-signature", "-n", &count, "--format=%H%x1f%an%x1f%aI%x1f%s"]).await?;
         Ok(out
             .lines()
             .filter_map(|line| {
@@ -2159,8 +2504,18 @@ impl Repo {
         const START: &str = "\x1e";
         let count = limit.max(1).to_string();
         let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
-        let out =
-            self.git(&["log", "-n", &count, "-M", "--name-status", &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"), &range]).await?;
+        let out = self
+            .git(&[
+                "log",
+                "--no-show-signature",
+                "-n",
+                &count,
+                "-M",
+                "--name-status",
+                &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"),
+                &range,
+            ])
+            .await?;
         let mut entries = Vec::new();
         for block in out.split(START).filter(|block| !block.trim().is_empty()) {
             let (header, files) = block.split_once('\n').unwrap_or((block, ""));
@@ -2355,6 +2710,86 @@ impl Repo {
         Ok(MergeOutcome::Conflict { paths })
     }
 
+    /// Commits in `from..to`, newest first, capped at `limit`, with the
+    /// total count. Both ends are commit ids the caller resolved.
+    pub async fn range_commits(&self, from: &str, to: &str, limit: usize) -> Result<(Vec<(String, String)>, u32)> {
+        let range = format!("{from}..{to}");
+        let count: u32 = self.git(&["rev-list", "--count", &range]).await?.trim().parse().unwrap_or(0);
+        if count == 0 {
+            return Ok((Vec::new(), 0));
+        }
+        let max = format!("--max-count={limit}");
+        let out = self.git(&["log", "--no-show-signature", &max, "--format=%H%x09%s", &range]).await?;
+        let commits =
+            out.lines().filter_map(|line| line.split_once('\t').map(|(id, subject)| (id.to_string(), subject.to_string()))).collect();
+        Ok((commits, count))
+    }
+
+    /// Branches checked out in a worktree of this repository, with the
+    /// worktree folder for each (`worktree list --porcelain`).
+    pub async fn checked_out_branches(&self) -> Result<Vec<(PathBuf, String)>> {
+        let out = self.git_checked(&["worktree", "list", "--porcelain"], PLUMBING_TIMEOUT).await?;
+        let mut result = Vec::new();
+        let mut folder: Option<PathBuf> = None;
+        for line in out.stdout.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                folder = Some(PathBuf::from(path));
+            } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
+                && let Some(folder) = folder.clone()
+            {
+                result.push((folder, branch.to_string()));
+            }
+        }
+        Ok(result)
+    }
+
+    /// Fast-forward local branch `target` from `expected` to `source_head`.
+    /// Never creates a merge commit. A target checked out in
+    /// `allowed_checkout` moves through a fast-forward merge there, so its
+    /// files and index move together; a target checked out anywhere else
+    /// refuses. Otherwise the ref moves with an expected-old-value update,
+    /// so a target that moved since the preview fails instead of being
+    /// overwritten. Callers check dirty state first.
+    pub async fn fast_forward_branch(
+        &self,
+        target: &str,
+        expected: &str,
+        source_head: &str,
+        allowed_checkout: Option<&Path>,
+    ) -> Result<String> {
+        let reference = format!("refs/heads/{target}");
+        if self.rev_parse(&reference).await? != expected {
+            return Err(anyhow!("{target} moved since the preview. Refresh and try again."));
+        }
+        if !self.is_ancestor(expected, source_head).await? {
+            return Err(anyhow!("{target} has moved. A fast-forward is no longer possible."));
+        }
+        if let Some((folder, _)) = self.checked_out_branches().await?.into_iter().find(|(_, branch)| branch == target) {
+            let allowed = allowed_checkout
+                .and_then(|path| std::fs::canonicalize(path).ok())
+                .is_some_and(|path| std::fs::canonicalize(&folder).is_ok_and(|folder| path == folder || path.starts_with(&folder)));
+            if !allowed {
+                return Err(anyhow!("{target} is checked out in another worktree. Merge there or choose another branch."));
+            }
+            let checkout = Repo::new(&folder);
+            if checkout.current_branch().await.as_deref() != Some(target) || checkout.rev_parse("HEAD").await? != expected {
+                return Err(anyhow!("{target} moved since the preview. Refresh and try again."));
+            }
+            let out = checkout.output(&["merge", "--ff-only", "--no-edit", source_head]).await?;
+            if !out.success {
+                let detail = if out.stderr.is_empty() { out.stdout } else { out.stderr };
+                return Err(anyhow!("git merge --ff-only failed: {detail}"));
+            }
+            let head = checkout.rev_parse("HEAD").await?;
+            if head != source_head {
+                return Err(anyhow!("{target} did not fast-forward to the previewed head. Inspect it with Git."));
+            }
+            return Ok(head);
+        }
+        self.git_checked(&["update-ref", &reference, source_head, expected], PLUMBING_TIMEOUT).await?;
+        Ok(source_head.to_string())
+    }
+
     /// `git push -u remote branch`. Never forced; a rejected push is an error.
     pub async fn push_upstream(&self, remote: &str, branch: &str) -> Result<String> {
         let out = self.output_with(&["push", "-u", remote, branch], &[], Some(std::time::Duration::from_secs(120))).await?;
@@ -2373,7 +2808,9 @@ impl Repo {
     /// so one hung checkout fails visibly and frees creation for the chats
     /// queued behind it instead of holding them forever. A transfer that
     /// stalls on a dead socket gives up far sooner and retries once
-    /// without the low-speed limit (see [`Repo::checkout_stall_retry`]).
+    /// without the low-speed limit, and a start that only tripped over
+    /// a sibling worktree being registered retries once after a short
+    /// pause (see [`Repo::checkout_stall_retry`]).
     pub async fn worktree_add(&self, path: &Path, branch: &str, start: Option<&str>) -> Result<()> {
         self.worktree_add_within(path, branch, start, CHECKOUT_TIMEOUT).await
     }
@@ -2480,10 +2917,52 @@ impl Repo {
         self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, Some(progress)).await
     }
 
-    /// Forget worktrees whose directory no longer exists (`git worktree prune`).
+    /// Forget the registration of the one worktree at `path` when its
+    /// folder is gone, so its branch can be reused or judged. Other
+    /// missing registrations stay: a worktree on an unplugged drive
+    /// looks deleted, and clearing an unrelated one must not forget it,
+    /// which is why this is not `git worktree prune`. The folder itself
+    /// is never deleted, not even an empty one, and a folder whose
+    /// `.git` is still there keeps its registration, as does a locked
+    /// one. No registration for `path` is already the wanted state.
     /// Bounded: it runs in checkout cleanup (see [`Repo::delete_branch`]).
-    pub async fn worktree_prune(&self) -> Result<()> {
-        self.git_checked(&["worktree", "prune"], PLUMBING_TIMEOUT).await.map(|_| ())
+    pub async fn worktree_forget_missing(&self, path: &Path) -> Result<()> {
+        let target = if path.is_absolute() { path.to_path_buf() } else { self.workdir.join(path) };
+        if target.join(".git").exists() {
+            return Ok(());
+        }
+        let common = self.git_checked(&["rev-parse", "--git-common-dir"], PLUMBING_TIMEOUT).await?.stdout;
+        let common = PathBuf::from(common.trim());
+        let common = if common.is_absolute() { common } else { self.workdir.join(common) };
+        let mut entries = match tokio::fs::read_dir(common.join("worktrees")).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error).context("read worktree registrations"),
+        };
+        let wanted = path_spellings(&target);
+        while let Some(entry) = entries.next_entry().await.context("read worktree registrations")? {
+            let registration = entry.path();
+            if registration.join("locked").exists() {
+                continue;
+            }
+            let Ok(gitdir) = tokio::fs::read_to_string(registration.join("gitdir")).await else { continue };
+            let gitdir = gitdir.trim();
+            let Some(owner) = gitdir.strip_suffix("/.git").or_else(|| gitdir.strip_suffix("\\.git")) else { continue };
+            if !path_spellings(Path::new(owner)).iter().any(|spelling| wanted.contains(spelling)) {
+                continue;
+            }
+            // The folder may have come back while we looked. Its files
+            // are never deleted here, and an intact checkout keeps its
+            // registration.
+            if target.join(".git").exists() {
+                return Ok(());
+            }
+            tokio::fs::remove_dir_all(&registration)
+                .await
+                .with_context(|| format!("forget the missing worktree at {}", target.display()))?;
+            return Ok(());
+        }
+        Ok(())
     }
 
     /// Remove a worktree. Bounded by [`CHECKOUT_TIMEOUT`]: deleting a very
@@ -2639,6 +3118,78 @@ mod tests {
         assert!(matches!(probe_state(exited(128, unsafe_dir), here), RepoState::Unsafe(message) if message.contains("safe.directory")));
     }
 
+    /// An executable file named `git` in `dir`, standing in for a real one.
+    fn fake_git(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let git = dir.join("git");
+        std::fs::write(&git, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git
+    }
+
+    /// A developer directory that really holds `usr/bin/git`.
+    fn fake_developer_dir(root: &Path) -> PathBuf {
+        fake_git(&root.join("usr/bin"));
+        root.to_path_buf()
+    }
+
+    #[test]
+    fn macos_git_prefers_a_standalone_git_and_never_the_stub() {
+        let root = tempfile::tempdir().unwrap();
+        let standalone = fake_git(&root.path().join("bin"));
+        let later = fake_git(&root.path().join("later"));
+        let path = std::env::join_paths([Path::new("/usr/bin"), standalone.parent().unwrap(), later.parent().unwrap()]).unwrap();
+        // The system shim comes first on PATH and still loses; the first
+        // standalone git wins, and no developer directory is needed.
+        assert_eq!(resolve_macos_git(Some(&path), None, None), Some(standalone.canonicalize().unwrap()));
+        // Only the stub on PATH, no developer tools: spawn nothing.
+        let stub_only = std::env::join_paths([Path::new("/usr/bin")]).unwrap();
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, None), None);
+        assert_eq!(resolve_macos_git(None, None, None), None);
+        assert_eq!(resolve_macos_git(Some(std::ffi::OsStr::new("")), None, None), None);
+    }
+
+    #[test]
+    fn macos_system_git_needs_a_developer_directory_that_holds_git() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = fake_developer_dir(&root.path().join("CommandLineTools"));
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let gone = root.path().join("gone");
+        let stub_only = std::env::join_paths([Path::new("/usr/bin")]).unwrap();
+        // Tools installed: the system git runs.
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, Some(&tools)), Some(PathBuf::from(SYSTEM_GIT)));
+        // A selection that points nowhere, or at a folder without git, is
+        // tools absent, not a working git.
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, Some(&gone)), None);
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, Some(&empty)), None);
+        // The DEVELOPER_DIR override settles it both ways.
+        assert_eq!(resolve_macos_git(Some(&stub_only), Some(&tools), Some(&gone)), Some(PathBuf::from(SYSTEM_GIT)));
+        assert_eq!(resolve_macos_git(Some(&stub_only), Some(&gone), Some(&tools)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_git_skips_links_to_the_stub_and_files_that_cannot_run() {
+        let root = tempfile::tempdir().unwrap();
+        let shim_dir = root.path().join("shim");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        std::os::unix::fs::symlink(SYSTEM_GIT, shim_dir.join("git")).unwrap();
+        let plain_dir = root.path().join("plain");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::write(plain_dir.join("git"), "").unwrap();
+        let standalone = fake_git(&root.path().join("bin"));
+        let path = std::env::join_paths([&shim_dir, &plain_dir, standalone.parent().unwrap()]).unwrap();
+        assert_eq!(resolve_macos_git(Some(&path), None, None), Some(standalone.canonicalize().unwrap()));
+        // With nothing after them, neither counts as a git.
+        let path = std::env::join_paths([&shim_dir, &plain_dir]).unwrap();
+        assert_eq!(resolve_macos_git(Some(&path), None, None), None);
+    }
+
     #[tokio::test]
     async fn a_plain_folder_a_missing_folder_and_a_repository_are_told_apart() {
         let plain = tempfile::tempdir().unwrap();
@@ -2765,6 +3316,77 @@ mod tests {
         repo.restore(&before).await.unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "one\n");
         assert!(!dir.path().join("new.txt").exists());
+    }
+
+    /// An ignored file force-added during the turn is absent from the
+    /// checkpoint, so a plain restore used to delete it from disk with
+    /// the rest of the index. It must stay, contents unchanged and no
+    /// longer staged, whether it predates the turn or was created during
+    /// it, while tracked changes revert and new untracked files go.
+    #[tokio::test]
+    async fn restore_keeps_ignored_files_force_added_during_the_turn() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\n*.local\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        std::fs::write(root.join("kept.local"), "committed\n").unwrap();
+        repo.git(&["add", ".gitignore", "a.txt"]).await.unwrap();
+        repo.git(&["add", "-f", "kept.local"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        std::fs::write(root.join(".env"), "secret\n").unwrap();
+        std::fs::create_dir(root.join("sub dir")).unwrap();
+        std::fs::write(root.join("sub dir/caf\u{e9}.local"), "nested\n").unwrap();
+
+        let before = repo.snapshot("before").await.unwrap();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::write(root.join("kept.local"), "changed\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "new\n").unwrap();
+        std::fs::write(root.join("new.local"), "created\n").unwrap();
+        repo.git(&["add", "-f", ".env", "new.local", "sub dir/caf\u{e9}.local"]).await.unwrap();
+
+        repo.restore(&before).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "secret\n", "pre-existing ignored file survives");
+        assert_eq!(std::fs::read_to_string(root.join("new.local")).unwrap(), "created\n", "ignored file created during the turn survives");
+        assert_eq!(std::fs::read_to_string(root.join("sub dir/caf\u{e9}.local")).unwrap(), "nested\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n", "tracked changes still revert");
+        assert_eq!(
+            std::fs::read_to_string(root.join("kept.local")).unwrap(),
+            "committed\n",
+            "an ignored file in the checkpoint still reverts"
+        );
+        assert!(!root.join("notes.txt").exists(), "non-ignored untracked files are still removed");
+        let staged = repo.git(&["ls-files", "-c", "-i", "--exclude-standard"]).await.unwrap();
+        assert_eq!(staged, "kept.local", "kept files are no longer staged: {staged}");
+    }
+
+    /// The pathspec restore form deletes the same way, so it keeps
+    /// force-added ignored files too, and leaves the excluded part of
+    /// the tree, staged ignored files included, exactly as it was.
+    #[tokio::test]
+    async fn restore_excluding_keeps_ignored_files_force_added_during_the_turn() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\n*.local\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", ".gitignore", "a.txt"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        std::fs::write(root.join(".env"), "secret\n").unwrap();
+        std::fs::create_dir(root.join("api")).unwrap();
+        std::fs::write(root.join("api/x.local"), "member\n").unwrap();
+        let exclude = vec!["api".to_string()];
+
+        let before = repo.snapshot_excluding("before", &exclude).await.unwrap();
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "new\n").unwrap();
+        repo.git(&["add", "-f", ".env", "api/x.local"]).await.unwrap();
+
+        repo.restore_excluding(&before, &exclude).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "secret\n", "force-added ignored file survives");
+        assert_eq!(std::fs::read_to_string(root.join("api/x.local")).unwrap(), "member\n", "excluded tree is left alone");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n", "tracked changes still revert");
+        assert!(!root.join("notes.txt").exists(), "non-ignored untracked files are still removed");
+        let staged = repo.git(&["ls-files", "-c", "-i", "--exclude-standard"]).await.unwrap();
+        assert_eq!(staged, "api/x.local", "only the excluded file stays staged: {staged}");
     }
 
     #[tokio::test]
@@ -3506,7 +4128,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worktree_prune_forgets_a_deleted_worktree_so_its_branch_can_be_judged() {
+    async fn forgetting_a_deleted_worktree_lets_its_branch_be_judged() {
         let (dir, repo) = init_repo().await;
         std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
         repo.git(&["add", "."]).await.unwrap();
@@ -3516,11 +4138,53 @@ mod tests {
         repo.worktree_add(&path, "koko/x", None).await.unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/x"));
-        repo.worktree_prune().await.unwrap();
+        repo.worktree_forget_missing(&path).await.unwrap();
         assert!(!repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/x"));
         // The branch survives and, with no commits of its own, is an ancestor of HEAD.
         assert!(repo.is_ancestor("koko/x", "HEAD").await.unwrap());
         repo.delete_branch("koko/x", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn forgetting_one_missing_worktree_leaves_the_other_registered() {
+        let (_dir, repo) = committed_repo().await;
+        let parent = tempfile::tempdir().unwrap();
+        let one = parent.path().join("one");
+        let two = parent.path().join("two");
+        repo.worktree_add(&one, "koko/one", None).await.unwrap();
+        repo.worktree_add(&two, "koko/two", None).await.unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        std::fs::remove_dir_all(&two).unwrap();
+
+        repo.worktree_forget_missing(&one).await.unwrap();
+        let list = repo.git(&["worktree", "list", "--porcelain"]).await.unwrap();
+        assert!(!list.contains("koko/one"), "{list}");
+        // The other missing registration stays, so its branch stays held.
+        assert!(list.contains("koko/two"), "{list}");
+        assert!(repo.delete_branch("koko/two", true).await.is_err());
+        // Restoring the cleared one reuses its branch.
+        repo.worktree_add_existing(&one, "koko/one").await.unwrap();
+        assert_eq!(std::fs::read_to_string(one.join("a.txt")).unwrap(), "one\n");
+
+        // An empty folder where the other worktree was is not deleted,
+        // but its stale registration is forgotten, so restore can reuse
+        // the folder and the branch.
+        std::fs::create_dir(&two).unwrap();
+        repo.worktree_forget_missing(&two).await.unwrap();
+        assert!(two.is_dir());
+        assert!(!repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/two"));
+        repo.worktree_add_existing(&two, "koko/two").await.unwrap();
+
+        // A folder that still exists intact is never cleared.
+        repo.worktree_forget_missing(&two).await.unwrap();
+        assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/two"));
+        assert_eq!(std::fs::read_to_string(two.join("a.txt")).unwrap(), "one\n");
+
+        // A locked missing worktree stays registered, as with prune.
+        repo.git(&["worktree", "lock", &one.to_string_lossy()]).await.unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        repo.worktree_forget_missing(&one).await.unwrap();
+        assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/one"));
     }
 
     async fn committed_repo() -> (tempfile::TempDir, Repo) {
@@ -3629,6 +4293,56 @@ mod tests {
         assert_eq!(repo.git(&["log", "-1", "--format=%s"]).await.unwrap(), "merge clean");
         assert_eq!(repo.merge_no_ff("clean", "again").await.unwrap(), MergeOutcome::AlreadyUpToDate);
         assert!(repo.merge_no_ff("does-not-exist", "x").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn fast_forward_branch_moves_refs_without_a_merge_commit_and_refuses_stale_or_checked_out() {
+        let (dir, repo) = committed_repo().await;
+        let base = repo.rev_parse("main").await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "task"]).await.unwrap();
+        std::fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        repo.commit("add b", None).await.unwrap();
+        let task = repo.rev_parse("task").await.unwrap();
+        repo.git(&["checkout", "-q", "main"]).await.unwrap();
+        repo.git(&["branch", "landing", "main"]).await.unwrap();
+
+        // Range preview lists the commit that would land.
+        let (commits, count) = repo.range_commits(&base, &task, 20).await.unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(commits, vec![(task.clone(), "add b".to_string())]);
+
+        // Not checked out: the ref moves, no merge commit.
+        let head = repo.fast_forward_branch("landing", &base, &task, Some(dir.path())).await.unwrap();
+        assert_eq!(head, task);
+        assert_eq!(repo.rev_parse("landing").await.unwrap(), task);
+        assert_eq!(repo.git(&["rev-list", "--parents", "-n", "1", "landing"]).await.unwrap().split_whitespace().count(), 2, "one parent");
+
+        // Stale expected head refuses and changes nothing.
+        assert!(repo.fast_forward_branch("landing", &base, &task, Some(dir.path())).await.is_err());
+        assert_eq!(repo.rev_parse("landing").await.unwrap(), task);
+
+        // Checked out in the allowed checkout: files move with the ref.
+        let head = repo.fast_forward_branch("main", &base, &task, Some(dir.path())).await.unwrap();
+        assert_eq!(head, task);
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "b\n");
+
+        // Diverged target refuses.
+        repo.git(&["checkout", "-q", "-b", "other", &base]).await.unwrap();
+        std::fs::write(dir.path().join("c.txt"), "c\n").unwrap();
+        repo.commit("add c", None).await.unwrap();
+        let other = repo.rev_parse("other").await.unwrap();
+        repo.git(&["checkout", "-q", "main"]).await.unwrap();
+        assert!(repo.fast_forward_branch("other", &other, &task, Some(dir.path())).await.is_err());
+        assert_eq!(repo.rev_parse("other").await.unwrap(), other);
+
+        // Checked out in another worktree refuses, even when a fast-forward
+        // would be possible from its tip.
+        repo.git(&["branch", "held", &base]).await.unwrap();
+        let held_dir = dir.path().join("held-wt");
+        repo.worktree_add_existing(&held_dir, "held").await.unwrap();
+        assert!(repo.fast_forward_branch("held", &base, &task, Some(dir.path())).await.is_err());
+        assert_eq!(repo.rev_parse("held").await.unwrap(), base);
+        assert!(repo.checked_out_branches().await.unwrap().iter().any(|(_, branch)| branch == "held"));
     }
 
     #[tokio::test]
@@ -3956,7 +4670,7 @@ mod group_tests {
         // made: the same branch and folder now check out normally.
         let _ = repo.worktree_remove(&wt, true).await;
         let _ = std::fs::remove_dir_all(&wt);
-        let _ = repo.worktree_prune().await;
+        let _ = repo.worktree_forget_missing(&wt).await;
         let _ = repo.delete_branch("koko/hung", true).await;
         repo.worktree_add(&wt, "koko/hung", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
@@ -4002,6 +4716,170 @@ mod group_tests {
         let error = stalling(stall_always).worktree_add(&dir.path().join("wt2"), "koko/stall-again", None).await.unwrap_err();
         assert!(error.to_string().contains("Operation too slow"), "{error}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "the retry is capped at one");
+    }
+
+    /// Only the exact registration race reads as retryable: a half-written
+    /// sibling `commondir`, or its `HEAD` as a bad object, with no other
+    /// output. Anything else is a real failure and keeps its own error.
+    #[test]
+    fn only_the_registration_race_reads_as_retryable() {
+        // Worktree creation beside a sibling being registered.
+        assert!(is_worktree_registration_race(
+            "git worktree add --no-track -b koko/x /tmp/wt HEAD failed: Preparing worktree (new branch 'koko/x')\n\
+             fatal: failed to read .git/worktrees/wt5/commondir: Success"
+        ));
+        assert!(is_worktree_registration_race("fatal: failed to read /repo/.git/worktrees/wt5/commondir: Success"));
+        // Fetch beside the same registration, both shapes git reports.
+        assert!(is_worktree_registration_race(
+            "git fetch --all --prune --quiet failed: fatal: failed to read .git/worktrees/wt5/commondir: Success\n\
+             error: /tmp/origin.git did not send all necessary objects"
+        ));
+        assert!(is_worktree_registration_race(
+            "fatal: bad object worktrees/wt9/HEAD\nerror: https://example.invalid/repo.git did not send all necessary objects"
+        ));
+        // Genuine failures, and race words with anything else around them.
+        assert!(!is_worktree_registration_race("Preparing worktree (new branch 'koko/x')\nfatal: a branch named 'koko/x' already exists"));
+        assert!(!is_worktree_registration_race("fatal: failed to read .git/worktrees/wt5/commondir: Permission denied"));
+        assert!(!is_worktree_registration_race("fatal: failed to read .git/config: Success"));
+        assert!(!is_worktree_registration_race("fatal: bad object HEAD"));
+        assert!(!is_worktree_registration_race("fatal: bad object worktrees/wt9/index"));
+        assert!(!is_worktree_registration_race(
+            "Preparing worktree (new branch 'koko/x')\nUpdating files:  50% (1/2)\nfatal: failed to read .git/worktrees/wt5/commondir: Success"
+        ));
+        assert!(!is_worktree_registration_race(
+            "fatal: failed to read .git/worktrees/wt5/commondir: Success\nfatal: could not read from remote repository"
+        ));
+        assert!(!is_worktree_registration_race(""));
+    }
+
+    /// A sibling worktree caught mid-registration: its folder and
+    /// `gitdir` exist, its `commondir` is still empty. The returned
+    /// path is the `commondir` to complete registration with.
+    fn half_registered_sibling(dir: &Path) -> PathBuf {
+        let registration = dir.join(".git/worktrees/half");
+        std::fs::create_dir_all(&registration).unwrap();
+        std::fs::write(registration.join("gitdir"), dir.join("half/.git").to_string_lossy().as_bytes()).unwrap();
+        let commondir = registration.join("commondir");
+        std::fs::write(&commondir, "").unwrap();
+        commondir
+    }
+
+    /// Finish the sibling registration shortly, the way the sibling
+    /// creation that was mid-write would.
+    fn finish_registration_soon(commondir: PathBuf) {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = std::fs::write(&commondir, "../..\n");
+        });
+    }
+
+    /// A worktree start that trips over a sibling being registered
+    /// retries once and starts, recreating the branch the failed
+    /// attempt left behind. A genuine error still fails at once with
+    /// git's own message.
+    #[tokio::test]
+    async fn worktree_add_retries_once_past_a_registering_sibling() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        finish_registration_soon(half_registered_sibling(dir.path()));
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/race", None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+
+        // The same branch again is a genuine error, not the race.
+        let error = repo.worktree_add(&dir.path().join("wt2"), "koko/race", None).await.unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert!(!dir.path().join("wt2").exists());
+    }
+
+    /// Ten worktree starts at once in one repository all start.
+    #[tokio::test]
+    async fn ten_simultaneous_worktree_adds_all_start() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        let mut starts = tokio::task::JoinSet::new();
+        for index in 0..10 {
+            let root = dir.path().to_path_buf();
+            starts.spawn(async move {
+                Repo::new(&root).worktree_add(&root.join(format!("wt{index}")), &format!("koko/batch-{index}"), None).await
+            });
+        }
+        while let Some(start) = starts.join_next().await {
+            start.unwrap().unwrap();
+        }
+        for index in 0..10 {
+            assert_eq!(std::fs::read_to_string(dir.path().join(format!("wt{index}/a.txt"))).unwrap(), "one\n");
+        }
+    }
+
+    /// A fetch beside a sibling being registered retries once and
+    /// completes; a fetch with a genuine error keeps that error.
+    #[tokio::test]
+    async fn fetch_retries_once_past_a_registering_sibling() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let origin = dir.path().join("origin.git");
+        repo.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]).await.unwrap();
+        repo.git(&["remote", "add", "origin", origin.to_str().unwrap()]).await.unwrap();
+        repo.fetch_all().await.unwrap();
+
+        finish_registration_soon(half_registered_sibling(dir.path()));
+        repo.fetch_all().await.unwrap();
+
+        repo.git(&["remote", "set-url", "origin", dir.path().join("gone.git").to_str().unwrap()]).await.unwrap();
+        let error = repo.fetch_all().await.unwrap_err();
+        assert!(error.to_string().contains("gone.git"), "{error}");
+    }
+
+    /// A failing `reference-transaction` hook that records every run:
+    /// checkpoint ref writes ignore it, a commit the user asks for still
+    /// runs it (and is stopped by it).
+    #[tokio::test]
+    async fn checkpoint_ref_writes_skip_hooks_but_user_commit_runs_them() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let head = repo.head().await.unwrap();
+
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let log = dir.path().join("hook.log");
+        let hook = hooks.join("reference-transaction");
+        std::fs::write(&hook, "#!/bin/sh\necho \"$1\" >> \"$HOOK_LOG\"\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        repo.git(&["config", "core.hooksPath", &hooks.to_string_lossy()]).await.unwrap();
+        let repo = repo.with_env([("HOOK_LOG".to_string(), log.to_string_lossy().into_owned())]);
+
+        // Create, update, and delete a checkpoint ref: all succeed with
+        // the failing hook installed, and the hook never runs.
+        let checkpoint = checkpoint_ref("thread", "turn", "before");
+        repo.update_ref(&checkpoint, &head).await.unwrap();
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let snapshot = repo.snapshot("checkpoint").await.unwrap();
+        repo.update_ref(&checkpoint, &snapshot).await.unwrap();
+        assert_eq!(repo.rev_parse(&checkpoint).await.unwrap(), snapshot);
+        repo.delete_ref(&checkpoint).await.unwrap();
+        assert!(repo.rev_parse(&checkpoint).await.is_err(), "checkpoint ref deleted");
+        assert!(!log.exists(), "checkpoint ref writes ran the hook: {:?}", std::fs::read_to_string(&log));
+
+        // A commit the user asks for still runs the hook, which stops it.
+        std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+        assert!(repo.commit("user change", None).await.is_err(), "failing hook stops the user commit");
+        let runs = std::fs::read_to_string(&log).unwrap();
+        assert!(runs.contains("preparing"), "user commit ran the hook: {runs:?}");
     }
 
     /// The low-speed config is appended after config already in effect,

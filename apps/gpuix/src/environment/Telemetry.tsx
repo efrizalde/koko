@@ -114,7 +114,7 @@ function Limits({ thread, machineId }: Props) {
   const stale = entry && staleCaption(entry, now)
   if (error && !limits?.length) return <ProblemLine error={error} action="read account limits" retry={() => { setError(undefined); retry(n => n + 1) }} testId="environment-usage-problem" />
   if (!limits?.length) return !snapshot || snapshot.refreshing?.includes(kind)
-    ? <DetailRow label="Reading account limits…" />
+    ? <DetailRow spinning label="Reading account limits…" />
     : <DetailRow testId="environment-usage-open" label="Open Usage" detail="No limits reported for this account." onClick={open} />
   return <>
     {limits.map((limit, index) => {
@@ -185,7 +185,7 @@ function Load({ thread, machineId }: Props) {
   }, [thread.id, machineId, attempt])
   if (error instanceof RpcCallError && error.code === codes.METHOD_NOT_FOUND) return <DetailRow label="Machine load unavailable" detail="Update Koko on this machine to see live load." />
   if (error) return <ProblemLine error={error} action="read machine load" retry={() => { setError(undefined); retry(n => n + 1) }} testId="environment-load-problem" />
-  if (!sample) return <DetailRow label="Reading machine load…" />
+  if (!sample) return <DetailRow spinning label="Reading machine load…" />
   const cpu = sample.cpu_percent
   return <>
     <Metric testId="environment-cpu" label="CPU" fill={cpu} value={cpu === null ? 'Measuring…' : `${Math.round(cpu)}%`}

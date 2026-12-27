@@ -31,6 +31,20 @@ fn cascade_child(fixture: &Fixture, parent: ThreadId, status: DelegationStatus) 
     child
 }
 
+fn cascade_side_chat(fixture: &Fixture, parent: ThreadId, side_chat: bool, status: ThreadStatus) -> Thread {
+    let mut child = fixture.thread(status);
+    child.forked_from = Some(ForkLineage {
+        thread_id: parent,
+        turn_id: Uuid::now_v7(),
+        title: "parent".into(),
+        conversation: ForkConversation::Reconstructed,
+        environment: ForkEnvironment::Local,
+        side_chat: Some(side_chat),
+    });
+    fixture.store.thread_upsert(&child).unwrap();
+    child
+}
+
 fn cascade_status(fixture: &Fixture, id: ThreadId) -> ThreadStatus {
     fixture.store.thread_get(id).unwrap().unwrap().status
 }
@@ -380,4 +394,42 @@ async fn a_turn_finishing_or_waiting_after_the_row_was_drawn_refuses_the_archive
     let error = o.archive_thread_seen(waiting.id, Some(seen)).await.unwrap_err();
     assert!(error.downcast_ref::<crate::orchestrator::ArchiveNewActivity>().is_some(), "{error:#}");
     assert_eq!(cascade_status(&fixture, waiting.id), ThreadStatus::Idle);
+}
+
+#[tokio::test]
+async fn archiving_a_parent_cascades_to_finished_side_chats_only() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let parent = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&parent).unwrap();
+    let finished = cascade_side_chat(&fixture, parent.id, true, ThreadStatus::Idle);
+    let running = cascade_side_chat(&fixture, parent.id, true, ThreadStatus::Running);
+    // Promoted (marker cleared) and ordinary forks are normal threads.
+    let promoted = cascade_side_chat(&fixture, parent.id, false, ThreadStatus::Idle);
+    // A finished delegated child of the side chat goes with it.
+    let nested = cascade_child(&fixture, finished.id, DelegationStatus::Completed);
+    // Archived on its own before the parent: not part of the batch.
+    let separate = cascade_side_chat(&fixture, parent.id, true, ThreadStatus::Idle);
+    o.archive_thread(separate.id).await.unwrap();
+
+    let preview = o.archive_preview(parent.id).unwrap();
+    assert_eq!(preview.len(), 2, "the finished side chat and its finished child");
+    assert!(preview.contains(&finished.id) && preview.contains(&nested.id));
+
+    let archived = o.archive_thread(parent.id).await.unwrap();
+    assert_eq!(archived.len(), 2);
+    for id in [parent.id, finished.id, nested.id, separate.id] {
+        assert_eq!(cascade_status(&fixture, id), ThreadStatus::Archived);
+    }
+    assert_eq!(fixture.store.thread_get(finished.id).unwrap().unwrap().archived_with, Some(parent.id));
+    assert_eq!(fixture.store.thread_get(separate.id).unwrap().unwrap().archived_with, None);
+    for (id, why) in [(running.id, "a running side chat"), (promoted.id, "a promoted side chat")] {
+        assert_ne!(cascade_status(&fixture, id), ThreadStatus::Archived, "{why} stays active");
+    }
+
+    o.unarchive_thread(parent.id).unwrap();
+    for id in [parent.id, finished.id, nested.id] {
+        assert_eq!(cascade_status(&fixture, id), ThreadStatus::Idle, "exactly the batch comes back");
+    }
+    assert_eq!(cascade_status(&fixture, separate.id), ThreadStatus::Archived, "archived separately stays archived");
 }

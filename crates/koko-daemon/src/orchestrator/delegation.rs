@@ -114,6 +114,8 @@ pub(crate) fn harness_supports_steer(kind: ProviderKind) -> bool {
             | ProviderKind::Pi
             | ProviderKind::Omp
             | ProviderKind::Antigravity
+            | ProviderKind::GrokBuild
+            | ProviderKind::Muse
     )
 }
 
@@ -318,6 +320,11 @@ pub(super) fn resolve_child_permission(
     let allowed = parent_mode == PermissionMode::FullAccess
         || requested == PermissionMode::Supervised
         || (!crosses_provider && requested == parent_mode);
+    if child_kind == ProviderKind::Muse && (!allowed || requested == PermissionMode::Supervised) {
+        return Err(anyhow!(
+            "Muse Code never asks before it edits files, so it has no supervised mode. Delegate to it from a thread in Full access, or from another Muse Code thread in that thread's own mode."
+        ));
+    }
     if !allowed {
         return Err(anyhow!(
             "child permission mode has no conservative subset mapping for the parent harness; use supervised or delegate from a full-access parent"
@@ -664,8 +671,11 @@ impl Orchestrator {
             }
         };
         let settings = self.inner.settings.get();
+        // Cursor is Grok Build now: one harness, listed once.
+        let unified = statuses.iter().any(|status| status.kind == ProviderKind::GrokBuild && status.available);
         let mut harnesses: Vec<Value> = statuses
             .into_iter()
+            .filter(|status| status.kind != ProviderKind::Cursor || !unified)
             .map(|status| {
                 let configured = settings.providers.get(&status.kind).and_then(|provider| provider.model.clone());
                 let default_model = status.models.iter().find(|model| model.is_default).map(|model| model.id.clone()).or(configured);
@@ -933,6 +943,9 @@ impl Orchestrator {
             .or_else(|| default_model.clone())
             .or_else(|| same_kind.then(|| parent.model.clone()).flatten())
             .or(configured_model);
+        if model.is_none() && self.pal_target(parent.id).is_some() {
+            return Err(anyhow!("A Pal does not start work on a default model. Name a model, or omit provider to use your own."));
+        }
         // A default effort goes with its model; the parent's goes with the parent's.
         let default_effort =
             default_here.and_then(|default| default.effort.clone()).filter(|_| asked_model.is_none() || asked_model == default_model);
@@ -1125,6 +1138,8 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -1216,7 +1231,7 @@ impl Orchestrator {
         let repo = Repo::new(source_cwd);
         let _ = repo.worktree_remove(Path::new(&info.path), true).await;
         let _ = std::fs::remove_dir_all(&info.path);
-        let _ = repo.worktree_prune().await;
+        let _ = repo.worktree_forget_missing(Path::new(&info.path)).await;
         if let Some(base) = thread.delegation.as_ref().and_then(|delegation| delegation.base_commit.as_deref()) {
             repo.delete_created_branch(&info.branch, base, Some(Path::new(&info.path))).await;
         }
@@ -1606,6 +1621,7 @@ impl Orchestrator {
         // Answer questions this turn consumed before the delegation settles, so a
         // child's reply to its parent can tell it apart from the batched result.
         self.messaging_turn_finished(thread_id, turn_id, &outcome).await;
+        self.pal_group_turn_finished(thread_id, turn_id, &outcome);
         let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(()) };
         // A thread already running its next turn (a queued follow-up started
         // before this bookkeeping ran) reports when that turn ends instead.
@@ -2094,7 +2110,11 @@ impl Orchestrator {
     fn queue_agent_results(&self, parent_id: ThreadId, mut items: Vec<AgentResultItem>) -> Result<()> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         let queued = self.inner.store.queue_list(Some(parent_id))?;
-        let existing = queued.into_iter().find(|queued| matches!(queued.message.parts.as_slice(), [ContentPart::AgentResults { .. }]));
+        // A batch already joining a Pal's turn is left alone; folding into it would deliver its results twice.
+        let joining = self.queue_joining(parent_id);
+        let existing = queued
+            .into_iter()
+            .find(|queued| Some(queued.id) != joining && matches!(queued.message.parts.as_slice(), [ContentPart::AgentResults { .. }]));
         if let Some(existing) = existing {
             if let [ContentPart::AgentResults { items: earlier }] = existing.message.parts.as_slice() {
                 let mut merged: Vec<AgentResultItem> =
@@ -2320,8 +2340,8 @@ impl Orchestrator {
         if missing {
             // Drop the stale registration so git neither lists the dead worktree nor
             // refuses to touch the branch because it looks checked out there.
-            if let Err(error) = source.worktree_prune().await {
-                tracing::debug!(%error, "git worktree prune failed");
+            if let Err(error) = source.worktree_forget_missing(Path::new(&dir)).await {
+                tracing::debug!(%error, "forgetting the missing worktree failed");
             }
         }
         let branch_exists = source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
@@ -2373,8 +2393,8 @@ impl Orchestrator {
             let tree = &member.worktree.as_ref().unwrap().path;
             if Path::new(tree).exists() {
                 clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty();
-            } else if let Err(error) = source.worktree_prune().await {
-                tracing::debug!(%error, "git worktree prune failed");
+            } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
+                tracing::debug!(%error, "forgetting the missing worktree failed");
             }
             if source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok() {
                 branch_exists = true;
@@ -2430,8 +2450,8 @@ impl Orchestrator {
                         super::group_git::drop_copies(Path::new(tree), &copied).await;
                     }
                     source.worktree_remove(Path::new(tree), force).await?;
-                } else if let Err(error) = source.worktree_prune().await {
-                    tracing::debug!(%error, "git worktree prune failed");
+                } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
+                    tracing::debug!(%error, "forgetting the missing worktree failed");
                 }
                 if let Some(branch) = info.branch.as_deref().filter(|_| state.merged || state.no_work) {
                     // A merged member re-proves its landing per repository; a
@@ -2460,9 +2480,9 @@ impl Orchestrator {
             source.worktree_remove(Path::new(&state.dir), force).await?;
         }
         if state.missing
-            && let Err(error) = source.worktree_prune().await
+            && let Err(error) = source.worktree_forget_missing(Path::new(&state.dir)).await
         {
-            tracing::debug!(%error, "git worktree prune failed");
+            tracing::debug!(%error, "forgetting the missing worktree failed");
         }
         if let Some(branch) = info.branch.as_deref().filter(|_| state.branch_exists) {
             if state.merged {

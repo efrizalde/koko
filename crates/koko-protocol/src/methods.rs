@@ -20,6 +20,11 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_channels::*;
+use crate::pal_group_conversations::*;
+use crate::pal_learning::*;
+use crate::pal_packages::*;
+use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
 use crate::schedule::*;
@@ -263,10 +268,129 @@ pub enum StorageReclaimStatus {
 }
 
 method!(StorageStatsGet, "storage.stats", Some(Scope::OrchestrationRead), Empty, StorageStats);
+
+/// Pin uploads a composer draft borrowed from a sent prompt (#1877): the
+/// daemon keeps each file while the pin lease lasts, even if the original
+/// thread is deleted, so removing the attachment from the draft or clearing
+/// the draft can never lose the original file. Clients renew on restore and
+/// on draft load; an abandoned draft's pin expires on its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AssetsPinParams {
+    pub asset_ids: Vec<crate::AssetId>,
+}
+method!(AssetsPin, "assets.pin", Some(Scope::OrchestrationOperate), AssetsPinParams, Empty);
 // Start compacting the database in the background. Progress arrives as
 // `storage.reclaim.progress`; `storage.stats` reports it too.
 method!(StorageReclaim, "storage.reclaim", Some(Scope::OrchestrationOperate), Empty, StorageReclaimStatus);
 pub const STORAGE_RECLAIM_PROGRESS_NOTIFICATION: &str = "storage.reclaim.progress";
+
+// ---- worktrees in Storage (#1071) ----
+
+/// `storage.worktrees`: every Koko-managed thread worktree on this machine, or one project's.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+}
+
+/// Whether bulk free-up may remove a worktree, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeHealth {
+    /// Free up removes it: unused, clean, its branch landed, and only build output is ignored.
+    Safe,
+    /// A running turn, queued message, session, terminal, process or another conversation uses it.
+    InUse,
+    /// Uncommitted changes.
+    Dirty,
+    /// Its branch has commits that haven't landed in the main branch.
+    Unmerged,
+    /// Ignored files other than build output (a local `.env`, say) would go with it.
+    IgnoredFiles,
+    /// Made in the last day by a conversation that isn't archived.
+    New,
+    /// The folder is already gone; nothing to free.
+    Missing,
+    /// Koko can't check it (another repository, outside the managed folder, changed outside Koko).
+    Blocked,
+}
+
+/// A conversation that used a worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeThreadRef {
+    pub thread_id: ThreadId,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktree {
+    pub path: String,
+    pub project_id: ProjectId,
+    pub project_name: String,
+    pub branch: String,
+    pub health: WorktreeHealth,
+    /// What keeps it from being safe, in plain words. Empty when safe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    pub threads: Vec<WorktreeThreadRef>,
+    /// Estimated space on disk from the last measurement (`cleanup.worktree.usage`), when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
+    /// Of that, the build output free-up removes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_output_bytes: Option<u64>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesResult {
+    /// By project name, then path.
+    pub worktrees: Vec<StorageWorktree>,
+}
+method!(StorageWorktrees, "storage.worktrees", Some(Scope::OrchestrationRead), StorageWorktreesParams, StorageWorktreesResult);
+
+/// `storage.worktrees.free`: remove the listed worktrees that are still safe. Each is checked again just before
+/// removal, its build output goes first, removal never forces, and the branch and conversation stay.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesFreeParams {
+    /// Paths from `storage.worktrees`. Any other path is refused.
+    pub paths: Vec<String>,
+    /// The view free-up was started from: a path outside this project is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeFreed {
+    pub path: String,
+    /// The estimate it had before removal, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeKept {
+    pub path: String,
+    pub health: WorktreeHealth,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesFreeResult {
+    pub removed: Vec<WorktreeFreed>,
+    /// Worktrees that turned unsafe since the list, or failed to remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<WorktreeKept>,
+}
+method!(
+    StorageWorktreesFree,
+    "storage.worktrees.free",
+    Some(Scope::OrchestrationOperate),
+    StorageWorktreesFreeParams,
+    StorageWorktreesFreeResult
+);
 
 // ---- unrecognized provider event diagnostics ----
 
@@ -1358,6 +1482,9 @@ pub enum HelperTextFeature {
     CommitMessages,
     PullRequestText,
     ThreadAsides,
+    /// Drafting a Pal from a description (#248).
+    PalDrafts,
+    PalGroupPlans,
 }
 
 impl HelperTextFeature {
@@ -1368,6 +1495,8 @@ impl HelperTextFeature {
             Self::ThreadAsides => "side questions",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalDrafts => "Pal drafts",
+            Self::PalGroupPlans => "Pal group plans",
         }
     }
 }
@@ -1603,6 +1732,15 @@ pub struct ProjectsMembersCancelParams {
     pub path: String,
 }
 method!(ProjectsMembersCancel, "projects.members.cancel", Some(Scope::OrchestrationOperate), ProjectsMembersCancelParams, Empty);
+/// Dismiss one pending repository's clone failure on this machine: the failure stops showing and is not
+/// tried again by itself. The repository stays listed as pending, and `projects.members.retry` brings it back.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsMembersDismissParams {
+    pub project_id: ProjectId,
+    /// The pending member's path inside the group folder.
+    pub path: String,
+}
+method!(ProjectsMembersDismiss, "projects.members.dismiss", Some(Scope::OrchestrationOperate), ProjectsMembersDismissParams, Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectsRemoveParams {
@@ -1656,6 +1794,9 @@ pub enum RootProblemKind {
     AliasInvalid,
     /// A root id that is not one of the project's folders.
     UnknownRoot,
+    /// The folder is another project's main folder, and that project already reaches this one
+    /// through its own folders, so adding it would grant access through a cycle.
+    ProjectCycle,
 }
 
 /// Most additional folders a project may have; with the main folder that is 64 roots.
@@ -1704,6 +1845,10 @@ pub struct ProjectsRootsPreviewResult {
     pub candidates: Vec<RootCandidate>,
     /// The project's current `roots_revision`, to send back with `projects.roots.apply`.
     pub revision: u64,
+    /// The main folder is gone from this machine, so the editor offers Locate for it
+    /// (`projects.locate_main`). Absent from an older daemon means unknown, not present.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_missing: bool,
 }
 method!(
     ProjectsRootsPreview,
@@ -1744,6 +1889,26 @@ pub struct ProjectsRootsApplyParams {
     pub roots: Vec<RootDraft>,
 }
 method!(ProjectsRootsApply, "projects.roots.apply", Some(Scope::OrchestrationOperate), ProjectsRootsApplyParams, Project);
+
+/// Point a project whose main folder is gone at that folder's new home, keeping the project id,
+/// name, icon, chats, settings and additional folders. Only a missing main folder can move this
+/// way: a main folder that is still there is the project's identity and never rebinds. The new
+/// home passes the same checks as an additional folder, against the saved folders and the
+/// editor's unsaved `draft`, and must not already be another project's main folder. Needs
+/// [`crate::network::features::PROJECT_ROOTS_LOCATE_MAIN_V1`]; an older daemon answers method not
+/// found before anything is written. Chats that already started keep the old path; new chats get
+/// the new home.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsLocateMainParams {
+    pub project_id: ProjectId,
+    /// Absolute folder on the daemon host: the main folder's new home.
+    pub path: String,
+    /// The additional folders already in the editor's draft, so a new main that would overlap
+    /// an unsaved folder is refused now instead of at Save. Absent means the saved folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Vec<String>>,
+}
+method!(ProjectsLocateMain, "projects.locate_main", Some(Scope::OrchestrationOperate), ProjectsLocateMainParams, Project);
 
 /// One entry of a rejected `projects.roots.apply`'s `data.problems`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1880,6 +2045,9 @@ pub struct PendingMember {
     /// Live clone progress while it is being added, as git last reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<CloneProgress>,
+    /// The person dismissed its clone failure: no problem shows, and it is not tried again until they ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 /// One git progress report from a background clone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1892,6 +2060,81 @@ pub struct CloneProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_per_sec: Option<u64>,
 }
+/// Clone a repository by its address into a new folder on this machine and add it as a project (#461).
+/// Answers at once with the clone; it runs in the background, and `projects.clone.list` shows its progress.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneStartParams {
+    /// What `git clone` takes: an https or ssh address, `user@host:path`, or a `file://` path.
+    pub url: String,
+    /// The folder to clone into. Absent: a folder named after the repository, beside most of this
+    /// machine's projects (else `~/projects`), with `-2`, `-3`… when the name is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The project's name; the folder's name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<SpaceId>,
+    /// Fetch only the newest commit (`--depth 1`) for a fast first look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+}
+/// Where a clone started by `projects.clone.start` stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCloneStatus {
+    Cloning,
+    Failed,
+    Done,
+}
+/// One clone started by `projects.clone.start`, kept in memory until it is dismissed or the daemon restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectClone {
+    pub id: String,
+    /// The address without credentials.
+    pub url: String,
+    pub path: String,
+    pub name: String,
+    pub shallow: bool,
+    pub status: ProjectCloneStatus,
+    /// Live progress while cloning, as git last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CloneProgress>,
+    /// Why the last try failed: network, sign-in, not found, disk, or cancelled, with what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<crate::rpc::Problem>,
+    /// The project it became, once done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+method!(ProjectsCloneStart, "projects.clone.start", Some(Scope::OrchestrationOperate), ProjectsCloneStartParams, ProjectClone);
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneListParams {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneListResult {
+    /// Newest first.
+    pub clones: Vec<ProjectClone>,
+}
+method!(ProjectsCloneList, "projects.clone.list", Some(Scope::OrchestrationRead), ProjectsCloneListParams, ProjectsCloneListResult);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneRefParams {
+    pub clone_id: String,
+}
+// Stop a running clone. Its partial folder is removed and nothing is added; it stays listed as cancelled.
+method!(ProjectsCloneCancel, "projects.clone.cancel", Some(Scope::OrchestrationOperate), ProjectsCloneRefParams, Empty);
+/// Try a failed or cancelled clone again, into the same folder.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneRetryParams {
+    pub clone_id: String,
+    /// Clone only the newest commit this time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+}
+method!(ProjectsCloneRetry, "projects.clone.retry", Some(Scope::OrchestrationOperate), ProjectsCloneRetryParams, ProjectClone);
+// Forget a finished, failed or cancelled clone. A running one is refused: cancel it first.
+method!(ProjectsCloneDismiss, "projects.clone.dismiss", Some(Scope::OrchestrationOperate), ProjectsCloneRefParams, Empty);
+
 method!(
     ProjectsMembersStatus,
     "projects.members.status",
@@ -2143,6 +2386,12 @@ pub struct ThreadsListResult {
     /// one parent's children and leaves archived threads out. Projects with none are left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived: Vec<ProjectThreadCount>,
+    /// True only when `threads` holds every thread on this machine: all projects, archived, subagent, and
+    /// inbound rows included, no cursor or settled limit, and the caller is not restricted to some projects.
+    /// Absent means absence from `threads` proves nothing, so a client must not drop saved state for a
+    /// thread this result does not name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub complete: bool,
 }
 
 /// How many threads of one project a `threads.list` result left out.
@@ -2234,6 +2483,11 @@ pub struct ThreadsCreateParams {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// The interaction mode the thread starts in (#111), persisted on the
+    /// thread so a first message in this same call already runs in it.
+    /// Absent starts in `default`, as every create did before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
     /// Create a git worktree for this thread. Defaults to the project override, then global off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,
@@ -3123,7 +3377,17 @@ pub struct ThreadsAnswerParams {
 }
 method!(ThreadsAnswer, "threads.answer", Some(Scope::OrchestrationOperate), ThreadsAnswerParams, Empty);
 method!(ThreadsCompact, "threads.compact", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadsSendResult);
-method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Empty);
+/// `threads.interrupt`: stop the running turn. `seen_through` is the newest event sequence the
+/// sender's view of the thread holds. A stop whose view predates the thread's latest session clear
+/// was meant for a round that is gone (#869): the daemon refuses it before interrupting anything or
+/// touching the queue. Without it (older clients, or a sender with no view) a stop acts as before.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsStopParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_through: Option<EventSeq>,
+}
+method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsStopParams, Empty);
 // `/clear`: close the thread's agent and start its next turn in a fresh provider session (same harness, account,
 // model, effort and mode). The transcript stays, with a `SessionCleared` divider. Refused while a turn runs.
 // Daemons that have it list `session.clear.v1` in `daemon.info` features.
@@ -3583,6 +3847,11 @@ pub struct ThreadsDiffParams {
     /// the path's leading member folder selects the member (`api/src/x.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, for the commit
+    /// source only: that folder's commit against its parent. Other sources refuse it.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 method!(ThreadsDiff, "threads.diff", Some(Scope::OrchestrationRead), ThreadsDiffParams, Diff);
 
@@ -3790,8 +4059,9 @@ method!(TerminalsActivitySet, "terminals.activity.set", Some(Scope::TerminalOper
 
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
-/// lists show when `secret_like` is set; `command` is the text as typed, for
-/// the local insert/run actions.
+/// lists show when `secret_like` is set, and `command` then holds that same
+/// masked form: secret-looking text is never stored or sent. Otherwise
+/// `command` is the text as typed, for the local insert/run actions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommandHistoryEntry {
     pub id: i64,
@@ -5460,6 +5730,11 @@ pub struct GitLogParams {
     /// their unfiltered context; only matching commits are returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// One of the thread's additional folders (#997), a Git checkout, instead of its main
+    /// checkout. Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_HISTORY_V1`]
+    /// answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {
@@ -5512,6 +5787,13 @@ method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogR
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitBranchesParams {
     pub project_id: ProjectId,
+    /// With `root_id`, the thread whose additional folder to list branches for (#997).
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// One of the thread's additional folders, a Git checkout, instead of the project folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Group projects: the member whose branches to list. Defaults to the primary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -5559,6 +5841,11 @@ method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranches
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitSwitchBranchParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to switch instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it; the
+    /// folder must be a read-write Git checkout without its own worktree for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create: bool,
@@ -5605,6 +5892,11 @@ method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitPar
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftParams {
     pub thread_id: ThreadId,
+    /// The commit this draft prefills: omit or `true` for all changes, `false`
+    /// when only the staged set will be committed, so the message describes
+    /// exactly that set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unstaged: Option<bool>,
     /// One of the thread's additional folders (#997) to act on instead of its main checkout.
     /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5706,6 +5998,10 @@ method!(GitDiscard, "git.discard", Some(Scope::OrchestrationOperate), GitPathsPa
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashCreateParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to stash instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5716,12 +6012,20 @@ method!(GitStashCreate, "git.stash_create", Some(Scope::OrchestrationOperate), G
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashListParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) whose stashes to list.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 /// One stash entry, newest first in the list.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStash {
     /// The `stash@{index}` position; shifts as entries are created or dropped.
     pub index: u32,
+    /// The stash commit id. Stable while the entry exists, unlike `index`.
+    /// Absent from daemons that predate the identity guard.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub message: String,
     /// When the stash was created, unix seconds.
     pub created_at: i64,
@@ -5735,7 +6039,16 @@ method!(GitStashList, "git.stash_list", Some(Scope::OrchestrationRead), GitStash
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashActionParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub index: u32,
+    /// The picked stash commit id from `git.stash_list`. The daemon refuses
+    /// when the entry at `index` is no longer this stash. Absent from older
+    /// clients, which are refused rather than acting on a shifted number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_id: Option<String>,
 }
 // Apply keeps the stash entry; pop applies and drops it (only when it
 // applies cleanly); drop deletes it without applying.
@@ -5844,6 +6157,10 @@ pub struct PrChecksSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCreateParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_PULL_REQUEST_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Omit either to generate from the thread's diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -5946,6 +6263,12 @@ pub struct PrDetailParams {
     /// request belongs to. Required for a group project; rejected for a single project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// A background lookup (a followed pull request being re-read), not a
+    /// person asking. Background reads stay out of the last slice of the
+    /// GitHub API quota, so a manual read still works when polling has
+    /// spent the rest. Absent means interactive and may use the reserve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCheck {
@@ -6571,6 +6894,10 @@ pub struct WorkflowJob {
     pub trigger: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downstream_url: Option<String>,
+    /// A GitLab external job's details page on the system that ran it. The job has no
+    /// trace or retry here; its logs live at this URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunParams {
@@ -6836,6 +7163,74 @@ pub struct WorktreeRemoveParams {
     pub delete_branch: bool,
 }
 method!(WorktreeRemove, "threads.worktree.remove", Some(Scope::OrchestrationOperate), WorktreeRemoveParams, WorktreeInspectResult);
+
+/// `threads.worktree.merge_preview`: can this thread's worktree branch
+/// fast-forward into a local branch? Daemons listing
+/// [`crate::network::features::WORKTREE_MERGE_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergePreviewParams {
+    pub thread_id: ThreadId,
+    /// Local branch to preview against. Absent: the project checkout's
+    /// branch first, then the newest other local branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeMergeVerdict {
+    FastForward,
+    AlreadyMerged,
+    Diverged,
+    DirtyWorktree,
+    DirtyTarget,
+    TargetCheckedOut,
+    SameBranch,
+    NoTarget,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeCommit {
+    pub id: String,
+    pub subject: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergePreviewResult {
+    pub source_branch: String,
+    /// Local branch choices, project checkout branch first, source excluded.
+    pub targets: Vec<String>,
+    pub target_branch: Option<String>,
+    /// Commits in `target..source`, newest first, capped.
+    pub commits: Vec<WorktreeMergeCommit>,
+    pub commit_count: u32,
+    pub verdict: WorktreeMergeVerdict,
+    /// Plain-words verdict for the dialog status line.
+    pub message: String,
+    pub source_head: String,
+    pub target_head: Option<String>,
+}
+method!(
+    WorktreeMergePreview,
+    "threads.worktree.merge_preview",
+    Some(Scope::OrchestrationRead),
+    WorktreeMergePreviewParams,
+    WorktreeMergePreviewResult
+);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeParams {
+    pub thread_id: ThreadId,
+    pub target_branch: String,
+    /// Heads from the preview. Confirm refuses when either moved.
+    pub expected_source_head: String,
+    pub expected_target_head: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeMergeResult {
+    pub target_branch: String,
+    /// The target branch head after the merge.
+    pub head: String,
+    pub already_merged: bool,
+    pub inspect: WorktreeInspectResult,
+}
+method!(WorktreeMerge, "threads.worktree.merge", Some(Scope::OrchestrationOperate), WorktreeMergeParams, WorktreeMergeResult);
 
 // ---- files ----
 
@@ -7216,6 +7611,36 @@ pub struct ThreadVideoResult {
     pub ticket: Option<String>,
 }
 method!(ThreadVideo, "threads.videos.get", Some(Scope::OrchestrationRead), ThreadVideoParams, ThreadVideoResult);
+
+/// A PDF document belonging to a thread: a workspace/project/outside file path or a stored asset/media hash.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfParams {
+    pub thread_id: ThreadId,
+    /// Workspace, project, absolute, `~/…` or `file://…` path to the PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Root for relative `path`: `"thread"` (default) or `"project"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Stored asset UUID or SHA-256 media hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// Also mint a ticket for `GET /pdf/{ticket}/`, the self-hosted viewer page a web view loads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfResult {
+    /// The file's display name.
+    pub name: String,
+    pub size: u64,
+    /// Always `application/pdf`.
+    pub mime: String,
+    /// With `open`: the ticket for `/pdf/{ticket}/` (the viewer) and `/pdf/{ticket}/media` (the bytes, by range).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+method!(ThreadPdf, "threads.pdfs.get", Some(Scope::OrchestrationRead), ThreadPdfParams, ThreadPdfResult);
 
 // ---- skills ----
 
@@ -8979,6 +9404,70 @@ method!(SkillsCopy, "skills.copy", Some(Scope::OrchestrationOperate), SkillsCopy
 method!(PeerSkillsInventory, "peer.skills.inventory", Some(Scope::MachineFiles), Empty, SkillInventory);
 method!(PeerSkillsCopy, "peer.skills.copy", Some(Scope::MachineFiles), SkillsCopyParams, SkillsCopyResult);
 
+// ---- pals (#248) ----
+
+method!(PalsList, "pals.list", Some(Scope::OrchestrationRead), Empty, PalsListResult);
+method!(PalsGet, "pals.get", Some(Scope::OrchestrationRead), PalIdParams, Pal);
+method!(PalsCreate, "pals.create", Some(Scope::OrchestrationOperate), PalsCreateParams, Pal);
+method!(PalsUpdate, "pals.update", Some(Scope::OrchestrationOperate), PalsUpdateParams, Pal);
+method!(PalsSetFlags, "pals.set_flags", Some(Scope::OrchestrationOperate), PalsSetFlagsParams, Pal);
+method!(PalsLifecycle, "pals.lifecycle", Some(Scope::OrchestrationOperate), PalsLifecycleParams, Pal);
+method!(PalsDuplicate, "pals.duplicate", Some(Scope::OrchestrationOperate), PalIdParams, Pal);
+method!(PalsDelete, "pals.delete", Some(Scope::OrchestrationOperate), PalsDeleteParams, Empty);
+method!(PalsOpen, "pals.open", Some(Scope::OrchestrationOperate), PalIdParams, PalsOpenResult);
+method!(PalsVersions, "pals.versions", Some(Scope::OrchestrationRead), PalIdParams, PalVersionsResult);
+method!(PalsAvatarGet, "pals.avatar.get", Some(Scope::OrchestrationRead), PalIdParams, PalAvatarImage);
+method!(PalsAvatarSet, "pals.avatar.set", Some(Scope::OrchestrationOperate), PalsAvatarSetParams, Pal);
+method!(MemoryScopes, "memory.scopes", Some(Scope::OrchestrationRead), Empty, MemoryScopesResult);
+method!(MemoryList, "memory.list", Some(Scope::OrchestrationRead), MemoryListParams, MemoryListResult);
+method!(MemoryRead, "memory.read", Some(Scope::OrchestrationRead), MemoryReadParams, MemoryEntry);
+method!(MemorySearch, "memory.search", Some(Scope::OrchestrationRead), MemorySearchParams, MemorySearchResult);
+method!(MemoryUpdate, "memory.update", Some(Scope::OrchestrationOperate), MemoryUpdateParams, MemoryEntry);
+method!(MemoryDelete, "memory.delete", Some(Scope::OrchestrationOperate), MemoryDeleteParams, Empty);
+method!(MemoryClear, "memory.clear", Some(Scope::OrchestrationOperate), MemoryClearParams, Empty);
+method!(PalGroupsList, "pals.groups.list", Some(Scope::OrchestrationRead), Empty, PalGroupsListResult);
+method!(PalGroupsCreate, "pals.groups.create", Some(Scope::OrchestrationOperate), PalGroupsCreateParams, PalGroup);
+method!(PalGroupsUpdate, "pals.groups.update", Some(Scope::OrchestrationOperate), PalGroupsUpdateParams, PalGroup);
+method!(PalGroupsDelete, "pals.groups.delete", Some(Scope::OrchestrationOperate), PalGroupIdParams, Empty);
+method!(PalGroupsMessages, "pals.groups.messages", Some(Scope::OrchestrationRead), PalGroupsMessagesParams, PalGroupsMessagesResult);
+method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), PalGroupsSendParams, PalGroupMessage);
+method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
+method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
+
+// ---- pals: learning ----
+
+method!(PalsDraftsCreate, "pals.drafts.create", Some(Scope::OrchestrationOperate), PalsDraftsCreateParams, PalDraft);
+method!(PalsHeartbeat, "pals.heartbeat", Some(Scope::OrchestrationOperate), PalsHeartbeatParams, Pal);
+method!(PalsLearningGet, "pals.learning.get", Some(Scope::OrchestrationRead), PalIdParams, PalLearningState);
+method!(PalsLearningSet, "pals.learning.set", Some(Scope::OrchestrationOperate), PalsLearningSetParams, PalLearningState);
+method!(PalsLearningRun, "pals.learning.run", Some(Scope::OrchestrationOperate), PalIdParams, PalLearningState);
+// ---- pals: packages and moves ----
+
+method!(PalsPackagesExport, "pals.packages.export", Some(Scope::OrchestrationOperate), PalsPackagesExportParams, PalsPackagesExportResult);
+method!(PalsPackagesInspect, "pals.packages.inspect", Some(Scope::OrchestrationRead), PalsPackagesInspectParams, PalPackageSummary);
+method!(
+    PalsPackagesInstall,
+    "pals.packages.install",
+    Some(Scope::OrchestrationOperate),
+    PalsPackagesInstallParams,
+    PalsPackagesInstallResult
+);
+method!(PalsPackagesUpdate, "pals.packages.update", Some(Scope::OrchestrationOperate), PalsPackagesUpdateParams, PalsPackagesUpdateResult);
+method!(PalsMove, "pals.move", Some(Scope::OrchestrationOperate), PalsMoveParams, PalsMoveResult);
+method!(PeerPalsAdopt, "peer.pals.adopt", Some(Scope::MachineDelegate), PeerPalsAdoptParams, PeerPalsAdoptResult);
+// ---- pals: chat channels ----
+
+method!(PalChannelsList, "pals.channels.list", Some(Scope::OrchestrationRead), PalChannelsListParams, PalChannelsListResult);
+method!(PalChannelsCreate, "pals.channels.create", Some(Scope::OrchestrationOperate), PalChannelsCreateParams, PalChannel);
+method!(PalChannelsUpdate, "pals.channels.update", Some(Scope::OrchestrationOperate), PalChannelsUpdateParams, PalChannel);
+method!(PalChannelsDelete, "pals.channels.delete", Some(Scope::OrchestrationOperate), PalChannelIdParams, Empty);
+method!(PalChannelsTest, "pals.channels.test", Some(Scope::OrchestrationOperate), PalChannelIdParams, PalChannelTestResult);
+method!(PalChannelsSetSecrets, "pals.channels.set_secrets", Some(Scope::OrchestrationOperate), PalChannelsSetSecretsParams, PalChannel);
+// ---- pals: group conversations ----
+
+method!(PalGroupsPlanAct, "pals.groups.plan.act", Some(Scope::OrchestrationOperate), PalGroupsPlanActParams, PalGroup);
+method!(PalGroupsPlanEdit, "pals.groups.plan.edit", Some(Scope::OrchestrationOperate), PalGroupsPlanEditParams, PalGroup);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9000,6 +9489,7 @@ registry!(
     DaemonDrain,
     DaemonDrainCancel,
     StorageStatsGet,
+    AssetsPin,
     StorageReclaim,
     DiagnosticsUnrecognized,
     DiagnosticsClear,
@@ -9055,12 +9545,20 @@ registry!(
     DaemonUpdateRun,
     AppUpdaterAttach,
     AppUpdaterReport,
+    StorageWorktrees,
+    StorageWorktreesFree,
     ProjectsList,
     ProjectsBrowse,
     ProjectsAdd,
     ProjectsUpdate,
     ProjectsMembersRetry,
     ProjectsMembersCancel,
+    ProjectsMembersDismiss,
+    ProjectsCloneStart,
+    ProjectsCloneList,
+    ProjectsCloneCancel,
+    ProjectsCloneRetry,
+    ProjectsCloneDismiss,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,
@@ -9068,6 +9566,7 @@ registry!(
     ProjectsInstructionsCreate,
     ProjectsRootsPreview,
     ProjectsRootsApply,
+    ProjectsLocateMain,
     SpacesList,
     SpacesCreate,
     SpacesUpdate,
@@ -9251,6 +9750,8 @@ registry!(
     GithubStar,
     WorktreeInspect,
     WorktreeRemove,
+    WorktreeMergePreview,
+    WorktreeMerge,
     FilesSearch,
     FilesSearchContent,
     FilesList,
@@ -9260,6 +9761,7 @@ registry!(
     ThreadFileWrite,
     ThreadFilesResolve,
     ThreadFileOutside,
+    ThreadPdf,
     ThreadVideo,
     SkillsList,
     SkillsRead,
@@ -9444,6 +9946,52 @@ registry!(
     SkillsCopy,
     PeerSkillsInventory,
     PeerSkillsCopy,
+    PalsList,
+    PalsGet,
+    PalsCreate,
+    PalsUpdate,
+    PalsSetFlags,
+    PalsLifecycle,
+    PalsDuplicate,
+    PalsDelete,
+    PalsOpen,
+    PalsVersions,
+    PalsAvatarGet,
+    PalsAvatarSet,
+    MemoryScopes,
+    MemoryList,
+    MemoryRead,
+    MemorySearch,
+    MemoryUpdate,
+    MemoryDelete,
+    MemoryClear,
+    PalGroupsList,
+    PalGroupsCreate,
+    PalGroupsUpdate,
+    PalGroupsDelete,
+    PalGroupsMessages,
+    PalGroupsSend,
+    PalGroupsContinue,
+    PalGroupsStop,
+    PalsDraftsCreate,
+    PalsHeartbeat,
+    PalsLearningGet,
+    PalsLearningSet,
+    PalsLearningRun,
+    PalsPackagesExport,
+    PalsPackagesInspect,
+    PalsPackagesInstall,
+    PalsPackagesUpdate,
+    PalsMove,
+    PeerPalsAdopt,
+    PalChannelsList,
+    PalChannelsCreate,
+    PalChannelsUpdate,
+    PalChannelsDelete,
+    PalChannelsTest,
+    PalChannelsSetSecrets,
+    PalGroupsPlanAct,
+    PalGroupsPlanEdit,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {

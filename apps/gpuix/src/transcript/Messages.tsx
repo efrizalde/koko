@@ -26,17 +26,19 @@ import { useRowState, type ToolBlock } from './store.ts'
 import { useFresh } from './motion.tsx'
 import { eventHint } from './eventLines.ts'
 import { WavyTicket } from './WavyLine.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 
 
 /** `SENDER_CHIP` (`ThreadMessageRows.tsx`): a 20px pill, mark and name inline. A message from Koko itself has no thread to open. */
 function SenderChip({ part, kind }: { part: ThreadMessagePart; kind?: string }) {
   const t = useTheme()
+  const palAvatar = useThreadPalAvatar()
   const name = messageSenderName(part), from = part.from_thread_id
   const open = from ? () => openThread(from) : undefined
   return <div testId="inbound-sender" role={open ? 'button' : undefined} aria-label={open ? `Open ${name}` : undefined} tabIndex={open ? 0 : undefined}
     onClick={open} onKeyDown={open ? e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); open() } } : undefined}
     style={{ display: 'flex', alignItems: 'center', gap: 4, height: 20, minWidth: 0, maxWidth: 288, flexShrink: 1, paddingLeft: 6, paddingRight: 6, borderRadius: 10, backgroundColor: fg(t, 0.06), ...(open ? { cursor: 'pointer', hover: { backgroundColor: fg(t, 0.1) } } : {}) }}>
-    {!from ? <svg source={LOGO_SVG} style={{ width: 11, height: 11, flexShrink: 0, color: fg(t, 0.7), pointerEvents: 'none' }} /> : kind ? <ProviderMark kind={kind} size={11} /> : null}
+    {!from ? <svg source={LOGO_SVG} style={{ width: 11, height: 11, flexShrink: 0, color: fg(t, 0.7), pointerEvents: 'none' }} /> : palAvatar(from, 11) ?? (kind ? <ProviderMark kind={kind} size={11} /> : null)}
     <Label color={fg(t, 0.85)} size={12} lineHeight={16} truncate>{name}</Label>
   </div>
 }
@@ -133,7 +135,7 @@ export const DelegatedResults = memo(function DelegatedResults({ items, at }: { 
 })
 
 export function SentToRow({ block, threadId }: { block: ToolBlock; threadId: string }) {
-  const t = useTheme(), input = useMemo(() => parseSendInput(block.call.input), [block.call.input]), result = useMemo(() => parseSendResult(block.output), [block.output])
+  const t = useTheme(), palAvatar = useThreadPalAvatar(), input = useMemo(() => parseSendInput(block.call.input), [block.call.input]), result = useMemo(() => parseSendResult(block.output), [block.output])
   const target = useApp(s => s.threads.find(th => th.id === input.threadId))
   const child = useNav(s => input.threadId ? s.children[input.threadId] : undefined)
   const index = useMessages(threadId), record = result?.messageId ? index.byId[result.messageId] : undefined
@@ -141,12 +143,13 @@ export function SentToRow({ block, threadId }: { block: ToolBlock; threadId: str
   const live = liveSend(result, record, reply, block.complete, block.isError)
   const [expanded, setExpanded] = useRowState(`sent:${block.id}`, false)
   const title = target?.title || child?.title || 'another thread'
-  // The recipient's harness mark (as the sidebar and launch rows show it); the purpose stays in the label. Until the
-  // thread is known the purpose glyph holds the same 14px slot, then swaps to the mark without moving the row.
+  // The recipient's Pal avatar, else its harness mark; the purpose stays in the label. Until the
+  // thread is known the purpose glyph holds the same 14px slot, then swaps without moving the row.
   const harness = target?.provider.kind ?? child?.provider.kind
+  const avatar = palAvatar(input.threadId)
   const tree = useTreeSlot()
   return <div testId="sent-to-row" paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
-    <div testId={`sent-toggle-${block.id}`} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28, cursor: 'pointer' }}><SwapOnChange kind="icon" active={harness ?? 'unknown'} style={{ width: 14, height: 14, flexShrink: 0 }}>{harness ? <ProviderMark kind={harness} size={14} /> : <Icon source={purposeIcon(input.purpose)} size={14} color={muted(t)} />}</SwapOnChange><Label color={muted(t)} truncate style={{ flexGrow: 1 }}>{`${block.complete ? 'Sent to' : 'Sending to'} ${title} · ${purposeLabel(input.purpose)}`}</Label><SwapOnChange active={live.word} style={{ flexShrink: 0 }}><Label color={block.isError || live.state === 'failed' ? t.red : muted(t)} size={12}>{live.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} /></div>
+    <div testId={`sent-toggle-${block.id}`} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28, cursor: 'pointer' }}><SwapOnChange kind="icon" active={avatar ? 'pal' : harness ?? 'unknown'} style={{ width: 14, height: 14, flexShrink: 0 }}>{avatar ?? (harness ? <ProviderMark kind={harness} size={14} /> : <Icon source={purposeIcon(input.purpose)} size={14} color={muted(t)} />)}</SwapOnChange><Label color={muted(t)} truncate style={{ flexGrow: 1 }}>{`${block.complete ? 'Sent to' : 'Sending to'} ${title} · ${purposeLabel(input.purpose)}`}</Label><SwapOnChange active={live.word} style={{ flexShrink: 0 }}><Label color={block.isError || live.state === 'failed' ? t.red : muted(t)} size={12}>{live.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} /></div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 22 }}>
       <Para color={muted(t)} size={12} style={{ lineClamp: 1 }}>{`“${plainLine(input.body, 160)}”`}</Para>
       {live.reply && <Para color={muted(t)} size={12} style={{ lineClamp: 1 }}>{`Reply: “${plainLine(live.reply.body, 160)}”`}</Para>}

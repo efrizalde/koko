@@ -573,7 +573,7 @@ impl Orchestrator {
             if tree.exists() {
                 let _ = source.worktree_remove(&tree, true).await;
             }
-            let _ = source.worktree_prune().await;
+            let _ = source.worktree_forget_missing(&tree).await;
             let _ = std::fs::remove_dir_all(&tree);
             if let Ok(tip) = source.rev_parse(&format!("refs/heads/{branch}")).await {
                 source.delete_created_branch(branch, &tip, Some(&tree)).await;

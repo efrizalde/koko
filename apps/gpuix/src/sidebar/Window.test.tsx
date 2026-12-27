@@ -136,3 +136,40 @@ test('stickyHeaderAt pins open headers and pushes out across section boundaries'
   expect(stickyHeaderAt(entries, [6, 20])).toEqual(NO_STICKY_HEADER)
   expect(stickyHeaderAt(entries, [7, 20])).toEqual(NO_STICKY_HEADER)
 })
+
+// A list shorter than its mounted buffer never moves the virtual window, yet what is on screen still changes: the
+// below-the-fold pill has to hear about it.
+test('sidebar reports the rows in view while a fully mounted list scrolls', async () => {
+  let top = [0, 0], token = 0, id = 0
+  const observers = new Map<number, (error: null, event: unknown) => void>()
+  const renderer = {
+    applyBatch() { return [] },
+    setWindowKeyEvents() {}, setWindowSelectionChange() {}, getListScrollTop() { return top },
+    addLayoutObserver(_target: unknown, callback: (error: null, event: unknown) => void) { observers.set(++token, callback); return token },
+    removeLayoutObserver(key: number) { observers.delete(key) }, isLayoutObserverActive(key: number) { return observers.has(key) },
+  }
+  const entries: SidebarWindowEntry[] = Array.from({ length: 40 }, (_, index) => ({ key: String(index), height: 30, render: () => <text>{index}</text> }))
+  let seen: readonly string[] = []
+  const onVisible = (keys: readonly string[]) => { seen = keys }
+  function List() {
+    const [list, setList] = useState<PublicInstance | null>(null)
+    return <SidebarWindow entries={entries} list={list} box={null} setList={setList} onVisible={onVisible} />
+  }
+  const root = createRoot(renderer)
+  const settle = async () => { await Bun.sleep(1); flushSync(() => {}); await Bun.sleep(1) }
+  const scroll = async (index: number, offset: number) => {
+    top = [index, offset]
+    flushSync(() => [...observers.values()][0]!(null, { elementId: ++id, rect: null, frame: ++id, scrollTop: [index, offset] }))
+    await settle()
+  }
+  try {
+    flushSync(() => root.render(<List />)); await settle()
+    // The observer's first report, sent after paint. 820 px of 30 px rows: row 26 shows more than half, row 27 does not.
+    await scroll(0, 0)
+    expect(seen.at(-1)).toBe('26')
+    await scroll(3, 0)
+    expect([seen[0], seen.at(-1)]).toEqual(['3', '29'])
+    await scroll(12, 20)
+    expect(seen.at(-1)).toBe('39')
+  } finally { root.unmount() }
+})

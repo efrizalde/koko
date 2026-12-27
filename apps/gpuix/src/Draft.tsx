@@ -30,6 +30,12 @@ import { draftLayoutShell } from './draft/layout.ts'
 import { attachedForProject, continueThreads, MORPH_MAX_IMAGES, MORPH_MAX_LINES, pickupRowsFor, upNextTasks } from './draft/model.ts'
 import { PickUp, type PickUpHandle } from './draft/PickUp.tsx'
 import { clearAttachedTask, setLaunch, toggleAttachedTask, useAttachedTaskId, type ExitPaint } from './draft/store.ts'
+import { DraftBackground } from './background/WindowBackground.tsx'
+import { effectiveWindowState } from './background/model.ts'
+import { useAccessibilityDisplay } from './platform/material.ts'
+import { useAppearance } from './settings/appearance.ts'
+import { getResolvedBackground, useThemeStudio } from './theme/store.ts'
+import { useTheme } from './ui.tsx'
 
 /** The last window key press (`performance.now()`); never consumes the event. */
 let lastKeyAt = -Infinity
@@ -232,8 +238,15 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
 }) {
   const column = useMessageColumnWidth()
   const { outer, inner } = draftLayoutShell(frozen, gutter)
+  const t = useTheme()
+  const appearancePrefs = useAppearance()
+  useThemeStudio()
+  const a11y = useAccessibilityDisplay()
+  const bg = getResolvedBackground(t.variant)
+  const effBg = effectiveWindowState(appearancePrefs.window[t.variant], bg, a11y)
   return (
     <div style={outer}>
+      {!frozen && effBg.showDraftBackground && <DraftBackground config={bg} />}
       <div ref={rootRef} testId={frozen ? 'draft-exit' : 'draft'} style={inner}>
         <div style={{ flexGrow: 7, flexBasis: 0 }} />
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', flexShrink: 0 }}>

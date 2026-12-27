@@ -5,7 +5,9 @@ import { Label, useTheme } from '../../ui.tsx'
 import { Badge, type BadgeVariant } from '../Badge.tsx'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '../Empty.tsx'
 import { Skeleton } from '../Skeleton.tsx'
+import { PixelRefresh } from '../PixelRefresh.tsx'
 import { Spinner } from '../Spinner.tsx'
+import { Stars, Working, WorkingGlyph } from '../Working.tsx'
 
 const At = ({ x, y, children }: { x: number; y: number; children: ReactNode }) => <div style={{ position: 'absolute', left: x, top: y, display: 'flex' }}>{children}</div>
 function Caption({ x, y, children }: { x: number; y: number; children: string }) {
@@ -30,6 +32,14 @@ function Feedback({ still = false }: { still?: boolean }) {
       <At x={80} y={184}><Spinner size={16} spinning={!still} /></At>
       <At x={112} y={186}><Spinner size={12} spinning={!still} /></At>
       <At x={140} y={182}><Spinner size={20} color={t.v('--muted-foreground')} spinning={!still} /></At>
+
+      <Caption x={320} y={156}>Working</Caption>
+      <At x={320} y={180}><Working testId="working-a" label="Loading branches" /></At>
+      <At x={320} y={206}><Working label="Thinking" size={14} /></At>
+      <At x={500} y={184}><WorkingGlyph /></At>
+      <At x={526} y={183}><WorkingGlyph size={16} /></At>
+      <At x={560} y={186}><Stars /></At>
+      <At x={620} y={181}><PixelRefresh testId="pixel-refresh" /></At>
 
       <Caption x={40} y={232}>Badge</Caption>
       {SIZES.map((size, row) => VARIANTS.map((variant, col) => (

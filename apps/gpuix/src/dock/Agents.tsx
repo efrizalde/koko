@@ -1,7 +1,8 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { pinChildThread } from '../tabs/Body.tsx'
 import { machineHub } from '../machines/index.ts'
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   canRemoveWorktree, canStopDelegation, childStartedAt, childEndedAt,
   delegationRoleLabel, diffstatLabel, lineageCounts, lineageRows, lineageSummary,
@@ -10,7 +11,7 @@ import {
 import { graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
 import type { RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { FILL_ISLAND, MatrixLoader } from '../MatrixLoader.tsx'
+import { FILL_ISLAND } from '../MatrixLoader.tsx'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { WorktreeProblem } from '../dialogs/WorktreeCleanup.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -23,6 +24,7 @@ import { Workflow } from './workflowView.tsx'
 import { chooseTab, openSideThread, setDock, useDock } from './store.ts'
 import { lineageThreads } from './lineage.ts'
 import { LoadingLines } from './loading.tsx'
+import { agentsSpoken, AGENTS_EMPTY_BODY, AGENTS_EMPTY_TITLE, AGENTS_OFFLINE_BODY, AGENTS_OFFLINE_TITLE, type AgentsSpokenState } from './agentsSpoken.ts'
 import { Chevron } from '../sidebar/rows.tsx'
 import { Collapse, Rise, SwapOnChange } from '../motion/kit.tsx'
 import { Elapsed } from '../subagents/Elapsed.tsx'
@@ -145,10 +147,21 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
     try { await work() } catch (e) { setError(failure(action, e)) } finally { setBusy(false) }
   }
 
-  if (!client) return <DockEmpty lineage instant={dockInstant} icon={N.laptop} title="Machine offline" body="Reconnect to see related threads." />
-  if (!loaded) return <LoadingLines testId="dock-lineage-loading" />
   const empty = !ancestors.length && !branches.length && !siblings.length && !rows.length
-  return <>
+  const workflowTasks = empty ? runtime.tasks.filter(task => task.thread_id === owner.id && task.kind === 'agent').length : 0
+  const spokenState: AgentsSpokenState = !client ? 'offline'
+    : !loaded || (empty && !hasWorkflow && !runtime.loaded && !loadError && !error && !runtime.error) ? 'loading'
+    : empty && !hasWorkflow && (loadError || error || runtime.error) ? 'failed'
+    : empty && !hasWorkflow ? 'empty' : 'ready'
+  const spoken = agentsSpoken(spokenState, {
+    ancestors: ancestors.length, branches: branches.length, compare: siblings.length,
+    agents: counts.total, workflowTasks,
+  })
+  const announcer = <div testId="dock-agents-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  const shell = (children: ReactNode) => <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>{announcer}{children}</div>
+  if (!client) return shell(<DockEmpty lineage instant={dockInstant} icon={N.laptop} title={AGENTS_OFFLINE_TITLE} body={AGENTS_OFFLINE_BODY} />)
+  if (!loaded) return shell(<LoadingLines testId="dock-lineage-loading" />)
+  return shell(<>
     <ErrorLine error={loadError} action="load related threads" retry={retry} projectId={projectId} />
     {error?.action === 'remove the worktree' ? <div style={{ padding: 8 }}><WorktreeProblem error={error.error} action={error.action} /></div> : <ErrorLine error={error?.error} action={error?.action} projectId={projectId} />}
     <ErrorLine error={runtime.error} action="load the agent tasks" retry={runtime.retry} testId="dock-workflow-problem" />
@@ -157,14 +170,14 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
         onChange={value => setWorkflowView(choiceKey, value === 'workflow')} />
     </div>}
     {hasWorkflow && (empty || workflow) ? <Workflow owner={owner} agents={agents} tasks={runtime.tasks} />
-      : empty ? !loadError && !error && !runtime.error && (runtime.loaded ? <DockEmpty lineage instant={dockInstant} icon={N.branch} title="No related threads yet" body="Fork this thread or ask the agent to delegate work." /> : <LoadingLines testId="dock-workflow-loading" />) :
+      : empty ? !loadError && !error && !runtime.error && (runtime.loaded ? <DockEmpty lineage instant={dockInstant} icon={N.branch} title={AGENTS_EMPTY_TITLE} body={AGENTS_EMPTY_BODY} /> : <LoadingLines testId="dock-workflow-loading" />) :
       <div {...FILL_ISLAND} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
         <virtual-list testId="dock-agents-list" style={{ width: '100%', height: '100%' }}>
           {ancestors.map((thread, i) => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={i === 0 ? 'Parent' : 'Ancestor'} />)}
           {branches.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={thread.forked_from ? 'Fork' : 'From a quote'} />)}
           {siblings.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation="Compare" />)}
           {rows.length > 0 && <Section label={`Agents · ${lineageSummary(counts) || counts.total}`}>
-            {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => client.call('threads.interrupt', { thread_id: th.id }))))}>Stop all</Button>}
+            {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => client.call('threads.interrupt', { thread_id: th.id, seen_through: th.last_seq }))))}>Stop all</Button>}
           </Section>}
           {rows.map((row, i) => <AgentRow key={row.thread.id} row={row} fresh={fresh.current.has(row.thread.id)} last={connectors[i]!.last} rails={railBits(connectors[i]!.continues)} detailOpen={!!detail[row.thread.id]} owner={owner} onToggleTree={toggleTree} onToggleDetail={toggleDetail} onRemove={setRemoving} />)}
         </virtual-list>
@@ -176,7 +189,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
         <Button size="lg" variant="destructive" busy={busy} onClick={() => void run('remove the worktree', async () => { await client.call('delegations.worktree_remove', { thread_id: removing.id, force: true }); setRemoving(null) })}>{busy ? 'Removing…' : 'Remove worktree'}</Button>
       </div>
     </Dialog>}
-  </>
+  </>)
 }
 
 function OpenActions({ owner, thread }: { owner: Owner; thread: Thread }) {
@@ -238,7 +251,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
     try {
       const client = requireThreadClient(owner.id, owner.machineId)
       if (thread.subagent) await client.call('tasks.stop', { thread_id: thread.id })
-      else await client.call('threads.interrupt', { thread_id: thread.id })
+      else await client.call('threads.interrupt', { thread_id: thread.id, seen_through: thread.last_seq })
     } catch (e) { setError(failure('stop the agent', e)) } finally { setBusy(false) }
   }
   return <Rise kind="row" play={fresh}><div style={{ position: 'relative', paddingLeft: 6, paddingRight: 6, paddingBottom: 1 }}>
@@ -255,7 +268,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
             {/* The phase glyph and word cross-swap (`t-icon-swap`, `t-text-swap`) when a child finishes, fails or waits. */}
             <SwapOnChange kind="icon" active={state.phase} style={{ width: 12, height: 12, flexShrink: 0 }}>
-              {state.phase === 'working' ? <MatrixLoader /> : <Icon source={state.phase === 'done' ? N.check : state.phase === 'failed' ? N.info : N.clock} size={12} color={state.phase === 'failed' ? t.red : muted(t, 0.7)} />}
+              {state.phase === 'working' ? <WorkingGlyph size={12} /> : <Icon source={state.phase === 'done' ? N.check : state.phase === 'failed' ? N.info : N.clock} size={12} color={state.phase === 'failed' ? t.red : muted(t, 0.7)} />}
             </SwapOnChange>
             <SwapOnChange active={state.word} style={{ flexGrow: 1, minWidth: 0, justifyContent: 'flex-start' }} innerStyle={{ flexGrow: 1, minWidth: 0, justifyContent: 'flex-start' }} leavingStyle={{ right: 0 }}>
               <Label color={state.phase === 'failed' ? t.red : muted(t, 0.85)} size={11} truncate>{`${state.word} · ${role}${thread.model ? ` · ${modelLabel(thread.model)}` : ''}`}</Label>

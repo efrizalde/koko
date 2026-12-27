@@ -311,6 +311,7 @@ function Navigation() {
           headerShown: false,
           ...(route.params && "fromFeed" in route.params ? { animation: "none" as const } : {}),
         })} />
+        <Stack.Screen name="prompt" options={{ headerShown: false, animation: "none" }} />
         <Stack.Screen
           name="library"
           options={{ animation: "fade", title: "Threads", headerLargeTitleEnabled: true }}
@@ -354,6 +355,13 @@ function Navigation() {
         <Stack.Screen name="pulls" options={{ animation: "fade", title: "Pull requests", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedules" options={{ animation: "fade", title: "Schedules", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
+        <Stack.Screen name="pals" options={{ animation: "fade", title: "Pals", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="pal-create" options={{ title: "New Pal", ...sheet }} />
+        <Stack.Screen name="pal" options={{ title: "" }} />
+        <Stack.Screen name="pal-edit" options={{ title: "" }} />
+        <Stack.Screen name="pal-model" options={{ title: "Model", ...sheet }} />
+        <Stack.Screen name="pal-memory" options={{ title: "Memory" }} />
+        <Stack.Screen name="memory-entry" options={{ title: "" }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
         <Stack.Screen name="pull-send" options={{ title: "Send to agent", ...sheet }} />

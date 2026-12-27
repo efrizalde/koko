@@ -4,6 +4,32 @@ Koko distributes the assets and libraries described here under their applicable 
 
 ## Code and design work from other projects
 
+**[Blood 0.0.23](https://github.com/anomalyco/blood/tree/v0.0.23).** The desktop app includes the Blood runtime compiled into WebAssembly.
+
+```text
+MIT License
+
+Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 **Additional MIT-licensed source.** The following notice applies to portions of the source tree:
 
 ```text
@@ -81,6 +107,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+**Pals upstream (Apache-2.0).** Koko Pals (#248) adapt an upstream companion design: the Pal profile, version and session-link model, the Pal folder, the session prompt and its guidance text, the memory engine and its search, presets of behavior, and the desktop and mobile flows. Adapted files carry a header with the upstream copyright, and each was modified for Koko. The upstream work is licensed under the Apache License 2.0; its full text and `NOTICE`, retained verbatim, are in [third_party/pals-upstream](third_party/pals-upstream/).
+
+```text
+Cindy
+Copyright 2026 XD Inc.
+
+This product includes software developed by XD Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use these files except in compliance with the License. You may obtain a copy
+of the License at http://www.apache.org/licenses/LICENSE-2.0
 ```
 
 ## Icon artwork in the mobile app
@@ -166,6 +205,15 @@ SOFTWARE.
 The setup executable bundles Microsoft’s app-local VC runtime DLLs, including `vcruntime140.dll`, `vcruntime140_1.dll`, and the expected `msvcp140` variants. The build retrieves them from Visual Studio’s versioned x64 VC14x CRT redist folder. Their distribution follows the Visual Studio license and REDIST.TXT list.
 
 Koko’s Windows WebView library statically links the Microsoft WebView2 loader from SDK 1.0.3650.58 through `webview2-com-sys`. The `webview2-com` and `windows` crates carry MIT or Apache-2.0 terms. For the Microsoft SDK, consult LICENSE.txt in the NuGet package. Setup contains Microsoft’s Evergreen bootstrapper, which installs the runtime only if absent. Microsoft maintains the runtime and provides the [WebView2 distribution terms](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution). Koko’s project license does not cover the Microsoft binaries.
+
+## Embedded PDF.js viewer assets
+
+The daemon embeds the PDF.js module and worker from `pdfjs-dist@4.10.38` under `crates/koko-daemon/src/pdf_assets/`, gzip compressed, with the Apache License 2.0 text beside them in `LICENSE`. The hashes below cover the checked-in `.gz` files. A daemon test refuses drift from this record, so replacing an asset means reviewing the new version and updating the version and hashes together.
+
+| File | SHA-256 |
+| :--- | :--- |
+| `pdf.min.mjs.gz` | `305391c36155f32ebf852d1a04ccdf9807bbd6d0eb049940c5612fd840ab349e` |
+| `pdf.worker.min.mjs.gz` | `afbe1604882671c499934bcc89c88c37127779f960828acd62cb69687b2a79b4` |
 
 ## Fonts that ship in the apps
 
@@ -311,6 +359,7 @@ The desktop and mobile icon sets bundle only the glyphs named in their meaning r
 - Kubai artwork and its downloadable variants: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
 - Downloadable Hugeicons artwork: `@hugeicons/core-free-icons` 4.5.0, Stroke Rounded style. Copyright (c) Hugeicons.
 - Current artwork: duotone silhouettes vendored from the previously bundled MIT-licensed glyph package, version 4.3.3.
+- Muse Code's mark in `apps/gpuix/src/assets/providers/` and `apps/mobile/src/generated/provider-marks.json`: from T3 Code, MIT License, Copyright (c) 2026 T3 Tools Inc. (text above). The Meta logo remains a trademark of Meta Platforms, Inc.; it identifies the agent only.
 - File identity marks: language, framework, and tool brand paths in `packages/koko-client/src/fileIcons.ts` come from Simple Icons 16.41.0, dedicated to the public domain under CC0 1.0 Universal. The package is not a runtime dependency. Brand names and logos remain trademarks of their owners; the marks identify file types only.
 
 ```text

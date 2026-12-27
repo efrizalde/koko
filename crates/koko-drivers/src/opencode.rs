@@ -590,7 +590,7 @@ async fn start_server(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|error| StartFailure::plain(error.into()))?;
-    let tree = crate::process_tree::ProcessTree::new(child.id().expect("spawned opencode"));
+    let tree = crate::process_tree::ProcessTree::server(child.id().expect("spawned opencode"));
     let stdout = child.stdout.take().ok_or_else(|| DriverError::Protocol("no stdout".into()))?;
     let stderr = child.stderr.take().ok_or_else(|| DriverError::Protocol("no stderr".into()))?;
     let stderr = StderrTail::capture(stderr);

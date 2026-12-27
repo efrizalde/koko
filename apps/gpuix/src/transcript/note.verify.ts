@@ -25,6 +25,7 @@ try {
       const original = (await client.call('notes.get', { id: note.id })).note!
       assert.ok(original.body.includes('**formatted text**'))
       assert.ok(original.body.includes('export const example = 1;'))
+      assert.match(original.body, /koko:\/\/thread\/[^)]+\?seq=\d+/, 'the From link names the answer message, so opening it jumps there')
       await f.app.getByTestId('answer-save-note').click()
       await f.app.getByTestId(`save-note-${note.id}`).waitFor()
       await f.app.getByTestId(`save-note-${note.id}`).click()

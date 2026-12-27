@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Issue, IssueComment, IssueDetailResult } from '../../../../../packages/koko-client/src/types.ts'
-import { appendIssues, assigneeChoices, commentEvents, issuePrompt, PROMPT_LIMIT, stateWord, threadTitle, toggleLabel } from './model.ts'
+import { appendIssues, assigneeChoices, commentEvents, issuePrompt, issuesSpoken, PROMPT_LIMIT, stateWord, threadTitle, toggleLabel } from './model.ts'
 
 const issue = (over: Partial<Issue> = {}): Issue => ({ number: 7, title: 'Crash on start', url: 'https://github.com/acme/api/issues/7', state: 'OPEN', author: 'ada', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', ...over })
 const comment = (n: number, body = `comment ${n}`): IssueComment => ({ id: `IC_${n}`, author: `user${n}`, body, created_at: `2026-01-0${(n % 9) + 1}T00:00:00Z`, url: `https://github.com/acme/api/issues/7#issuecomment-${n}` })
@@ -97,4 +97,21 @@ test('the thread title is the number and title, bounded', () => {
   const title = threadTitle(issue({ title: 'y'.repeat(200) }))
   expect(title.length).toBeLessThanOrEqual(81)
   expect(title.endsWith('…')).toBe(true)
+})
+
+test('spoken results stay silent while browsing or failed, and searching stands in for a fresh filter', () => {
+  const base = { narrowed: true, searching: false, failed: false, count: 3, hasMore: false, capped: false, emptyTitle: 'No matching issues' }
+  expect(issuesSpoken({ ...base, narrowed: false })).toBe('')
+  expect(issuesSpoken({ ...base, failed: true })).toBe('')
+  expect(issuesSpoken({ ...base, searching: true })).toBe('Searching issues.')
+  expect(issuesSpoken({ ...base, searching: true, count: 0 })).toBe('Searching issues.')
+})
+
+test('spoken results name the loaded count, more pages, the cap, and the empty line', () => {
+  const base = { narrowed: true, searching: false, failed: false, count: 3, hasMore: false, capped: false, emptyTitle: 'No results for “crash”' }
+  expect(issuesSpoken(base)).toBe('3 issues.')
+  expect(issuesSpoken({ ...base, count: 1 })).toBe('1 issue.')
+  expect(issuesSpoken({ ...base, hasMore: true })).toBe('Showing 3 issues. More available.')
+  expect(issuesSpoken({ ...base, count: 300, hasMore: true, capped: true })).toBe('Showing the newest 300 issues.')
+  expect(issuesSpoken({ ...base, count: 0 })).toBe('No results for “crash”')
 })

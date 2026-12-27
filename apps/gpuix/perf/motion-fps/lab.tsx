@@ -6,9 +6,8 @@ import { render } from '@gpuix/react'
 import { writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useState } from 'react'
-import { MatrixLoader } from '../../src/MatrixLoader.tsx'
+import { WorkingGlyph } from '../../src/kit/Working.tsx'
 import { StatusGlyph } from '../../src/tasks/Glyphs.tsx'
-import { Spinner as ConnectionSpinner } from '../../src/shell/Connection.tsx'
 import { Spinner } from '../../src/kit/Spinner.tsx'
 import { Shimmer } from '../../src/transcript/motion.tsx'
 import { caProbe } from './ca-probe.ts'
@@ -25,9 +24,9 @@ function Lab() {
   }} style={{ width: '100%', height: '100%', padding: 24, display: 'flex', flexDirection: 'column', gap: 16, backgroundColor: light ? '#fafafa' : '#202020' }}>
     <text testId="note" style={{ color: fg }}>{note}</text>
     {shown && <div testId="loops" style={{ display: 'flex', alignItems: 'center', gap: 24, height: 40, marginLeft: moved ? 12 : 0 }}>
-      {(['orbit', 'pulse', 'scan', 'twinkle'] as const).map(variant => <MatrixLoader key={variant} variant={variant} />)}
+      {[0, 1, 2, 3].map(i => <WorkingGlyph key={i} />)}
       <StatusGlyph status="running" />
-      <ConnectionSpinner size={14} color={fg} />
+      <Spinner size={14} color={fg} />
       <Spinner size={16} color={fg} />
       <Shimmer text="Thinking" color={light ? 'rgba(30,30,30,.45)' : 'rgba(240,240,240,.58)'} />
     </div>}

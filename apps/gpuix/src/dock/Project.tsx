@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { relativeTime } from '@/lib/format'
 import { muted } from '../nav/overlay.tsx'
@@ -22,6 +23,7 @@ import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { DockFooter, DockSection as Section, ScopeHeader } from './Notes.tsx'
 import { ErrorLine, SwitchRow } from './parts.tsx'
+import { projectPaneSpoken } from './projectPaneSpoken.ts'
 import { Button } from '../kit/Button.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { Select } from '../settings/controls.tsx'
@@ -39,6 +41,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
   const [error, setError] = useState<Failure | null>(null)
   const [busy, setBusy] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
   const [selected, setSelected] = useState<NoteSummary | null>(null)
   const [confirm, setConfirm] = useState<'redo' | 'reset' | null>(null)
@@ -50,7 +53,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
     if (!client) return
     setError(null)
     void Promise.all([client.call('notes.list', {}), client.call('settings.get', {})]).then(([result, settings]) => {
-      if (current) { setNotes(result.notes); setGlobal(settings.orchestration); setLoaded(true) }
+      if (current) { setNotes(result.notes); setGlobal(settings.orchestration); setLoaded(true); setLoadedFor(projectId) }
     }, (e) => { if (current) setError(failure('load the project notes', e)) })
     const off = client.onNotification('notes.changed', () => setReload((n) => n + 1))
     return () => { current = false; off() }
@@ -82,7 +85,9 @@ export function ProjectPane({ thread }: { thread: Thread }) {
       set({ projects: getState().projects.map((p) => p.id === result.id ? result : p) })
     } catch (e) { setError(failure('save the project settings', e)) } finally { setBusy(false) }
   }
-  return <>
+  const spoken = projectPaneSpoken(loadedFor === projectId, !!error, !!space.brief, !!space.setup, space.memory.length)
+  return <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
+    <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <ScopeHeader thread={thread} action={null} />
     <ErrorLine error={error?.error} action={error?.action} retry={() => setReload((n) => n + 1)} projectId={projectId} />
     <virtual-list testId="dock-project-list" style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
@@ -138,7 +143,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
         })() }}>{confirm === 'redo' ? COPY.redo : COPY.reset}</Button>
       </div>
     </Dialog>}
-  </>
+  </div>
 }
 
 function Hint({ children }: { children: string }) {
@@ -233,7 +238,7 @@ function NoteDialog({ threadId, summary, onClose }: { threadId: string; summary:
     <DialogHeader title={summary.title} onClose={onClose} />
     <ErrorLine error={error?.error} action={error?.action} />
     <div style={{ height: 420, overflow: 'scroll', padding: 16 }}>
-      {body !== null ? <FencedMarkdown threadId={threadId} style={{ userSelect: 'text' }} source={body} theme={cachedMarkdownTheme(t)} /> : !error && <Label color={t.textSecondary} size={12}>Loading note…</Label>}
+      {body !== null ? <FencedMarkdown threadId={threadId} style={{ userSelect: 'text' }} source={body} theme={cachedMarkdownTheme(t)} /> : !error && <Working size={12} label="Loading note" />}
     </div>
   </Dialog>
 }

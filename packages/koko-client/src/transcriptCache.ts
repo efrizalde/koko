@@ -103,6 +103,41 @@ export interface TranscriptCacheOptions<T> {
 
 type Read<T> = () => CachedTranscript<T> | undefined;
 
+/** The saved-copy surface reconciliation needs, without bodies. */
+export interface SavedTranscriptCache {
+  recent(): Promise<TranscriptCacheIndexRow[]>;
+  forget(machineId: string, threadId: string): Promise<void>;
+}
+
+/**
+ * Reconcile one machine's saved copies against its thread rows. The list
+ * read is skipped when nothing is saved for that machine, and it must be the
+ * complete read (archived, subagent, and inbound rows, unbounded). Archived
+ * rows always remove their copy. A copy absent from the rows is removed only
+ * when the daemon marks the read complete, meaning unrestricted and holding
+ * every thread on the machine: that is the delete-while-closed case, where
+ * the row is gone entirely. A restricted or bounded read proves nothing by
+ * absence. A failed read forgets nothing; the caller retries later.
+ */
+export async function reconcileArchivedSavedCopies(
+  cache: SavedTranscriptCache,
+  cacheMachineId: string,
+  listThreads: () => Promise<{
+    threads: readonly { id: string; status?: string }[];
+    complete?: boolean;
+  }>,
+): Promise<string[]> {
+  const saved = await cache.recent();
+  const mine = saved.filter((row) => row.machineId === cacheMachineId);
+  if (!mine.length) return [];
+  const { threads, complete } = await listThreads();
+  const present = new Set(threads.map((row) => row.id));
+  const archived = new Set(threads.filter((row) => row.status === "archived").map((row) => row.id));
+  const gone = mine.filter((row) => archived.has(row.threadId) || (complete === true && !present.has(row.threadId)));
+  await Promise.all(gone.map((row) => cache.forget(row.machineId, row.threadId)));
+  return gone.map((row) => row.threadId);
+}
+
 interface Pending<T> {
   machineId: string;
   threadId: string;
@@ -559,6 +594,10 @@ export class TranscriptCache<T> {
       return Promise.resolve();
     }
     if (!snapshot) return Promise.resolve();
+    // A save scheduled before the archive must not rewrite the copy the
+    // archive removed: an archived snapshot is never saved, on any client.
+    const thread = (snapshot.data as { thread?: { status?: unknown } } | null)?.thread;
+    if (thread?.status === "archived") return Promise.resolve();
     let body: string;
     try {
       body = JSON.stringify(snapshot.data);

@@ -229,4 +229,5 @@ export const iconGlyphs: Record<
   "book.pages": { anime: "book-open", kawaii: "book-open", kubai: "book-open", line: "book-open", clay: "book-open", huge: "BookOpen01Icon" },
   "calendar.badge.plus": { anime: "calendar-plus", kawaii: "calendar-plus", kubai: "calendar-plus", line: "calendar-plus", clay: "calendar-plus", huge: "CalendarPlusIcon" },
   "person.crop.circle.badge.checkmark": { anime: "user-check", kawaii: "user-check", kubai: "user-check", line: "user-check", clay: "user-check", huge: "UserCheck01Icon" },
+  "bubble.left.and.bubble.right": { anime: "messages", kawaii: "messages", kubai: "messages", line: "messages", clay: "messages", huge: "MessageMultiple01Icon" },
 };

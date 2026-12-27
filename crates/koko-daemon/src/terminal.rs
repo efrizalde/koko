@@ -192,7 +192,8 @@ pub trait CommandHistorySink: Send + Sync {
 }
 
 /// The store-backed sink: resolves the project from the thread (or the cwd's
-/// project), masks secret-looking text for display, and persists locally.
+/// project), masks secret-looking text, and persists locally. A secret-like
+/// command persists only in its masked form; the raw text is dropped here.
 pub struct StoreCommandHistory {
     store: Store,
 }
@@ -232,13 +233,14 @@ impl CommandHistorySink for StoreCommandHistory {
     fn started(&self, command: StartedCommand) -> Option<i64> {
         let (project_id, project_name) = self.project_for(&command);
         let (display_command, secret_like) = mask_command(&command.command);
+        let stored_command = if secret_like { display_command.clone() } else { command.command };
         let row = NewCommandHistory {
             terminal_id: command.terminal_id,
             thread_id: command.thread_id,
             project_id,
             project_name,
             cwd: command.cwd,
-            command: command.command,
+            command: stored_command,
             display_command,
             secret_like,
             started_at: Utc::now(),
@@ -590,8 +592,8 @@ const MASK: &str = "••••";
 /// Mask secret-looking parts of a command for display. Returns the masked text
 /// and whether anything was masked. Reuses the log token scrubber, then masks
 /// secret-named assignments, secret flags, URL passwords, and known credential
-/// prefixes. The stored command keeps the original text locally; only the
-/// display form is masked.
+/// prefixes. When anything is masked the caller stores this form only, so
+/// the secret-looking text itself is never persisted or sent to a client.
 pub fn mask_command(command: &str) -> (String, bool) {
     let mut masked = crate::auth::redact_tokens(command);
     masked = mask_assignments(&masked);
@@ -2031,6 +2033,7 @@ fn terminal_environment_from(
             && upper != "TERM"
             && upper != "COLORTERM"
             && upper != crate::settle::THREAD_MARKER
+            && !koko_protocol::process::is_stripped_spawn_env(key)
             && if upper == ANTIGRAVITY_PROFILE_STORAGE {
                 key == ANTIGRAVITY_PROFILE_STORAGE && value == "1"
             } else {
@@ -2403,6 +2406,11 @@ mod tests {
             ("BROWSER".into(), "/tmp/open".into()),
             ("CLAUDE_CONFIG_DIR".into(), "/tmp/claude".into()),
             ("OPENAI_API_KEY".into(), "override-secret".into()),
+            ("Koko_Data_Dir".into(), "/fake".into()),
+            ("Node_Options".into(), "--require hook".into()),
+            ("LD_PRELOAD".into(), "hook.so".into()),
+            ("Dyld_Insert_Libraries".into(), "hook.dylib".into()),
+            ("KOKO_CURSOR_SDK_DIR".into(), "/tmp/cursor-sdk".into()),
             ("KOKO_THREAD_ID".into(), "attacker-thread".into()),
             ("TERM".into(), "attacker-term".into()),
         ]);
@@ -2421,6 +2429,12 @@ mod tests {
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(!env.contains_key("UNRELATED_CREDENTIAL"));
         assert!(!env.contains_key("OPENAI_API_KEY"));
+        // Control-plane and injection-hook overrides never reach a terminal, in any casing,
+        // matching the provider spawn builder. The scoped Cursor variable still passes.
+        for key in ["Koko_Data_Dir", "Node_Options", "LD_PRELOAD", "Dyld_Insert_Libraries"] {
+            assert!(!env.contains_key(key), "{key} must not reach the terminal");
+        }
+        assert_eq!(env["KOKO_CURSOR_SDK_DIR"], "/tmp/cursor-sdk");
     }
 
     #[test]
@@ -2870,6 +2884,25 @@ mod tests {
         assert!(!secret && masked == "cargo test --release", "{masked}");
         let (masked, secret) = mask_command("PASSWORD=\"two words\" ./run.sh");
         assert!(secret && masked == "PASSWORD=\"••••\" ./run.sh", "{masked}");
+    }
+
+    #[test]
+    fn secret_like_commands_are_stored_masked_only() {
+        let store = Store::open_in_memory().unwrap();
+        let sink = StoreCommandHistory::new(store.clone());
+        let id = sink
+            .started(StartedCommand {
+                terminal_id: Uuid::now_v7(),
+                thread_id: None,
+                cwd: "/work".into(),
+                command: "API_TOKEN=sample-value make".into(),
+            })
+            .unwrap();
+        let row = store.command_history_get(id).unwrap().unwrap();
+        assert!(row.secret_like);
+        assert_eq!(row.command, row.display_command);
+        assert!(!row.command.contains("sample-value"), "{}", row.command);
+        assert!(store.command_history_search("sample-value", None, false, None, 10).unwrap().is_empty());
     }
 
     #[cfg(unix)]

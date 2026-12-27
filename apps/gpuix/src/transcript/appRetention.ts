@@ -48,13 +48,14 @@ export class AppRetention {
 interface QueuedAsk<T> {
   seq: number
   request: T
-  resolve: (yes: boolean) => void
+  resolve: (yes: boolean | undefined) => void
 }
 
 /**
  * Consent questions in the order the app asked them. Only the head is ever shown, and only by a card that is on
  * screen, so a question raised while the app is retained waits for the person instead of being answered for a
- * hidden app. Ending the app declines everything still waiting, so no request hangs on a destroyed document.
+ * hidden app. Ending the app settles everything still waiting as unanswered, so no request hangs on a destroyed
+ * document and none is taken for the person's own no.
  */
 export class AppAskQueue<T> {
   private queue: QueuedAsk<T>[] = []
@@ -64,28 +65,29 @@ export class AppAskQueue<T> {
 
   constructor(private onChange: () => void) {}
 
-  ask(request: T): Promise<boolean> {
-    return new Promise<boolean>(resolve => {
+  ask(request: T): Promise<boolean | undefined> {
+    return new Promise<boolean | undefined>(resolve => {
       this.queue.push({ seq: this.nextSeq++, request, resolve })
       this.promote()
     })
   }
 
-  /** The person's answer to the question on show; the next waiting question takes its place. */
-  answer(yes: boolean) {
+  /** The person's answer to question `seq`; the next waiting question takes its place. A second answer to the same
+   *  question (a dialog button answers, then its closing does) is ignored, never passed on to the next one. */
+  answer(seq: number, yes: boolean) {
     const current = this.current
-    if (!current) return
+    if (current?.seq !== seq) return
     this.current = null
     current.resolve(yes)
     this.promote()
   }
 
-  /** The app is ending: every waiting question is declined, none is answered unseen. */
-  declineAll() {
+  /** The app is ending: every waiting question ends unanswered. */
+  dropAll() {
     const waiting = [...(this.current ? [this.current] : []), ...this.queue]
     this.current = null
     this.queue = []
-    for (const ask of waiting) ask.resolve(false)
+    for (const ask of waiting) ask.resolve(undefined)
     if (waiting.length) this.onChange()
   }
 

@@ -376,3 +376,7 @@ export const iconMeanings = {
 } as const satisfies Record<string, IconMeaning>
 
 export type MeaningId = keyof typeof iconMeanings
+
+// The Pal heartbeat mark is drawn at 14px. Leave the outline open around the pulse
+// so the two strokes stay distinct even at the smallest sidebar scale.
+export const palHeartbeatMark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9C2 3.3 8 1 12 5.9C16 1 22 3.3 21.5 9M5 15.5L10.6 20.5Q12 21.7 13.4 20.5L19 15.5"/><path d="M1.5 12.3H8L10.4 8.7L13 15.7L15.3 12.3H22.5"/></svg>'

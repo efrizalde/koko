@@ -7,6 +7,7 @@ import { osBadge } from '../native/badge.ts'
 import { notifications, type NotificationStatus } from '../native/notifications.ts'
 import { setOsBadgeEnabled, useOsBadgeEnabled } from '../shell/osBadge.ts'
 import { setSpokenStatusLevel, useSpokenStatusLevel, type SpokenStatusLevel } from '../shell/turnAnnounce.ts'
+import { setWindowTitleStatusEnabled, useWindowTitleStatusEnabled } from '../shell/windowTitle.ts'
 import { Segmented } from '../kit/Segmented.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { Row, Section, Select } from './controls.tsx'
@@ -15,6 +16,8 @@ import { Switch } from '../kit/Switch.tsx'
 import { updateSettings, useSettings } from './store.ts'
 import { setAutoFollow, setFollowEvent, setQuietHours, useAutoFollow, useFollowEventPrefs, useQuietHours } from '../pulls/follow.ts'
 import { FOLLOW_EVENT_KINDS, type FollowEventKind } from '../pulls/followModel.ts'
+import { notificationsSpoken } from './notificationsSpoken.ts'
+import { InlineSkeleton } from './skeletons.tsx'
 
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, '0')}:00` }))
 const FOLLOW_EVENT_LABEL: Record<FollowEventKind, string> = {
@@ -34,14 +37,16 @@ export function Notifications() {
   const followEvents = useFollowEventPrefs()
   const quiet = useQuietHours()
   const spoken = useSpokenStatusLevel()
+  const titleStatus = useWindowTitleStatusEnabled()
   const [permission, setPermission] = useState<NotificationStatus>('not-determined')
+  const [known, setKnown] = useState(false)
   const [busy, setBusy] = useState(false)
-  useEffect(() => { let active = true; void notifications.status().then(value => { if (active) setPermission(value) }).catch(() => { if (active) setPermission('unsupported') }); return () => { active = false } }, [])
+  useEffect(() => { let active = true; void notifications.status().then(value => { if (active) { setPermission(value); setKnown(true) } }).catch(() => { if (active) { setPermission('unsupported'); setKnown(true) } }); return () => { active = false } }, [])
   const test = async () => {
     setBusy(true)
     try {
       const state = await notifications.requestPermission()
-      setPermission(state)
+      setPermission(state); setKnown(true)
       if (state === 'granted' && !await notifications.post({ id: `settings-test-${Date.now()}`, title: 'Koko', body: "Notifications are ready. You'll hear when an agent needs you." })) throw Error('Check notification access in system settings and try again.')
     } catch (e) { toastProblem(e, { action: 'send the notification' }) }
     finally { setBusy(false) }
@@ -61,6 +66,7 @@ export function Notifications() {
       <Row searchId="agent-notifications" title="Show agent notifications" description="When work finishes, fails, or needs your input." shared="notifications"><Switch aria-label="Show agent notifications" testId="settings-notifications" checked={settings?.notifications ?? false} onCheckedChange={(notifications) => void updateSettings({ notifications })} /></Row>
       <Row searchId="notifications-needs-you" title="Only when a thread needs you" description="Skip finished turns. Approvals, questions, and failures still alert." shared="notifications_needs_you_only" dimmed={!(settings?.notifications ?? false)}><Switch aria-label="Only when a thread needs you" testId="settings-notifications-needs-you" disabled={!(settings?.notifications ?? false)} checked={settings?.notifications_needs_you_only ?? false} onCheckedChange={(notifications_needs_you_only) => void updateSettings({ notifications_needs_you_only })} /></Row>
       <Row searchId="spoken-status" title="Spoken status" description={spokenDescription}><Segmented testId="settings-spoken-status" aria-label="Spoken status" options={[{ value: 'off', label: 'Off' }, { value: 'status', label: 'Status' }, { value: 'messages', label: 'Messages' }, { value: 'everything', label: 'Everything' }]} value={spoken} onChange={(value) => setSpokenStatusLevel(value as SpokenStatusLevel)} /></Row>
+      <Row searchId="window-title-status" title="Status in window title" description="Prefix the window title with Working, Needs approval, or Needs your input, plus the open thread and project. The title shows in taskbars and screen shares."><Switch aria-label="Status in window title" testId="settings-window-title-status" checked={titleStatus} onCheckedChange={setWindowTitleStatusEnabled} /></Row>
       <Row searchId="badge-count" title="Show badge count" description={badgeDescription}><Switch aria-label="Show badge count" testId="settings-badge" disabled={!osBadge.supported} checked={badge} onCheckedChange={setOsBadgeEnabled} /></Row>
     </Section>
     <Section id="terminal-activity" title="Terminal">
@@ -73,6 +79,7 @@ export function Notifications() {
       {quiet.enabled && <Row key="quiet-until" searchId="pull-quiet-until" title="Quiet until"><Select compact label="Quiet until" testId="settings-pull-quiet-until" value={String(quiet.end)} options={HOUR_OPTIONS} onChange={(value) => setQuietHours({ ...quiet, end: Number(value) })} /></Row>}
       {FOLLOW_EVENT_KINDS.map((kind) => <Row key={kind} title={FOLLOW_EVENT_LABEL[kind]}><Switch aria-label={FOLLOW_EVENT_LABEL[kind]} testId={`settings-pull-notice-${kind}`} checked={followEvents[kind]} onCheckedChange={(enabled) => setFollowEvent(kind, enabled)} /></Row>)}
     </Section>
-    <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
+    <div role="status" aria-live="polite" aria-label={notificationsSpoken({ known, busy, permission, description })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={known ? description : <InlineSkeleton width={236} height={13} label="Checking notification permission" />}><Button testId="settings-notification-access" disabled={!known || busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
   </>
 }

@@ -254,7 +254,7 @@ impl Orchestrator {
             }
             let message = match &message {
                 Some(message) => message.clone(),
-                None => self.generate_member_commit_message(thread, &target).await?,
+                None => self.generate_member_commit_message(thread, &target, include_unstaged).await?,
             };
             let commit = github::commit_changes(&target.dir, &message, include_unstaged, &target.exclude)
                 .await
@@ -333,11 +333,14 @@ impl Orchestrator {
     }
 
     /// `generate_commit_message` for one member, from that member's changes only.
-    pub(super) async fn generate_member_commit_message(&self, thread: &Thread, target: &RepoTarget) -> Result<String> {
+    pub(super) async fn generate_member_commit_message(
+        &self,
+        thread: &Thread,
+        target: &RepoTarget,
+        include_unstaged: bool,
+    ) -> Result<String> {
         let repo = target.git();
-        let snapshot = repo.snapshot_excluding("koko commit message", &target.exclude).await?;
-        let head = repo.head().await.unwrap_or_default();
-        let diff = if head.is_empty() { String::new() } else { repo.diff(&head, &snapshot).await?.patch };
+        let (diff, staged) = Self::commit_message_diff(&repo, &target.exclude, include_unstaged).await?;
         // This member's own conventions: inference reads `target.dir` only,
         // never another member's history.
         let style = super::writing_style::instruction(
@@ -348,10 +351,10 @@ impl Orchestrator {
         .await;
         let prompt = format!(
             "Write a git commit message for the diff below, from the repository {}. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\nWriting style (wording only; the format above still applies):\n{style}\n\nDiff:\n{}",
-            target.name,
-            diff.chars().take(20000).collect::<String>()
+            target.name, diff
         );
         let text = self.one_shot_any(thread, methods::HelperTextFeature::CommitMessages, &prompt).await?;
+        Self::ensure_staged_unchanged(&repo, staged.as_ref()).await?;
         Ok(text.trim().trim_matches('`').trim().to_string())
     }
 
@@ -490,7 +493,7 @@ impl Orchestrator {
             return Err("No changes".into());
         }
         if p.commit_first && dirty {
-            let message = match self.generate_member_commit_message(thread, target).await {
+            let message = match self.generate_member_commit_message(thread, target, true).await {
                 Ok(message) if !message.is_empty() => message,
                 _ => thread.title.clone(),
             };

@@ -279,3 +279,19 @@ test('a click on a painted token chip reports its raw token', () => {
   h.fire({ elementId: id, eventType: 'click', x: 12, y: 8 })
   expect(clicks).toEqual(['@pasted1'])
 })
+
+test('select takes source offsets and lands on the painted chip text', () => {
+  const h = harness()
+  const ref: { current: TokenTextareaHandle | null } = { current: null }
+  const refs: TokenReference[] = [{ token: '@a.ts', label: 'a.ts', icon: 'i' }]
+  const source = '@a.ts hi'
+  h.native.text = tokenText(source, refs).text
+  h.render(<TokenTextarea testId="composer" editorRef={ref} nativeRef={() => {}} value={source} references={refs} onChange={() => {}} />)
+  // Select All from the edit menu: the whole source, painted as the chip plus the rest.
+  ref.current!.select(0, source.length)
+  expect(h.native.selection).toEqual({ start: 0, end: h.native.text.length })
+  expect(ref.current!.selection()).toMatchObject({ start: 0, end: source.length })
+  // A range after the chip maps past its painted label, not its raw token.
+  ref.current!.select(6, source.length)
+  expect(h.native.text.slice(h.native.selection!.start, h.native.selection!.end)).toBe('hi')
+})

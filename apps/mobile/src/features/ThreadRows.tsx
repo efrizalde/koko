@@ -4,6 +4,7 @@
 // its attention (a waiting request badge, an unread dot), plus nested
 // delegated/subagent children and their disclosure.
 import { canMarkUnread, threadAttention } from "../../../../packages/koko-client/src/threadAttention";
+import { visibleTurnRecap } from "../../../../packages/koko-client/src/turnRecap";
 import { searchSegments, searchTextMatch } from "../../../../packages/koko-client/src/searchText";
 import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
 import { router } from "expo-router";
@@ -32,6 +33,7 @@ import { useSettings } from "../state/settings";
 import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
 import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions";
 import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
+import { THREAD_PROBLEM_LABEL, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { threadMachineWord } from "../state/threadMachineModel";
 import { sameThreadRowShown, threadRowShown } from "../state/threadRowEquality";
 
@@ -257,6 +259,8 @@ export type ThreadRowContext = {
   activeId?: string;
   /** The thread's logical project label (resolved by thread, never by its raw project id alone). */
   projectName: (thread: Pick<Thread, "id" | "project_id">) => string;
+  /** "Compare 1 of 3" when the thread is one of several live comparison runs. */
+  compareLabel?: (thread: Thread) => string | undefined;
   /** Where a thread lives, with more than one machine; its glyph and greyed state follow. */
   machine?: (threadId: string) => ThreadMachine | undefined;
   /** Live work of every machine's threads. Without it the computer's own activity is used. */
@@ -292,6 +296,7 @@ function sameRow(a: { row: ThreadRow; ctx: ThreadRowContext }, b: { row: ThreadR
       showProject: ctx.showProject,
       selected: ctx.activeId === row.thread.id,
       projectName: ctx.projectName(row.thread),
+      compareLabel: ctx.compareLabel?.(row.thread),
       machine: ctx.machine?.(row.thread.id),
       working: ctx.activity ? threadHasActivity(row.thread, ctx.activity) : undefined,
     });
@@ -355,8 +360,12 @@ function ThreadListRowView({
     unread = !stale && attention.unread;
     const running = !stale && threadHasActivity(thread, ctx.activity ?? appActivity);
     const waiting = !stale && (attention.kind === "blocked" || thread.status === "awaiting-approval");
-    const failed = !stale && attention.kind === "failed";
-    const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
+    const damaged = !stale && threadHasProblem(thread);
+    const failed = !stale && (attention.kind === "failed" || damaged);
+    const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : damaged ? THREAD_PROBLEM_LABEL : failed ? "Failed" : null;
+    // The latest turn's recap (#178) while the thread needs attention for it; it says "Failed" itself.
+    // The pending badge and the snooze wake time already name the state, so they win over the recap.
+    const recapLine = stale || running || damaged ? null : visibleTurnRecap(thread.recap ?? undefined, unread || waiting || failed, !!badge || isSnoozed(thread));
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -377,12 +386,15 @@ function ThreadListRowView({
     );
     const withProject = ctx.variant === "list" || ctx.showProject;
     const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
+    const compare = ctx.compareLabel?.(thread);
+    if (compare) parts.push(compare);
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);
     if (preview.prFact) parts.push(preview.prFact);
     if (home?.offline) parts.push("Offline");
-    if (word) parts.push(word);
+    if (recapLine && (word === null || word === "Failed")) parts.push(recapLine);
+    else if (word) parts.push(word);
     // Where the thread lives, in the same quiet line after the agent ("Claude Code · SatyaMas"), only for a machine
     // other than the one the phone is paired with. VoiceOver hears it as "On SatyaMas".
     const where = threadMachineWord(home);
@@ -390,7 +402,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread && !recapLine ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 

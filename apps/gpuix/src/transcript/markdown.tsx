@@ -1,4 +1,5 @@
 import { InlineDiffHeader } from './InlineDiff.tsx'
+import { bloodIdentity } from './blood.ts'
 import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
@@ -20,7 +21,7 @@ import { useTranscriptRowLease } from './Window.tsx'
 // nodes. Code expansion contributes rows to the OUTER transcript virtual list.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type MarkdownProps, type PublicInstance } from '@gpuix/react'
-import { chatLink } from '../../../../packages/koko-client/src/chatLinks.ts'
+import { chatLink, kokoLinkRefusal } from '../../../../packages/koko-client/src/chatLinks.ts'
 import { bareAbsolutePathCandidates, fileRefCandidate, fileRefCandidates, linkifyBareAbsolutePaths, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
 import { absoluteFileLinks, unlinkFileLinks } from '../../../../packages/koko-client/src/outsideLinks.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
@@ -48,7 +49,7 @@ import type { MarkdownStream } from '../native/markdown.ts'
 import { StreamMarkdown } from './StreamMarkdown.tsx'
 import { DiffChunk, diffRunTheme, diffTint } from './DiffChunk.tsx'
 import { isDiffLanguage } from './diffFence.ts'
-import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag, splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
+import { createStreamingSplitter, isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag, splitSpecialBlocks } from '../../../../packages/koko-client/src/specialFences.ts'
 import { hasMath, rewriteInlineMath, splitMath } from './mathText.ts'
 import { splitTables, type ParsedTable } from '../../../../packages/koko-client/src/tableCopy.ts'
 import { TableBlock } from './TableBlock.tsx'
@@ -65,6 +66,7 @@ import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 import { A } from '../motion/actionGlyphs.ts'
 import { openPromptLink, openThreadPromptLink } from './promptLinkOpen.ts'
+import { toast } from '../shell/toasts.tsx'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -585,17 +587,23 @@ export function CodeMore({ text, preview, onExpand }: { text: string; preview: s
 
 export function lineChunks(text: string): string[] {
   const chunks: string[] = []
-  let start = 0, lines = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\n') lines++
-    if (lines >= TOOL_RESULT_LINE_LIMIT || i - start + 1 >= TOOL_RESULT_CHAR_LIMIT) {
-      // Do not split a surrogate pair at the character boundary.
-      if (text.charCodeAt(i) >= 0xd800 && text.charCodeAt(i) <= 0xdbff) i++
-      chunks.push(text.slice(start, i + 1)); start = i + 1; lines = 0
+  // Keep the next newline across character cuts, including a very long single line.
+  let newline = text.indexOf('\n')
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(text.length, start + TOOL_RESULT_CHAR_LIMIT)
+    for (let lines = 1; newline >= 0 && newline < end; lines++) {
+      if (lines === TOOL_RESULT_LINE_LIMIT) end = newline + 1
+      newline = text.indexOf('\n', newline + 1)
     }
+    const last = text.charCodeAt(end - 1)
+    if (last >= 0xd800 && last <= 0xdbff && end < text.length) {
+      end++
+      if (newline === end - 1) newline = text.indexOf('\n', end)
+    }
+    chunks.push(text.slice(start, end))
+    start = end
   }
-  if (start < text.length || !chunks.length) chunks.push(text.slice(start))
-  return chunks
+  return chunks.length ? chunks : ['']
 }
 
 /** Past this a piece splits inside a block (only pathological answers: a 256-line table, one giant list). */
@@ -778,6 +786,7 @@ export async function openMarkdownHref(
     }
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
+    if (link.kind === 'unsupported' && link.host) { toast(kokoLinkRefusal(link.host)); return }
     if (link.kind === 'prompt') { openPromptLink(link); return }
     if (link.kind === 'thread') { openThreadPromptLink(link); return }
     if (link.kind === 'folder') {
@@ -807,11 +816,14 @@ export async function openMarkdownHref(
       if (outside === 'cancelled') return
       resolved = outside ?? link.path
     }
-    if (/\.(?:pdf|mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(resolved)) { void actOnThreadFile(threadId, resolved, 'open'); return }
-    const header = await client.call('threads.files.read', { thread_id: threadId, path: resolved, max_bytes: 512 })
-    if (header.binary) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    if (/\.(?:mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(resolved)) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    const isPdf = /\.pdf$/i.test(resolved)
+    if (!isPdf) {
+      const header = await client.call('threads.files.read', { thread_id: threadId, path: resolved, max_bytes: 512 })
+      if (header.binary) { void actOnThreadFile(threadId, resolved, 'open'); return }
+    }
     if (!paneId || !openTabFromPane(paneId, { kind: 'file', path: resolved, root: 'thread', ...(link.line ? { line: link.line } : {}) })) {
-      if (opts?.onPreview) {
+      if (!isPdf && opts?.onPreview) {
         const file = await client.call('threads.files.read', { thread_id: threadId, path: resolved })
         opts.onPreview({ title: link.line ? `${resolved}:${link.line}` : resolved, text: file.content, code: true, line: link.line, markdown: MARKDOWN_FILE.test(resolved) })
       } else {
@@ -1014,7 +1026,7 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
   const [collapsed, setCollapsed] = useRowState(key + ':collapsed', false)
   const chunks = useMemo(() => lineChunks(text), [text])
   const shown = collapsed ? [] : expanded ? chunks : chunks.slice(0, 1)
-  const offsets = useMemo(() => patchOffsets(chunks), [chunks])
+  const offsets = useMemo(() => expanded && !collapsed ? patchOffsets(chunks) : [], [chunks, expanded, collapsed])
   return <div testId="diff-fence" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
     <InlineDiffHeader chunks={chunks} text={raw} collapsed={collapsed} onCollapse={() => setCollapsed(!collapsed)} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
     {shown.map((chunk, i) => <CodeChunk key={i} start={offsets[i]} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === chunks.length - 1} />)}
@@ -1024,6 +1036,8 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
 
 /** 32-bit FNV-1a of `text`: an identity for a diff fence's row state that survives remounts. */
 function contentHash(text: string): string {
+  const identity = bloodIdentity(text)
+  if (identity !== undefined) return identity.toString(36)
   let hash = 0x811c9dc5
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
   return (hash >>> 0).toString(36)
@@ -1319,6 +1333,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
   const definitionText = useMemo(() => referenceDefinitionText(definitions.values()), [definitions])
   const wikiResolve = useWikiResolver(text, threadId, !stream)
+  const splitTail = useMemo(() => stream ? createStreamingSplitter() : null, [!!stream])
   // Assistant replies only (#417): inline code naming a workspace file resolves like settled prose, so a
   // resolved clip reference gets its player. Streaming text never asks the daemon.
   const fileCandidates = useMemo(() => showLinkedVideos && !stream ? fileRefCandidates(text) : [], [showLinkedVideos, stream, text])
@@ -1390,7 +1405,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
         const spacer = cull && culled.set.has(i) ? heights.current.get(i) : undefined
         if (spacer) return <div key={i} style={{ height: spacer.height, flexShrink: 0, ...(gap ? { marginTop: gap } : {}) }} />
         const renderStreamingOrSettled = (rawText: string) => {
-          const split = stream ? splitStreamingSettledTail(rawText) : null
+          const split = splitTail?.(rawText)
           if (!split) {
             return <StreamMarkdown source={withReferenceDefinitions(rawText, definitionText)} {...(MARKDOWN_STREAM ? { theme, stream } : { theme: withStream(theme, stream) })} {...linkHandlers} style={style} />
           }

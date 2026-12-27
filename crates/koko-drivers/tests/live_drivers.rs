@@ -912,6 +912,89 @@ fn grok_config(dir: &std::path::Path, resume: Option<String>) -> SessionConfig {
     }
 }
 
+/// The cheap, quick model for the checks below that need no particular one.
+const GROK_FAST: &str = "composer-2.5[fast=true]";
+
+#[tokio::test]
+async fn grok_build_takes_a_message_into_its_turn_and_switches_model() {
+    if !grok_ready().await {
+        return;
+    }
+    let driver = DriverRegistry::with_defaults().get(ProviderKind::GrokBuild).expect("driver registered");
+    let dir = tempfile::tempdir().unwrap();
+    let config =
+        SessionConfig { model: Some(GROK_FAST.into()), permission_mode: PermissionMode::FullAccess, ..grok_config(dir.path(), None) };
+    let spawned = driver.spawn(config).await.expect("spawn");
+    let (session, mut events) = (spawned.session, spawned.events);
+    let wait = if cfg!(windows) { "ping -n 6 127.0.0.1" } else { "sleep 5" };
+    let ask = format!("Run the shell command `{wait}` once, then say in one short sentence that it finished.");
+    session.send_message("m1", &UserMessage::text(&ask)).await.unwrap();
+    let mut first = Vec::new();
+    while !matches!(first.last(), Some(DriverEvent::ToolStarted(_))) {
+        first.push(tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("a tool starts").expect("the session lives"));
+    }
+    session.steer("s1", &UserMessage::text("Also include the word BANANA in your reply.")).await.expect("the running turn takes it");
+    assert!(session.take_pending_steer("s1"), "Grok says later that it was read");
+    first.extend(until_turn_ends(&mut events, 120).await);
+    let settled = first.iter().any(
+        |event| matches!(event, DriverEvent::SteerSettled { steer_id, outcome: koko_drivers::SteerOutcome::Delivered } if steer_id == "s1"),
+    );
+    assert!(settled, "{first:?}");
+    let text: String = first
+        .iter()
+        .filter_map(|event| if let DriverEvent::TextDelta { delta, .. } = event { Some(delta.as_str()) } else { None })
+        .collect();
+    assert!(text.contains("BANANA"), "{text}");
+
+    // A model and effort picked between turns apply to the next one, and the context meter follows the model.
+    session.set_model("grok-4.6").await.unwrap();
+    session.set_effort("low").await.unwrap();
+    session.send_message("m2", &UserMessage::text("Reply with the single word OK.")).await.unwrap();
+    let second = until_turn_ends(&mut events, 120).await;
+    assert!(
+        second.iter().any(|event| matches!(event, DriverEvent::SessionBound { model: Some(model), .. } if model == "grok-4.6")),
+        "{second:?}"
+    );
+    assert!(!second.iter().any(|event| matches!(event, DriverEvent::Notice { level: NoticeLevel::Warning, .. })), "{second:?}");
+    assert!(matches!(second.last(), Some(DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. })), "{second:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn grok_build_keeps_a_subagent_out_of_the_reply() {
+    if !grok_ready().await {
+        return;
+    }
+    let driver = DriverRegistry::with_defaults().get(ProviderKind::GrokBuild).expect("driver registered");
+    let dir = tempfile::tempdir().unwrap();
+    let config =
+        SessionConfig { model: Some(GROK_FAST.into()), permission_mode: PermissionMode::FullAccess, ..grok_config(dir.path(), None) };
+    let spawned = driver.spawn(config).await.expect("spawn");
+    let (session, mut events) = (spawned.session, spawned.events);
+    let ask = "Use your todo tool to note one task. Then spawn one subagent that must run the shell command `echo child-ran` \
+               and reply with its output. Finish with one short sentence.";
+    session.send_message("m1", &UserMessage::text(ask)).await.unwrap();
+    let events = until_turn_ends(&mut events, 180).await;
+    let task = events.iter().find_map(|event| if let DriverEvent::RuntimeTaskStarted(task) = event { Some(task.clone()) } else { None });
+    let task = task.expect("the subagent is a task");
+    assert!(task.id.starts_with("grok:") && task.tool_call_id.is_some(), "{task:?}");
+    assert!(events.iter().any(|event| matches!(event, DriverEvent::RuntimeTaskCompleted(update) if update.id == task.id)));
+    let own = |origin: &EventOrigin| matches!(origin, EventOrigin::Agent { task_id, .. } if *task_id == task.id);
+    assert!(
+        events.iter().any(|event| matches!(event, DriverEvent::TextDelta { origin, .. } if own(origin))),
+        "the subagent's words are its own"
+    );
+    let nested = events.iter().any(|event| matches!(event, DriverEvent::ToolStarted(call) if call.parent_id == task.tool_call_id));
+    assert!(nested, "the subagent's command is nested under it");
+    let plan = events.iter().find_map(|event| match event {
+        DriverEvent::ToolStarted(call) if call.name == "update_plan" => Some(call.input.clone()),
+        _ => None,
+    });
+    assert!(plan.is_some_and(|plan| plan["plan"].as_array().is_some_and(|steps| !steps.is_empty())), "the to-do list shows as a plan");
+    assert!(!events.iter().any(|event| matches!(event, DriverEvent::ToolStarted(call) if call.name == "todo_write")), "and only once");
+    session.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn grok_build_streams_runs_a_tool_and_lists_models() {
     if !grok_ready().await {
@@ -921,9 +1004,10 @@ async fn grok_build_streams_runs_a_tool_and_lists_models() {
     let status = driver.probe(None).await;
     // Koko answers Grok's permission requests, so every mode works.
     assert_eq!(status.supported_permission_modes, PermissionMode::ALL.to_vec());
-    assert!(!status.supports_model_switch, "the model is chosen at session start");
+    assert!(status.supports_model_switch && status.supports_effort_switch);
     if std::env::var_os("XAI_API_KEY").is_none() {
-        assert!(!status.models.is_empty(), "`grok models` listed no models: {status:?}");
+        assert!(!status.models.is_empty(), "`grok` listed no models: {status:?}");
+        assert!(status.models.iter().any(|model| !model.efforts.is_empty() && model.display_name != model.id), "{:?}", status.models);
     }
     assert!(status.models.iter().all(|model| !model.id.is_empty() && !model.id.contains(' ')), "{:?}", status.models);
 

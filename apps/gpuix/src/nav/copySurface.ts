@@ -189,6 +189,8 @@ export function tabReference(tab: Tab, ctx: TabContext): SurfaceReference | null
       const absolute = absolutePath(tab.path, ctx.cwd)
       return absolute ? { kind: 'file-path', text: absolute } : null
     }
+    case 'pdf':
+      return null
     default:
       return null
   }

@@ -1,4 +1,4 @@
-//! An ACP agent's saved sessions, read the way T3 Code reads them: `initialize`, then `session/list` pages,
+//! The saved sessions of an ACP agent, and of Grok Build, which speaks the same protocol: read the way T3 Code reads them: `initialize`, then `session/list` pages,
 //! and the replay `session/load` sends as the history. Never `session/new`.
 //!
 //! Only an agent that advertises both `sessionCapabilities.list` and `loadSession` lists anything: Koko
@@ -13,16 +13,27 @@ const IMAGE_NOTE: &str = "[Image from the original session]";
 
 /// One running agent, after `initialize`.
 struct Agent {
+    kind: ProviderKind,
     rpc: ReadRpc,
     name: String,
     /// It lists sessions and can load them.
     importable: bool,
 }
 
-async fn connect(context: &ProbeContext) -> Result<Agent> {
+/// The agent's process and its name as people read it.
+fn command(kind: ProviderKind, context: &ProbeContext) -> Result<(Command, String)> {
+    if kind == ProviderKind::GrokBuild {
+        let bin = crate::binary::resolve(kind, context.binary.as_ref())?;
+        let args = ["--no-auto-update", "agent", "stdio"];
+        return Ok((crate::grok::agent_command(&bin, &args, &context.env), kind.display_name().into()));
+    }
     let launch = Launch::from_env(&context.env).ok_or_else(|| DriverError::Unsupported("Add an ACP agent in Settings → Agents.".into()))?;
     let bin = launch.resolve_program(context.env.get("PATH").map(String::as_str))?;
-    let mut cmd = agent_command(&launch, &bin, &context.env);
+    Ok((agent_command(&launch, &bin, &context.env), launch.name))
+}
+
+async fn connect(kind: ProviderKind, context: &ProbeContext) -> Result<Agent> {
+    let (mut cmd, name) = command(kind, context)?;
     cmd.current_dir(context.cwd.clone().unwrap_or_else(std::env::temp_dir));
     let mut rpc = ReadRpc::spawn_acp(cmd)?;
     let (init, _) = rpc
@@ -32,14 +43,14 @@ async fn connect(context: &ProbeContext) -> Result<Agent> {
         )
         .await?;
     let capabilities = probe::capabilities(&init);
-    Ok(Agent { rpc, name: launch.name, importable: capabilities.list_sessions && capabilities.load_session })
+    Ok(Agent { kind, rpc, name, importable: capabilities.list_sessions && capabilities.load_session })
 }
 
-fn summary(value: &Value) -> Option<SavedSession> {
+fn summary(kind: ProviderKind, value: &Value) -> Option<SavedSession> {
     let id = value["sessionId"].as_str().filter(|id| !id.is_empty() && id.len() <= 1024)?;
     let cwd = value["cwd"].as_str().filter(|cwd| !cwd.is_empty() && cwd.len() <= 4096)?;
     Some(SavedSession {
-        provider: ProviderKind::Acp,
+        provider: kind,
         id: id.into(),
         title: title(value["title"].as_str().unwrap_or("Untitled session")),
         cwd: cwd.into(),
@@ -60,7 +71,7 @@ async fn page(agent: &mut Agent, context: &ProbeContext, cursor: Option<&str>) -
     }
     let (value, _) = agent.rpc.call("session/list", params).await?;
     Ok(SessionsListResult {
-        sessions: value["sessions"].as_array().into_iter().flatten().filter_map(summary).collect(),
+        sessions: value["sessions"].as_array().into_iter().flatten().filter_map(|session| summary(agent.kind, session)).collect(),
         next_cursor: value["nextCursor"].as_str().filter(|cursor| !cursor.is_empty()).map(str::to_string),
     })
 }
@@ -92,8 +103,8 @@ async fn find(agent: &mut Agent, context: &ProbeContext, id: &str) -> Result<Sav
     }
 }
 
-pub(super) async fn list(context: &ProbeContext, cursor: Option<&str>, query: &str) -> Result<SessionsListResult> {
-    let mut agent = connect(context).await?;
+pub(super) async fn list(kind: ProviderKind, context: &ProbeContext, cursor: Option<&str>, query: &str) -> Result<SessionsListResult> {
+    let mut agent = connect(kind, context).await?;
     if !agent.importable {
         return Ok(SessionsListResult { sessions: vec![], next_cursor: None });
     }
@@ -111,8 +122,8 @@ pub(super) async fn list(context: &ProbeContext, cursor: Option<&str>, query: &s
     Ok(SessionsListResult { sessions, next_cursor: cursor })
 }
 
-pub(super) async fn read(context: &ProbeContext, id: &str) -> Result<SessionHistory> {
-    let mut agent = connect(context).await?;
+pub(super) async fn read(kind: ProviderKind, context: &ProbeContext, id: &str) -> Result<SessionHistory> {
+    let mut agent = connect(kind, context).await?;
     if !agent.importable {
         return Err(cannot_reopen(&agent));
     }
@@ -122,6 +133,7 @@ pub(super) async fn read(context: &ProbeContext, id: &str) -> Result<SessionHist
 
 /// One agent process for a whole scan or import, started on the first call.
 pub(super) struct Reader {
+    kind: ProviderKind,
     context: ProbeContext,
     agent: Option<Agent>,
     /// What each listed session's entry said, so a read needs no second listing.
@@ -129,13 +141,13 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub(super) fn new(context: &ProbeContext) -> Self {
-        Self { context: context.clone(), agent: None, listed: HashMap::new() }
+    pub(super) fn new(kind: ProviderKind, context: &ProbeContext) -> Self {
+        Self { kind, context: context.clone(), agent: None, listed: HashMap::new() }
     }
 
     async fn agent(&mut self) -> Result<&mut Agent> {
         if self.agent.is_none() {
-            self.agent = Some(connect(&self.context).await?);
+            self.agent = Some(connect(self.kind, &self.context).await?);
         }
         Ok(self.agent.as_mut().expect("connected above"))
     }

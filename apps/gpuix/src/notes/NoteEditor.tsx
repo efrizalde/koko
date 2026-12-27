@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { needsMarkdownPreview } from './noteMarkdown.ts'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
@@ -252,7 +253,7 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
     minHeight={variant === 'page' ? 96 : 60}
   />
   if (compact) return <div testId="thread-note-editor" style={{ display: 'flex', flexDirection: 'column', minHeight: 120, maxHeight: 320, padding: 10, gap: 6, borderRadius: 8, backgroundColor: t.buttonSecondary }}>
-    {snap.phase === 'ready' ? <div testId="thread-note-scroll" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflow: 'scroll' }}>{body('compact')}</div> : snap.error ? <ProblemLine error={snap.error} action="open this note" retry={() => void session.reload()} testId="note-problem-compact" /> : <Label color={t.textSecondary} size={12}>{snap.phase === 'loading' ? 'Loading note…' : 'This note is unavailable.'}</Label>}
+    {snap.phase === 'ready' ? <div testId="thread-note-scroll" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflow: 'scroll' }}>{body('compact')}</div> : snap.error ? <ProblemLine error={snap.error} action="open this note" retry={() => void session.reload()} testId="note-problem-compact" /> : snap.phase === 'loading' ? <Working size={12} label="Loading note" /> : <Label color={t.textSecondary} size={12}>This note is unavailable.</Label>}
     {snap.phase === 'ready' && modes}
     {snap.conflict ? <div style={{ display: 'flex', gap: 6 }}><Button size="sm" danger onClick={() => session.useTheirs()}>Use theirs</Button><Button size="sm" variant="primary" onClick={() => session.keepMine()}>Keep mine</Button></div> : <div onClick={() => void session.flush()}><Label color={snap.status === 'error' ? t.red : t.textSecondary} size={11}>{status}</Label></div>}
   </div>

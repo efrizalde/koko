@@ -41,6 +41,54 @@ async fn ordinary_cleanup_requires_confirmation_and_restores_dirty_source_on_its
 // Successful cleanup requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]
+async fn a_removal_cut_short_is_restored_whole_before_the_next_message() {
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let path = PathBuf::from(&thread.cwd);
+    std::fs::write(path.join("tracked.txt"), "source to recover\n").unwrap();
+    std::fs::write(path.join("deliverable.txt"), "untracked deliverable\n").unwrap();
+    // What a daemon stop mid-removal leaves: recovery refs saved, the marker
+    // written, and the folder half deleted with no finished record.
+    let repo = Repo::new(&path);
+    let head = repo.rev_parse("HEAD").await.unwrap();
+    let commit = repo.snapshot("Koko worktree cleanup recovery").await.unwrap();
+    let source = Repo::new(&fixture.project.path);
+    source.update_ref(&format!("refs/koko/worktree-recovery/{}/head", thread.id), &head).await.unwrap();
+    source.update_ref(&format!("refs/koko/worktree-recovery/{}/source", thread.id), &commit).await.unwrap();
+    fixture.store.meta_set(&format!("worktree_removal_started:{}", thread.id), &commit).unwrap();
+    std::fs::remove_file(path.join("tracked.txt")).unwrap();
+    std::fs::remove_file(path.join("deliverable.txt")).unwrap();
+    assert!(path.exists(), "the half-deleted folder is still there");
+
+    fixture.orchestrator.restore_worktree_if_cleaned(&thread).await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(path.join("tracked.txt")).unwrap(), "source to recover\n");
+    assert_eq!(std::fs::read_to_string(path.join("deliverable.txt")).unwrap(), "untracked deliverable\n");
+    assert_eq!(Repo::new(&path).current_branch().await, Some(thread.worktree.as_ref().unwrap().branch.clone()));
+    assert!(fixture.store.meta_get(&format!("worktree_removal_started:{}", thread.id)).unwrap().is_none(), "the marker is cleared");
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(events.iter().any(|e| matches!(e.payload, EventPayload::WorktreeCleaned { .. })), "the removal is recorded finished");
+    assert!(events.iter().any(|e| matches!(e.payload, EventPayload::WorktreeRestored { .. })));
+    assert!(
+        events.iter().any(|e| matches!(&e.payload, EventPayload::ProviderNotice { text, .. } if text.contains("cut short") && text.contains("restored"))),
+        "the user can tell the checkout was restored"
+    );
+
+    // A removal that finishes normally leaves no marker, and the next
+    // message restores exactly as before.
+    fixture
+        .orchestrator
+        .worktree_remove(methods::WorktreeRemoveParams { thread_id: thread.id, force: true, delete_branch: false })
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(fixture.store.meta_get(&format!("worktree_removal_started:{}", thread.id)).unwrap().is_none(), "no marker on a finished removal");
+    fixture.orchestrator.restore_worktree_if_cleaned(&thread).await.unwrap();
+    assert_eq!(std::fs::read_to_string(path.join("tracked.txt")).unwrap(), "source to recover\n");
+}
+
+// Successful cleanup requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
 async fn ordinary_cleanup_keeps_unmerged_branch_and_only_deletes_merged_branch() {
     let (fixture, thread) = ordinary_worktree_fixture().await;
     let path = PathBuf::from(&thread.cwd);
@@ -801,6 +849,7 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
         quoted_from: None,
         comparison_group_id: None,
         fresh_base,
+        interaction_mode: None,
     };
     let has_dev = |thread: &Thread| PathBuf::from(&thread.cwd).join("dev.txt").exists();
 
@@ -836,4 +885,74 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
     assert_eq!(listed.remembered, None);
     let fallback = fixture.orchestrator.create_thread(create(None, true)).await.unwrap();
     assert!(!has_dev(&fallback));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worktree_merge_previews_fast_forwards_and_refuses_dirty_diverged_and_stale() {
+    use methods::{WorktreeMergeParams, WorktreeMergePreviewParams, WorktreeMergeVerdict};
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let path = PathBuf::from(&thread.cwd);
+    // The fixture root is also the daemon data folder. Exclude its files
+    // locally so the project checkout reads clean, as a real checkout does.
+    std::fs::write(fixture.root.join(".git/info/exclude"), "*\n").unwrap();
+    let project_branch = Repo::new(&fixture.root).current_branch().await.unwrap();
+    std::fs::write(path.join("tracked.txt"), "committed work\n").unwrap();
+    run_git(&path, &["add", "."]);
+    run_git(&path, &["commit", "-qm", "task work"]);
+    run_git(&fixture.root, &["branch", "side"]);
+    let preview = |target: Option<&str>| WorktreeMergePreviewParams { thread_id: thread.id, target_branch: target.map(str::to_string) };
+    let merge_params = |p: &methods::WorktreeMergePreviewResult| WorktreeMergeParams {
+        thread_id: thread.id,
+        target_branch: p.target_branch.clone().unwrap(),
+        expected_source_head: p.source_head.clone(),
+        expected_target_head: p.target_head.clone().unwrap(),
+    };
+
+    // Project checkout branch first, one commit would land, fast-forward.
+    let clean = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(clean.targets.first().map(String::as_str), Some(project_branch.as_str()));
+    assert_eq!(clean.verdict, WorktreeMergeVerdict::FastForward);
+    assert_eq!(clean.commit_count, 1);
+    assert_eq!(clean.commits[0].subject, "task work");
+
+    // Dirty worktree refuses and changes nothing.
+    std::fs::write(path.join("tracked.txt"), "dirty\n").unwrap();
+    let dirty = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(dirty.verdict, WorktreeMergeVerdict::DirtyWorktree);
+    assert!(fixture.orchestrator.worktree_merge(merge_params(&dirty)).await.is_err());
+    run_git(&path, &["checkout", "--", "tracked.txt"]);
+
+    // Dirty target checkout refuses.
+    std::fs::write(fixture.root.join("tracked.txt"), "dirty target\n").unwrap();
+    let dirty_target = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(dirty_target.verdict, WorktreeMergeVerdict::DirtyTarget);
+    assert!(fixture.orchestrator.worktree_merge(merge_params(&dirty_target)).await.is_err());
+    run_git(&fixture.root, &["checkout", "--", "tracked.txt"]);
+
+    // Diverged target refuses: move `side` to a commit off the base.
+    let tree = run_git(&fixture.root, &["rev-parse", "side^{tree}"]);
+    let moved = run_git(&fixture.root, &["commit-tree", &tree, "-p", "side", "-m", "side work"]);
+    run_git(&fixture.root, &["update-ref", "refs/heads/side", &moved]);
+    let diverged = fixture.orchestrator.worktree_merge_preview(preview(Some("side"))).await.unwrap();
+    assert_eq!(diverged.verdict, WorktreeMergeVerdict::Diverged);
+    assert!(fixture.orchestrator.worktree_merge(merge_params(&diverged)).await.is_err());
+    assert_eq!(Repo::new(&fixture.root).rev_parse("side").await.unwrap(), moved);
+
+    // Stale preview refuses: expected heads no longer match.
+    let mut stale = merge_params(&clean);
+    stale.expected_target_head = moved.clone();
+    assert!(fixture.orchestrator.worktree_merge(stale).await.is_err());
+
+    // Clean fast-forward into the project branch, then already merged.
+    let merged = fixture.orchestrator.worktree_merge(merge_params(&clean)).await.unwrap();
+    assert!(!merged.already_merged);
+    assert_eq!(merged.head, clean.source_head);
+    assert_eq!(std::fs::read_to_string(fixture.root.join("tracked.txt")).unwrap(), "committed work\n");
+    assert!(merged.inspect.merged, "cleanup sees the merged branch");
+    let again = fixture.orchestrator.worktree_merge_preview(preview(None)).await.unwrap();
+    assert_eq!(again.verdict, WorktreeMergeVerdict::AlreadyMerged);
+    let again_merged = fixture.orchestrator.worktree_merge(merge_params(&again)).await.unwrap();
+    assert!(again_merged.already_merged);
+    assert_eq!(again_merged.head, clean.source_head);
 }

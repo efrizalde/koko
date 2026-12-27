@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { mergeChildren, remoteChildrenOf } from "../machines/remoteChildren";
 import type { Thread } from "../state/protocol";
 import { childIsRunning, sortChildren } from "../state/orchestration";
@@ -14,12 +14,28 @@ const CACHED_PARENTS = 16;
  * once instead of empty, then reload behind it. Bounded, oldest out first.
  */
 const lastChildren = new Map<string, Thread[]>();
+const childListeners = new Set<() => void>();
 function remember(id: string, children: Thread[]) {
   lastChildren.delete(id);
   lastChildren.set(id, children);
   while (lastChildren.size > CACHED_PARENTS) lastChildren.delete(lastChildren.keys().next().value!);
+  for (const listener of childListeners) listener();
 }
 const NONE: Thread[] = [];
+
+/**
+ * The child list the thread screen already loaded for a parent, read without loading it again. Transcript rows
+ * resolve their delegated child from this list: delegated children are not in the main thread list, so a lookup
+ * there finds nothing and the row stays on Working after the agent finishes.
+ */
+export function useLoadedChildThreads(parentId: string | undefined): Thread[] {
+  const subscribe = useCallback((listener: () => void) => {
+    childListeners.add(listener);
+    return () => { childListeners.delete(listener); };
+  }, []);
+  const snapshot = useCallback(() => (parentId && lastChildren.get(parentId)) || NONE, [parentId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
 /** A poll that brings back the same children keeps the old array, so nothing downstream redraws. */
 function sameChildren(a: readonly Thread[], b: readonly Thread[]) {
   return (

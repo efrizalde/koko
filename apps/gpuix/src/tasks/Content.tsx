@@ -11,6 +11,7 @@ import { notesTokens } from '../notes/kit.tsx'
 import { FONT_UI } from '../theme.ts'
 import { ink, useTheme } from '../ui.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { taskTyping } from './store.ts'
 
@@ -21,10 +22,13 @@ export function TitleField({ value, saved, onChange, onCommit, onEnter }: { valu
   const t = useTheme()
   const { renderer } = useGpuix()
   const escaped = useRef(false)
+  const field = useRef<PublicInstance>(null)
+  const editMenu = useEditMenu({ value, testId: 'task-title', elementId: () => field.current?.id ?? null, focus: () => { if (field.current) renderer?.focusElement?.(field.current.id) } })
   const commit = () => { onChange(value.replace(/\s+/g, ' ').trim()); onCommit() }
   return (
+    <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
     <textarea
-      ref={ownerRef} testId="task-title"
+      ref={(el) => { field.current = el; ownerRef(el) }} testId="task-title"
       aria-label="Title"
       placeholder="Task title"
       value={value}
@@ -32,7 +36,7 @@ export function TitleField({ value, saved, onChange, onCommit, onEnter }: { valu
       maxRows={6}
       interceptKeys={['enter', 'escape']}
       onFocus={() => { editableFocus.onFocus(); escaped.current = false; taskTyping(true) }}
-      onBlur={() => { editableFocus.onBlur(); taskTyping(false); if (!escaped.current) commit() }}
+      onBlur={() => { editableFocus.onBlur(); taskTyping(false); if (!escaped.current && !editMenu.isOpen()) commit() }}
       onChange={(e) => onChange((e.value ?? '').replace(/\n/g, ''))}
       onKeyDown={(e) => {
         if (e.key === 'enter') { e.preventDefault(); commit(); onEnter() }
@@ -41,6 +45,8 @@ export function TitleField({ value, saved, onChange, onCommit, onEnter }: { valu
       theme={{ text: t.text, caret: t.text }}
       style={{ width: '100%', padding: 0, fontFamily: FONT_UI, fontSize: 28, lineHeight: 34, fontWeight: 650, color: t.text, backgroundColor: 'transparent' }}
     />
+    {editMenu.menu}
+    </div>
   )
 }
 
@@ -98,9 +104,11 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
   const ref = useRef<PublicInstance>(null)
   // The row asked to take focus (after Return, Backspace or Add): once it is mounted.
   useEffect(() => { if (focusNow && ref.current) renderer?.focusElement?.(ref.current.id) }, [focusNow, focusToken])
+  const editMenu = useEditMenu({ value: text, testId: `task-criterion-text-${index}`, elementId: () => ref.current?.id ?? null, focus: () => { if (ref.current) renderer?.focusElement?.(ref.current.id) } })
   return (
     <div testId={`task-criterion-row-${index}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 32, paddingTop: 4, paddingBottom: 4 }}>
       <Checkbox testId={`task-criterion-${index}`} tone="neutral" aria-label={text || 'Criterion'} checked={checked} onCheckedChange={onToggle} style={{ marginTop: 4 }} />
+      <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>
       <textarea
         ref={(el) => { ref.current = el; ownerRef(el) }}
         testId={`task-criterion-text-${index}`}
@@ -111,7 +119,7 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
         maxRows={8}
         interceptKeys={['enter', 'backspace']}
         onFocus={() => { editableFocus.onFocus(); taskTyping(true) }}
-        onBlur={() => { editableFocus.onBlur(); taskTyping(false); onBlur() }}
+        onBlur={() => { editableFocus.onBlur(); taskTyping(false); if (!editMenu.isOpen()) onBlur() }}
         onChange={(e) => onText((e.value ?? '').replace(/\n/g, ' '))}
         onKeyDown={(e) => {
           if (e.key === 'enter') { e.preventDefault(); onEnter() }
@@ -120,6 +128,8 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
         theme={{ text: checked ? k.fg3 : k.fg1, caret: t.text }}
         style={{ flexGrow: 1, minWidth: 0, padding: 0, fontFamily: FONT_UI, fontSize: 15, lineHeight: 24, color: checked ? k.fg3 : k.fg1, backgroundColor: 'transparent' }}
       />
+      </div>
+      {editMenu.menu}
     </div>
   )
 }

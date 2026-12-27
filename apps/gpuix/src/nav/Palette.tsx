@@ -1,5 +1,8 @@
+import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { sideOwner } from '../dock/sideNavigation.ts'
 import { setAppearance } from '../settings/appearance.ts'
+import { listThemesForVariant } from '../theme/catalog.ts'
+import { selectTheme, setBackground, useThemeStudio } from '../theme/store.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { quickAdd, openTask, useTasks } from '../tasks/store.ts'
 import { toggleDock } from '../dock/store.ts'
@@ -45,6 +48,7 @@ import {
   type PaletteMachineFilter,
 } from './paletteMachines.ts'
 import { rowHighlightStyle } from '../kit/highlightRing.ts'
+import { paletteSpoken } from './paletteSpoken.ts'
 import {
   DEFAULT_PALETTE_TAB,
   PALETTE_ARCHIVED_LIMIT,
@@ -63,13 +67,12 @@ import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { clientFor, getClient, getFocusedPaneId, projectClientOrNull, useApp, useMachines } from '../state.ts'
 import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
-import { addGroup, addRepository } from '../groups/add.ts'
+import { addGroup, addRepository, cloneProject, cloneSupported } from '../groups/add.ts'
 import { useGroupsSupported } from '../groups/store.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { PROJECT_RENAME_COPY } from '../../../../packages/koko-client/src/projectName.ts'
@@ -79,6 +82,7 @@ import { openSpaceEditor } from '../spaces/ui.ts'
 import { useSpaces } from '../spaces/store.ts'
 import { SpaceLogo } from '../spaces/SpaceLogo.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
@@ -124,6 +128,7 @@ function PaletteDialog() {
   const { renderer } = useGpuix()
   const notes = useNotes((s) => s.notes)
   const listed = useApp((s) => s.threads)
+  const palAvatar = useThreadPalAvatar()
   // Agents other machines run for a thread here are not in the list but can be found and opened by title.
   const childrenNav = useNav((s) => s.children)
   const threads = useMemo(() => {
@@ -153,6 +158,7 @@ function PaletteDialog() {
   const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
   const inSplit = useSplitRoot().kind === 'split'
   const groupsOn = useGroupsSupported()
+  const studio = useThemeStudio()
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
   // The dialog mounts per open, so the tab (and the archived cache below)
@@ -298,28 +304,28 @@ function PaletteDialog() {
         keywords: 'new thread create',
         group: 'Suggested',
         icon: <Icon source={N.newThread} size={15} color={muted(t, 1)} />,
-        meta: page === 'notes' ? undefined : kbd(['⌘', 'N']),
+        meta: page === 'notes' || !commandChord('new-chat') ? undefined : kbd(chordCaps(commandChord('new-chat')!)),
         run: () => newThread(),
       },
       // Notes and Tasks have no dock.
       ...(page === 'notes' || page === 'tasks'
         ? []
-        : [{ id: 'dock', label: 'Toggle right sidebar', keywords: 'panel dock changes terminal', group: 'Suggested' as const, icon: <Icon source={N.panelRight} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', 'J']), run: () => toggleDock() }]),
+        : [{ id: 'dock', label: 'Toggle right sidebar', keywords: 'panel dock changes terminal', group: 'Suggested' as const, icon: <Icon source={N.panelRight} size={15} color={muted(t, 1)} />, meta: commandChord('toggle-dock') ? kbd(chordCaps(commandChord('toggle-dock')!)) : undefined, run: () => toggleDock() }]),
       ...(selectedId && page === 'home'
-        ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '\\']), run: () => void splitFocusedPane('horizontal') }]
+        ? [{ id: 'split', label: 'Split right', keywords: 'split pane thread column', group: 'Suggested' as const, icon: <Icon source={N.splitRight} size={15} color={muted(t, 1)} />, meta: commandChord('split-right') ? kbd(chordCaps(commandChord('split-right')!)) : undefined, run: () => void splitFocusedPane('horizontal') }]
         : []),
       // Runs after the palette closes, so the pane closes while the tabs are on screen.
       ...(inSplit && page === 'home' && !settingsOpen
-        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'W']), run: () => void closeFocusedPane() }]
+        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: commandChord('close-pane') ? kbd(chordCaps(commandChord('close-pane')!)) : undefined, run: () => void closeFocusedPane() }]
         : []),
       ...(settingsOpen || canMoveNavHistory(history, -1, isNavEntryValid)
-        ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.back)), run: () => void goBack() }]
+        ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: commandChord('go-back') ? kbd(chordCaps(commandChord('go-back')!)) : undefined, run: () => void goBack() }]
         : []),
       ...(page === 'home' && switcherList().entries.length > 1
         ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={A.recentThread} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
         : []),
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
-        ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
+        ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: commandChord('go-forward') ? kbd(chordCaps(commandChord('go-forward')!)) : undefined, run: () => void goForward() }]
         : []),
       ...(selectedThread && page === 'home' && !selectedThread.coordinator_project_id && selectedThread.status !== 'running' && selectedThread.status !== 'awaiting-approval' && selectedThread.status !== 'archived'
         ? [{
@@ -341,20 +347,20 @@ function PaletteDialog() {
             keywords: 'snooze wake later remind tomorrow sleep defer thread',
             group: 'Suggested' as const,
             icon: <Icon source={isSnoozed(selectedThread) ? N.wake : N.moon} size={15} color={muted(t, 1)} />,
-            meta: isSnoozed(selectedThread) ? undefined : kbd(shortcutCaps(SHORTCUT.snooze)),
+            meta: isSnoozed(selectedThread) || !commandChord('snooze-thread') ? undefined : kbd(chordCaps(commandChord('snooze-thread')!)),
             run: () => isSnoozed(selectedThread)
               ? void wakeThread(selectedThread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: selectedThread.project_id }))
               : showDialog({ kind: 'snooze', threadId: selectedThread.id }),
           }]
         : []),
       ...(selectedId && canMark && page === 'home'
-        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
+        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: commandChord('mark-thread-unread') ? kbd(chordCaps(commandChord('mark-thread-unread')!)) : undefined, run: () => markThreadUnread(selectedId) }]
         : []),
       ...(page === 'home'
-        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={A.nextAttention} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
+        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={A.nextAttention} size={15} color={muted(t, 1)} />, meta: commandChord('next-attention') ? kbd(chordCaps(commandChord('next-attention')!)) : undefined, run: () => void goToNextAttention() }]
         : []),
       ...(page === 'home' || page === 'pulls'
-        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={A.copySurface} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
+        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={A.copySurface} size={15} color={muted(t, 1)} />, meta: commandChord('copy-surface') ? kbd(chordCaps(commandChord('copy-surface')!)) : undefined, run: () => void copyActiveSurface() }]
         : []),
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable
@@ -367,6 +373,9 @@ function PaletteDialog() {
       { id: 'project-add', label: GROUP_COPY.paletteAddProject, keywords: 'add project folder repository open', group: 'Suggested', icon: <Icon source={N.folder} size={15} color={muted(t, 1)} />, run: () => void addRepository(renderer) },
       ...(groupsOn
         ? [{ id: 'project-add-group', label: GROUP_COPY.paletteAddGroup, keywords: 'add group repositories multi repo monorepo folder', group: 'Suggested' as const, icon: <Icon source={N.folders} size={15} color={muted(t, 1)} />, run: () => void addGroup(renderer) }]
+        : []),
+      ...(cloneSupported()
+        ? [{ id: 'project-clone', label: 'Clone a repository from its address', keywords: 'clone git url address repository download new project', group: 'Suggested' as const, icon: <Icon source={A.cloneRepository} size={15} color={muted(t, 1)} />, run: cloneProject }]
         : []),
       ...(renamable && supportsProjectRoots(projectClientOrNull(renamable.id)?.info?.features)
         ? [{ id: 'project-folders', label: 'Add projects or folders to this project', keywords: `folders roots multi repo add directory ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.folderAdd} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'folders', projectId: renamable.id }) }]
@@ -401,7 +410,7 @@ function PaletteDialog() {
         group: 'Threads',
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: thread.status === 'running' ? <MatrixLoader /> : <ProviderMark kind={thread.provider.kind} size={15} />,
+        icon: thread.status === 'running' ? <WorkingGlyph /> : palAvatar(thread.id, 15) ?? <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
           <>
             {machineMeta((thread as { machineId?: string }).machineId)}
@@ -436,6 +445,12 @@ function PaletteDialog() {
           run: () => { goPage('tasks'); openTask(task.id) },
         })),
     ]
+    const activeThemeId = studio.activeThemeIds[t.variant]
+    const themeSwatch = (surface: string, accent: string) => (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 15, height: 15, borderRadius: 4, backgroundColor: surface, borderWidth: 1, borderColor: t.border }}>
+        <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accent }} />
+      </div>
+    )
     const themeItems: Item[] = [
       {
         id: 'theme',
@@ -446,6 +461,34 @@ function PaletteDialog() {
         meta: <Label color={muted(t, 0.79)} size={10}>{t.variant === 'dark' ? 'Switch to light' : 'Switch to dark'}</Label>,
         run: () => setAppearance({ theme: t.variant === 'dark' ? 'light' : 'dark' }),
       },
+      ...listThemesForVariant(t.variant, studio.customThemes).map((def): Item => ({
+        id: `theme-preset:${def.variant}:${def.id}`,
+        label: `Theme: ${def.name}`,
+        keywords: `theme color palette ${def.name} ${def.id} ${def.category}`,
+        group: 'Themes',
+        current: def.id === activeThemeId,
+        icon: themeSwatch(def.seed.surface, def.seed.accent),
+        meta: def.id === activeThemeId ? <Label color={muted(t, 0.79)} size={10}>Active</Label> : undefined,
+        run: () => selectTheme(def.variant, def.id),
+      })),
+      {
+        id: 'background-live-aurora',
+        label: 'Live background: Koko Lime Aurora',
+        keywords: 'background live animated aurora koko lime glow',
+        group: 'Themes',
+        icon: themeSwatch(t.surface, '#d8f795'),
+        run: () => setBackground(t.variant, { kind: 'live', live: { ...studio.backgrounds[t.variant].live, preset: 'lime-aurora' } }),
+      },
+      ...(studio.backgrounds[t.variant].kind !== 'none'
+        ? [{
+            id: 'background-clear',
+            label: 'Clear background',
+            keywords: 'background clear remove solid none wallpaper live',
+            group: 'Themes' as const,
+            icon: themeSwatch(t.surface, t.textTertiary),
+            run: () => setBackground(t.variant, { kind: 'none' }),
+          }]
+        : []),
     ]
     const projectItems: Item[] = projects
       .filter((p) => !isFreeChatProject(p.id) && inSpace(p.id, projects, spaceId))
@@ -484,7 +527,8 @@ function PaletteDialog() {
         group: 'Threads' as const,
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
+        // The Archived pill already names the state, so a Pal row keeps its avatar here.
+        icon: palAvatar(thread.id, 15) ?? <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
           <>
             <div style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 9, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}>
@@ -537,7 +581,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId])
+  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId, studio.versionKey, palAvatar])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))
@@ -558,6 +602,19 @@ function PaletteDialog() {
     const el = rowRefs.current.get(next)
     if (el) renderer?.scrollIntoView?.(el.id)
   }
+
+  // The empty line is spoken word for word through the live region below,
+  // so it is named once here instead of written twice.
+  const emptyText = machineScope.gone
+    ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
+    : machineScope.offline && tab !== 'active'
+      ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
+      : tab === 'archived' && !query.trim()
+        ? machineFilter ? `No archived threads on ${selectedMachineName}.` : 'No archived threads.'
+        : machineFilter
+          ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
+          : 'No matches. Try a thread title or a project name.'
+  const spoken = paletteSpoken({ query, results: flat.length, loadingArchived: flat.length === 0 && tab !== 'active' && !archivedLoaded, emptyText })
 
   let index = -1
   return (
@@ -618,6 +675,7 @@ function PaletteDialog() {
             }}
           />
         </div>
+        <div testId="palette-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
           <Segmented
             testId="palette-status-tabs"
@@ -708,19 +766,7 @@ function PaletteDialog() {
         )}
         {flat.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40, paddingBottom: 40 }}>
-            <Label color={muted(t, 0.79)}>
-              {tab !== 'active' && !archivedLoaded
-                ? 'Loading archived threads…'
-                : machineScope.gone
-                  ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
-                  : machineScope.offline && tab !== 'active'
-                    ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
-                    : tab === 'archived' && !query.trim()
-                      ? machineFilter ? `No archived threads on ${selectedMachineName}.` : 'No archived threads.'
-                      : machineFilter
-                        ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
-                        : 'No matches. Try a thread title or a project name.'}
-            </Label>
+            {tab !== 'active' && !archivedLoaded ? <Working size={14} label="Loading archived threads" /> : <Label color={muted(t, 0.79)}>{emptyText}</Label>}
           </div>
         ) : (
           <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, minHeight: 0, flexShrink: 1, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>

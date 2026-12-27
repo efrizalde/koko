@@ -9,7 +9,9 @@ import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
+export { comparisonLabels } from "../../../../packages/koko-client/src/comparison.ts";
 import { reconcileRestoredPlaces, restoredSortTime } from "./restoredPlace.ts";
+import { isSideChat } from "./sideChatModel.ts";
 import { effectiveUpdatedAt, type LiveProgressOf } from "../../../../packages/koko-client/src/liveProgress.ts";
 import {
   isFreeChatProject,
@@ -67,6 +69,7 @@ export function filterThreads({
   filter,
   isWorking,
   progressOf,
+  hidden,
 }: {
   threads: readonly Thread[];
   projects: readonly Project[];
@@ -75,6 +78,8 @@ export function filterThreads({
   isWorking: (thread: Thread) => boolean;
   /** Run anchor times (#658, #745); absent, ordering is the persisted times. */
   progressOf?: LiveProgressOf;
+  /** Threads listed elsewhere: a Pal's conversations show under the Pal (#248). */
+  hidden?: ReadonlySet<string>;
 }): Thread[] {
   reconcileRestoredPlaces(threads);
   const query = prepareSearchQuery(filter.query);
@@ -82,6 +87,10 @@ export function filterThreads({
   return threads
     .filter((t) => {
       if (isChildThread(t)) return false;
+      // Side chats live beside their parent, not in the main list (#51);
+      // a closed one stays findable under Archived.
+      if (!filter.archived && isSideChat(t)) return false;
+      if (hidden?.has(t.id)) return false;
       if (filter.archived ? t.status !== "archived" : t.status === "archived") return false;
       if (!inSpace(t.project_id, projects, spaceId)) return false;
       if (filter.agent && t.provider.kind !== filter.agent) return false;

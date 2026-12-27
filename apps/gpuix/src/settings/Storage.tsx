@@ -16,6 +16,9 @@ import { Row, Section } from './controls.tsx'
 import { FactoryReset } from './FactoryReset.tsx'
 import { canFactoryReset } from '../shell/factoryResetRun.ts'
 import { useResource } from './resource.ts'
+import { InlineSkeleton, SKELETON_FADE, SkeletonBar } from './skeletons.tsx'
+import { commandHistorySpoken } from './commandHistorySpoken.ts'
+import { StorageWorktrees } from './StorageWorktrees.tsx'
 
 /** Below this the daemon reports nothing to reclaim (`NOTHING_TO_RECLAIM_BYTES`). */
 const NOTHING_TO_RECLAIM = 32 * 1024 * 1024
@@ -57,6 +60,45 @@ export function reclaimView(stats: StorageStats | null): ReclaimView {
   return { kind: 'idle', free: stats.reclaimable_bytes + files }
 }
 
+export const STORAGE_FAILED = 'Koko could not read the sizes. Reopen this page to try again.'
+export const STORAGE_RECLAIM_FAILED = 'Reclaiming stopped before it finished.'
+export const STORAGE_RECLAIM_FAILED_BODY = 'Your data is unchanged. Try again, and keep Koko open until it’s done.'
+
+/**
+ * Spoken summary for the Storage section. The loading, failed, and
+ * reclaim lines are plain text with no live role, so the announcer is
+ * their single spoken source. Progress numbers stay out: reclaim
+ * notifications and the image move poll would re-announce them every
+ * few seconds, so those states speak once by name. While images are
+ * still moving, sizes stay out too, since the poll grows them as
+ * files land; settled sizes speak once the rewrite finishes.
+ */
+export function storageSpoken(stats: StorageStats | null, error: boolean, here: string, starting = false): string {
+  if (!stats) return error ? STORAGE_FAILED : 'Reading storage sizes.'
+  if (starting) return 'Starting reclaim.'
+  const view = reclaimView(stats)
+  if (!stats.media_rewrite.done) {
+    const moving = 'Images are still moving out of the database.'
+    switch (view.kind) {
+      case 'reclaiming': return `Reclaiming space. ${moving}`
+      case 'done': return `Freed ${formatBytes(view.freed)}. ${moving}`
+      case 'failed': return `${STORAGE_RECLAIM_FAILED} ${STORAGE_RECLAIM_FAILED_BODY} ${moving}`
+      default: return moving
+    }
+  }
+  const sizes = `Storage ready. Database ${formatBytes(stats.database_bytes)}, images and files ${formatBytes(stats.files_bytes)}${(stats.terminal_scrollback_bytes ?? 0) > 0 ? `, terminal history ${formatBytes(stats.terminal_scrollback_bytes!)}` : ''}.`
+  switch (view.kind) {
+    case 'idle': return `${sizes} About ${formatBytes(view.free)} can be reclaimed.`
+    case 'moving': return `${sizes} Images are still moving out of the database.`
+    case 'reclaiming': return `${sizes} Reclaiming space.`
+    case 'done': return `${sizes} Freed ${formatBytes(view.freed)}.`
+    case 'low-disk': return `${sizes} Reclaiming needs about ${formatBytes(view.need)} free, and ${here} has ${formatBytes(view.free)}.`
+    case 'nothing': return `${sizes} Nothing to reclaim.`
+    case 'failed': return `${sizes} ${STORAGE_RECLAIM_FAILED} ${STORAGE_RECLAIM_FAILED_BODY}`
+    case 'loading': return sizes
+  }
+}
+
 /** The daemon's numbers, kept current while the page is open: progress arrives as notifications, the rewrite is read every few seconds. */
 function useStorageStats() {
   const resource = useResource('storage.stats', {})
@@ -73,7 +115,7 @@ function useStorageStats() {
     const id = setInterval(() => resource.refresh(), 4000)
     return () => clearInterval(id)
   }, [moving])
-  return { stats, error: resource.error, setStats, refresh: resource.refresh }
+  return { stats, error: resource.error, loading: resource.loading, setStats, refresh: resource.refresh }
 }
 
 /** A number that steps down to a new value once (a few text changes, not per-frame motion); Reduce Motion jumps. */
@@ -92,9 +134,10 @@ function useSteppedBytes(target: number | null): number | null {
   return shown
 }
 
-function Value({ bytes }: { bytes: number | null }) {
+function Value({ bytes, loading = false }: { bytes: number | null; loading?: boolean }) {
   const t = useTheme()
-  return <Label color={t.textSecondary} size={14} lineHeight={21} style={TABULAR}>{bytes == null ? '…' : formatBytes(bytes)}</Label>
+  if (bytes == null && loading) return <InlineSkeleton width={56} height={14} padY={3} label="Loading storage size" />
+  return <Label color={t.textSecondary} size={14} lineHeight={21} style={TABULAR}>{bytes == null ? '-' : formatBytes(bytes)}</Label>
 }
 
 /** A 4 px accent meter on an ink 12 % track, 8 px below the text above it, and one tertiary line. */
@@ -129,10 +172,14 @@ function CommandHistory() {
       (error) => toastProblem(error, { action: 'clear command history' }),
     ).finally(() => setClearing(false))
   }
-  return <Section id="terminal-history" title="Terminal command history">
-    <Row title="Recorded commands" description={<Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: METER, width: '100%' }}>
-      {total == null ? 'Commands run in Koko terminals, with their exit status. They stay on this computer.' : `${counts.format(total)} of ${counts.format(cap ?? 0)} kept on this computer. Commands run in Koko terminals, with their exit status; secret-looking commands are masked in lists.`}
-    </Label>}>
+  return <>
+    <div testId="command-history-announcer" role="status" aria-live="polite" aria-label={commandHistorySpoken({ total: total ?? null, cap: cap ?? null, loading: history.loading, failed: !!history.error, clearing })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="terminal-history" title="Terminal command history">
+    <Row title="Recorded commands" description={total == null && history.loading
+      ? <InlineSkeleton width={280} height={13} label="Loading command history" />
+      : <Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: METER, width: '100%' }}>
+          {total == null ? 'Commands run in Koko terminals, with their exit status. They stay on this computer.' : `${counts.format(total)} of ${counts.format(cap ?? 0)} kept on this computer. Commands run in Koko terminals, with their exit status; secret-looking commands are masked in lists.`}
+        </Label>}>
       {confirming
         ? <div style={{ display: 'flex', gap: 6 }}>
             <Button testId="history-clear-confirm" variant="destructive" busy={clearing} onClick={clear}>Clear all</Button>
@@ -140,11 +187,12 @@ function CommandHistory() {
           </div>
         : <Button testId="history-clear" disabled={!total} onClick={() => setConfirming(true)}>Clear history</Button>}
     </Row>
-  </Section>
+    </Section>
+  </>
 }
 
 export function Storage() {
-  const { stats, error, setStats, refresh } = useStorageStats()
+  const { stats, error, loading, setStats, refresh } = useStorageStats()
   const [starting, setStarting] = useState(false)
   const start = () => {
     const client = getClient()
@@ -155,11 +203,11 @@ export function Storage() {
       () => setStats((current) => current && { ...current, reclaim: { state: 'failed', message: '' } }),
     ).finally(() => { setStarting(false); refresh() })
   }
-  return <><StorageView stats={stats} error={!!error} starting={starting} onReclaim={start} /><CommandHistory />{canFactoryReset() && <FactoryReset />}</>
+  return <><StorageView stats={stats} error={!!error} loading={loading} starting={starting} onReclaim={start} /><StorageWorktrees /><CommandHistory />{canFactoryReset() && <FactoryReset />}</>
 }
 
 /** The page for given numbers; `storage.fixture.tsx` renders each state with it. */
-export function StorageView({ stats, error = false, starting = false, onReclaim }: { stats: StorageStats | null; error?: boolean; starting?: boolean; onReclaim: () => void }) {
+export function StorageView({ stats, error = false, loading = stats == null && !error, starting = false, onReclaim }: { stats: StorageStats | null; error?: boolean; loading?: boolean; starting?: boolean; onReclaim: () => void }) {
   const t = useTheme()
   const view = reclaimView(stats)
   const database = useSteppedBytes(stats?.database_bytes ?? null)
@@ -172,7 +220,16 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
   let action: React.ReactNode = null
   switch (view.kind) {
     case 'loading':
-      description = secondary(error ? 'Koko could not read the sizes. Reopen this page to try again.' : 'Reading sizes…')
+      description = error
+        ? secondary(STORAGE_FAILED)
+        : loading
+          ? (
+              <div aria-busy="true" paintTransform={SKELETON_FADE} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, paddingBottom: 4 }}>
+                <SkeletonBar width={300} height={13} radius={5} />
+                <SkeletonBar width={200} height={12} radius={5} />
+              </div>
+            )
+          : secondary('-')
       break
     case 'idle':
       description = secondary(`Compacts the database to free about ${formatBytes(view.free)}. It takes a few minutes, and you can keep working.`)
@@ -201,8 +258,8 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
     case 'failed':
       // GPUIX text has one colour per label: the red first sentence sits on its own line.
       description = <div style={{ display: 'flex', flexDirection: 'column', maxWidth: METER, width: '100%' }}>
-        <Label color={t.red} size={14} lineHeight={21.7}>Reclaiming stopped before it finished.</Label>
-        {secondary('Your data is unchanged. Try again, and keep Koko open until it’s done.')}
+        <Label color={t.red} size={14} lineHeight={21.7}>{STORAGE_RECLAIM_FAILED}</Label>
+        {secondary(STORAGE_RECLAIM_FAILED_BODY)}
       </div>
       action = <Button testId="storage-reclaim" busy={starting} onClick={start}>Try again</Button>
       break
@@ -211,14 +268,17 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
   const movingLine = rewrite && !rewrite.done
     ? rewrite.total > 0 ? `Moving images out of the database · ${counts.format(Math.min(rewrite.processed, rewrite.total))} of ${counts.format(rewrite.total)}` : 'Moving images out of the database'
     : null
-  return <Section id="storage" title="Storage">
-    <Row title="Database" description="Threads, their history and settings."><Value bytes={database} /></Row>
+  return <>
+    <div testId="storage-announcer" role="status" aria-live="polite" aria-label={storageSpoken(stats, error, here, starting)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="storage" title="Storage">
+    <Row title="Database" description="Threads, their history and settings."><Value bytes={database} loading={loading && !error} /></Row>
     <Row title="Images and files" description={movingLine
       ? <Described extra={<Progress testId="storage-move-meter" value={rewrite!.total ? rewrite!.processed / rewrite!.total : 0} line={movingLine} />}>{secondary('Screenshots, pasted images and documents agents read.')}</Described>
-      : 'Screenshots, pasted images and documents agents read.'}><Value bytes={stats?.files_bytes ?? null} /></Row>
+      : 'Screenshots, pasted images and documents agents read.'}><Value bytes={stats?.files_bytes ?? null} loading={loading && !error} /></Row>
     {(stats?.terminal_scrollback_bytes ?? 0) > 0 && <Row title="Terminal history" description="Kept in memory so terminals can reconnect mid-scroll."><Value bytes={stats!.terminal_scrollback_bytes!} /></Row>}
     <div testId={`storage-reclaim-${view.kind}`} style={{ display: 'flex', flexDirection: 'column' }}>
       <Row title="Reclaim space" description={description}>{action}</Row>
     </div>
-  </Section>
+    </Section>
+  </>
 }

@@ -1,10 +1,12 @@
 import { G } from '../composer/glyphs.ts'
 import { ComposerJoint, EditorTop, EditorBottom } from '../composer/ComposerJoint.tsx'
-import { COMPOSER_SHAPES, useComposerShape, type ComposerShape } from '../composer/surface.ts'
+import { COMPOSER_SHAPES, setTranslucentComposer, useComposerShape, useTranslucentComposer, type ComposerShape } from '../composer/surface.ts'
 import { Icon } from '../icons.tsx'
+import { Switch } from '../kit/Switch.tsx'
 import { useControls } from '../kit/controls.ts'
+import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { PageBlock, SectionHeading } from './controls.tsx'
+import { PageBlock, Row, SectionHeading } from './controls.tsx'
 
 const names = { attached: 'Attached', flat: 'Flat', legacy: 'Legacy' }
 
@@ -58,11 +60,14 @@ function Preview({ shape }: { shape: ComposerShape }) {
 export function ComposerStyle({ onSelect }: { onSelect: (value: ComposerShape) => void }) {
   const t = useTheme()
   const c = useControls()
+  const g = useGlass()
   const shape = useComposerShape()
+  const translucent = useTranslucentComposer()
+  const card = settingsCardStyle(t, g)
   return <>
     <SectionHeading id="composer-style" title="Composer style" />
     <PageBlock>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingBottom: 30 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingBottom: 12 }}>
         {COMPOSER_SHAPES.map(value => {
           const selected = value === shape
           const choose = () => onSelect(value)
@@ -88,6 +93,11 @@ export function ComposerStyle({ onSelect }: { onSelect: (value: ComposerShape) =
             </div>
           </div>
         })}
+      </div>
+      <div style={{ ...card, borderRadius: 12, marginBottom: 30 }}>
+        <Row searchId="translucent-composer" title="Translucent composer" description="Blur messages as they scroll behind the input and controls. Follows your system accessibility settings.">
+          <Switch aria-label="Translucent composer" testId="settings-composer-translucent" checked={translucent} onCheckedChange={setTranslucentComposer} />
+        </Row>
       </div>
     </PageBlock>
   </>

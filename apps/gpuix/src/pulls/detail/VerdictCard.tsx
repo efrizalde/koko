@@ -1,9 +1,9 @@
 // The verdict card: the top of the pull request sidebar. Everything on it (tone, title, detail, blockers, "Next:", the main button and
 // its menu) comes from `assessPullRequest`, the one reading the list rows share, so a pull request never says "ready" here and
 // "blocked" there. Merge lives only in this card. While checks run, only this card's glyph turns (slowly): the check rows hold a still arc.
+import { WorkingGlyph } from '../../kit/Working.tsx'
 import { Fragment } from 'react'
 import { Icon } from '../../icons.tsx'
-import { SpinIcon } from '../../kit/Spin.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { MenuItem, MenuSeparator } from '../../nav/overlay.tsx'
 import { AgentAction } from '../../kit/AgentAction.tsx'
@@ -42,7 +42,7 @@ function VerdictGlyph({ a }: { a: PrAssessment }) {
   if (a.tone === 'merged') return <Icon source={G.merge} size={16} color={t.link} />
   if (a.tone === 'closed') return <Icon source={G.xCircle} size={16} color={color} />
   if (a.tone === 'waiting' && a.severity === 'info') return <Icon source={G.auto} size={16} color={color} />
-  if (a.tone === 'waiting') return <SpinIcon testId="pr-verdict-spinner" source={G.running} size={16} color={color} periodMs={1600} />
+  if (a.tone === 'waiting') return <WorkingGlyph size={16} color={color} />
   return <Icon source={G.clock} size={16} color={color} />
 }
 

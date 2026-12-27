@@ -34,6 +34,7 @@ test('every platform bundle and CLI target is required', () => {
     'koko-gpuix_1.2.3_x86_64.rpm', 'koko-gpuix_1.2.3_x86_64.AppImage',
     'koko-aarch64-apple-darwin.tar.xz', 'koko-x86_64-pc-windows-msvc.zip',
     'koko-aarch64-unknown-linux-musl.tar.xz', 'sha256.sum', 'latest.json',
+    'daemon-compatibility.json',
     'koko-aarch64-apple-darwin.cdx.json', 'koko-x86_64-pc-windows-msvc.cdx.json',
     'koko-android.cdx.json', 'integrity.json',
   ]) assert.ok(expected.includes(name), name)

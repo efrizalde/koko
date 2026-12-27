@@ -149,31 +149,56 @@ function installCleanup() {
 /**
  * Follow `keys` of a GNOME schema while the app runs: one `gsettings monitor <schema>` per schema, whoever asks, its
  * output split by line. Returns a stop function; the child ends with its last listener, and on exit, SIGTERM or SIGINT.
- * A missing `gsettings` just never calls back.
+ * On Linux the monitor runs under `setpriv --pdeathsig`, so the kernel ends it when the app ends however it ends,
+ * crash and SIGKILL included, where exit cleanup cannot run. A system without that helper (no `setpriv`, or one that
+ * rejects the flag at startup) falls back to the plain spawn and the exit cleanup. A missing `gsettings` just never
+ * calls back.
  */
-export function watchGsettings(schema: string, keys: readonly string[], onChange: (key: string, value: string) => void): () => void {
+export function watchGsettings(schema: string, keys: readonly string[], onChange: (key: string, value: string) => void, spawnChild: typeof spawn = spawn, platform: NodeJS.Platform = process.platform): () => void {
   let monitor = monitors.get(schema)
   if (!monitor) {
     monitor = { child: null, listeners: new Set() }
     monitors.set(schema, monitor)
-    try {
-      const child = spawn('gsettings', ['monitor', schema], { stdio: ['ignore', 'pipe', 'ignore'] })
-      monitor.child = child
+    const own = monitor
+    const start = (wrapped: boolean) => {
+      let child: ChildProcess
+      try {
+        child = wrapped
+          ? spawnChild('setpriv', ['--pdeathsig', 'SIGTERM', '--', 'gsettings', 'monitor', schema], { stdio: ['ignore', 'pipe', 'ignore'] })
+          : spawnChild('gsettings', ['monitor', schema], { stdio: ['ignore', 'pipe', 'ignore'] })
+      } catch {
+        // A synchronous spawn failure is a startup failure like any other.
+        if (wrapped && monitors.get(schema) === own) start(false)
+        else own.child = null
+        return
+      }
+      own.child = child
       installCleanup()
-      child.on('error', () => {})
+      const startedAt = Date.now()
+      // Startup failure of the wrapped spawn (missing helper, rejected flag, failed exec) falls back to the plain
+      // spawn, once. The identity checks keep it from double-spawning (an error is followed by a close) and from
+      // reviving a monitor whose last listener already left or that exit cleanup already stopped, and the startup
+      // window keeps a monitor that dies after running from coming back without parent-death protection.
+      const fallback = () => {
+        if (wrapped && monitors.get(schema) === own && own.child === child && !child.killed && Date.now() - startedAt < 2000) start(false)
+      }
+      child.on('error', fallback)
+      child.on('close', fallback)
       let buffered = ''
-      const listeners = monitor.listeners
+      const listeners = own.listeners
       const line = (text: string) => { const change = parseMonitorLine(text); if (change) for (const listener of [...listeners]) listener(change.key, change.value) }
-      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      const stdout = child.stdout!
+      stdout.setEncoding('utf8').on('data', (chunk: string) => {
         buffered += chunk
         const lines = buffered.split('\n')
         buffered = lines.pop() ?? ''
         for (const text of lines) line(text)
       })
-      child.stdout.on('end', () => { if (buffered) line(buffered) })
+      stdout.on('end', () => { if (buffered) line(buffered) })
       child.unref()
-      ;(child.stdout as { unref?: () => void }).unref?.()
-    } catch { /* No gsettings: nothing to follow. */ }
+      ;(stdout as { unref?: () => void }).unref?.()
+    }
+    start(platform === 'linux')
   }
   const listener: KeyListener = (key, value) => { if (keys.includes(key)) onChange(key, value) }
   monitor.listeners.add(listener)

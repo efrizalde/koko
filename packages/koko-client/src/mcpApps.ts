@@ -1,6 +1,7 @@
 // MCP Apps (SEP-1865) host bridge: the JSON-RPC an app's page speaks over postMessage, ported from T3 Code's
 // `packages/client-runtime/src/mcpApps/host.ts` (no ext-apps SDK), plus the consent rules of its `McpAppFrame.tsx`:
-// a tool call asks first unless the tool is read-only, a tool the app may not see is refused, `ui/message` asks every
+// a tool call asks first unless the tool is read-only (an app that reloads and repeats a call on its own keeps the
+// answer it got, `McpAppAnswers`), a tool the app may not see is refused, `ui/message` asks every
 // time, a link opens only after a press in the app, and a download asks first.
 import type { McpApp } from "./types.ts"
 
@@ -417,13 +418,24 @@ export function mcpAppToolResult(output: unknown): McpAppCallToolResult | undefi
 
 // ---- consent (T3's `McpAppFrame.tsx`) ----
 
+/** What the person answered one app's tool calls. The caller keeps it while the app's page reloads (scrolling away
+ *  unloads it), so a call the page makes by itself on every load asks once. A press in the app always asks. */
+export interface McpAppAnswers {
+  /** Tools the person refused. */
+  declined: Set<string>
+  /** What each allowed call returned, by tool and exact arguments. */
+  results: Map<string, McpAppCallToolResult>
+}
+export const makeMcpAppAnswers = (): McpAppAnswers => ({ declined: new Set(), results: new Map() })
+
 export interface McpAppConsentDeps {
   app: McpApp
+  answers?: McpAppAnswers
   /** `threads.mcp_apps.tool`: whether the app may call it and whether it asks first. */
   toolInfo: (name: string) => Promise<{ callable: boolean; read_only: boolean; title?: string | null }>
   call: (name: string, args: Record<string, unknown>) => Promise<unknown>
   read: (uri: string) => Promise<unknown>
-  /** Ask the person; resolves true to go ahead. Undefined when no one can be asked here. */
+  /** Ask the person; resolves true to go ahead. Undefined when no one can be asked here, or the app ended first. */
   ask: (request: McpAppAsk) => Promise<boolean | undefined>
   /** Whether a press inside the app's page just happened (the trusted wrapper reports it with each message). */
   pressedInApp: () => boolean
@@ -443,21 +455,36 @@ export type McpAppAsk =
 const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 const DECLINED = "Declined by the user."
 
-async function approved(deps: McpAppConsentDeps, request: McpAppAsk): Promise<void> {
+async function approved(deps: McpAppConsentDeps, request: McpAppAsk, onDeclined?: () => void): Promise<void> {
   const answer = await deps.ask(request)
+  if (answer === false) onDeclined?.()
   if (answer === undefined) throw new McpAppRefusal("Koko couldn't ask for approval here.")
   if (answer !== true) throw new McpAppRefusal(DECLINED)
 }
 
 /** The host callbacks with T3's consent rules applied. */
 export function mcpAppConsent(deps: McpAppConsentDeps): Pick<McpAppHostOptions, "callTool" | "readResource" | "openLink" | "sendMessage" | "updateModelContext" | "downloadFile"> {
-  const { app } = deps
+  const { app, answers = makeMcpAppAnswers() } = deps
+  // Results from earlier loads of this page. Each is handed back once, so nothing the person allowed runs again unseen
+  // and an app that polls still reaches its server.
+  const earlier = new Map(answers.results)
   return {
     callTool: async ({ name, arguments: args }) => {
+      const pressed = deps.pressedInApp()
       const info = await deps.toolInfo(name)
       if (!info.callable) throw new McpAppRefusal("This app can't call that tool.")
-      if (!info.read_only) await approved(deps, { kind: "tool", server: app.server, tool: info.title || name, detail: JSON.stringify(args, null, 2) })
-      return normalizeToolResult(await deps.call(name, args))
+      if (info.read_only) return normalizeToolResult(await deps.call(name, args))
+      const key = JSON.stringify([name, args])
+      if (!pressed) {
+        if (answers.declined.has(name)) throw new McpAppRefusal(DECLINED)
+        const before = earlier.get(key)
+        if (before) { earlier.delete(key); return before }
+      }
+      await approved(deps, { kind: "tool", server: app.server, tool: info.title || name, detail: JSON.stringify(args, null, 2) }, () => answers.declined.add(name))
+      answers.declined.delete(name)
+      const result = normalizeToolResult(await deps.call(name, args))
+      answers.results.set(key, result)
+      return result
     },
     readResource: ({ uri }) => deps.read(uri),
     openLink: async (url) => {

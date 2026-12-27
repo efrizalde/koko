@@ -12,7 +12,7 @@ The app is built with Expo SDK 58 and React Native, for Android and iOS. It is a
 
 <p align="center"><sub>Every picture on this page uses a demo computer and a demo project.</sub></p>
 
-**Jump to:** [Get the app](#run) · [Pair it](#pair-with-a-machine) · [Home](#home) · [Inside a thread](#workflows) · [Start something](#start) · [Notes and tasks](#notes) · [Several computers](#machines) · [Settings](#settings) · [Privacy on the device](#privacy) · [Develop](#develop) · [Release](#eas)
+**Jump to:** [Get the app](#run) · [Pair it](#pair-with-a-machine) · [Home](#home) · [Pals](#pals) · [Inside a thread](#workflows) · [Start something](#start) · [Notes and tasks](#notes) · [Several computers](#machines) · [Settings](#settings) · [Privacy on the device](#privacy) · [Develop](#develop) · [Release](#eas)
 
 <a id="run"></a>
 
@@ -109,8 +109,21 @@ A send that fails keeps your draft. Stop is a separate button from send. Which a
 
 - **New thread.** Choose the project or **Free chat**, the agent and the model, then type. Adding a folder that exists on the computer makes it visible on the desktop too.
 - **Threads.** Search everything, or look at Working and Pinned only.
-- **Menu.** Projects, pull requests, schedules, activity, limits and usage, and **Resume a session** for work you started in an agent's own CLI.
+- **Menu.** Notes, projects, pull requests, schedules, activity, limits and usage, **Resume a session**, and Settings. By default the bottom bar shows **Home**, **Pals** (bot icon), **Tasks**, and **Menu**, with **Search** beside it.
 - **Limits and usage.** Plan limits with their reset times, and estimated cost by agent, model or day. The cost is an estimate from list prices, not your bill.
+
+<a id="pals"></a>
+
+## Pals on your phone
+
+**Pals** sits right beside **Home** in the default phone bottom bar (using the bot icon) and at the top of the tablet sidebar. **Schedules** stays in **Menu** by default, and you can reorder or hide dock entries under **Settings, Bottom bar**.
+
+- **Pals list.** Pinned Pals appear first, then by recent activity, with one status mark per row (waiting, error, unread, or paused). Tap to open the Pal's chat, use `+` to create a new Pal from scratch or a preset, and long press a row to pin, hide (with Undo), duplicate, or delete.
+- **Pal chat and panel.** Pal threads stay out of the Home activity feed and ordinary thread lists. The chat header shows the Pal's avatar, name, and status; tapping it opens the Pal panel for **Profile**, **Personality**, **What you know about me**, **Model**, **Memory**, and lifecycle actions (**Pause** or **Resume**, **Restart**, **Delete**).
+- **Memory receipts.** Replies that read or save memories show clickable receipt rows underneath, opening the entry editor.
+- **Older computers.** If the connected daemon predates Pals, the app detects it automatically and hides Pals controls cleanly.
+
+See [Work with Koko Pals](../../GUIDE.md#koko-pals) for desktop group chats, chat channels, and portable packages.
 
 <a id="notes"></a>
 
@@ -148,7 +161,7 @@ Changes, files, terminals, approvals, running turns and follow-ups always go to 
 | :--- | :--- |
 | Appearance: light, dark or system, text size, Full or Minima Home, surface effects | General: permissions, worktrees, notifications |
 | Suggested replies | Agents, accounts and delegation |
-| Bottom bar: order and hide sections. Home and Search always stay | Limits and usage, connectors and plugins |
+| Bottom bar: order and hide sections (defaults to Pals and Tasks beside Home; Schedules lives in Menu). Home and Search always stay | Limits and usage, connectors and plugins |
 | Machines and app updates | Computer use, system, paired devices and Tailscale |
 
 **Surface effects** are Adaptive Glass, Native Glass, Frosted or Solid. Native Glass blurs what is behind it on iOS and Android 12 or newer, and can slow scrolling.

@@ -12,7 +12,10 @@ const TIERS = {
 
 const TIER_ORDER = ['T0', 'T1', 'T2', 'T3']
 
-const KNOWN_SCRIPT_TESTS = [
+export const KNOWN_SCRIPT_TESTS = [
+  'scripts/bump-version.test.mjs',
+  'scripts/check-js-advisories.test.mjs',
+  'scripts/scan-history.test.mjs',
   'scripts/ci-paths.test.mjs',
   'scripts/check-release-ci.test.mjs',
   'scripts/report-flaky-tests.test.mjs',

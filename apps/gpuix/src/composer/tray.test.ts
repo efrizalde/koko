@@ -23,9 +23,29 @@ test('delegated results and thread messages read from their parts', () => {
   expect(inbound).toMatchObject({ text: 'Question from Review sign-in', detail: 'Should I add', kind: 'update' })
 })
 
+test('a prompt with words keeps its mention labels as the detail, in prompt order', () => {
+  const preview = queuedPreview({ parts: [
+    { type: 'mention', name: 'opus', path: 'koko://model/opus', display_name: 'Claude Opus' },
+    { type: 'text', text: 'review this' },
+    { type: 'skill', name: 'review', path: '/s' },
+    { type: 'file_mention', path: 'src/a.ts' },
+    { type: 'thread_reference', thread_id: 't', title: 'Sign-in fix' },
+    { type: 'pull_request_reference', owner: 'o', repo: 'r', number: 42, url: 'u', title: 'Tray labels' },
+  ] })
+  expect(preview).toMatchObject({ text: 'review this', detail: '@Claude Opus $review @src/a.ts @Sign-in fix #42 Tray labels', kind: 'prompt' })
+  expect(queuedPreview({ parts: [{ type: 'text', text: 'just words' }] }).detail).toBeNull()
+})
+
 test('a prompt of only skills, mentions or files names them', () => {
   expect(queuedPreview({ parts: [{ type: 'skill', name: 'review', path: '/s' }, { type: 'file_mention', path: 'src/a.ts' }] }).text).toBe('$review @src/a.ts')
   expect(queuedPreview({ parts: [] }).text).toBe('Queued follow-up')
+})
+
+// A long path keeps its folder and file name: end truncation in the row would
+// cut the name that tells two queued rows apart.
+test('a long file path keeps its folder and file name', () => {
+  const preview = queuedPreview({ parts: [{ type: 'text', text: 'review this' }, { type: 'file_mention', path: 'apps/gpuix/src/requests/ComposerTray.tsx' }] })
+  expect(preview.detail).toBe('@…/requests/ComposerTray.tsx')
 })
 
 test('a command loses its cd prefix and keeps the folder', () => {

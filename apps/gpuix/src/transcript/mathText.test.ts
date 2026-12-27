@@ -11,7 +11,7 @@ describe('isMathLanguage', () => {
 })
 
 describe('hasMath', () => {
-  test('dollars, LaTeX delimiters, or a math fence, nothing else', () => {
+  test('dollars, LaTeX delimiters, a math fence, or a bare math environment, nothing else', () => {
     expect(hasMath('plain prose')).toBe(false)
     expect(hasMath('costs $5')).toBe(true)
     expect(hasMath('inline \\(x\\)')).toBe(true)
@@ -19,6 +19,8 @@ describe('hasMath', () => {
     expect(hasMath('```math\nx\n```')).toBe(true)
     expect(hasMath('```latex\nx\n```')).toBe(true)
     expect(hasMath('```python\nx\n```')).toBe(false)
+    expect(hasMath('\\begin{aligned}\nx &= y\n\\end{aligned}')).toBe(true)
+    expect(hasMath('\\begin{itemize}\n\\item x\n\\end{itemize}')).toBe(false)
   })
 })
 
@@ -49,6 +51,18 @@ describe('splitMath display blocks', () => {
   })
   test('prices with double dollars stay prose', () => {
     expect(kinds('$$5 and $$10')).toEqual(['md:$$5 and $$10'])
+    expect(kinds('$$5 and $$ 10')).toEqual(['md:$$5 and $$ 10'])
+    expect(kinds('Result: $$5 and $$10 total.')).toEqual(['md:Result: $$5 and $$10 total.'])
+  })
+  test('spaces inside the display delimiters still typeset; Copy keeps the source as written', () => {
+    expect(kinds('$$ x^2 + y^2 $$')).toEqual(['math:x^2 + y^2'])
+    expect(kinds('$$x^2 $$')).toEqual(['math:x^2'])
+    expect(kinds('$$ x^2$$')).toEqual(['math:x^2'])
+    expect(kinds('Result: $$ x^2 $$ done.')).toEqual(['md:Result: ', 'math:x^2', 'md: done.'])
+    expect(kinds('$$ 2 + 2 $$')).toEqual(['math:2 + 2'])
+    expect(splitMath('$$ x^2 $$')[0]).toEqual({ kind: 'math', tex: 'x^2', source: '$$ x^2 $$', fence: false })
+    expect(kinds('> $$ x^2 $$')).toEqual(['math:x^2'])
+    expect(kinds('- see $$ x^2 $$ done')).toEqual(['md:- see ', 'math:x^2', 'md:  done'])
   })
   test('a formula over the size cap stays prose', () => {
     const big = `$$${'x'.repeat(DISPLAY_TEX_LIMIT + 1)}$$`
@@ -97,6 +111,40 @@ describe('splitMath fences', () => {
   })
 })
 
+describe('splitMath bare TeX environments', () => {
+  test('an aligned block typesets whole, prose either side kept, Copy reads it as written', () => {
+    const env = '\\begin{aligned}\nx &= y + z \\\\\n&= w\n\\end{aligned}'
+    expect(splitMath(`Before.\n\n${env}\n\nAfter.`)).toEqual([
+      { kind: 'markdown', text: 'Before.\n' },
+      { kind: 'math', tex: env, source: env, fence: false },
+      { kind: 'markdown', text: '\nAfter.' },
+    ])
+  })
+  test('a same-line cases block typesets and its tail is prose', () => {
+    expect(kinds('\\begin{cases} a & x > 0 \\\\ b & x < 0 \\end{cases} done.')).toEqual([
+      'math:\\begin{cases} a & x > 0 \\\\ b & x < 0 \\end{cases}',
+      'md: done.',
+    ])
+  })
+  test('display environments and an inner environment close at the outer end', () => {
+    expect(kinds('\\begin{equation*}\nE = mc^2\n\\end{equation*}')).toEqual([
+      'math:\\begin{equation*}\nE = mc^2\n\\end{equation*}',
+    ])
+    const nested = '\\begin{equation}\n\\begin{aligned}\nx &= y\n\\end{aligned}\n\\end{equation}'
+    expect(kinds(nested)).toEqual([`math:${nested}`])
+  })
+  test('text environments, mentions, fences, and unclosed blocks stay prose', () => {
+    for (const source of [
+      '\\begin{itemize}\n\\item x\n\\end{itemize}',
+      'Use \\begin{aligned} for alignment and \\end{aligned} to close it.',
+      '```markdown\n\\begin{aligned}\nx\n\\end{aligned}\n```',
+      '\\begin{aligned}\nx &= y',
+      '\\begin{aligned}\\end{aligned}',
+      '    \\begin{aligned}\n    x\n    \\end{aligned}',
+    ]) expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+  })
+})
+
 describe('splitMath nested in blockquotes and lists', () => {
   test('a multiline formula in a blockquote typesets; quoted prose either side stays quoted', () => {
     expect(kinds('> intro\n>\n> $$\n> x^2\n> $$\n> after')).toEqual(['md:> intro\n>', 'math:\nx^2\n', 'md:> after'])
@@ -108,6 +156,33 @@ describe('splitMath nested in blockquotes and lists', () => {
     expect(kinds('1. $$x\n   + y$$ tail')).toEqual(['math:x\n+ y', 'md:   tail'])
     expect(kinds('> - $$\n>   x\n>   $$')).toEqual(['math:\nx\n'])
     expect(kinds('- [ ] $$\n  x\n  $$')).toEqual(['math:\nx\n'])
+  })
+  test('a bare TeX environment in a blockquote typesets whole; quoted prose stays quoted', () => {
+    const env = '\\begin{aligned}\nx &= y + z \\\\\n&= w\n\\end{aligned}'
+    const quoted = env.split('\n').map(line => `> ${line}`).join('\n')
+    expect(splitMath(`> intro\n>\n${quoted}\n> after`)).toEqual([
+      { kind: 'markdown', text: '> intro\n>' },
+      { kind: 'math', tex: env, source: env, fence: false },
+      { kind: 'markdown', text: '> after' },
+    ])
+    expect(kinds('>> \\begin{cases} a & x > 0 \\end{cases} done')).toEqual([
+      'math:\\begin{cases} a & x > 0 \\end{cases}',
+      'md:> > done',
+    ])
+    expect(kinds('- \\begin{aligned}\n  x &= y\n  \\end{aligned}\n- next')).toEqual([
+      'math:\\begin{aligned}\nx &= y\n\\end{aligned}',
+      'md:- next',
+    ])
+  })
+  test('a quoted text environment, mention, alert, or unclosed environment stays prose', () => {
+    for (const source of [
+      '> \\begin{itemize}\n> \\item x\n> \\end{itemize}',
+      '> Use \\begin{aligned} for alignment and \\end{aligned} to close it.',
+      '> [!NOTE]\n> \\begin{aligned}\n> x\n> \\end{aligned}',
+      '> \\begin{aligned}\n> x &= y',
+      '> \\begin{aligned}\\end{aligned}',
+      '>     \\begin{aligned}\n>     x\n>     \\end{aligned}',
+    ]) expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
   })
   test('a nested math fence typesets its body; Copy reads the body', () => {
     expect(splitMath('> ```math\n> x^2\n> ```')).toEqual([{ kind: 'math', tex: 'x^2', source: 'x^2', fence: true }])
@@ -271,5 +346,38 @@ describe('texToUnicode', () => {
     expect(texToUnicode('\\color{red} x + \\textcolor{blue}{y}')).toBe('x + y')
     expect(texToUnicode('\\displaystyle\\sum\\limits_{i=1}^n')).toBe('∑ᵢ₌₁ⁿ')
     expect(rewriteInlineMath('so $\\hat{x}$ holds')).toBe('so `x̂` holds')
+  })
+
+  test('font, big operator and labelled arrow commands read instead of gluing', () => {
+    expect(texToUnicode('\\mathfrak{g} \\oplus \\mathscr{L} \\mathcal{F}')).toBe('g ⊕ ℒ ℱ')
+    expect(texToUnicode('\\mathfrak{R} + \\mathscr{e} + \\boldsymbol{\\alpha} + \\bm{x}')).toBe('ℜ + ℯ + α + x')
+    expect(texToUnicode('\\bigcup_{i=1}^n A_i \\cap \\bigcap_j B_j')).toBe('⋃ᵢ₌₁ⁿ Aᵢ ∩ ⋂ⱼ Bⱼ')
+    expect(texToUnicode('a \\leqslant b \\longrightarrow c \\Longrightarrow d')).toBe('a ≤ b ⟶ c ⟹ d')
+    expect(texToUnicode('x \\xrightarrow{f} y \\xleftarrow[n]{} z')).toBe('x →ᶠ y ←ₙ z')
+    expect(texToUnicode('\\sum_{\\substack{i<j\\\\ i \\in S}} a_i')).toBe('∑_(i<j; i ∈ S) aᵢ')
+    expect(texToUnicode('\\operatorname*{arg\\,max}_x f(x)')).toBe('arg maxₓ f(x)')
+    expect(texToUnicode('\\overrightarrow{AB} \\phantom{x} \\fbox{y} \\colorbox{red}{z}')).toBe('A⃗B⃗ [y] z')
+    expect(rewriteInlineMath('so $\\mathfrak{g}$ holds')).toBe('so `g` holds')
+  })
+
+  test('an environment inside an inline formula reads as its rows, fences kept', () => {
+    expect(rewriteInlineMath('so $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ holds'))
+      .toBe('so `(a, b; c, d)` holds')
+    expect(texToUnicode('f(x) = \\begin{cases} x & x > 0 \\\\ -x & x < 0 \\end{cases}'))
+      .toBe('f(x) = {x, x > 0; -x, x < 0')
+    expect(texToUnicode('\\begin{aligned} x &= y \\\\ &= z \\end{aligned}')).toBe('x = y; = z')
+    expect(texToUnicode('\\begin{array}{cc} a & b \\\\ c & d \\end{array}')).toBe('a, b; c, d')
+    expect(texToUnicode('\\begin{bmatrix} \\frac{1}{2} & 0 \\\\ 0 & 1 \\end{bmatrix}')).toBe('[½, 0; 0, 1]')
+    // Row spacing, a nested environment in a cell, and braces keep working.
+    expect(texToUnicode('\\begin{pmatrix} \\begin{pmatrix} a \\end{pmatrix} \\\\[4pt] b \\end{pmatrix}'))
+      .toBe('((a); b)')
+    // Unknown and unclosed environments stay literal instead of blanking.
+    expect(texToUnicode('\\begin{itemize} x \\end{itemize}')).toBe('beginitemize x enditemize')
+    expect(texToUnicode('\\begin{pmatrix} a & b')).toBe('beginpmatrix a & b')
+  })
+
+  test('braces over and under a term keep the term, and its label still attaches', () => {
+    expect(texToUnicode('\\underbrace{a+b}_{s} + \\overbrace{c+d}^{t}')).toBe('(a+b)ₛ + (c+d)ᵗ')
+    expect(texToUnicode('\\|x\\|_2, A \\subsetneq B')).toBe('‖x‖₂, A ⊊ B')
   })
 })

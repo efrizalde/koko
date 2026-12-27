@@ -287,7 +287,18 @@ fn area_of(path: &str) -> Option<String> {
 async fn busy_areas(repo: &Repo, spec: &RepoSpec) -> Vec<(String, u32)> {
     let since = format!("--since={BUSY_DAYS}.days");
     let limit = format!("--max-count={BUSY_MAX_COMMITS}");
-    let args = ["-c", "core.quotepath=false", "log", &since, &limit, "--no-merges", "--relative", "--name-only", "--format=%x01"];
+    let args = [
+        "-c",
+        "core.quotepath=false",
+        "log",
+        "--no-show-signature",
+        &since,
+        &limit,
+        "--no-merges",
+        "--relative",
+        "--name-only",
+        "--format=%x01",
+    ];
     let Some(out) = run(repo, &args).await else { return Vec::new() };
     let mut counts: HashMap<String, u32> = HashMap::new();
     for commit in out.split('\x01').filter(|chunk| !chunk.trim().is_empty()) {
@@ -315,6 +326,7 @@ async fn removed_files(repo: &Repo, spec: &RepoSpec) -> Vec<ProjectMapChange> {
         "-c",
         "core.quotepath=false",
         "log",
+        "--no-show-signature",
         &since,
         &limit,
         "--no-merges",
@@ -1132,9 +1144,12 @@ async fn path_query(project: &Project, map: &ProjectMap, path: &str) -> Result<V
     listed.truncate(PATH_ENTRIES_MAX);
 
     let count = format!("--max-count={PATH_COMMITS}");
-    let log = run(&repo, &["--literal-pathspecs", "log", &count, "--no-merges", "--format=%h%x1f%an%x1f%aI%x1f%s", "--", &pathspec])
-        .await
-        .unwrap_or_default();
+    let log = run(
+        &repo,
+        &["--literal-pathspecs", "log", "--no-show-signature", &count, "--no-merges", "--format=%h%x1f%an%x1f%aI%x1f%s", "--", &pathspec],
+    )
+    .await
+    .unwrap_or_default();
     let commits: Vec<Value> = log
         .lines()
         .filter_map(|line| {

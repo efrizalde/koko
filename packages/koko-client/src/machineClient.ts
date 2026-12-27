@@ -40,6 +40,8 @@ interface RoutedSubscription {
   onSubscribed?: (headSeq: number, replay: ReplayState) => void;
   onReady?: (headSeq: number, resumed: boolean) => void;
   inner: Subscription | undefined;
+  /** Nobody is showing this thread: no inner subscription is issued until it is shown again (#434). */
+  paused: boolean;
   /** The cursor handed on when the connection changes. */
   lastSeq: number | undefined;
 }
@@ -330,7 +332,7 @@ export class MachineClientProxy extends KokoClient {
     onSubscribed?: (headSeq: number, replay: ReplayState) => void,
     onReady?: (headSeq: number, resumed: boolean) => void,
   ): Subscription {
-    const sub: RoutedSubscription = { params, handler, onSubscribed, onReady, inner: undefined, lastSeq: params.after_seq };
+    const sub: RoutedSubscription = { params, handler, onSubscribed, onReady, inner: undefined, paused: false, lastSeq: params.after_seq };
     this.routedSubs.add(sub);
     if (this.inner) this.subscribeOn(this.inner, sub);
     return {
@@ -338,6 +340,15 @@ export class MachineClientProxy extends KokoClient {
         this.routedSubs.delete(sub);
         sub.inner?.unsubscribe();
         sub.inner = undefined;
+      },
+      setPaused: (paused) => {
+        if (sub.paused === paused) return;
+        sub.paused = paused;
+        if (paused) {
+          if (sub.inner) sub.lastSeq = sub.inner.lastSeq ?? sub.lastSeq;
+          sub.inner?.setPaused?.(true);
+        } else if (sub.inner) sub.inner.setPaused?.(false);
+        else if (this.inner) this.subscribeOn(this.inner, sub);
       },
       get lastSeq() {
         return sub.inner?.lastSeq ?? sub.lastSeq;
@@ -396,6 +407,7 @@ export class MachineClientProxy extends KokoClient {
   }
 
   private subscribeOn(inner: MachineClient, sub: RoutedSubscription) {
+    if (sub.paused) return;
     sub.inner = inner.subscribeEvents(
       { ...sub.params, after_seq: sub.lastSeq },
       (event) => {

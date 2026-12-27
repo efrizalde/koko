@@ -166,7 +166,7 @@ export const AUTH_QUERY_PARAM = "token";
 // ---- model ----
 
 export type ProviderKind =
-  "claude-code" | "codex" | "opencode" | "pi" | "omp" | "cursor" | "antigravity" | "grok-build" | "acp";
+  "claude-code" | "codex" | "opencode" | "pi" | "omp" | "cursor" | "antigravity" | "grok-build" | "muse" | "acp";
 
 export const PROVIDER_DISPLAY_NAME: Record<ProviderKind, string> = {
   "claude-code": "Claude Code",
@@ -177,6 +177,7 @@ export const PROVIDER_DISPLAY_NAME: Record<ProviderKind, string> = {
   cursor: "Cursor",
   antigravity: "Antigravity",
   "grok-build": "Grok Build",
+  muse: "Muse Code",
   acp: "ACP agent",
 };
 
@@ -186,7 +187,7 @@ export const providerDisplayName = (kind: string): string =>
 
 /** The native harnesses: every kind but `acp`, whose accounts are each their own ACP agent. */
 export const NATIVE_PROVIDER_KINDS = [
-  "claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build",
+  "claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build", "muse",
 ] as const satisfies readonly ProviderKind[];
 
 export interface ProviderInstance {
@@ -423,7 +424,8 @@ export type RootProblemKind =
   | "too_many"
   | "alias_taken"
   | "alias_invalid"
-  | "unknown_root";
+  | "unknown_root"
+  | "project_cycle";
 
 /** Most additional folders a project may have (64 roots with the main folder). */
 export const PROJECT_ROOTS_MAX = 63;
@@ -464,6 +466,17 @@ export interface ProjectsRootsPreviewResult {
   /** One per sent path, same order. */
   candidates: RootCandidate[];
   revision: number;
+  /** The main folder is gone from the daemon's machine, so the editor offers Locate for it. Absent from an older daemon means unknown. */
+  main_missing?: boolean;
+}
+
+/** Point a missing main folder at its new home (`projects.locate_main`). Needs `PROJECT_ROOTS_LOCATE_MAIN_FEATURE`. */
+export interface ProjectsLocateMainParams {
+  project_id: ProjectId;
+  /** Absolute folder on the daemon host: the main folder's new home. */
+  path: string;
+  /** Additional folders already in the editor's draft; absent means the saved folders. */
+  draft?: string[] | null;
 }
 
 export interface RootDraft {
@@ -549,6 +562,12 @@ export interface Space {
 export type ThreadStatus =
   "idle" | "running" | "awaiting-approval" | "failed" | "archived";
 
+/**
+ * A durable problem that keeps a thread from being read normally. Names
+ * the failure class only, never stored content.
+ */
+export type ThreadProblem = "stored_event_unreadable";
+
 export interface WorktreeInfo {
   path: string;
   branch: string;
@@ -566,6 +585,13 @@ export interface Thread {
   effort?: string | null;
   permission_mode: PermissionMode;
   status: ThreadStatus;
+  /**
+   * Set when startup recovery found this thread's stored events unreadable.
+   * Only recovery writes it; status is `failed`, or `archived` for an
+   * archived thread, or `idle` after unarchiving one. Wording lives in
+   * `threadProblem.ts`.
+   */
+  problem?: ThreadProblem | null;
   worktree?: WorktreeInfo | null;
   cwd: string;
   provider_session_id?: string | null;
@@ -630,6 +656,8 @@ export interface Thread {
    * `notify` follows the ordinary unread rules. Absent: no policy, ordinary rules apply.
    */
   last_turn_attention?: TurnAttentionPolicy | null;
+  /** The latest turn's recap for the attention list (#178): built from turn facts by the daemon, cleared when a new turn starts. */
+  recap?: TurnRecap;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -1054,6 +1082,8 @@ export interface Usage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** The one-hour part of cache_write_tokens. A subset, never an addition. */
+  cache_write_1h_tokens?: number;
   /** Reasoning tokens, already counted inside output_tokens. */
   reasoning_tokens?: number;
   /** The part of each total spent beyond the main agent loop: subagents, compaction, side requests. Subsets of the totals, never additions. */
@@ -1061,6 +1091,8 @@ export interface Usage {
   other_output_tokens?: number;
   other_cache_read_tokens?: number;
   other_cache_write_tokens?: number;
+  /** Some of this usage ran at the agent's fast speed tier, as the agent reported it. */
+  fast?: boolean;
 }
 
 export type RuntimeTaskKind = "agent" | "process" | "monitor";
@@ -1537,6 +1569,8 @@ export type TranscriptEntry =
       seq: EventSeq;
       message: UserMessage;
       at: DateTime;
+      /** The interaction mode this turn ran in (#111); absent is `default`. */
+      interaction_mode?: InteractionMode;
     }
   | {
       role: "assistant";
@@ -2294,6 +2328,43 @@ export type StorageReclaimStatus =
 
 export const STORAGE_RECLAIM_PROGRESS_NOTIFICATION = "storage.reclaim.progress";
 
+/** Daemons listing this answer `storage.worktrees` and `storage.worktrees.free` (#1071). */
+export const STORAGE_WORKTREES_FEATURE = "storage.worktrees.v1";
+
+/** Whether bulk free-up may remove a worktree, and if not, why. */
+export type WorktreeHealth = "safe" | "in_use" | "dirty" | "unmerged" | "ignored_files" | "new" | "missing" | "blocked";
+
+export interface WorktreeThreadRef {
+  thread_id: string;
+  title: string;
+  archived?: boolean;
+}
+
+/** A Koko-managed thread worktree, as Storage lists it. */
+export interface StorageWorktree {
+  path: string;
+  project_id: string;
+  project_name: string;
+  branch: string;
+  health: WorktreeHealth;
+  /** What keeps it from being safe. Empty when safe. */
+  reasons?: string[];
+  threads: WorktreeThreadRef[];
+  /** From the last measurement, when there is one. */
+  estimated_bytes?: number | null;
+  build_output_bytes?: number | null;
+  created_at: string;
+}
+
+export interface StorageWorktreesResult {
+  worktrees: StorageWorktree[];
+}
+
+export interface StorageWorktreesFreeResult {
+  removed: { path: string; estimated_bytes?: number | null }[];
+  kept?: { path: string; health: WorktreeHealth; reason: string }[];
+}
+
 /** One provider event type Koko does not map, captured as bounded, redacted diagnostics on the daemon's machine only. */
 export interface UnrecognizedEventEntry {
   /** The harness kind, as `ProviderKind` spells it. */
@@ -2536,9 +2607,40 @@ export interface PendingMember {
   problem?: Problem | null;
   /** Live clone progress while it is being added, as git last reported it. */
   progress?: CloneProgress | null;
+  /** The person dismissed its clone failure: no problem shows, and it is not tried again until they ask. */
+  dismissed?: boolean;
 }
 
 /** One git progress report from a background clone. */
+/** `projects.clone.start`: clone a repository by its address into a new project (#461). */
+export interface ProjectsCloneStartParams {
+  url: string;
+  /** The new folder; absent: named after the repository, beside most projects. */
+  path?: string;
+  name?: string;
+  space_id?: SpaceId;
+  /** Only the newest commit, for a fast first look. */
+  shallow?: boolean;
+}
+
+export type ProjectCloneStatus = "cloning" | "failed" | "done";
+
+/** One clone started by `projects.clone.start`, kept until dismissed or the daemon restarts. */
+export interface ProjectClone {
+  id: string;
+  /** The address without credentials. */
+  url: string;
+  path: string;
+  name: string;
+  shallow: boolean;
+  status: ProjectCloneStatus;
+  progress?: CloneProgress;
+  problem?: Problem;
+  /** The project it became, once done. */
+  project_id?: ProjectId;
+  started_at: string;
+}
+
 export interface CloneProgress {
   /** `fetching` while objects transfer, `checking-out` while files are written. */
   phase: string;
@@ -2773,6 +2875,8 @@ export interface ThreadsListResult {
   omitted?: ProjectThreadCount[];
   /** Archived top-level threads per project, on reads that leave archived threads out. Absent from daemons that cannot unarchive. */
   archived?: ProjectThreadCount[];
+  /** True only when `threads` holds every thread on the machine, unrestricted and unbounded. Absent means absence proves nothing. */
+  complete?: boolean;
 }
 
 export interface ProjectThreadCount {
@@ -2843,6 +2947,8 @@ export interface ThreadsCreateParams {
   model?: string;
   effort?: string;
   permission_mode?: PermissionMode;
+  /** Interaction mode the thread starts in (#111); absent is `default`. A first `message` in this call already runs in it. */
+  interaction_mode?: InteractionMode;
   use_worktree?: boolean;
   /** Branch to start from: a worktree forks from it, a local thread switches to it first. */
   base_branch?: string;
@@ -3650,6 +3756,11 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
+  /** When the home daemon removes this finished one-time schedule and its run history (#1523). The date is
+   *  persisted when it first becomes eligible, a full grace period ahead, and cleared by an edit, run or
+   *  pause. Absent while it can still run or needs a person, and from older daemons. Its threads and files
+   *  are kept. */
+  cleanup_at?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
@@ -3816,6 +3927,14 @@ export interface ThreadsInterruptParams {
   thread_id: ThreadId;
 }
 
+/** `threads.interrupt`. `seen_through` is the newest event sequence the sender's view of the thread holds: a stop
+ *  sent from a view older than the thread's latest session clear is refused with a conflict and stops nothing
+ *  (#869). Leave it out when there is no view; the stop then acts as before. */
+export interface ThreadsStopParams {
+  thread_id: ThreadId;
+  seen_through?: EventSeq;
+}
+
 /** `threads.account_wait.continue`: whether the thread was still waiting for its limit to reset. */
 export interface ThreadsAccountWaitContinueResult {
   continued: boolean;
@@ -3863,6 +3982,8 @@ export interface ThreadsDiffParams {
   source?: DiffSource;
   include_patch?: boolean;
   path?: string;
+  /** One of the thread's additional Git folders (#997), for the commit source only. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogParams {
@@ -3871,6 +3992,8 @@ export interface GitLogParams {
   offset?: number;
   all_branches?: boolean;
   query?: string;
+  /** One of the thread's additional Git folders (#997) instead of its main checkout. Needs `PROJECT_ROOTS_GIT_HISTORY_FEATURE`. */
+  root_id?: string;
 }
 
 export interface GitLogEntry {
@@ -3922,7 +4045,7 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
-  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  /** Absent inherits the source's mode, except a side chat defaults to `supervised`. */
   permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
@@ -4220,9 +4343,13 @@ export const DEFAULT_BUILD_OUTPUT_FOLDERS = ["target", "node_modules", ".next", 
 
 /** A project's cleanup when its threads settle (`Settings.thread_cleanup`). Everything is off by default. */
 export interface ThreadCleanupSettings {
+  /** This project's auto-settle time, overriding `Settings.older_after`. Absent: inherit it. */
+  older_after?: OlderAfter;
   settle_after?: SettleAfter;
   /** Stop the processes and ports a thread started once it settles. */
   stop_on_settle?: boolean;
+  /** Remove a thread's worktree build output once it settles. Only git-ignored folders are removed. */
+  clean_on_settle?: boolean;
   /** Remove a thread's worktree build output when it is archived. */
   clean_on_archive?: boolean;
   /** Folder names to clean; empty or absent: `DEFAULT_BUILD_OUTPUT_FOLDERS`. Only git-ignored folders are removed. */
@@ -4340,6 +4467,8 @@ export interface Settings {
   compaction?: CompactionSettings;
   /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
+  /** "Archive settled threads". Absent: never, settled threads stay settled. */
+  archive_settled_after?: ArchiveSettledAfter;
   /** How long an ACP agent may go without turn progress before its turn fails as stopped
    * responding. Absent: each agent's own default bound. Applies to new turns only. */
   acp_idle_limit?: AcpIdleLimit;
@@ -4370,6 +4499,8 @@ export interface ModelPrice {
   cache_read_per_million?: number;
   /** Absent: cache writes price at the input price. */
   cache_write_per_million?: number;
+  /** Absent: one-hour writes price at the cache-write price. */
+  cache_write_1h_per_million?: number;
 }
 
 /** Count one model id's usage toward another model's totals. */
@@ -4386,6 +4517,9 @@ export interface UsageSettings {
 
 /** How long a top-level thread goes without a turn before it auto-settles. */
 export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
+
+/** How long a settled thread stays settled before it archives on its own. */
+export type ArchiveSettledAfter = "never" | "seven_days" | "thirty_days" | "ninety_days";
 
 /** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
  * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
@@ -4943,6 +5077,8 @@ export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 /** The daemon pauses one queued follow-up on its own (`queue.set_paused`, `QueuedMessage.paused`). */
 export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
+/** The daemon hands a Pal chat's queued message into the running turn itself. */
+export const PAL_QUEUE_JOIN_FEATURE = "pals.queue.join.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -4957,12 +5093,24 @@ export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
 export const FILES_SEARCH_CONTENT_FEATURE = "files.search_content.v1";
 /** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
+/** The daemon answers `projects.clone.*` (#461). */
+export const PROJECTS_CLONE_FEATURE = "projects.clone.v1";
 /** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 /** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
 /** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
 export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
+/** Preview and apply refuse an existing project whose folders already reach this one. Hide that picker without it. */
+export const PROJECT_ROOTS_EXISTING_PROJECT_FEATURE = "projects.roots.existing_project.v1";
+/** `github.pr.create` takes `root_id`. Hide folder pull requests without it: an older daemon would open one from the main checkout. */
+export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
+/** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
+export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
+/** `projects.locate_main`: a missing main folder can be pointed at its new home. Hide that Locate without it. */
+export const PROJECT_ROOTS_LOCATE_MAIN_FEATURE = "projects.roots.locate_main.v1";
+/** `git.log` and the commit source of `threads.diff` take `root_id`. Hide the folder history picker without it: an older daemon would show the main checkout. */
+export const PROJECT_ROOTS_GIT_HISTORY_FEATURE = "projects.roots.git_history.v1";
 
 // ---- ACP agents ----
 
@@ -5241,6 +5389,10 @@ export interface RepoGitStatus extends Omit<GitStatus, "repos"> {
 
 export interface GitBranchesParams {
   project_id: ProjectId;
+  /** With `root_id`, the thread whose additional folder to list branches for (#997). Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  thread_id?: ThreadId;
+  /** One of the thread's additional folders, a Git checkout, instead of the project folder. */
+  root_id?: ProjectRootId;
   /** Group projects: the member whose branches to list. Defaults to the primary. */
   repo?: string;
   /** Fetch every remote first (prunes deleted branches; never prompts for credentials). */
@@ -5280,6 +5432,8 @@ export interface GitCommitParams {
 
 export interface GitCommitDraftParams {
   thread_id: ThreadId;
+  /** Omit or true: all changes. False: staged only, matching the commit. */
+  include_unstaged?: boolean;
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
 }
@@ -5317,17 +5471,23 @@ export interface GitPathsParams {
 
 export interface GitStashCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   message?: string;
   include_untracked?: boolean;
 }
 
 export interface GitStashListParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 /** One stash entry, newest first in the list. */
 export interface GitStash {
   index: number;
+  /** Stash commit id, stable while the entry exists. Absent from older daemons. */
+  id?: string;
   message: string;
   /** Unix seconds. */
   created_at: number;
@@ -5339,7 +5499,11 @@ export interface GitStashListResult {
 
 export interface GitStashActionParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   index: number;
+  /** Picked stash commit id. The daemon refuses if the list shifted. */
+  expected_id?: string;
 }
 
 export interface GitPushResult {
@@ -5369,6 +5533,8 @@ export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
 /** Switch or create a branch in the thread's checkout. Needs `GIT_SWITCH_BRANCH_FEATURE`. */
 export interface GitSwitchBranchParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   branch: string;
   create?: boolean;
 }
@@ -5413,6 +5579,8 @@ export interface PrCreateGroupResult {
 
 export interface PrCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_PULL_REQUEST_FEATURE`. */
+  root_id?: ProjectRootId;
   title?: string;
   body?: string;
   base?: string;
@@ -5520,8 +5688,8 @@ export interface IssueDetailResult {
   pull_requests?: IssueLinkedPull[]
 }
 
-/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. */
-export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string }
+/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. `background`: a followed pull request being re-read; background reads stay out of the last slice of GitHub API quota. */
+export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string; background?: boolean }
 export interface PrCheck {
   name: string
   /** QUEUED | IN_PROGRESS | COMPLETED (check runs); empty for a commit status. */
@@ -5731,6 +5899,7 @@ export interface WorkflowJob {
   allow_failure?: boolean
   trigger?: boolean
   downstream_url?: string
+  external_url?: string
 }
 /** `attempt`: an earlier attempt instead of the latest. */
 export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number; head_sha?: string }
@@ -5785,6 +5954,14 @@ export type GithubStarParams = Record<string, never>
 export interface WorktreeInspectParams { thread_id: ThreadId }
 export interface WorktreeInspectResult { path: string; branch: string; exists: boolean; clean: boolean; merged: boolean; merged_explanation?: string; ignored_files: number; blockers: string[]; eligible: boolean }
 export interface WorktreeRemoveParams { thread_id: ThreadId; force?: boolean; delete_branch?: boolean }
+/** Preview a worktree branch merge. Needs `WORKTREE_MERGE_FEATURE`. */
+export interface WorktreeMergePreviewParams { thread_id: ThreadId; target_branch?: string }
+export type WorktreeMergeVerdict = "fast_forward" | "already_merged" | "diverged" | "dirty_worktree" | "dirty_target" | "target_checked_out" | "same_branch" | "no_target";
+export interface WorktreeMergeCommit { id: string; subject: string }
+export interface WorktreeMergePreviewResult { source_branch: string; targets: string[]; target_branch: string | null; commits: WorktreeMergeCommit[]; commit_count: number; verdict: WorktreeMergeVerdict; message: string; source_head: string; target_head: string | null }
+export interface WorktreeMergeParams { thread_id: ThreadId; target_branch: string; expected_source_head: string; expected_target_head: string }
+export interface WorktreeMergeResult { target_branch: string; head: string; already_merged: boolean; inspect: WorktreeInspectResult }
+export const WORKTREE_MERGE_FEATURE = "threads.worktree.merge.v1";
 
 export interface ProvidersListParams {
   project_id?: ProjectId;
@@ -5970,6 +6147,26 @@ export interface ThreadVideoResult {
   /** `video/mp4`, `video/webm` or `video/quicktime`. */
   mime: string;
   /** With `play`: `/video/{ticket}` is the player, `/video/{ticket}/media` the file by range. */
+  ticket?: string;
+}
+
+/** A PDF from a thread's workspace, an allowed outside path, or a stored asset/media hash. */
+export interface ThreadPdfParams {
+  thread_id: ThreadId;
+  /** File path (relative to the thread's folder, project checkout, absolute, `~/…`, or `file://…`). */
+  path?: string;
+  /** Root for relative `path`: `"thread"` (default) or `"project"`. */
+  root?: "thread" | "project";
+  /** Stored upload UUID or content-addressed media hash. */
+  asset_id?: string;
+  /** Also mint a ticket for `GET /pdf/{ticket}/`. */
+  open?: boolean;
+}
+export interface ThreadPdfResult {
+  name: string;
+  size: number;
+  mime: string;
+  /** With `open`: `/pdf/{ticket}/` is the viewer and `/pdf/{ticket}/media` serves the bytes by range. */
   ticket?: string;
 }
 
@@ -6272,6 +6469,8 @@ export const NETWORK_FEATURES = {
   schedulesHome: "schedules.home.v1",
   /** The home machine can ask this machine to stop, archive or delete a schedule's session threads (#301). */
   schedulesSessions: "schedules.sessions.v1",
+  /** The machine takes Pals moved from another member (`pals.move`, `peer.pals.adopt`, #248). */
+  palsTransfer: "pals.transfer.v1",
 } as const;
 
 /** Scopes only a daemon-to-daemon grant carries, never a device token. */
@@ -7385,9 +7584,466 @@ export interface ThreadsMoveToMachineResult {
   target_name: string;
   handoff_note: string;
 }
-export type MoveAbandonOutcome = "released" | "completed" | "nothing";
-export interface ThreadsMoveAbandonParams { thread_id: ThreadId; force?: boolean }
+export type MoveAbandonOutcome = "released" | "completed" | "nothing" | "stale";
+export interface ThreadsMoveAbandonParams { thread_id: ThreadId; operation_id?: Uuid | null; force?: boolean }
 export interface ThreadsMoveAbandonResult { outcome: MoveAbandonOutcome }
+
+// ---- Koko Pals (#248) ----
+
+export type PalId = string;
+export const PALS_CHANGED_NOTIFICATION = "pals.changed";
+export const MEMORY_CHANGED_NOTIFICATION = "memory.changed";
+/** The tool Pal sessions use for memory; a reply's "Remembered" and "Read N memories" lines come from its calls. */
+export const PAL_MEMORY_TOOL = "koko_memory";
+export const PAL_NAME_MAX_CHARS = 200;
+export const PAL_DESCRIPTION_MAX_CHARS = 2000;
+export const PAL_SOUL_MAX_CHARS = 12000;
+export const PAL_USER_CONTEXT_MAX_CHARS = 12000;
+export const PAL_SYSTEM_PROMPT_MAX_CHARS = 12000;
+export const PAL_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+export const MEMORY_BODY_SOFT_BYTES = 2048;
+export const MEMORY_BODY_HARD_BYTES = 8192;
+export const MEMORY_INDEX_SOFT_BYTES = 4096;
+export const MEMORY_INDEX_HARD_BYTES = 12288;
+export const MEMORY_TITLE_MAX_CHARS = 100;
+
+export type PalStatus = "active" | "paused" | "error" | "archived" | "deleting";
+export type PalAvatar =
+  | { kind: "preset"; id: string }
+  | { kind: "emoji"; emoji: string }
+  | { kind: "image"; revision: number };
+export interface PalModel { provider?: ProviderInstance | null; model?: string | null; effort?: string | null }
+export interface PalCapabilities {
+  memory: boolean;
+  tasks: boolean;
+  automations: boolean;
+  own_skills: boolean;
+  model: PalModel;
+}
+export interface PalProfile {
+  name: string;
+  description: string;
+  avatar: PalAvatar;
+  hue?: number | null;
+  soul: string;
+  user_context: string;
+  system_prompt: string;
+  capabilities: PalCapabilities;
+}
+export type PalAttentionReason = "blocked" | "missing_config" | "auth" | "quota";
+export interface PalAttention { reason: PalAttentionReason; message: string; at: string }
+export interface PalHeartbeat {
+  revision: number
+  enabled: boolean
+  interval_minutes: number
+  quiet_start: number
+  quiet_end: number
+  next_at: string | null
+  intentions: { id: string; text: string; due: string; expires: string }[]
+  history: { at: string; outcome: string; tokens: number }[]
+  message: { id: string; thread_id: string; at: string; text: string; reason: string } | null
+  month_tokens: number
+  preview: string
+}
+export type HeartbeatAction =
+  | { action: "configure"; enabled: boolean; interval_minutes: number; quiet_start: number; quiet_end: number }
+  | { action: "remember"; text: string }
+  | { action: "forget" | "dismiss" | "later"; id: string }
+  | { action: "run" }
+export interface Pal {
+  heartbeat?: PalHeartbeat
+  id: PalId;
+  profile: PalProfile;
+  version: number;
+  status: PalStatus;
+  built_in?: boolean;
+  hidden?: boolean;
+  pinned?: boolean;
+  canonical_thread_id?: ThreadId | null;
+  thread_ids?: ThreadId[];
+  /** The hidden conversation its nightly learning review runs in; left out of the Pal's marks. */
+  review_thread_id?: ThreadId | null;
+  home_dir: string;
+  attention?: PalAttention | null;
+  created_at: string;
+  updated_at: string;
+  last_activity_at?: string | null;
+}
+export interface PalPreset { id: string; name: string; description: string; avatar: PalAvatar; hue?: number | null; soul: string }
+export interface PalsChangedNotification { pal_id?: PalId | null; deleted?: boolean }
+export interface PalsListResult { pals: Pal[]; presets: PalPreset[] }
+export interface PalIdParams { pal_id: PalId }
+export interface PalsCreateParams {
+  name: string;
+  description?: string;
+  avatar?: PalAvatar | null;
+  hue?: number | null;
+  soul?: string;
+  user_context?: string;
+  capabilities?: PalCapabilities | null;
+  /** Apply a draft from `pals.drafts.create`. */
+  draft_id?: string | null;
+}
+export interface PalsUpdateParams {
+  pal_id: PalId;
+  expected_version: number;
+  name?: string;
+  description?: string;
+  avatar?: PalAvatar;
+  hue?: number;
+  soul?: string;
+  user_context?: string;
+  system_prompt?: string;
+  capabilities?: PalCapabilities;
+}
+export interface PalsSetFlagsParams { pal_id: PalId; hidden?: boolean; pinned?: boolean }
+export type PalLifecycleAction = "pause" | "resume" | "restart";
+export interface PalsLifecycleParams { pal_id: PalId; action: PalLifecycleAction }
+export interface PalsDeleteParams { pal_id: PalId; confirm: boolean; keep_threads?: boolean }
+export interface PalsOpenResult { pal: Pal; thread_id: ThreadId }
+export interface PalsAvatarSetParams { pal_id: PalId; expected_version: number; mime: string; data_base64: string }
+export interface PalAvatarImage { mime: string; data_base64: string; revision: number }
+export type PalVersionSource = "create" | "edit" | "folder" | "duplicate";
+export interface PalVersionSummary { version: number; source: PalVersionSource; created_at: string }
+export interface PalVersionsResult { versions: PalVersionSummary[] }
+
+export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId };
+export type MemoryType = "user" | "feedback" | "project" | "reference";
+export interface MemoryEntrySummary { name: string; type: MemoryType; title: string; description: string; updated_at: string }
+export interface MemoryEntry extends MemoryEntrySummary { body: string }
+export interface MemoryScopeInfo { scope: MemoryScope; label: string; entries: number; index_bytes: number; enabled: boolean }
+export interface MemoryScopesResult { scopes: MemoryScopeInfo[] }
+export interface MemoryListParams { scope: MemoryScope }
+export interface MemoryListResult { entries: MemoryEntrySummary[] }
+export interface MemoryReadParams { scope: MemoryScope; name: string }
+export interface MemoryUpdateParams {
+  scope: MemoryScope;
+  name: string;
+  title: string;
+  body: string;
+  expected_updated_at?: string | null;
+  force?: boolean;
+}
+export interface MemoryDeleteParams { scope: MemoryScope; name: string; expected_updated_at?: string | null; force?: boolean }
+export interface MemoryClearParams { scope: MemoryScope; confirm: boolean }
+export interface MemorySearchParams { scope?: MemoryScope | null; query: string; limit?: number | null }
+export interface MemorySearchHit extends MemoryEntrySummary { scope: MemoryScope; snippet: string; score: number }
+export interface MemorySearchResult { hits: MemorySearchHit[] }
+export interface MemoryChangedNotification { scope: MemoryScope; name?: string | null }
+
+export type PalGroupId = string;
+export const PAL_GROUPS_CHANGED_NOTIFICATION = "pals.groups.changed";
+export const PAL_GROUP_MIN_MEMBERS = 1;
+export const PAL_GROUP_MAX_MEMBERS = 6;
+export const PAL_GROUP_NAME_MAX_CHARS = 40;
+export const PAL_GROUP_MESSAGE_MAX_CHARS = 8000;
+export const PAL_GROUP_PROMPT_MAX_CHARS = 8000;
+export const PAL_GROUP_PAGE_SIZE = 100;
+/** A Pal reply that is exactly this (or empty) means it stayed quiet; hide streamed text while it is a prefix of it. */
+export const PAL_GROUP_NO_REPLY = "NO_REPLY";
+export type PalGroupReplyMode = "all" | "mentioned";
+export type PalGroupSpeakingMode = "auto" | "sequential";
+export type PalGroupMemberStatus = "active" | "inactive";
+export interface PalGroupBotSettings { model?: PalModel | null }
+export interface PalGroupMember { pal_id: PalId; status?: PalGroupMemberStatus; settings?: PalGroupBotSettings }
+export interface PalGroupRound {
+  id: string;
+  responders: PalId[];
+  speaking: PalId[];
+  posted: number;
+  started_at: string;
+  /** 0 for a round the user started; n for the nth round "Keep talking" added. */
+  auto_round?: number;
+}
+export type PalGroupAuthor = { kind: "user" } | { kind: "pal"; pal_id: PalId } | { kind: "system" };
+export type PalGroupMessageKind = "message" | "notice" | "round_end" | "plan" | "plan_end";
+export type PalGroupNotice = "member_unavailable" | "member_failed" | "member_timeout" | "plan_failed" | "plan_stopped";
+export interface PalGroupMessage {
+  id: string;
+  group_id: PalGroupId;
+  seq: number;
+  author: PalGroupAuthor;
+  text?: string;
+  /** Pals the message addresses; for a round end, the Pals of that round. */
+  mentions?: PalId[];
+  mention_all?: boolean;
+  kind?: PalGroupMessageKind;
+  notice?: PalGroupNotice | null;
+  created_at: string;
+  /** Files the user attached. */
+  attachments?: PalGroupAttachment[];
+  /** The plan a plan message, a step hand-off or a plan end belongs to. */
+  plan_id?: string | null;
+  /** Files a plan step made or changed, relative to the plan's folder. */
+  files?: string[];
+}
+export interface PalGroup {
+  id: PalGroupId;
+  name: string;
+  reply_mode?: PalGroupReplyMode;
+  speaking_mode?: PalGroupSpeakingMode;
+  members: PalGroupMember[];
+  group_prompt?: string;
+  created_at: string;
+  updated_at: string;
+  round?: PalGroupRound | null;
+  last_message?: PalGroupMessage | null;
+  /** The Pal who splits work into a plan; set, it is asked about each request to the whole group. */
+  organizer_pal_id?: PalId | null;
+  /** After a round, the same Pals go on by themselves for up to PAL_GROUP_KEEP_TALKING_MAX_ROUNDS more rounds. */
+  keep_talking?: boolean;
+  /** A plan's next step starts by itself once the current one finished. */
+  auto_continue_plan?: boolean;
+  /** The plan that is proposed, running or waiting. */
+  plan?: PalGroupPlan | null;
+  /** The organizer deciding whether to split the newest request. */
+  planning?: PalId | null;
+}
+export interface PalGroupsChangedNotification { group_id: PalGroupId; seq?: number | null; deleted?: boolean }
+export interface PalGroupsListResult { groups: PalGroup[] }
+export interface PalGroupIdParams { group_id: PalGroupId }
+export interface PalGroupsCreateParams {
+  name: string;
+  pal_ids: PalId[];
+  reply_mode?: PalGroupReplyMode | null;
+  speaking_mode?: PalGroupSpeakingMode | null;
+  group_prompt?: string | null;
+}
+export interface PalGroupsUpdateParams {
+  group_id: PalGroupId;
+  name?: string;
+  reply_mode?: PalGroupReplyMode;
+  speaking_mode?: PalGroupSpeakingMode;
+  group_prompt?: string;
+  members?: PalGroupMember[];
+  /** A member, or null for none. */
+  organizer_pal_id?: PalId | null;
+  keep_talking?: boolean;
+  auto_continue_plan?: boolean;
+}
+export interface PalGroupsMessagesParams {
+  group_id: PalGroupId;
+  before_seq?: number | null;
+  after_seq?: number | null;
+  limit?: number | null;
+}
+export interface PalGroupsMessagesResult { messages: PalGroupMessage[]; has_more: boolean }
+export interface PalGroupsSendParams {
+  group_id: PalGroupId;
+  text: string;
+  mentions?: PalId[];
+  mention_all?: boolean;
+  client_id?: string | null;
+  /** At most PAL_GROUP_ATTACHMENTS_MAX uploaded files; `text` may then be empty. */
+  attachments?: PalGroupAttachment[];
+  /** Ask the organizer to split this request into a plan. */
+  split_work?: boolean;
+}
+
+// ---- Koko Pals: learning ----
+// A Pal drafted from a description, the nightly learning review and the weekly memory tidy (#248).
+export const PAL_DRAFT_DESCRIPTION_MAX_CHARS = 4000;
+export const PAL_DRAFT_SKILLS_MAX = 8;
+export interface PalsDraftsCreateParams {
+  description: string;
+  name?: string | null;
+}
+export interface PalDraftSkill {
+  slug: string;
+  name: string;
+  description: string;
+  steps: string;
+}
+export interface PalDraft {
+  draft_id: string;
+  expires_at: string;
+  name: string;
+  description: string;
+  background: string;
+  conversation_style: string;
+  soul: string;
+  avatar: PalAvatar;
+  skills: PalDraftSkill[];
+}
+export type PalLearningJob = "review" | "tidy";
+export type PalLearningOutcome = "running" | "updated" | "no_changes" | "failed";
+export interface PalLearningRun {
+  job: PalLearningJob;
+  started_at: string;
+  finished_at?: string | null;
+  outcome: PalLearningOutcome;
+  manual?: boolean;
+  summary?: string | null;
+}
+export interface PalLearningState {
+  pal_id: PalId;
+  nightly_review: boolean;
+  memory_enabled: boolean;
+  weekly_tidy: boolean;
+  running: boolean;
+  last_review?: PalLearningRun | null;
+  last_tidy?: PalLearningRun | null;
+}
+export interface PalsLearningSetParams {
+  pal_id: PalId;
+  nightly_review?: boolean | null;
+  weekly_tidy?: boolean | null;
+}
+// ---- Koko Pals: packages and moves ----
+
+/** The `format` every Pal package names. */
+export const PAL_PACKAGE_FORMAT = "koko.pal";
+export const PAL_PACKAGE_FORMAT_VERSION = 1;
+/** A Pal package's file extension, without the dot. */
+export const PAL_PACKAGE_EXTENSION = "kokopal";
+/** Largest package file, in bytes of JSON text. */
+export const PAL_PACKAGE_MAX_BYTES = 12 * 1024 * 1024;
+export const PAL_TRANSFER_CARRY_OVER_MESSAGES = 80;
+export const PAL_TRANSFER_CARRY_OVER_BYTES = 24 * 1024;
+
+export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean }
+export interface PalPackageRoutine { name: string; prompt: string; timing: ScheduleTiming; time_zone?: string; enabled?: boolean }
+export type PalGapKind = "memory" | "knowledge" | "skill" | "routine" | "avatar" | "conversation" | "user_context" | "profile";
+/** Something an export, install, update or move could not carry, and why. */
+export interface PalTransferGap { kind: PalGapKind; item: string; reason: string }
+export interface PalPackageSkillInfo { slug: string; name: string; description?: string; files: number }
+export interface PalPackageInstalled { pal_id: PalId; name: string; package_version: string }
+/** What a package holds and asks for, read without installing it. */
+export interface PalPackageSummary {
+  package_id: string;
+  package_version: string;
+  format_version: number;
+  name: string;
+  description?: string;
+  avatar?: PalAvatar | null;
+  hue?: number | null;
+  has_image?: boolean;
+  soul_chars?: number;
+  has_system_prompt?: boolean;
+  includes_user_context?: boolean;
+  capabilities: PalPackageCapabilities;
+  skills?: PalPackageSkillInfo[];
+  knowledge?: string[];
+  memories?: number;
+  routines?: PalPackageRoutine[];
+  welcome?: string | null;
+  file_count: number;
+  content_bytes: number;
+  installed?: PalPackageInstalled | null;
+}
+export interface PalsPackagesExportParams { pal_id: PalId; include_memory?: boolean; include_user_context?: boolean }
+export interface PalsPackagesExportResult { file_name: string; package: string; summary: PalPackageSummary; gaps?: PalTransferGap[] }
+export interface PalsPackagesInspectParams { package: string }
+export interface PalsPackagesInstallParams { package: string }
+export interface PalsPackagesInstallResult { pal: Pal; routines_added?: number; welcome?: string | null; gaps?: PalTransferGap[] }
+export interface PalsPackagesUpdateParams { pal_id: PalId; package: string }
+export interface PalsPackagesUpdateResult {
+  pal: Pal;
+  package_version: string;
+  updated?: string[];
+  kept?: string[];
+  routines_added?: number;
+  gaps?: PalTransferGap[];
+}
+export interface PalsMoveParams { pal_id: PalId; machine_id: string; expected_version: number }
+export interface PalsMoveResult {
+  machine_id: string;
+  machine_name: string;
+  pal_id: PalId;
+  thread_id?: ThreadId | null;
+  carried_messages?: number;
+  kept_thread_id?: ThreadId | null;
+  gaps?: PalTransferGap[];
+}
+// ---- Koko Pals: chat channels ----
+// A Pal reached from Slack, Telegram or Discord. Tokens go in once through
+// `pals.channels.set_secrets` and never come back: reads say only "set" or "missing".
+
+export type PalChannelId = string;
+export const PAL_CHANNELS_CHANGED_NOTIFICATION = "pals.channels.changed";
+export const PAL_CHANNEL_LABEL_MAX_CHARS = 60;
+export const PAL_CHANNEL_GUEST_LIMIT_MIN = 1;
+export const PAL_CHANNEL_GUEST_LIMIT_DEFAULT = 5;
+export const PAL_CHANNEL_GUEST_LIMIT_MAX = 50;
+export type PalChannelProvider = "slack" | "telegram" | "discord";
+export type PalChannelStatus = "connecting" | "connected" | "error" | "stopped";
+export type PalChannelAudience = "owner" | "listed" | "anyone";
+export type PalChannelGroupReplies = "mentioned" | "ambient";
+export type PalChannelGuestAccess = "ask_owner" | "auto" | "same_as_owner";
+export type PalChannelSecretState = "set" | "missing";
+export interface PalChannelSecrets { bot_token: PalChannelSecretState; app_token?: PalChannelSecretState | null }
+export interface PalChannel {
+  id: PalChannelId;
+  pal_id: PalId;
+  provider: PalChannelProvider;
+  label: string;
+  enabled: boolean;
+  status?: PalChannelStatus;
+  status_reason?: string | null;
+  bot_name?: string | null;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit: number;
+  secrets: PalChannelSecrets;
+  created_at: string;
+  updated_at: string;
+}
+export interface PalChannelsChangedNotification { channel_id?: PalChannelId | null; pal_id?: PalId | null; deleted?: boolean }
+export interface PalChannelsListParams { pal_id?: PalId | null }
+export interface PalChannelsListResult { channels: PalChannel[] }
+export interface PalChannelIdParams { channel_id: PalChannelId }
+export interface PalChannelsCreateParams {
+  pal_id: PalId;
+  provider: PalChannelProvider;
+  label?: string | null;
+  owner_user_ids?: string[];
+}
+export interface PalChannelsUpdateParams {
+  channel_id: PalChannelId;
+  label?: string;
+  enabled?: boolean;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit?: number;
+}
+export interface PalChannelsSetSecretsParams { channel_id: PalChannelId; bot_token?: string; app_token?: string }
+export interface PalChannelTestResult { ok: boolean; bot_name?: string | null; problem?: string | null }
+// ---- Koko Pals: group conversations ----
+export const PAL_GROUP_ATTACHMENTS_MAX = 20;
+export const PAL_GROUP_TURN_ATTACHMENTS_MAX = 40;
+export const PAL_GROUP_PLAN_MAX_STEPS = 6;
+export const PAL_GROUP_PLAN_TASK_MAX_CHARS = 80;
+export const PAL_GROUP_KEEP_TALKING_MAX_ROUNDS = 3;
+export interface PalGroupAttachment { asset_id: string; name: string; media_type: string; size?: number }
+export type PalGroupPlanStatus = "proposed" | "running" | "waiting" | "done" | "cancelled";
+export type PalGroupPlanStepStatus = "pending" | "running" | "done" | "failed";
+export interface PalGroupPlanStep { pal_id: PalId; task: string; status?: PalGroupPlanStepStatus; pending_notes?: number }
+export interface PalGroupPlan {
+  id: string;
+  group_id: PalGroupId;
+  organizer_pal_id: PalId;
+  request_seq: number;
+  status?: PalGroupPlanStatus;
+  current_step?: number | null;
+  steps: PalGroupPlanStep[];
+  work_dir?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export type PalGroupPlanAction = "start" | "dismiss" | "continue" | "retry" | "stop";
+export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string; action: PalGroupPlanAction }
+export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
+export interface PalGroupsPlanEditParams { group_id: PalGroupId; plan_id: string; position: number; edit: PalGroupPlanStepEdit }
 
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
@@ -7513,7 +8169,11 @@ export interface Methods {
   "daemon.drain": [DaemonDrainParams, DaemonDrainReport];
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
+  /** Pin borrowed draft attachments so reclaim keeps their files (#1877). */
+  "assets.pin": [{ asset_ids: Uuid[] }, Empty];
   "storage.reclaim": [Empty, StorageReclaimStatus];
+  "storage.worktrees": [{ project_id?: string }, StorageWorktreesResult];
+  "storage.worktrees.free": [{ paths: string[]; project_id?: string }, StorageWorktreesFreeResult];
   "diagnostics.unrecognized": [Empty, UnrecognizedEvents];
   "diagnostics.clear": [Empty, Empty];
   "sessions.list": [{ provider: ProviderKind; query?: string; project_id?: ProjectId | null; cursor?: string | null }, SessionsListResult];
@@ -7575,6 +8235,7 @@ export interface Methods {
   "threads.files.write": [ThreadFileWriteParams, FilesWriteResult];
   "threads.files.resolve": [ThreadFilesResolveParams, ThreadFilesResolveResult];
   "threads.files.outside": [ThreadFileOutsideParams, ThreadFileOutsideResult];
+  "threads.pdfs.get": [ThreadPdfParams, ThreadPdfResult];
   "threads.videos.get": [ThreadVideoParams, ThreadVideoResult];
   "skills.list": [SkillsListParams, SkillsListResult];
   "skills.read": [SkillsReadParams, SkillsReadResult];
@@ -7624,10 +8285,17 @@ export interface Methods {
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
   "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.clone.start": [ProjectsCloneStartParams, ProjectClone];
+  "projects.clone.list": [Record<string, never>, { clones: ProjectClone[] }];
+  "projects.clone.cancel": [{ clone_id: string }, Empty];
+  "projects.clone.retry": [{ clone_id: string; shallow?: boolean }, ProjectClone];
+  "projects.clone.dismiss": [{ clone_id: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
   "projects.roots.apply": [ProjectsRootsApplyParams, Project];
+  "projects.locate_main": [ProjectsLocateMainParams, Project];
   "spaces.list": [Empty, SpacesListResult];
   "spaces.place": [SpacesPlaceParams, SpacesListResult];
   "peer.spaces.sync": [PeerSpacesSyncParams, PeerSpacesSyncResult];
@@ -7662,7 +8330,7 @@ export interface Methods {
   "threads.release": [ThreadsInterruptParams, Empty];
   "threads.answer": [ThreadsAnswerParams, Empty];
   "threads.compact": [ThreadsInterruptParams, ThreadsSendResult];
-  "threads.interrupt": [ThreadsInterruptParams, Empty];
+  "threads.interrupt": [ThreadsStopParams, Empty];
   /** `/clear`: the next turn starts a fresh provider session; refused while a turn runs. Daemons with `session.clear.v1`. */
   "threads.session.clear": [ThreadsInterruptParams, Empty];
   "threads.account_wait.continue": [ThreadsInterruptParams, ThreadsAccountWaitContinueResult];
@@ -7766,6 +8434,8 @@ export interface Methods {
   "github.star": [GithubStarParams, Empty];
   "threads.worktree.inspect": [WorktreeInspectParams, WorktreeInspectResult];
   "threads.worktree.remove": [WorktreeRemoveParams, WorktreeInspectResult];
+  "threads.worktree.merge_preview": [WorktreeMergePreviewParams, WorktreeMergePreviewResult];
+  "threads.worktree.merge": [WorktreeMergeParams, WorktreeMergeResult];
   "network.cached_lists": [{ machine_id: string }, { snapshot: NetworkListSnapshot | null }];
   "network.status": [Empty, NetworkStatus];
   "network.set_enabled": [{ enabled: boolean; only_if_unconfigured?: boolean }, NetworkStatus];
@@ -7859,6 +8529,51 @@ export interface Methods {
   "skills.copy": [SkillsCopyParams, SkillsCopyResult];
   "peer.skills.inventory": [Empty, SkillInventory];
   "peer.skills.copy": [SkillsCopyParams, SkillsCopyResult];
+  "pals.list": [Record<string, never>, PalsListResult];
+  "pals.get": [PalIdParams, Pal];
+  "pals.create": [PalsCreateParams, Pal];
+  "pals.update": [PalsUpdateParams, Pal];
+  "pals.set_flags": [PalsSetFlagsParams, Pal];
+  "pals.lifecycle": [PalsLifecycleParams, Pal];
+  "pals.duplicate": [PalIdParams, Pal];
+  "pals.delete": [PalsDeleteParams, Record<string, never>];
+  "pals.open": [PalIdParams, PalsOpenResult];
+  "pals.versions": [PalIdParams, PalVersionsResult];
+  "pals.avatar.get": [PalIdParams, PalAvatarImage];
+  "pals.avatar.set": [PalsAvatarSetParams, Pal];
+  "memory.scopes": [Record<string, never>, MemoryScopesResult];
+  "memory.list": [MemoryListParams, MemoryListResult];
+  "memory.read": [MemoryReadParams, MemoryEntry];
+  "memory.search": [MemorySearchParams, MemorySearchResult];
+  "memory.update": [MemoryUpdateParams, MemoryEntry];
+  "memory.delete": [MemoryDeleteParams, Record<string, never>];
+  "memory.clear": [MemoryClearParams, Record<string, never>];
+  "pals.groups.list": [Record<string, never>, PalGroupsListResult];
+  "pals.groups.create": [PalGroupsCreateParams, PalGroup];
+  "pals.groups.update": [PalGroupsUpdateParams, PalGroup];
+  "pals.groups.delete": [PalGroupIdParams, Record<string, never>];
+  "pals.groups.messages": [PalGroupsMessagesParams, PalGroupsMessagesResult];
+  "pals.groups.send": [PalGroupsSendParams, PalGroupMessage];
+  "pals.groups.continue": [PalGroupIdParams, PalGroup];
+  "pals.groups.stop": [PalGroupIdParams, PalGroup];
+  "pals.drafts.create": [PalsDraftsCreateParams, PalDraft];
+  "pals.heartbeat": [HeartbeatAction & { pal_id: PalId; revision: number }, Pal];
+  "pals.learning.get": [PalIdParams, PalLearningState];
+  "pals.learning.set": [PalsLearningSetParams, PalLearningState];
+  "pals.learning.run": [PalIdParams, PalLearningState];
+  "pals.packages.export": [PalsPackagesExportParams, PalsPackagesExportResult];
+  "pals.packages.inspect": [PalsPackagesInspectParams, PalPackageSummary];
+  "pals.packages.install": [PalsPackagesInstallParams, PalsPackagesInstallResult];
+  "pals.packages.update": [PalsPackagesUpdateParams, PalsPackagesUpdateResult];
+  "pals.move": [PalsMoveParams, PalsMoveResult];
+  "pals.channels.list": [PalChannelsListParams, PalChannelsListResult];
+  "pals.channels.create": [PalChannelsCreateParams, PalChannel];
+  "pals.channels.update": [PalChannelsUpdateParams, PalChannel];
+  "pals.channels.delete": [PalChannelIdParams, Record<string, never>];
+  "pals.channels.test": [PalChannelIdParams, PalChannelTestResult];
+  "pals.channels.set_secrets": [PalChannelsSetSecretsParams, PalChannel];
+  "pals.groups.plan.act": [PalGroupsPlanActParams, PalGroup];
+  "pals.groups.plan.edit": [PalGroupsPlanEditParams, PalGroup];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];
@@ -8121,7 +8836,7 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
 
 /** A feature a one-shot helper model generates text for. */
-export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "thread_asides";
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "thread_asides" | "pal_drafts" | "pal_group_plans";
 
 /** Why a helper candidate failed, which decides how fast the failure surfaces. */
 export type HelperFailureKind = "configuration" | "deterministic" | "runtime";
@@ -8269,3 +8984,16 @@ export interface HookNoVerdictData {
     error?: string
   }
 }
+
+/** How a thread's latest turn ended (#178). Every field is a recorded fact of that turn. */
+export interface TurnRecap {
+  turn_id: string;
+  outcome: TurnRecapOutcome;
+  /** Files the turn changed; absent when unknown (no checkpoint), never a guessed zero. */
+  files_changed?: number;
+  /** How long the turn ran; absent for a failure that reported none. */
+  duration_ms?: number;
+  at: string;
+}
+
+export type TurnRecapOutcome = "completed" | "waiting" | "failed" | "stopped";

@@ -42,7 +42,7 @@ export function useTranscriptEntranceLease(milliseconds: number) {
 
 /** Mount ownership is separate from GPUI List's stable logical slots/heights.
  * No clock or polling: native paint/scroll observations advance the window. */
-export function useTranscriptWindow(keys: readonly string[], list: React.RefObject<PublicInstance | null>, viewport: number, identity: string | null, width = 0, estimates: readonly number[] = [], onReadPosition?: (index: number) => void) {
+export function useTranscriptWindow(keys: readonly string[], list: React.RefObject<PublicInstance | null>, viewport: number, identity: string | null, width = 0, estimates: readonly number[] = [], onReadPosition?: (index: number) => void, initialKey?: string) {
   const renderer = useGpuixRequired()
   const buffered = process.env.KOKO_TRANSCRIPT_WINDOW_BUFFER !== '0'
   const [, refreshMeasurements] = useState(0)
@@ -50,7 +50,10 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
   useEffect(() => () => clearTimeout(measureTimer.current), [])
   const heights = useRef(new Map<string, number>())
   const selected = useRef(new Set<string>())
-  const [anchor, setAnchor] = useState({ key: '', index: 0, offset: 0, buffer: buffers.center })
+  const [anchor, setAnchor] = useState(() => ({
+    key: initialKey ?? '',
+    index: 0, offset: 0, buffer: buffers.center,
+  }))
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   const previousWidth = useRef(width)

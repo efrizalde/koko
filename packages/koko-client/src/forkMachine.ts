@@ -20,6 +20,8 @@ export interface ThreadLink {
   threadId: ThreadId;
   /** A prompt the link carries: it prefills that thread's draft, it never sends. */
   text?: string;
+  /** The message a saved excerpt came from (#312): opening the link jumps to it. */
+  seq?: number;
   /** Invisible characters removed from the carried prompt. */
   removedInvisible?: number;
 }
@@ -31,17 +33,20 @@ export function threadLinkHref(machineId: MachineId, threadId: ThreadId, text?: 
   return prompt.trim() ? `${base}?${new URLSearchParams({ text: prompt })}` : base;
 }
 
-/** The thread a `koko://thread/…` href names, with or without its machine, or null. Ids are UUIDs; nothing else passes. Only `text` is read from the query, so a link cannot carry a send, permission, branch, or worktree change. */
+/** The thread a `koko://thread/…` href names, with or without its machine, or null. Ids are UUIDs; nothing else passes. Only `text` and `seq` are read from the query, so a link cannot carry a send, permission, branch, or worktree change. */
 export function parseThreadLink(href: string): ThreadLink | null {
   let value = href.trim();
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
   const match = THREAD_HREF.exec(value);
   if (!match) return null;
-  const prompt = cleanLinkPrompt(new URLSearchParams(match[3] ?? "").get("text") ?? "");
+  const query = new URLSearchParams(match[3] ?? "");
+  const prompt = cleanLinkPrompt(query.get("text") ?? "");
+  const seq = Number(query.get("seq"));
   return {
     ...(match[1] ? { machineId: match[1] } : {}),
     threadId: match[2]!.toLowerCase(),
     ...(prompt.text.trim() ? { text: prompt.text, removedInvisible: prompt.removedInvisible } : {}),
+    ...(Number.isSafeInteger(seq) && seq > 0 ? { seq } : {}),
   };
 }
 

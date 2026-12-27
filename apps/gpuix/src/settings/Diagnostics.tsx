@@ -9,7 +9,9 @@ import { toastProblem } from '../problems/toast.ts'
 import { getClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
+import { diagnosticsSpoken, NOTHING_CAPTURED, pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
 import { useResource } from './resource.ts'
+import { InlineSkeleton } from './skeletons.tsx'
 
 function lastSeen(seconds: number): string {
   return new Date(seconds * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -25,9 +27,11 @@ export function DiagnosticsSection() {
   const [clearing, setClearing] = useState(false)
   const entries = resource.data?.entries ?? []
   // Only pumps with something to report earn a row: a healthy session saving
-  // normally is the absence of a problem, not a status to restate. A recovered
-  // pump keeps its row while it lives, so the forensic count stays visible.
-  const pumps = (resource.data?.pumps ?? []).filter((pump) => pump.state === 'degraded' || pump.state === 'recovering' || pump.quarantined > 0)
+  // normally is the absence of a problem, not a status to restate. Queue loss
+  // counts even while the pump stays healthy, because those updates never
+  // reached it. A recovered pump keeps its row while it lives, so the
+  // forensic counts stay visible.
+  const pumps = (resource.data?.pumps ?? []).filter(pumpNeedsRow)
   // An older daemon does not know the method; the section simply does not exist there.
   if (resource.error && !resource.data) return null
   const clear = async () => {
@@ -42,13 +46,17 @@ export function DiagnosticsSection() {
     }
   }
   return (
-    <Section title="Diagnostics">
+    <>
+      <div testId="diagnostics-announcer" role="status" aria-live="polite" aria-label={diagnosticsSpoken({ entries: resource.data ? entries.length : null, pumps: pumps.length, loading: resource.loading, clearing })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <Section title="Diagnostics">
       <Row
         title="Unrecognized provider events"
         description={
-          entries.length
-            ? 'Event types from installed harnesses that Koko does not map yet. Samples are redacted before they are stored, stay on this computer, and expire after 48 hours.'
-            : 'When a harness sends an event type Koko does not map yet, a bounded, redacted sample is kept here instead of being dropped silently. Nothing has been captured.'
+          !resource.data && resource.loading
+            ? <InlineSkeleton width={280} height={13} label="Loading diagnostics" />
+            : entries.length
+              ? 'Event types from installed harnesses that Koko does not map yet. Samples are redacted before they are stored, stay on this computer, and expire after 48 hours.'
+              : `When a harness sends an event type Koko does not map yet, a bounded, redacted sample is kept here instead of being dropped silently. ${NOTHING_CAPTURED}`
         }
       >
         {entries.length > 0 && (
@@ -60,7 +68,7 @@ export function DiagnosticsSection() {
       {pumps.length > 0 && (
         <Row
           title="Agent output saving"
-          description="Some agent output could not be saved in these sessions. They keep running and Koko keeps retrying."
+          description="Some agent output was lost in these sessions. They keep running."
         />
       )}
       {pumps.map((pump) => (
@@ -68,10 +76,10 @@ export function DiagnosticsSection() {
           key={pump.thread_id}
           testId={`diagnostics-pump-${pump.thread_id}`}
           title={pump.thread_title || 'Agent session'}
-          description={`${pump.quarantined} update${pump.quarantined === 1 ? '' : 's'} could not be saved${pump.last_quarantined_at ? ` · last ${lastAt(pump.last_quarantined_at)}` : ''}`}
+          description={`${pumpDescription(pump)}${pump.last_quarantined_at ? ` · last ${lastAt(pump.last_quarantined_at)}` : ''}`}
         >
           <Label color={pump.state === 'degraded' ? t.warning : t.textSecondary} size={12}>
-            {pump.state === 'degraded' ? 'Degraded' : pump.state === 'recovering' ? 'Recovering' : pump.state === 'starting' ? 'Starting' : 'Recovered'}
+            {pumpStateLabel(pump)}
           </Label>
         </Row>
       ))}
@@ -87,6 +95,7 @@ export function DiagnosticsSection() {
           </Label>
         </Row>
       ))}
-    </Section>
+      </Section>
+    </>
   )
 }

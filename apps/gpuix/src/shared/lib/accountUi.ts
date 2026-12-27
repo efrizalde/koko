@@ -4,6 +4,7 @@
 
 import type { AccountSummary, ProviderInstance, ProviderKind, ProviderLimits, Thread } from "../../../../../packages/koko-client/src/types.ts"
 import { hasSignIn } from "../../../../../packages/koko-client/src/machineAgents.ts"
+import { plainSentence } from "../../../../../packages/koko-client/src/problems.ts"
 import { versionAtLeast } from "../../../../../packages/koko-client/src/newChat.ts"
 import { CLI_ACCOUNT_NAME, CLI_INSTANCE, isCliInstance, withoutSignIn } from "./accounts.ts"
 
@@ -27,6 +28,7 @@ export interface PickerAgent {
   kind: ProviderKind
   display_name: string
   available: boolean
+  unavailable_reason?: string | null
 }
 
 export type PickerTab =
@@ -110,7 +112,7 @@ export function pickerTabs({
       const selected = !starredView && isCurrentKind && listed && (!multi || instance === currentInstance)
       const base = multi ? `${agent.display_name} · ${name}` : agent.display_name
       const tooltip = !agent.available
-        ? `${agent.display_name} isn’t installed`
+        ? plainSentence(agent.unavailable_reason ?? "") ?? `${agent.display_name} is unavailable`
         : !isCurrentKind && !canPickProvider
           ? `Start a new thread to use ${agent.display_name}`
           : signedOutThere
@@ -130,7 +132,7 @@ export function pickerTabs({
         label: multi && selected ? (cli ? "CLI" : name) : null,
         rail: !multi ? agent.display_name : cli ? `${agent.display_name.replace(/ Code$/, "")} CLI` : name,
         tooltip,
-        ariaLabel: !agent.available ? `${agent.display_name}, not set up` : signedOutThere ? `${base}, signed out on ${machineName}` : needsSignIn ? `${base}, needs sign-in` : base,
+        ariaLabel: !agent.available ? `${base}, unavailable` : signedOutThere ? `${base}, signed out on ${machineName}` : needsSignIn ? `${base}, needs sign-in` : base,
         needsSignIn,
         ...(signedOutThere ? { signedOutOn: machineName } : {}),
         notSetUp: !agent.available,

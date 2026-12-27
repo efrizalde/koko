@@ -15,7 +15,7 @@ import { Files } from "../src/features/Files";
 import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
-import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, useThreadMachineItems, wakeThread } from "../src/features/threadActions";
+import { archiveThread, promptCustomSnooze, snoozeThread, togglePinThread, unarchiveThread, useThreadMachineItems, wakeThread } from "../src/features/threadActions";
 import { archiveConfirmMessage } from "../src/state/archiveConfirm";
 import { restoredSortTime } from "../src/state/restoredPlace";
 import { isSnoozed, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel } from "../../../packages/koko-client/src/snooze";
@@ -204,6 +204,22 @@ export default function Workspace() {
                       />
                     ))
                   : null}
+                {thread.status !== "archived" ? (
+                  <ListRow
+                    title="Snooze custom time…"
+                    leading="moon"
+                    onPress={() =>
+                      promptCustomSnooze(
+                        thread,
+                        async () => {
+                          await refresh(threadMachine(threadId));
+                          if (threadId) await loadThread(threadId);
+                        },
+                        (e) => setError(errorText(e, "snooze the thread")),
+                      )
+                    }
+                  />
+                ) : null}
                 <ListRow
                   title="Agent, model and permissions"
                   leading="slider.horizontal.3"

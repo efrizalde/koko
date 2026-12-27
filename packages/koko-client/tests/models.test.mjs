@@ -314,3 +314,19 @@ test("choice index keeps the first duplicate and excludes default and custom row
   assert.equal(index.get(""), undefined);
   assert.equal(index.get("custom"), undefined);
 });
+
+test("a Grok Build selector is found by its settings when it spells out today's defaults", () => {
+  const grok = {
+    id: "grok-4.7", display_name: "Grok 4.7", efforts: ["low", "high"],
+    parameters: [{ id: "fast", label: "Speed", default: "false", values: [] }],
+    variants: [
+      { id: "grok-4.7", params: { context: "500000", fast: "false" } },
+      { id: "grok-4.7[context=500000,fast=true]", params: { context: "500000", fast: "true" } },
+    ],
+  };
+  assert.equal(findModel([grok], "grok-4.7[context=500000,fast=false]"), grok);
+  assert.equal(variantSelector(grok, "grok-4.7[context=500000,fast=false]"), "grok-4.7");
+  assert.equal(variantSelector(grok, "grok-4.7[fast=true]"), "grok-4.7[context=500000,fast=true]");
+  assert.equal(findModel([grok], "grok-4.6[fast=true]"), undefined);
+  assert.equal(findModel([grok], "grok-4.7[context=9,fast=true]"), undefined);
+});

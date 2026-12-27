@@ -70,7 +70,7 @@ import {
   type MoveCandidate,
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
-import { clockLabel, runHistoryLine, timingLine, waitingProposal, whenLabel, zoneLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { cleanupNote, clockLabel, runHistoryLine, timingLine, waitingProposal, whenLabel, zoneLabel, type ListedSchedule } from "../src/state/schedulesModel";
 import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
@@ -80,6 +80,8 @@ import { showToast } from "../src/ui/Toast";
 import { Toggle } from "../src/ui/Toggle";
 import { radius, space, useTheme } from "../src/ui/theme";
 import { Working } from "../src/ui/Working";
+import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
+import { findModel } from "../../../packages/koko-client/src/models";
 
 const PHONE_ZONE = (() => {
   try {
@@ -217,6 +219,8 @@ function EditorForm({
   const unavailable = !!schedule?.unavailable;
   const repoLocked = !!schedule?.repo;
   const readOnly = unavailable || repoLocked;
+  // A finished one-time schedule's removal date (#1523), under its timing.
+  const cleanup = schedule ? cleanupNote(schedule) : null;
   const hash = schedule ? approvalHash(schedule) : null;
   // An agent's proposal waiting for approval (#770): Approve and Decline are the actions,
   // never Run now or Pause, until a person approves exactly what is shown.
@@ -244,7 +248,7 @@ function EditorForm({
   const fromHook = useProviders(runningId ? { machineId: runningId, reachable: !runningMachine?.offline } : undefined);
   const providers = runningId === primaryId && app.providers.length ? app.providers : fromHook;
   const available = useMemo(
-    () => providers.filter((p) => p.available && p.kind !== "acp"),
+    () => selectableProviders(providers).filter((p) => p.available && p.kind !== "acp"),
     [providers],
   );
   const providerStatus = available.find((p) => p.kind === draft.provider.kind);
@@ -309,10 +313,14 @@ function EditorForm({
   }, [available, draft.provider.kind]);
 
   // An outside change replaces the form only while untouched; a dirty form keeps its edits.
-  const seenExternal = useRef(schedule ? `${schedule.updated_at}/${schedule.enabled}` : "");
+  // The proposal revision is part of the stamp, so a revision landing while the
+  // card is open refreshes its chips and details even if updated_at ties.
+  const externalStamp = (s: ListedSchedule) =>
+    `${s.updated_at}/${s.enabled}/${s.proposal?.revision ?? ""}/${s.proposal?.content_hash ?? ""}`;
+  const seenExternal = useRef(schedule ? externalStamp(schedule) : "");
   useEffect(() => {
     if (!schedule) return;
-    const stamp = `${schedule.updated_at}/${schedule.enabled}`;
+    const stamp = externalStamp(schedule);
     if (stamp === seenExternal.current) return;
     seenExternal.current = stamp;
     const external = draftOfSchedule(schedule, keeperName);
@@ -326,7 +334,7 @@ function EditorForm({
       setNotice(`It changed on ${keeperName}. Your edits here are kept; saving overwrites that change.`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schedule?.updated_at, schedule?.enabled]);
+  }, [schedule?.updated_at, schedule?.enabled, schedule?.proposal?.revision, schedule?.proposal?.content_hash]);
 
   // Past runs, and clearing the unseen-failure count, once the keeper can be asked.
   useEffect(() => {
@@ -532,10 +540,10 @@ function EditorForm({
   // Approve exactly the reviewed revision (#770). A stale hash is refused by
   // the keeper; the list reloads so the card shows the latest to review.
   const approveProposal = () => {
-    if (!schedule || !hash || changedSinceReview) return;
+    if (!schedule || !hash || changedSinceReview || reviewedHash !== schedule.proposal?.content_hash) return;
     void act("approve the schedule", "approve", async () => {
       try {
-        await approveSchedule(schedule, reviewedHash || hash);
+        await approveSchedule(schedule, reviewedHash);
       } catch (e) {
         void loadSchedules(scheduleMachines());
         throw e;
@@ -615,7 +623,7 @@ function EditorForm({
     projectChoices.find((entry) => entry.copy!.projectId === draft.project_id)?.project.name ?? "Choose project";
   const agentValue = providerStatus?.display_name ?? draft.provider.kind;
   const modelValue = draft.model
-    ? (models.find((m) => m.id === draft.model)?.display_name ?? draft.model)
+    ? (findModel(models, draft.model)?.display_name ?? draft.model)
     : "Default model";
   const invalid = dirty ? validateDraft(draft) : null;
   const previewNow = previewState(preview, draft.timing);
@@ -666,8 +674,8 @@ function EditorForm({
               {changedSinceReview && (
                 <View style={{ gap: space.sm }}>
                   <Banner
-                    title="It changed while you were reading"
-                    body="The latest proposal is below. Read it, then approve that one."
+                    title="Review the latest proposal"
+                    body="It changed since this screen opened. Read it below, then approve that one."
                   />
                   <Button
                     onPress={() => setReviewedHash(schedule.proposal?.content_hash ?? "")}
@@ -707,6 +715,9 @@ function EditorForm({
                     tone={permission === "full-access" ? "negative" : permission === "supervised" ? undefined : "warning"}
                   />
                   <DetailRow label="Each run" value={THREAD_POLICY_LABELS[draft.thread_policy]} />
+                  {draft.thread_policy === "continue" && (
+                    <DetailRow label="If busy" value={(draft.delivery ?? "queue") === "queue" ? "Queue" : "Steer or start"} />
+                  )}
                   <DetailRow label="If it can't run" value={MISSED_LABELS[draft.missed]} />
                   <DetailRow label="Time zone" value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)} />
                 </View>
@@ -876,6 +887,7 @@ function EditorForm({
               </T>
             </View>
           </InsetGroup>
+          {cleanup ? <SectionFooter>{cleanup}</SectionFooter> : null}
         </View>
 
         <View>
@@ -938,14 +950,14 @@ function EditorForm({
                 ...models.map((m) => ({
                   title: m.display_name,
                   subtitle: m.description ?? undefined,
-                  checked: draft.model === m.id,
+                  checked: !!draft.model && findModel(models, draft.model) === m,
                   onPress: () =>
                     patch({
                       model: m.id,
                       effort: draft.effort && m.efforts?.includes(draft.effort) ? draft.effort : null,
                     }),
                 })),
-                ...(draft.model && !models.some((m) => m.id === draft.model)
+                ...(draft.model && !findModel(models, draft.model)
                   ? [{ title: draft.model, subtitle: "Saved model", checked: true, disabled: true }]
                   : []),
               ]}

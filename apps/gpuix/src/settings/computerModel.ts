@@ -86,3 +86,41 @@ export function safetyNote(os: OsName): string {
   if (os === 'linux') return 'Password managers, Passwords and Keys, KWallet and system settings are never available to agents. Changes apply to new conversations.'
   return 'Codex uses its own computer use. Password managers, Keychain Access, and System Settings are never available to agents. Changes apply to new conversations.'
 }
+
+export const COMPUTER_UNSUPPORTED_TITLE = 'Not available here'
+export const COMPUTER_UNSUPPORTED = 'Computer use is not supported on this operating system yet.'
+
+const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`)
+
+/**
+ * What a screen reader hears for the Computer use setup summary. The
+ * checking line, readiness status, and install message are plain text
+ * with no live role, so setup landing, a permission turning on during
+ * the poll, and readiness flipping all swapped in silence. Permission
+ * and doctor check rows keep their own status roles, so this line
+ * names only the summary. A failed first read stays silent beside the
+ * problem alert, and a failed install or grant keeps its toast.
+ */
+export function computerSpoken(state: {
+  failed: boolean
+  supported: boolean | null
+  busy: 'install' | 'grant' | null
+  driverName: string
+  update: boolean
+  enabled: boolean
+  ready: boolean
+  installed: boolean
+  needsInstall: boolean
+  readiness?: string
+  installMessage?: string
+}): string {
+  if (state.busy === 'install') return state.update ? `Updating ${state.driverName}.` : `Installing ${state.driverName}.`
+  if (state.busy === 'grant') return 'Opening permission setup.'
+  if (state.supported === null) return state.failed ? '' : 'Checking computer use.'
+  if (!state.supported) return `${COMPUTER_UNSUPPORTED_TITLE}. ${COMPUTER_UNSUPPORTED}`
+  if (state.enabled && state.ready) return state.readiness ?? 'Ready.'
+  if (state.enabled) return state.installMessage ? `Finish setup below to start. ${sentence(state.installMessage)}` : 'Finish setup below to start.'
+  if (state.installed && !state.needsInstall) return `Computer use is off. ${state.driverName} is installed.`
+  if (state.installed && state.installMessage) return `Computer use is off. ${sentence(state.installMessage)}`
+  return `Computer use is off. ${state.driverName} is not installed.`
+}

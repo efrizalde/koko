@@ -11,13 +11,20 @@ import { offersMachineMoves, threadMachineModel } from "../state/threadMachineMo
 import type { Thread } from "../state/protocol";
 import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
 import { optimisticThreadWrite } from "../state/optimisticThread";
-import { errorText, listedThread, mutate, refresh, rpc } from "../state/runtime";
+import { errorText, listedThread, mutate, noteArchiveReceipt, refresh, rpc } from "../state/runtime";
 import { noteUnseenActivity } from "../state/listState";
 import { isArchiveNewActivity } from "../../../../packages/koko-client/src/problems";
+import { Alert } from "../ui/Alert";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
-import { isSnoozed, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+import * as Clipboard from "expo-clipboard";
+import { threadCopyReference } from "../../../../packages/koko-client/src/threadReferences";
+import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, snoozeRestorePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+
+/** The snooze a thread had, kept so an Undo can put it back. */
+type PriorSnooze = Pick<Thread, "snoozed_until" | "snoozed_indefinitely">;
+const priorSnoozeOf = (thread: PriorSnooze): PriorSnooze => ({ snoozed_until: thread.snoozed_until, snoozed_indefinitely: thread.snoozed_indefinitely });
 
 /**
  * Archive a thread, then "Thread archived · Undo" for five seconds. The
@@ -33,14 +40,19 @@ import { isSnoozed, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, W
 export async function archiveThread(threadId: string, updatedAt?: string, seenLastSeq?: number): Promise<boolean> {
   const listed = listedThread(threadId);
   const seen = seenLastSeq ?? listed?.last_seq;
+  // Archiving ends a snooze; the Undo toast puts it back (exact prior state).
+  const priorSnooze = listed ? priorSnoozeOf(listed) : undefined;
   let result;
   try {
     // The row leaves the live lists at once; a refused archive puts it back (#711).
     result = await optimisticThreadWrite(listed, { status: "archived" }, () =>
-      mutate("threads.archive", { thread_id: threadId, ...(seen !== undefined ? { seen_last_seq: seen } : {}) }, undefined, (receipt) =>
-        // Confirmed: out of the startup cache now (#909), children included.
-        machineHub().confirmArchive(threadId, receipt?.archived_child_thread_ids ?? []),
-      ),
+      mutate("threads.archive", { thread_id: threadId, ...(seen !== undefined ? { seen_last_seq: seen } : {}) }, undefined, (receipt) => {
+        // Confirmed: out of the startup cache now (#909), children included,
+        // and their saved transcript copies leave this phone at once.
+        const childIds = receipt?.archived_child_thread_ids ?? [];
+        const owner = machineHub().machineOfThread(threadId);
+        void noteArchiveReceipt(threadId, childIds, owner);
+      }),
     );
   } catch (e) {
     if (!isArchiveNewActivity(e)) throw e;
@@ -49,18 +61,22 @@ export async function archiveThread(threadId: string, updatedAt?: string, seenLa
     showToast("Not archived: this thread has new activity");
     return false;
   }
-  showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
+  showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0, priorSnooze);
   return true;
 }
 
-/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place. */
-export function showArchivedToast(threadId: string, updatedAt?: string, archivedChildren = 0) {
+/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place and snooze. */
+export function showArchivedToast(threadId: string, updatedAt?: string, archivedChildren = 0, priorSnooze?: PriorSnooze) {
   const label = archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? "" : "s"}` : "Thread archived";
-  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
+  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt, priorSnooze) }, 5000);
 }
 
-/** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */
-export async function unarchiveThread(threadId: string, updatedAt?: string): Promise<boolean> {
+/**
+ * Bring an archived thread back as idle. With `updatedAt` (the archive Undo)
+ * it keeps its prior place, and with `priorSnooze` its prior snooze goes
+ * back on. An explicit unarchive passes neither and comes back awake on top.
+ */
+export async function unarchiveThread(threadId: string, updatedAt?: string, priorSnooze?: PriorSnooze): Promise<boolean> {
   // Undo keeps the thread's prior place on this phone too (#710), for a
   // computer that restamps it anyway; an explicit unarchive goes to the top.
   if (updatedAt) rememberRestoredPlace(threadId, updatedAt);
@@ -76,12 +92,22 @@ export async function unarchiveThread(threadId: string, updatedAt?: string): Pro
         (thread) => machineHub().confirmRestore(thread),
       ),
     );
-    return true;
   } catch (e) {
     forgetRestoredPlace(threadId);
-    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt) });
+    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt, priorSnooze) });
     return false;
   }
+  const restore = priorSnooze ? snoozeRestorePatch(priorSnooze) : null;
+  if (restore) {
+    try {
+      await mutate("threads.update", { thread_id: threadId, ...restore });
+    } catch (e) {
+      // The thread is back; only its snooze is missing, and the retry restores it.
+      failedToast(e, "restore the snooze", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt, priorSnooze) });
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -126,36 +152,85 @@ export async function togglePinThread(thread: Thread) {
   }, 5000);
 }
 
-const priorSnoozePatch = (thread: Thread) =>
-  thread.snoozed_indefinitely ? { snooze_indefinitely: true }
-  : thread.snoozed_until && isSnoozed(thread) ? { snoozed_until: thread.snoozed_until }
-  : { ...WAKE_PATCH };
-
 /** Snooze with a five-second Undo toast restoring the prior snooze state. */
 export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
-  const prior = priorSnoozePatch(thread);
+  const prior = priorSnoozeOf(thread);
   await mutate("threads.update", { thread_id: thread.id, ...snoozePatch(choice) });
   const label = "indefinitely" in choice ? "Snoozed indefinitely" : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`;
   showToast(label, {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...prior }).catch(() => {}),
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...(snoozeRestorePatch(prior) ?? WAKE_PATCH) }).catch(() => {}),
   }, 5000);
 }
 
 /** Wake a snoozed thread now, with Undo back to its prior snooze. */
 export async function wakeThread(thread: Thread) {
-  const prior = priorSnoozePatch(thread);
+  const prior = priorSnoozeOf(thread);
   await mutate("threads.update", { thread_id: thread.id, ...WAKE_PATCH });
   showToast("Thread woken", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...prior }).catch(() => {}),
+    onPress: () => {
+      const restore = snoozeRestorePatch(prior);
+      if (restore) void mutate("threads.update", { thread_id: thread.id, ...restore }).catch(() => {});
+    },
   }, 5000);
 }
 
-/** The Snooze / Wake menu items: presets and indefinite (custom times are desktop for now). */
-export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void): MenuItem[] {
+/**
+ * Ask for a custom snooze time, the mobile counterpart of the desktop
+ * dialog's custom field. An unreadable value shows an error and snoozes
+ * nothing; it never silently reuses the last duration.
+ */
+export function promptCustomSnooze(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void) {
+  Alert.prompt(
+    "Snooze custom time",
+    "Try “45m”, “2 hours”, “tomorrow 9am”, or a date and time.",
+    [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Snooze",
+        onPress: (value) => {
+          const choice = parseCustomSnooze(value ?? "");
+          if (!choice) {
+            Alert.alert("That time could not be read", "Try “45m”, “2 hours”, “tomorrow 9am”, or a date and time.");
+            return;
+          }
+          void snoozeThread(thread, choice).then(refresh).catch(fail);
+        },
+      },
+    ],
+    "plain-text",
+  );
+}
+
+/** Settle with a five-second Undo toast (#47); Undo reopens and restores the pin settling cleared. */
+export async function settleThread(thread: Thread) {
+  const updated = await mutate("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) });
+  // A computer too old to record a settle answers without it; say so instead of pretending.
+  if (!updated.older_at) throw Error("Update Koko on that computer to settle threads from your phone.");
+  showToast("Thread settled", {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) }).catch(() => {}),
+  }, 5000);
+}
+
+/** Reopen a settled thread, with Undo back to settled. */
+export async function reopenThread(thread: Thread) {
+  await mutate("threads.update", { thread_id: thread.id, move_out_of_older: true });
+  showToast("Thread reopened", {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, settle: true }).catch(() => {}),
+  }, 5000);
+}
+
+/**
+ * The Snooze / Wake menu items: presets, indefinite, and a custom time.
+ * `wake: false` leaves Wake out where another control already owns it
+ * (the snooze strip's Return now).
+ */
+export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void, options: { wake?: boolean } = {}): MenuItem[] {
   const items: MenuItem[] = [];
-  if (isSnoozed(thread))
+  if (options.wake !== false && isSnoozed(thread))
     items.push({ title: `Wake (snoozed ${wakeLabel(thread)})`, icon: "bell", onPress: () => void wakeThread(thread).then(refresh).catch(fail) });
   for (const preset of SNOOZE_PRESETS)
     items.push({
@@ -163,6 +238,7 @@ export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e
       icon: "moon",
       onPress: () => void snoozeThread(thread, preset.choice(new Date())).then(refresh).catch(fail),
     });
+  items.push({ title: "Snooze custom time…", icon: "moon", onPress: () => promptCustomSnooze(thread, refresh, fail) });
   return items;
 }
 
@@ -192,7 +268,7 @@ export function threadMenuItems(
   ];
   if (!archived) items.push(...snoozeMenuItems(thread, options.refresh, fail));
   if (!archived && thread.older_at)
-    items.push({ title: "Reopen thread", icon: "tray.and.arrow.up", onPress: () => update({ move_out_of_older: true }) });
+    items.push({ title: "Reopen thread", icon: "tray.and.arrow.up", onPress: () => void reopenThread(thread).then(options.refresh).catch(fail) });
   else if (
     !archived &&
     options.older &&
@@ -203,15 +279,7 @@ export function threadMenuItems(
     items.push({
       title: "Settle thread",
       icon: "moon.zzz",
-      onPress: () => {
-        void rpc("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) })
-          .then((updated) => {
-            // A computer too old to record a settle answers without it; say so instead of pretending.
-            if (!updated.older_at) throw Error("Update Koko on that computer to settle threads from your phone.");
-            options.refresh();
-          })
-          .catch(fail);
-      },
+      onPress: () => void settleThread(thread).then(options.refresh).catch(fail),
     });
   if (!archived && thread.keep_out_of_older)
     items.push({ title: "Allow auto-settling", icon: "clock.badge.checkmark", onPress: () => update({ keep_out_of_older: false }) });
@@ -224,6 +292,14 @@ export function threadMenuItems(
       onPress: () =>
         router.push({ pathname: "/thread-tags", params: { threadId: thread.id, tags: (thread.tags ?? []).join(", ") } }),
     });
+  items.push({
+    title: "Copy reference",
+    icon: "doc.on.doc",
+    onPress: () =>
+      void Clipboard.setStringAsync(threadCopyReference(thread, machineHub().machineOfThread(thread.id) ?? undefined))
+        .then(() => showToast("Reference copied"))
+        .catch(() => showToast("Could not copy the reference")),
+  });
   items.push({ title: "Export thread", icon: "arrow.down.circle", onPress: () => void exportThread(thread) });
   items.push(
     archived

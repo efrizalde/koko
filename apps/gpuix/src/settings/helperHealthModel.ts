@@ -9,6 +9,8 @@ const FEATURE_LABEL: Record<HelperTextFeature, string> = {
   commit_messages: 'commit messages',
   pull_request_text: 'pull request text',
   thread_asides: 'side questions',
+  pal_drafts: 'Pal drafts',
+  pal_group_plans: 'Pal group plans',
 }
 
 const list = (items: string[]) =>
@@ -16,7 +18,7 @@ const list = (items: string[]) =>
 
 /** Every affected feature across the surfaced candidates, in a stable order. */
 export function affectedFeatures(candidates: HelperCandidateHealth[]): string {
-  const order: HelperTextFeature[] = ['thread_titles', 'thread_recaps', 'thread_asides', 'commit_messages', 'pull_request_text']
+  const order: HelperTextFeature[] = ['thread_titles', 'thread_recaps', 'thread_asides', 'commit_messages', 'pull_request_text', 'pal_drafts', 'pal_group_plans']
   return list(order.filter((feature) => candidates.some((c) => c.features.includes(feature))).map((f) => FEATURE_LABEL[f]))
 }
 
@@ -34,4 +36,22 @@ export function candidateLine(candidate: HelperCandidateHealth, label: (kind: st
 export function helperHealthTitle(candidates: HelperCandidateHealth[]): string {
   const features = affectedFeatures(candidates)
   return features ? `Generated ${features} need attention` : 'Generated text needs attention'
+}
+
+/**
+ * The spoken notice: the visible title and each candidate's reason and
+ * substitute, with pause seconds and failure counts left out so a refresh
+ * that only moves those numbers cannot re-announce the same notice. Empty
+ * before any notice stands; once one has stood and cleared, the recovery
+ * speaks instead of silence.
+ */
+export function helperHealthSpoken(candidates: HelperCandidateHealth[], label: (kind: string) => string, hadNotice: boolean): string {
+  if (candidates.length === 0) return hadNotice ? 'Generated text is working again.' : ''
+  const lines = candidates.map((candidate) => {
+    const parts = [candidate.reason]
+    if (candidate.paused_for_ms) parts.push('paused')
+    if (candidate.substitute) parts.push(`${label(candidate.substitute)} is generating instead`)
+    return parts.join(' · ')
+  })
+  return `${helperHealthTitle(candidates)}. ${lines.join('. ')}.`
 }

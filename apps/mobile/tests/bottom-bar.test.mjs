@@ -18,14 +18,14 @@ test("defaults show every section in order, none hidden", () => {
 
 test("a saved order survives a round trip", () => {
   const prefs = {
-    order: ["pulls", "tasks", "notes", "projects", "schedules", "activity", "usage", "sessions"],
+    order: ["pulls", "pals", "tasks", "notes", "projects", "schedules", "activity", "usage", "sessions"],
     hidden: ["usage"],
   };
   assert.deepEqual(parseBottomBarPrefs(serializeBottomBarPrefs(prefs)), prefs);
 });
 
 test("an older saved order gains newer sections at the end, shown", () => {
-  // Saved before "usage" and "sessions" existed, with usage's predecessor hidden.
+  // Saved before "pals", "usage" and "sessions" existed, with notes hidden.
   const prefs = reconcileBottomBarPrefs({
     order: ["pulls", "tasks", "notes", "projects", "schedules", "activity"],
     hidden: ["notes"],
@@ -37,6 +37,7 @@ test("an older saved order gains newer sections at the end, shown", () => {
     "projects",
     "schedules",
     "activity",
+    "pals",
     "usage",
     "sessions",
   ]);
@@ -63,8 +64,8 @@ test("garbage saved values fall back to defaults", () => {
 test("reordering moves one step and stops at the ends", () => {
   const prefs = parseBottomBarPrefs(null);
   const moved = moveBottomBarSection(prefs, "pulls", -1);
-  assert.deepEqual(moved.order.slice(0, 4), ["tasks", "notes", "pulls", "projects"]);
-  assert.equal(moveBottomBarSection(prefs, "tasks", -1), prefs);
+  assert.deepEqual(moved.order.slice(0, 5), ["pals", "tasks", "notes", "pulls", "projects"]);
+  assert.equal(moveBottomBarSection(prefs, "pals", -1), prefs);
   assert.equal(moveBottomBarSection(prefs, "sessions", 1), prefs);
 });
 
@@ -72,7 +73,7 @@ test("hiding keeps the section's place for when it returns", () => {
   let prefs = parseBottomBarPrefs(null);
   prefs = setBottomBarSectionHidden(prefs, "notes", true);
   assert.deepEqual(prefs.hidden, ["notes"]);
-  assert.equal(prefs.order[1], "notes");
+  assert.equal(prefs.order[2], "notes");
   prefs = setBottomBarSectionHidden(prefs, "notes", false);
   assert.deepEqual(prefs.hidden, []);
 });
@@ -80,26 +81,26 @@ test("hiding keeps the section's place for when it returns", () => {
 test("the bar shows the first enabled sections; the rest overflow", () => {
   const prefs = parseBottomBarPrefs(null);
   const { bar, overflow } = bottomBarLayout(prefs);
-  assert.deepEqual(bar, ["tasks", "notes"]);
-  assert.deepEqual(overflow, ["projects", "pulls", "schedules", "activity", "usage", "sessions"]);
+  assert.deepEqual(bar, ["pals", "tasks"]);
+  assert.deepEqual(overflow, ["notes", "projects", "pulls", "schedules", "activity", "usage", "sessions"]);
 });
 
 test("few enough enabled sections leave the overflow empty", () => {
   let prefs = parseBottomBarPrefs(null);
-  for (const id of ["projects", "pulls", "schedules", "activity", "usage", "sessions"])
+  for (const id of ["notes", "projects", "pulls", "schedules", "activity", "usage", "sessions"])
     prefs = setBottomBarSectionHidden(prefs, id, true);
   const { bar, overflow } = bottomBarLayout(prefs);
-  assert.deepEqual(bar, ["tasks", "notes"]);
+  assert.deepEqual(bar, ["pals", "tasks"]);
   assert.deepEqual(overflow, []);
 });
 
 test("reorder and hide are reflected in the layout immediately", () => {
   let prefs = parseBottomBarPrefs(null);
-  prefs = moveBottomBarSection(moveBottomBarSection(prefs, "pulls", -1), "pulls", -1);
-  prefs = setBottomBarSectionHidden(prefs, "tasks", true);
+  prefs = moveBottomBarSection(moveBottomBarSection(moveBottomBarSection(prefs, "pulls", -1), "pulls", -1), "pulls", -1);
+  prefs = setBottomBarSectionHidden(prefs, "pals", true);
   const { bar, overflow } = bottomBarLayout(prefs);
-  assert.deepEqual(bar, ["pulls", "notes"]);
-  assert.equal(overflow[0], "projects");
+  assert.deepEqual(bar, ["pulls", "tasks"]);
+  assert.equal(overflow[0], "notes");
 });
 
 test("hiding every customizable section leaves an empty, usable layout", () => {
@@ -116,6 +117,7 @@ test("the current section stays reachable even when hidden", () => {
   const shown = bottomBarLayout(parseBottomBarPrefs(null), "pulls");
   assert.equal(shown.overflow.filter((id) => id === "pulls").length, 1);
   assert.deepEqual(bottomBarLayout(parseBottomBarPrefs(null), "settings").overflow, [
+    "notes",
     "projects",
     "pulls",
     "schedules",

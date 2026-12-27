@@ -41,17 +41,33 @@ fn checkouts(project: &Project) -> Vec<PathBuf> {
     project.members.iter().map(|member| member_dir(&folder, &member.path)).collect()
 }
 
-/// The identity of one checkout, reusing the cached root commit when there is one.
+/// The identity of one checkout, reusing the cached root commit when there is one. A checkout whose
+/// origin cannot be read (removed, or git cannot answer for it right now) keeps its last known
+/// remote, so it still matches the name the group knows it by.
 pub(crate) async fn identity_for(path: &std::path::Path, cached: Option<&RepoIdentity>) -> RepoIdentity {
     let repo = koko_git::Repo::new(path);
     // A cached identity from before roots were listed has no `root_commits`, and a shallow clone
     // cached its cut point as a root: both are read again.
     match cached.filter(|cached| !cached.root_commits.is_empty()) {
         Some(cached) if !is_shallow(&repo).await => {
-            let remote = repo.config_get("remote.origin.url").await.and_then(|url| normalize_remote(&url));
+            let remote =
+                repo.config_get("remote.origin.url").await.and_then(|url| normalize_remote(&url)).or_else(|| cached.remote.clone());
             RepoIdentity { remote, ..cached.clone() }
         }
-        _ => identity_of(path).await,
+        _ => {
+            let mut fresh = identity_of(path).await;
+            if fresh.remote.is_none()
+                && let Some(cached) = cached.filter(|cached| {
+                    cached.remote.is_some()
+                        && (cached.roots().next().is_none()
+                            || fresh.roots().next().is_none()
+                            || cached.roots().any(|root| fresh.roots().any(|other| other == root)))
+                })
+            {
+                fresh.remote = cached.remote.clone();
+            }
+            fresh
+        }
     }
 }
 
@@ -67,13 +83,14 @@ pub async fn compute(project: &Project, cached: Option<&ProjectRepoIdentity>) ->
         };
         return ProjectRepoIdentity { repo: Some(identity).filter(|identity| !identity.is_empty()), ..Default::default() };
     }
-    // A group has no single cached root commit to reuse, so every member is read again. A member that
-    // can't be read (its folder is gone) keeps the identity it had, so the group still matches the same
-    // group on the other machines instead of turning into a project of its own.
+    // Each member reuses its own cached identity, so one whose origin cannot be read keeps its last
+    // known remote. A member that can't be read (its folder is gone) keeps the identity it had, so
+    // the group still matches the same group on the other machines instead of turning into a project
+    // of its own.
     let mut members = Vec::new();
     let mut known = BTreeMap::new();
     for (member, path) in project.members.iter().zip(&paths) {
-        let read = identity_for(path, None).await;
+        let read = identity_for(path, cached.and_then(|cached| cached.members.get(&member.path))).await;
         let identity =
             if read.is_empty() { cached.and_then(|cached| cached.members.get(&member.path)).cloned().unwrap_or_default() } else { read };
         if !identity.is_empty() {
@@ -352,5 +369,33 @@ mod tests {
         git(&a, &["remote", "set-url", "origin", "https://github.com/acme/other.git"]);
         assert!(refresh(&store, &stored).await, "a changed remote is stored");
         assert_eq!(store.project_get(p.id).unwrap().unwrap().repo.unwrap().remote.as_deref(), Some("github.com/acme/other"));
+    }
+
+    #[tokio::test]
+    async fn a_checkout_whose_origin_is_gone_keeps_its_last_known_remote() {
+        let dir = TempDir::new("repoid");
+        let a = repo(dir.path(), "a", "one", Some("https://github.com/acme/thing.git"));
+        let known = compute(&project(&a, ProjectKind::Single, vec![]), None).await.repo.unwrap();
+        git(&a, &["remote", "remove", "origin"]);
+        let cached = ProjectRepoIdentity { repo: Some(known.clone()), ..Default::default() };
+        let after = compute(&project(&a, ProjectKind::Single, vec![]), Some(&cached)).await.repo.unwrap();
+        assert_eq!(after, known, "root and last known remote both stay");
+
+        // Added before its first commit, so only the remote was known, then committed and its
+        // origin removed before anyone read it again.
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        git(&empty, &["init", "-q", "-b", "main"]);
+        git(&empty, &["remote", "add", "origin", "https://github.com/acme/empty.git"]);
+        let by_remote = compute(&project(&empty, ProjectKind::Single, vec![]), None).await.repo.unwrap();
+        assert!(by_remote.root_commit.is_none());
+        std::fs::write(empty.join("file.txt"), "first").unwrap();
+        git(&empty, &["add", "file.txt"]);
+        git(&empty, &["commit", "-q", "-m", "first"]);
+        git(&empty, &["remote", "remove", "origin"]);
+        let cached = ProjectRepoIdentity { repo: Some(by_remote), ..Default::default() };
+        let after = compute(&project(&empty, ProjectKind::Single, vec![]), Some(&cached)).await.repo.unwrap();
+        assert!(after.root_commit.is_some(), "the first commit is read");
+        assert_eq!(after.remote.as_deref(), Some("github.com/acme/empty"), "and the last known remote stays beside it");
     }
 }

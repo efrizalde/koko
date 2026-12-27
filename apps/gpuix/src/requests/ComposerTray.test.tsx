@@ -14,7 +14,7 @@ const pauseCalls: { thread_id: string; id: string; paused: boolean }[] = []
 let serverQueue: { id: string; thread_id: string; message: unknown; paused?: boolean }[] = []
 const client = {
   endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
-  info: { features: ['queue.pause.v1'] },
+  info: { features: ['queue.pause.v1', 'pals.queue.join.v1'] },
   call: (method: string, params: Record<string, string> = {}) => {
     if (method === 'queue.move') {
       moveCalls.push({ thread_id: params.thread_id, id: params.id, anchor_id: params.anchor_id })
@@ -58,6 +58,7 @@ const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(e
 
 /** Records the element tree and props, and delivers events to one element (no bubbling, as GPUIX focus events). */
 function harness() {
+  const texts = new Map<number, string>()
   const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), styles = new Map<number, Record<string, unknown>>(), parent = new Map<number, number>()
   let rootId = 0
   const detach = (id: number) => { for (const list of children.values()) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
@@ -68,6 +69,7 @@ function harness() {
       for (const [op, id, a, b] of JSON.parse(json) as [string, number, any, any][]) {
         if (op === 'createElement') { children.set(id, []); custom.set(id, {}) }
         else if (op === 'setCustomProp') custom.get(id)![a] = b
+        else if (op === 'setText') texts.set(id, String(a))
         else if (op === 'setStyle') styles.set(id, a ?? {})
         else if (op === 'appendChild') { detach(a); children.get(id)!.push(a); parent.set(a, id) }
         else if (op === 'insertBefore') { detach(a); const list = children.get(id)!; const at = list.indexOf(b); list.splice(at < 0 ? list.length : at, 0, a); parent.set(a, id) }
@@ -87,6 +89,8 @@ function harness() {
   return {
     render: (node: React.ReactNode) => { flushSync(() => root.render(node)) },
     find,
+    /** All text in the tree, joined. */
+    text: () => walk(rootId).map(id => texts.get(id) ?? '').join(' '),
     /** Every test id in tree (paint) order. */
     testIds: () => walk(rootId).map(id => custom.get(id)?.testId).filter((id): id is string => typeof id === 'string'),
     /** The nearest ancestor of `id` (itself included) with a paint transform. */
@@ -99,9 +103,17 @@ function harness() {
       }
     },
     props: (id: number) => custom.get(id) ?? {},
-    /** The nearest ancestor motion animation (a collapsing action slot), if any. */
-    motionAbove: (id: number) => { for (let at: number | undefined = id; at !== undefined; at = parent.get(at)) { const motion = custom.get(at)?.motion; if (motion?.animate?.opacity !== undefined) return motion } return undefined },
     style: (id: number) => styles.get(id) ?? {},
+    /** Nearest ancestor (itself included) carrying an explicit opacity or paint-transform reveal. */
+    revealOpacity: (id: number) => {
+      for (let at: number | undefined = id; at !== undefined; at = parent.get(at)) {
+        const transform = custom.get(at)?.paintTransform
+        if (transform?.animate?.opacity !== undefined) return transform.animate.opacity as number
+        const opacity = styles.get(at)?.opacity
+        if (typeof opacity === 'number') return opacity
+      }
+      return undefined
+    },
     isDescendant: (child: number, ancestor: number) => {
       for (let at: number | undefined = child; at !== undefined; at = parent.get(at)) if (at === ancestor) return true
       return false
@@ -226,36 +238,43 @@ test('Steer now follows the queued thread across turn and provider changes in a 
   expect(h.find('queued-a')).toBe(row)
 })
 
-test('Steer stays showing at rest on every queued row while the other actions reveal on focus', () => {
+test('queued row actions stay hidden at rest across single, attached and multi-row queues, and reveal labelled Steer on focus', () => {
   const h = harness()
   const paused = { id: 'c', thread_id: 'parent', paused: true, message: { parts: [{ type: 'text', text: 'third' }] } } as never
-  const data = queueData([queuedItem('a', 'first'), queuedItem('b', 'second'), paused])
   const threads = [{ id: 'parent', status: 'running', provider: { kind: 'codex' } }]
   const snapshot = { ...realState.getState(), threads: threads as never }
+  // Even a lone queued row hides its actions at rest, matching Background tasks and Subagents.
+  h.render(<realState.PaneProvider id="main" snapshot={snapshot}><ThemeProvider><ComposerTray data={queueData([queuedItem('solo', 'only one')])} /></ThemeProvider></realState.PaneProvider>)
+  expect(h.revealOpacity(h.find('queued-steer-solo'))).toBe(0)
+  expect(h.revealOpacity(h.find('queued-edit-solo'))).toBe(0)
+  h.fire(h.find('queued-steer-solo'), 'focus')
+  expect(h.revealOpacity(h.find('queued-steer-solo'))).toBe(1)
+  expect(h.revealOpacity(h.find('queued-edit-solo'))).toBe(1)
+  h.fire(h.find('queued-steer-solo'), 'blur')
+  expect(h.revealOpacity(h.find('queued-steer-solo'))).toBe(0)
+
+  // Multi-row + paused queue: every row hides all actions at rest, and focus reveals them with Steer labelled on the right.
+  const data = queueData([queuedItem('a', 'first'), queuedItem('b', 'second'), paused])
   h.render(<realState.PaneProvider id="main" snapshot={snapshot}><ThemeProvider><ComposerTray data={data} /></ThemeProvider></realState.PaneProvider>)
-  // No hover, no focus: Steer is not under a hidden reveal, the rest of its row is.
   for (const id of ['a', 'b']) {
-    expect(h.motionAbove(h.find(`queued-steer-${id}`))).toBeUndefined()
-    for (const action of ['move-up', 'move-down', 'edit', 'pause', 'remove']) {
-      expect(h.motionAbove(h.find(`queued-${action}-${id}`))?.animate.opacity).toBe(0)
+    for (const action of ['move-up', 'move-down', 'edit', 'pause', 'remove', 'steer']) {
+      expect(h.revealOpacity(h.find(`queued-${action}-${id}`))).toBe(0)
     }
   }
-  // Focus order is unchanged: Steer still sits between pause and remove.
   const ids = h.testIds().filter(id => id.startsWith('queued-') && id.endsWith('-b'))
-  expect(ids.indexOf('queued-pause-b')).toBeLessThan(ids.indexOf('queued-steer-b'))
-  expect(ids.indexOf('queued-steer-b')).toBeLessThan(ids.indexOf('queued-remove-b'))
-  // Keyboard focus reveals the whole row, leaving it hides the rest again.
+  expect(ids.indexOf('queued-pause-b')).toBeLessThan(ids.indexOf('queued-remove-b'))
+  expect(ids.indexOf('queued-remove-b')).toBeLessThan(ids.indexOf('queued-steer-b'))
+  expect(h.text()).toContain('Steer')
   const edit = h.find('queued-edit-b')
   h.fire(edit, 'focus')
-  expect(h.motionAbove(edit)?.animate).toEqual({ width: 26, opacity: 1 })
-  expect(h.motionAbove(h.find('queued-remove-b'))?.animate.opacity).toBe(1)
+  expect(h.revealOpacity(edit)).toBe(1)
+  expect(h.revealOpacity(h.find('queued-steer-b'))).toBe(1)
   h.fire(edit, 'blur')
-  expect(h.motionAbove(edit)?.animate).toEqual({ width: 0, opacity: 0 })
-  // A paused row has no Steer and no collapsing slots: it keeps the plain hover reveal.
+  expect(h.revealOpacity(edit)).toBe(0)
+  expect(h.revealOpacity(h.find('queued-steer-b'))).toBe(0)
+  // Paused rows omit Steer and keep the same hover reveal for the remaining actions.
   expect(h.testIds()).not.toContain('queued-steer-c')
-  expect(h.motionAbove(h.find('queued-edit-c'))).toBeUndefined()
-  // Remove keeps its slot at rest, so Steer does not move when the row reveals.
-  expect(h.motionAbove(h.find('queued-remove-b'))?.animate).toEqual({ width: 26, opacity: 0 })
+  expect(h.revealOpacity(h.find('queued-edit-c'))).toBe(0)
 })
 
 test('only pure reorders slide, and exiting rows do not count toward move boundaries', () => {
@@ -513,4 +532,29 @@ test('Pause holds one follow-up, labels it, and Resume releases it', async () =>
   again.fire(again.find('queued-pause-q2')!, 'click')
   await tick()
   expect(pauseCalls[1]).toEqual({ thread_id: 'parent', id: 'q2', paused: false })
+})
+
+test('a Pal chat offers no Steer, and a queued row says why only when it has to wait', async () => {
+  const { getState, set } = await import('../state.ts')
+  const { getPals, setPalsState } = await import('../pals/store.ts')
+  const before = { pals: getPals().pals, threads: getState().threads }
+  setPalsState({ pals: [{ id: 'pal', profile: { name: 'Vega' }, canonical_thread_id: 'parent', thread_ids: ['parent'] }] as never })
+  const show = (status: string, kind: string) => {
+    set({ threads: [{ id: 'parent', status, provider: { kind, instance: 'default' } }] as never })
+    const h = harness()
+    h.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('q1', 'one more thing')])} /></ThemeProvider>)
+    return { text: h.text(), ids: h.testIds() }
+  }
+  try {
+    const joining = show('running', 'claude-code')
+    expect(joining.ids).not.toContain('queued-steer-q1')
+    expect(joining.text).not.toContain('reads this')
+    expect(joining.ids).toContain('queued-edit-q1')
+    expect(joining.ids).toContain('queued-remove-q1')
+    expect(show('running', 'opencode').text).toContain('Vega reads this next')
+    expect(show('awaiting-approval', 'claude-code').text).toContain('Answer above and Vega reads this')
+  } finally {
+    setPalsState({ pals: before.pals })
+    set({ threads: before.threads })
+  }
 })

@@ -1,8 +1,12 @@
+import { Working } from './kit/Working.tsx'
 import { FooterActivity } from './composer/ActivitySlot.tsx'
 import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type ClipboardImage } from './composer/clipboard.ts'
+import { onComposerImage } from './composer/imageTarget.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
-import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
+import { isPdfAttachment, isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
+import { BorrowedPins } from '../../../packages/koko-client/src/borrowedPin.ts'
+import { openTab } from './tabs/open.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
 import { ComposerShortcuts } from './composer/Shortcuts.tsx'
 import { ComposerJoint, EditorTop, EditorBottom } from './composer/ComposerJoint.tsx'
@@ -27,7 +31,8 @@ import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource
 import { N } from './nav/glyphs.ts'
 import { A } from './motion/actionGlyphs.ts'
 import { activeEnvironment } from './shell/environment.ts'
-import { Tip } from './nav/overlay.tsx'
+import { ContextMenu, MenuItem, Tip } from './nav/overlay.tsx'
+import { claimEditClick, editRows, type EditAction } from './kit/editMenuModel.ts'
 import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } from './shell/persist.ts'
 // The composer (`views/Composer.tsx`, `composerPickerStyles.ts`): a 19.2px-radius
 // card with the editor on top and a footer of 28px chips (+ menu, permission
@@ -38,7 +43,7 @@ import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } 
 // `ThreadComposer` and `DraftComposer` wire it the way `views/Thread.tsx` and
 // `views/Draft.tsx` do; the pickers and data live in `src/composer/`.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, nextPastedLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
@@ -64,7 +69,6 @@ import {
   THREAD_ASIDE_FEATURE,
 } from '../../../packages/koko-client/src/types.ts'
 import { Icon } from './icons.tsx'
-import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
 import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, subscribe, useApp } from './state.ts'
@@ -92,6 +96,7 @@ import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore, sidebarDraftKeys, type StoredDraft } from './composer/drafts.ts'
 import { draftCarryTarget } from '../../../packages/koko-client/src/continueOn.ts'
+import { rekeyMessagePinSpoken } from './transcript/messagePinSpoken.ts'
 import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
@@ -119,12 +124,13 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
-import { chordMatches, commandChord, customChordClaim, isCustomized } from './nav/keybindings.ts'
+import { chordCaps, chordMatches, commandChord, customChordClaim, isCustomized, useCommandChord } from './nav/keybindings.ts'
 import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep.ts'
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
+import { clearNativeSelection, readClipboardPaste, writeClipboardText, writeClipboardTextSync } from './platform/os.ts'
+import { promptLinkHref, PROMPT_LINK_MAX } from '../../../packages/koko-client/src/promptLinks.ts'
 import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
@@ -142,7 +148,8 @@ import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
 import { MachineBadge } from './sidebar/MachineBadge.tsx'
 import { ThreadMachine } from './machines/ThreadMachine.tsx'
 import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
-import { insertedRange, newHeldSecrets, relocateHeldSecrets, scanInsertedSecrets, type SecretMatch } from './composer/secretCatcher.ts'
+import { insertedRange, newHeldSecrets, relocateHeldSecrets, scanInsertedSecrets } from './composer/secretCatcher.ts'
+import { beginHeldSecretStore, relocateHeldSecretQueue, secretStoreRegistry, secretStoreWorkspaceKey, settleHeldSecretStore, type HeldSecret } from './composer/secretQueue.ts'
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
 import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
@@ -152,7 +159,8 @@ import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret
 import { uploadMediaType } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
 import { pastedTextName, restorePastedText, scanLargePaste, withPasteToken, type LargePaste, type PasteTokenEdit } from './composer/largePaste.ts'
-import { PasteNotice } from './composer/PasteNotice.tsx'
+import { PasteNotice, PasteNoticeAnnouncer } from './composer/PasteNotice.tsx'
+import { offerPasteSpoken, pasteKeepSpoken, pasteSpokenIdentity, pasteUploadSettledSpoken, rekeyPasteSpoken } from './composer/pasteNoticeSpoken.ts'
 import { BranchNotice } from './composer/BranchNotice.tsx'
 import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
@@ -163,6 +171,8 @@ import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute,
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
+import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
+import { usePalForThread } from './pals/store.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
 import { threadCatalogKey, uncataloguedName } from './composer/modelName.ts'
@@ -170,7 +180,7 @@ import { draftProvider, draftSendAccount } from './composer/draftAccount.ts'
 import { infoOf, primaryId } from './accounts/store.ts'
 import { groupPathsKey } from './composer/groupPaths.ts'
 import { Leave, Pop, SwapOnChange, useLeavingList } from './composer/motion.tsx'
-import { Rise } from './motion/kit.tsx'
+import { DURATION, EASE, Rise } from './motion/kit.tsx'
 import { useNativeWindowSize } from './native/layout-hooks.ts'
 import { Presence } from './motion/Presence.tsx'
 import { DropHighlight } from './motion/DropHighlight.tsx'
@@ -191,6 +201,7 @@ import {
   ensureLoaded,
   assetBytes,
   assetExists,
+  pinBorrowedAssets,
   onComposerEditQueued,
   onComposerEditFromHere,
   type EditFromHereDraft,
@@ -218,6 +229,7 @@ import {
   sendToThread,
   setQueuedEditing,
   steerQueued,
+  supportsPalJoin,
   setThreadInteractionMode,
   setThreadMode,
   updateQueued,
@@ -241,6 +253,7 @@ import { pendingPermissionMode } from './requests/Activity.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
 import { rootsChoiceFor, rootsCreateParams, supportsProjectRoots } from '../../../packages/koko-client/src/projectRoots.ts'
+import { selectableProviders } from '../../../packages/koko-client/src/unifiedProviders.ts'
 
 export { COMPOSER_RADIUS }
 const DEFAULT_PLACEHOLDER = 'Type / for commands'
@@ -271,6 +284,8 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
   const pane = usePaneAccess()
   const threadId = thread.id
+  const pal = usePalForThread(threadId)
+  const palNeedsModel = !!pal && !hasExplicitPalModel(pal.profile.capabilities.model)
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
   // An accepted send counts too: its turn is still connecting and the thread
@@ -301,7 +316,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalogKey, thread.project_id, pane.frozen, catalogEpoch])
   const composerProviders = useMemo(
-    () => providers.map((status) => (status.kind === provider.kind && catalog?.key === catalogKey ? catalog.status : status)),
+    () => selectableProviders(providers, provider.kind).map((status) => (status.kind === provider.kind && catalog?.key === catalogKey ? catalog.status : status)),
     [providers, provider.kind, catalog, catalogKey],
   )
   const targetChanged = !!target && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
@@ -344,20 +359,29 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   return (
     <ComposerView
       draftKey={`thread:${threadId}`}
+      chatOnly={!!pal}
+      readOnly={palNeedsModel}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
+      workspaceMachineId={thread.machineId}
       currentThreadId={threadId}
       thread={thread}
       placeholder={
-        approval
-          ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
-          : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
-          : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
-          : running
-            ? 'Ask for follow-up changes'
-            : coordinator
-              ? `What should we work on in ${projectName ?? 'this project'}?`
-              : undefined
+        palNeedsModel
+          ? `Select a model above to wake ${pal?.profile.name || 'your Pal'} up…`
+          : approval
+            ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
+            : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
+            : isSummonedCard(approval) ? 'Choose above to continue'
+            : pal && supportsPalJoin(threadId) ? `Message ${pal.profile.name || 'your Pal'}…`
+            : 'Resolve this approval request to continue'
+            : running && !(pal && supportsPalJoin(threadId))
+              ? 'Ask for follow-up changes'
+              : pal
+                ? `Message ${pal.profile.name || 'your Pal'}…`
+                : coordinator
+                  ? `What should we work on in ${projectName ?? 'this project'}?`
+                  : undefined
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
@@ -399,12 +423,19 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const client = threadClientOrNull(threadId, thread.machineId)
         return client ? loadPickerRefusals(client, target, ownProjectId(thread), thread.provider_session_id ?? undefined) : {}
       }}
-      onReloadModels={(force) => loadCatalog(threadId, provider, ownProjectId(thread), force, thread.machineId).then(() => {})}
+      onReloadModels={async (force) => {
+        // The account catalog only updates the selected row. Refresh the other agents on this machine too.
+        const projectId = ownProjectId(thread)
+        await Promise.all([
+          loadCatalog(threadId, provider, projectId, force, thread.machineId),
+          thread.machineId ? loadMachineLists(thread.machineId, force, projectId) : loadProviders(force, projectId),
+        ])
+      }}
       onBrowseCatalog={async (next, force) => requireThreadClient(threadId, thread.machineId).call('providers.accounts.catalog', {
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch threadId={threadId} thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
+      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch threadId={threadId} machineId={thread.machineId} armedSwitchId={target?.armed_switch_id} thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
@@ -435,7 +466,7 @@ export function useDraftTarget(stayLocal = false) {
   const { providers, settings, accounts, loading: listsLoading, loaded: listsLoaded } = useMachineLists(machine.machineId)
   // The checkout the lists follow: the chosen machine's own (its path keys that machine's project accounts).
   const project = machine.remote && machine.chosen?.project ? machine.chosen.project : listed
-  const available = useMemo(() => providers.filter((p) => p.available), [providers])
+  const available = useMemo(() => selectableProviders(providers).filter((p) => p.available), [providers])
   // Never an account this machine doesn't list: after a machine switch the picker shows what the send uses.
   const provider = useMemo(
     () => draftProvider({ stored: draft.provider, available, accounts, settings, ...(project ? { projectPath: project.path } : {}) }),
@@ -475,6 +506,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   }, [status])
   const coordinator = useApp(s => s.draft.purpose === 'coordinator')
   const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
+  // Plan or Debug for the new chat (#111). A task run and the Coordinator have no create field
+  // for it, so their composer shows no picker and their thread starts in Default.
+  const interactionMode: InteractionMode = !coordinator && !extras.task && (draft.interactionMode === 'plan' || draft.interactionMode === 'debug') ? draft.interactionMode : 'default'
   // An unedited group spans every target member without needing to translate any source paths, even offline.
   const groupNeedsMapping = machine.groupPathsReady === false && draft.group?.projectId === projectId &&
     (draft.group.members !== null || Object.keys(draft.group.baseBranches).length > 0)
@@ -566,6 +600,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       draftKey={`${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`}
       placeholder={extras.placeholder ?? (coordinator ? 'Describe the outcome, constraints, and what success looks like' : undefined)}
       projectId={projectId ?? undefined}
+      workspaceProjectId={machine.chosen?.projectId ?? projectId ?? undefined}
+      workspaceMachineId={machine.machineId}
       above={tray}
       launch
       allowEmptySend={!!extras.task}
@@ -574,6 +610,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       focusRef={extras.focusRef}
       mode={mode}
       onModeChange={(m) => patchDraft({ mode: m }, pane.id)}
+      interactionMode={coordinator || extras.task ? undefined : interactionMode}
+      onInteractionModeChange={(m) => patchDraft({ interactionMode: m }, pane.id)}
       provider={provider}
       providers={providers}
       accounts={accounts}
@@ -616,7 +654,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         return client ? loadPickerRefusals(client, target, projectId ?? undefined) : {}
       }}
       onReloadModels={(force) => machine.machineId ? loadMachineLists(machine.machineId, force, machine.chosen?.projectId) : loadProviders(force, projectId ?? undefined).then(() => {})}
-      machinePicker={<>{machine.show && <MachinePicker target={machine} />}{extras.footer}</>}
+      machinePicker={<><MachinePicker target={machine} />{extras.footer}</>}
       uploadMachine={machine.remote ? machine.machineId : undefined}
       uploadWaits={machine.remote && !machine.reachable}
       agentsOn={machine.remote ? machine.chosen?.name : undefined}
@@ -720,7 +758,10 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             return
           }
           // The create runs behind the page switch and can wait on uploads: retain the
-          // draft, persisted and listed, until it answers. A reload in that window
+          // draft, persisted and listed, until it answers. A remote machine that goes away
+          // mid-create gets the chat through this machine's outbox (`createOnMachine`), and the
+          // page already open turns to waiting; a failed queue write shows "This chat could not
+          // start" there with the message kept and Retry, rather than moving the person back. A reload in that window
           // restores it whole; a dispatched turn drops it, flushed, with no duplicate.
           clearQuotedFrom()
           drafts.retain(draftKey, sentToken)
@@ -732,7 +773,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           } })
         }
         const account = draftSendAccount(draft.provider, provider).provider
-        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
+        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, interactionMode, message, quotedFrom: draft.quotedFrom ?? undefined }
         const task = extras.task
         if (task && !coordinator) {
           // `RunComposer`'s single-task send: the thread is recorded as the task's next run and the task becomes running.
@@ -830,7 +871,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
                 : mode
             const optimistic = optimisticThread({
               id: runThreadId, provider: run.provider, model: run.model, effort: run.effort,
-              permissionMode: runMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
+              permissionMode: runMode, interactionMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
               comparisonGroupId: groupId,
             })
             const thread: StateThread = target
@@ -840,6 +881,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               provider: run.provider,
               pin_account: run.pinAccount,
               permission_mode: runMode,
+              interaction_mode: interactionMode,
               model: run.model,
               effort: run.effort,
               ...draftBranchParams(true, baseBranch),
@@ -883,6 +925,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree && !freeChat, baseBranch),
@@ -900,6 +943,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree, baseBranch),
@@ -935,6 +979,8 @@ interface Attachment {
   asset?: string
   /** Its upload is gone and its bytes could not be read again: re-attach or remove it before sending (`composer/promptDraft.ts`). */
   stale?: boolean
+  /** Restored from a sent prompt: the upload is the original thread's, so draft cleanup never deletes it (`composer/promptDraft.ts`). */
+  borrowed?: boolean
 }
 
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
@@ -971,6 +1017,19 @@ subscribe(() => {
     const target = draftCarryTarget(thread)
     if (!target) continue
     const local = machineHub().localMachineId
+    // Pending pin results follow the continued thread too, even when the
+    // departed thread is not open to observe the confirmed move. Pin
+    // identities name this machine `local`, never its machine id.
+    rekeyMessagePinSpoken(
+      { machine: !thread.machineId || thread.machineId === local ? 'local' : thread.machineId, thread: thread.id },
+      { machine: target.machineId === local ? 'local' : target.machineId, thread: target.threadId },
+    )
+    // Queued paste results follow the continued thread too, even when the
+    // departed composer is not open to observe the confirmed move.
+    rekeyPasteSpoken(
+      pasteSpokenIdentity({ paneId: '', draftKey: '', threadId: thread.id, machineId: thread.machineId }),
+      pasteSpokenIdentity({ paneId: '', draftKey: '', threadId: target.threadId, machineId: target.machineId }),
+    )
     drafts.carryThread(thread.id, target.threadId, target.machineId, (attachment) => {
       // The upload lives on the machine the thread left. Naming that machine makes the continued
       // composer's machine-switch effect upload it again there; one that cannot be read back is
@@ -989,6 +1048,10 @@ export interface ComposerViewProps {
   draftKey: string
   /** Enables @ files and the skill catalog (`views/Composer.tsx` `projectId`). */
   projectId?: ProjectId
+  /** The project id on `workspaceMachineId`, when it differs from the listed `projectId` (a draft aimed at another machine). */
+  workspaceProjectId?: ProjectId
+  /** The machine that owns the thread or draft project; unset is the machine the user is at. Ids repeat across machines. */
+  workspaceMachineId?: MachineId
   currentThreadId?: string
   /** The open thread: its slash commands (`composer/commands.ts`) replace the home screen's. */
   thread?: StateThread
@@ -1048,6 +1111,8 @@ export interface ComposerViewProps {
   onEmptyDown?: () => boolean
   /** Receives a function that focuses the editor (focus comes back from the pick-up). */
   focusRef?: (focus: () => void) => void | (() => void)
+  /** Chat-only composer mode for Koko Pals: keeps only attach (+), text field, and send. */
+  chatOnly?: boolean
   /** The placeholder's entrance (the thread composer holds it while a prompt flies off the card). */
   placeholderEnter?: PaintTransformProps
   /** The machine chip of a new chat (`composer/MachinePicker.tsx`), before the agent and model chips. */
@@ -1171,21 +1236,115 @@ export function ComposerView(input: ComposerViewProps) {
   // The pasted-secret catcher (`composer/SecretCatch.tsx`): every recognized key in a paste queues here and
   // resolves one at a time from the head; while any key is held, nothing is saved as a draft or sent. The ref
   // moves with the state so a second paste landing before the next render still queues behind the first.
-  type HeldSecret = { match: SecretMatch; phase: 'detected' | 'name' }
   const [secretQueue, setSecretQueueState] = useState<HeldSecret[]>([])
   const secretCatchRef = useRef<HeldSecret[]>([])
+  const nextSecretIdRef = useRef(1)
+  // The storing head is pinned by id, never by its value. Deleting the raw
+  // text cannot drop it, advance the queue, or start the next key early.
+  const secretStoringRef = useRef<number | null>(null)
+  const secretStoreTokenRef = useRef<string | null>(null)
+  const composerInstanceRef = useRef<string | null>(null)
+  if (composerInstanceRef.current === null) composerInstanceRef.current = crypto.randomUUID()
+  const composerInstanceId = composerInstanceRef.current
+  const draftSecretWorkspace = useMemo<SecretWorkspace | null>(() => {
+    const machine_id = props.workspaceMachineId && props.workspaceMachineId !== machineHub().localMachineId ? props.workspaceMachineId : undefined
+    const workspace = props.currentThreadId
+      ? { thread_id: props.currentThreadId }
+      : (props.workspaceProjectId ?? props.projectId)
+        ? { project_id: props.workspaceProjectId ?? props.projectId }
+        : null
+    return workspace ? { ...workspace, ...(machine_id ? { machine_id } : {}) } : null
+  }, [props.currentThreadId, props.projectId, props.workspaceProjectId, props.workspaceMachineId])
+  // Once Store is pressed the workspace is pinned until that key resolves.
+  // Switching the draft machine mid-store cannot move the form, its mount
+  // registration, or the completion to the new machine: success still
+  // settles this queue and failure retries the workspace it failed on.
+  // Cancelling back to detection releases the pin.
+  const [pinnedSecretWorkspace, setPinnedSecretWorkspace] = useState<SecretWorkspace | null>(null)
+  const secretWorkspace = pinnedSecretWorkspace ?? draftSecretWorkspace
+  const secretWorkspaceKey = secretStoreWorkspaceKey(secretWorkspace)
+  // A store outlives this composer in the shared registry, keyed by workspace
+  // and held-secret token. Switching away and back remounts with an empty
+  // queue and ids restarting at 1, but still sees the pending store here.
+  // The snapshot carries the pending-speaker claim too, so the claim moving
+  // between panes re-renders even though the pending entry is unchanged.
+  const pendingSecretSnapshot = useSyncExternalStore(secretStoreRegistry.subscribe, () => {
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    return pending ? `${pending.token}:${secretStoreRegistry.pendingSpeaker(pending, composerInstanceId)}:${secretStoreRegistry.blockedSpeaker(pending, composerInstanceId)}` : ''
+  })
+  const pendingSecretStore = pendingSecretSnapshot ? secretStoreRegistry.current(secretWorkspaceKey) : null
+  const externalSecretStore = pendingSecretStore && pendingSecretStore.ownerId !== composerInstanceId ? pendingSecretStore : null
+  const pendingSecretSpeaker = secretStoreRegistry.pendingSpeaker(externalSecretStore, composerInstanceId)
+  useEffect(() => secretStoreRegistry.mount(secretWorkspaceKey, composerInstanceId), [secretWorkspaceKey, composerInstanceId])
   const setSecretQueue = (next: HeldSecret[]) => { secretCatchRef.current = next; setSecretQueueState(next) }
   const secretCatch = secretQueue[0] ?? null
+  // A name form blocked by another pane's store registers for the wait-line
+  // claim. Cancelling back to detection or leaving releases it, so the next
+  // blocked form speaks the line instead of every form speaking it at once.
+  const blockedSecretForm = externalSecretStore && secretCatch?.phase === 'name' ? externalSecretStore : null
+  useEffect(() => blockedSecretForm ? secretStoreRegistry.mountBlockedForm(blockedSecretForm, composerInstanceId) : undefined, [blockedSecretForm, composerInstanceId])
+  const speakStoreBlocked = secretStoreRegistry.blockedSpeaker(externalSecretStore, composerInstanceId)
+  // Deleting a failed key drops its head: the workspace pin goes with it, so
+  // the next held key targets the draft as it stands now.
+  useEffect(() => {
+    if (pinnedSecretWorkspace && secretCatch?.phase !== 'name') setPinnedSecretWorkspace(null)
+  }, [pinnedSecretWorkspace, secretCatch?.phase])
   const setHeadPhase = (phase: HeldSecret['phase']) => {
+    if (secretStoringRef.current !== null) return
+    if (phase === 'detected') setPinnedSecretWorkspace(null)
     const queue = secretCatchRef.current
     if (queue.length) setSecretQueue([{ ...queue[0]!, phase }, ...queue.slice(1)])
+  }
+  const setSecretStoring = (secretId: number, storing: boolean, target?: { name: string; file: string }) => {
+    if (storing) {
+      const begun = beginHeldSecretStore(secretCatchRef.current, secretStoringRef.current, secretId)
+      if (begun === null || !secretWorkspaceKey || !target) return false
+      const pending = secretStoreRegistry.begin({ workspaceKey: secretWorkspaceKey, secretId, ownerId: composerInstanceId, name: target.name, file: target.file })
+      if (!pending) return false
+      secretStoringRef.current = begun
+      secretStoreTokenRef.current = pending.token
+      setPinnedSecretWorkspace(secretWorkspace)
+      return true
+    }
+    const settled = settleHeldSecretStore(secretCatchRef.current, secretStoringRef.current, secretId, false)
+    if (!settled.accepted) return false
+    secretStoringRef.current = settled.storingId
+    secretStoreRegistry.settle(secretStoreTokenRef.current)
+    secretStoreTokenRef.current = null
+    return true
+  }
+  const secretStoreFailed = (secretId: number, line: string) => {
+    const queue = secretCatchRef.current
+    if (secretStoringRef.current !== secretId || queue[0]?.id !== secretId || queue[0].phase !== 'name') return false
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    if (!pending || pending.token !== secretStoreTokenRef.current) return false
+    // Still mounted: the form shows and speaks the failure. Gone: it lands
+    // on a toast, and the registry settles so a returned composer can retry.
+    if (secretStoreRegistry.ownerMounted(pending)) return true
+    secretStoreRegistry.settle(pending.token)
+    secretStoreTokenRef.current = null
+    toast.error(line)
+    return false
   }
   // A large paste attached as a text file (`composer/largePaste.ts`): its `@pastedN` chip stands in the draft; the notice
   // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
   type Notice = { paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit }
   const [pasteNotices, setPasteNotices] = useState<Notice[]>([])
+  // Spoken paste results wait for this exact composer: drafts by pane plus draft
+  // key, threads by machine plus thread. A confirmed move names the continued
+  // thread, so this composer and the one that opens there share the queue.
+  const pasteCarry = props.thread ? draftCarryTarget(props.thread) : null
+  const pasteIdentity = pasteSpokenIdentity({
+    paneId: pane.id,
+    draftKey: input.draftKey,
+    threadId: pasteCarry?.threadId ?? props.currentThreadId,
+    machineId: pasteCarry?.machineId ?? props.thread?.machineId ?? getPane(pane.id)?.machineId,
+  })
   const dismissPaste = (hash: string) => setPasteNotices(list => list.filter(n => n.hash !== hash))
   const cancelledPastes = useRef(new Set<string>())
+  // Keep file pressed while its upload still runs: the kept line waits for the upload,
+  // so a failure restores the text inline with no kept result to reverse.
+  const keptPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   const chatHidden = useChatHidden()
@@ -1228,6 +1387,7 @@ export function ComposerView(input: ComposerViewProps) {
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
   const stashEntries = useStashes()
+  const stashChord = useCommandChord('stash-draft')
   const registerModelPicker = useCallback(
     (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
     [props.currentThreadId],
@@ -1254,6 +1414,8 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }, [renderer, props.draftKey, props.readOnly])
   const [selection, setSelection] = useState<InputSelection>({ start: text.length, end: text.length, reversed: false, composing: false })
+  // The right-click edit menu (#177), captured at click time in source offsets, chips included.
+  const [editMenu, setEditMenu] = useState<{ x: number; y: number; value: string; start: number; end: number; composing: boolean } | null>(null)
   const readSelection = () => {
     if (!tokenEditor.current) return
     const next = tokenEditor.current.selection()
@@ -1271,8 +1433,8 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  const previewSteer = running && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  const steering = !!running && !props.chatOnly && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
+  const previewSteer = running && !props.chatOnly && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
   useEffect(() => {
     if (!previewSteer) { setSteerHeld(false); return }
     return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
@@ -1292,6 +1454,26 @@ export function ComposerView(input: ComposerViewProps) {
     drafts.keep(props.draftKey, text, attachments, quotes, editingQueued ?? undefined)
   }, [text, attachments, quotes, props.draftKey, !!secretCatch, editingQueued])
 
+  // Borrowed attachments pin their original upload on its machine (#1877),
+  // renewed whenever the draft holding them loads or changes. Removing one
+  // or clearing the draft only drops the reference; the pin lease expiring
+  // is what lets reclaim collect a file nothing else uses. The set counts as
+  // pinned only once every machine answers, and the effect reruns when a
+  // machine reconnects or the local daemon returns, so a pin that failed
+  // while a machine was away lands then instead of never.
+  const pinnedBorrowed = useRef(new BorrowedPins())
+  useEffect(() => {
+    const borrowed = attachments.filter((a) => a.borrowed)
+    const key = borrowed.map((a) => `${a.machine ?? ''}:${a.asset ?? a.id}`).sort().join(',')
+    if (!key) return
+    const byMachine = new Map<string, string[]>()
+    for (const a of borrowed) byMachine.set(a.machine ?? '', [...(byMachine.get(a.machine ?? '') ?? []), a.asset ?? a.id])
+    void pinnedBorrowed.current.ensure(key, async () => {
+      const results = await Promise.all([...byMachine].map(([machine, ids]) => pinBorrowedAssets(ids, props.currentThreadId, machine || undefined)))
+      return results.every(Boolean)
+    })
+  }, [attachments, props.currentThreadId, connected, machines])
+
   // The pasted file left (removed, or the message sent): its notice goes with it.
   useEffect(() => {
     setPasteNotices(list => {
@@ -1301,52 +1483,68 @@ export function ComposerView(input: ComposerViewProps) {
   }, [attachments])
 
   // Held keys track the text: one that was deleted or edited into something else drops alone, the rest stay
-  // held at their new ranges.
+  // held at their new ranges. A storing head stays pinned even if its raw text
+  // is deleted, so its form and failure line remain mounted until it settles.
   useEffect(() => {
     textNow.current = text
     const queue = secretCatchRef.current
     if (!queue.length) return
     const relocated = relocateHeldSecrets(queue.map(entry => entry.match), text)
-    const next = queue.flatMap((entry, index) => relocated[index] ? [{ ...entry, match: relocated[index]! }] : [])
+    const next = relocateHeldSecretQueue(queue, relocated, secretStoringRef.current)
     if (next.length !== queue.length || next.some((entry, index) => entry.match !== queue[index]!.match)) setSecretQueue(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text])
 
-  const secretWorkspace = useMemo<SecretWorkspace | null>(
-    () => props.currentThreadId ? { thread_id: props.currentThreadId } : props.projectId ? { project_id: props.projectId } : null,
-    [props.currentThreadId, props.projectId],
-  )
   const keepSecret = (send: boolean) => {
+    if (secretStoringRef.current !== null) return
     const queue = secretCatchRef.current
     const current = queue[0]
     if (!current) return
     keptSecrets.add(current.match.value)
     const rest = queue.slice(1)
+    setPinnedSecretWorkspace(null)
     setSecretQueue(rest)
     // Keeping one key never releases another: the send waits until the last held key is resolved.
     if (send && !rest.length) setTimeout(() => void submitLatest.current(), 0)
   }
   /** The key is in the file: its run in the text becomes a `$NAME` chip, which is all the agent receives. */
-  const secretStored = (stored: StoredSecret) => {
+  const secretStored = (secretId: number, stored: StoredSecret) => {
     const queue = secretCatchRef.current
     const current = queue[0]
-    // Left the form (cancelled, kept as text, switched thread): the late store
-    // must not rewrite whatever draft is here now at the old offsets.
-    if (!current || current.phase !== 'name') return
-    const located = relocateHeldSecrets(queue.map(entry => entry.match), textNow.current)[0]
-    if (!located) { setSecretQueue(queue.slice(1)); return }
-    const match = located
-    const source = textNow.current
-    const token = `$${stored.name}`
-    const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
-    const lead = match.start > 0 && !/\s/.test(source[match.start - 1]!) ? ' ' : ''
-    const trail = /\s/.test(source[match.end] ?? '') ? '' : ' '
-    setSecretQueue(queue.slice(1))
-    if (!edit(match.start, match.end, `${lead}${token}${trail}`, [reference])) {
-      setText(`${source.slice(0, match.start)}${lead}${token}${trail}${source.slice(match.end)}`)
-      focusEditor()
+    const settled = settleHeldSecretStore(queue, secretStoringRef.current, secretId, true)
+    // Only the pinned storing head can settle here. A stale completion must
+    // not rewrite or remove whatever key is at the head now.
+    if (!settled.accepted || !current) return
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    if (!pending || pending.token !== secretStoreTokenRef.current) return
+    const line = `Stored ${stored.name} in ${stored.file}${stored.gitignoreUpdated ? ' and added it to .gitignore' : ''}`
+    secretStoreRegistry.settle(pending.token)
+    secretStoreTokenRef.current = null
+    secretStoringRef.current = settled.storingId
+    setPinnedSecretWorkspace(null)
+    // The composer that started the store is gone. The key is stored, so the
+    // result lands on a toast instead of feedback nobody can see or hear.
+    if (!secretStoreRegistry.ownerMounted(pending)) {
+      toast.success(line)
+      return
     }
-    setFeedback(`Stored ${stored.name} in ${stored.file}${stored.gitignoreUpdated ? ' and added it to .gitignore' : ''}`)
+    const located = relocateHeldSecrets([current.match], textNow.current)[0]
+    setSecretQueue(settled.queue)
+    if (located) {
+      const match = located
+      const source = textNow.current
+      const token = `$${stored.name}`
+      const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
+      const lead = match.start > 0 && !/\s/.test(source[match.start - 1]!) ? ' ' : ''
+      const trail = /\s/.test(source[match.end] ?? '') ? '' : ' '
+      if (!edit(match.start, match.end, `${lead}${token}${trail}`, [reference])) {
+        setText(`${source.slice(0, match.start)}${lead}${token}${trail}${source.slice(match.end)}`)
+        focusEditor()
+      }
+    }
+    // Even when the raw key was deleted while storing, success still speaks
+    // once through this feedback line and the next held key can then open.
+    setFeedback(line)
   }
 
   // Automation: the native file picker cannot be driven, so a test run can name
@@ -1441,7 +1639,7 @@ export function ComposerView(input: ComposerViewProps) {
   const currentPrompt = (): PromptDraft => ({
     text,
     references: storeReferences(completion.snapshot()),
-    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label })),
+    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, ...(a.borrowed ? { borrowed: true } : {}) })),
     images: [],
   })
 
@@ -1498,7 +1696,20 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
-    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
+    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo, ...(s.borrowed ? { borrowed: true } : {}) }))
+
+  /** Copies a shareable prompt link for the draft text (#45). The link only prefills a draft; it never sends. Attachments and quotes stay out of the link, and the feedback says so. */
+  const copyPromptLink = () => {
+    if (secretCatchRef.current.length) { setFeedback(secretCatchRef.current.length > 1 ? 'Choose what to do with the keys first' : 'Choose what to do with the key first'); return }
+    if (!text.trim()) { setFeedback('Write a prompt first'); return }
+    void writeClipboardText(promptLinkHref({ text })).then(() => {
+      const notes = [
+        ...(text.length > PROMPT_LINK_MAX ? ['the prompt was cut to fit the link'] : []),
+        ...(attachments.length || quotes.length ? ['attachments and quotes are not in the link'] : []),
+      ]
+      setFeedback(notes.length ? `Prompt link copied, ${notes.join(', ')}` : 'Prompt link copied')
+    }).catch(() => setFeedback('Could not copy the prompt link'))
+  }
 
   /** Stashes the current draft and clears the composer. False when there is nothing to stash or the stash is full. */
   const stashCurrent = (): boolean => {
@@ -1511,8 +1722,9 @@ export function ComposerView(input: ComposerViewProps) {
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
       text,
-      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset })),
+      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset, ...(a.borrowed ? { borrowed: true } : {}) })),
       references: storeReferences(completion.snapshot()),
+      ...(quotes.length ? { quotes } : {}),
       ...(props.currentThreadId ? { threadId: props.currentThreadId } : {}),
       machine: uploadTo,
     }
@@ -1522,6 +1734,10 @@ export function ComposerView(input: ComposerViewProps) {
     setText('')
     textNow.current = ''
     setAttachments([])
+    // The chips ride the stash entry; leaving them here would strand them
+    // on the next draft and lose them on a restore elsewhere.
+    quotesNow.current = []
+    setQuotes([])
     completion.reset()
     drafts.drop(props.draftKey)
     setFeedback('Prompt stashed')
@@ -1532,10 +1748,18 @@ export function ComposerView(input: ComposerViewProps) {
   /** Restores a stash entry (it leaves the stash). A draft in the way is stashed first, so nothing is lost. */
   const restoreStash = (entry: StashEntry) => {
     if (props.readOnly) return
+    // A quote tied to another conversation stays in the stash with its
+    // prompt; dropping the chip to restore the rest would lose it silently.
+    if (entry.quotes?.some((quote) => !fitsDraft(quote))) {
+      setFeedback('That prompt has a quote for another conversation. Restore it there.')
+      return
+    }
     if (!empty && !stashCurrent()) return
     stashes.remove(entry.id)
     setStashOpen(false)
     setEditingQueued(null)
+    quotesNow.current = entry.quotes ?? []
+    setQuotes(entry.quotes ?? [])
     loadPromptDraft(
       { text: entry.text, references: entry.references, attachments: [], images: [] },
       entry.attachments.map((a) => ({ ...a, machine: a.machine ?? entry.machine })),
@@ -1643,7 +1867,7 @@ export function ComposerView(input: ComposerViewProps) {
   editFromHereLatest.current = editFromHere
   useEffect(() => onComposerEditFromHere(props.draftKey, (draft) => editFromHereLatest.current(draft)), [props.draftKey])
 
-  /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
+  /** Send oldest queued: the oldest queued follow-up goes now, steered into the running turn. */
   const sendOldestQueued = () => {
     const oldest = currentQueue()?.[0]
     if (!oldest || !props.currentThreadId) { setFeedback('No queued follow-up to send'); return }
@@ -1736,6 +1960,39 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const pasteTextRef = useRef(pasteText)
   pasteTextRef.current = pasteText
+  // Edit menu rows act through the same paths as their chords: copy and cut take the chip-aware
+  // source text, paste takes the attachment, rich-link, secret, and large-paste intake above.
+  // Paste stays enabled without a clipboard probe, since files and images paste too.
+  const openEditMenu = (e: { isRightClick?: boolean; button?: number; x?: number; y?: number; stopPropagation?: () => void }) => {
+    if (!claimEditClick(e)) return
+    const sel = tokenEditor.current?.selection()
+    const value = textNow.current
+    const start = Math.min(sel?.start ?? value.length, sel?.end ?? value.length)
+    const end = Math.max(sel?.start ?? value.length, sel?.end ?? value.length)
+    setEditMenu({ x: e.x ?? 0, y: e.y ?? 0, value, start, end, composing: !!sel?.composing })
+  }
+  const actEditMenu = (action: EditAction) => {
+    const menu = editMenu
+    setEditMenu(null)
+    if (!menu) return
+    focusEditor()
+    if (action === 'select-all') { tokenEditor.current?.select(0, textNow.current.length); readSelection(); return }
+    if (action === 'paste') {
+      if (pasteAttachments()) return
+      const at = textNow.current === menu.value ? menu : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
+      pasteText({ start: at.start, end: at.end })
+      return
+    }
+    if (textNow.current !== menu.value || menu.end <= menu.start) return
+    const selected = menu.value.slice(menu.start, menu.end)
+    const finish = () => { if (action === 'cut' && textNow.current === menu.value) edit(menu.start, menu.end, '') }
+    if (process.platform === 'darwin') {
+      try { writeClipboardTextSync(selected) } catch { setError('Unable to copy. Try the keyboard shortcut again.'); return }
+      finish()
+    } else {
+      void writeClipboardText(selected).then(finish, () => setError('Unable to copy. Try the keyboard shortcut again.'))
+    }
+  }
 
   // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
   // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
@@ -1804,6 +2061,11 @@ export function ComposerView(input: ComposerViewProps) {
 
   const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current.length || tokenEditor.current?.selection().composing) return
+    // A skill's instructions still on their way into the draft (#857): sending now would leave them out.
+    if (completion.insertingSkillText) {
+      setFeedback('The skill text is still loading. Send once it is in the draft.')
+      return
+    }
     // A typed /fork is the local command, never a message to the agent: it
     // runs (or refuses, draft intact) instead of sending.
     if (props.thread && text.trim() === '/fork' && !attachments.length && !quotes.length) {
@@ -1895,7 +2157,7 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
     try {
-      const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
+      const sendId = await props.onSend({ parts }, running ? (!props.chatOnly && delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
       // Only the sent draft is cleared. A draft typed while the send ran (this
@@ -2132,6 +2394,14 @@ export function ComposerView(input: ComposerViewProps) {
     } finally { pendingUploads.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
 
+  // The image preview's Attach region (#1662) lands here as a paste would, at the cursor, for this pane's chat.
+  const addImageNow = useRef(addClipboardImage)
+  addImageNow.current = addClipboardImage
+  useEffect(() => props.readOnly ? undefined : onComposerImage(pane.id, props.draftKey, {
+    add: (image) => void addImageNow.current(image, true),
+    focus: () => focusEditorRef.current(),
+  }), [pane.id, props.draftKey, props.readOnly])
+
   /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
   const reattach = useCallback(async (a: Attachment) => {
     const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Re-attach' })
@@ -2191,13 +2461,17 @@ export function ComposerView(input: ComposerViewProps) {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
       if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label }])
+      const settled = pasteUploadSettledSpoken({ ok: true, cancelled: cancelledPastes.current.has(hash), kept: keptPastes.current.has(hash), token: `@${label}`, bytes: paste.bytes })
+      if (settled) offerPasteSpoken(pasteIdentity, settled)
     } catch (e) {
       if (!cancelledPastes.current.has(hash)) {
         setError(problemLine(e, { action: 'attach the pasted text' }))
         dismissPaste(hash)
         setText((current) => restorePastedText(current, paste, placed.edit))
+        const settled = pasteUploadSettledSpoken({ ok: false, cancelled: false, kept: keptPastes.current.has(hash), token: `@${label}`, bytes: paste.bytes })
+        if (settled) offerPasteSpoken(pasteIdentity, settled)
       }
-    } finally { pendingUploads.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
+    } finally { pendingUploads.current.delete(hash); cancelledPastes.current.delete(hash); keptPastes.current.delete(hash); setUploading((n) => n - 1) }
   }
 
   /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
@@ -2269,6 +2543,7 @@ export function ComposerView(input: ComposerViewProps) {
     setAttachments(list => list.filter(a => a.hash !== notice.hash))
     dismissPaste(notice.hash)
     setText(current => inline ? restorePastedText(current, notice.paste, notice.edit) : withoutAttachment(current, notice.edit.token.slice(1)))
+    offerPasteSpoken(pasteIdentity, { kind: inline ? 'inline' : 'removed', token: notice.edit.token })
     focusEditor()
   }
 
@@ -2411,19 +2686,31 @@ export function ComposerView(input: ComposerViewProps) {
     () => ({ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }),
     [t.text, connected],
   )
+  const canPreviewPdf = useCallback((a: Attachment) => (
+    !!props.currentThreadId && !a.stale && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:')))
+  ), [props.currentThreadId])
+  const openPdfAttachment = useCallback((a: Attachment) => {
+    const tid = props.currentThreadId
+    if (!tid || a.stale) return
+    if (a.asset) openTab(tid, { kind: 'pdf', assetId: a.asset, name: a.name })
+    else if (a.path && !a.path.startsWith('data:')) openTab(tid, { kind: 'file', path: a.path, root: 'thread' })
+  }, [props.currentThreadId])
   /** Open the same preview from a draft token or its attachment tile. */
   const openTokenPreview = useCallback((token: string) => {
     const label = token.startsWith('@') ? token.slice(1) : token
     const target = attachments.find((a) => a.label === label)
-    if (target && !target.stale && ((target.path && target.media_type.startsWith('image/')) || isTextAttachment(target.name, target.media_type))) setTextPreviewId(target.id)
-  }, [attachments])
+    if (!target || target.stale) return
+    if (canPreviewPdf(target)) { openPdfAttachment(target); return }
+    if ((target.path && target.media_type.startsWith('image/')) || isTextAttachment(target.name, target.media_type)) setTextPreviewId(target.id)
+  }, [attachments, canPreviewPdf, openPdfAttachment])
   const footerActionsRef = useRef<ComposerFooterActions>(null as unknown as ComposerFooterActions)
   footerActionsRef.current = {
     addFiles: () => void addFiles(),
     addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
+    copyPromptLink: () => copyPromptLink(),
     openStash: () => setStashOpen(true),
-    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
+    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(stashChord ? `No stashed prompts yet, ${shortcutLabel(chordCaps(stashChord).join(''))} stashes the current draft` : 'No stashed prompts yet') },
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
@@ -2433,7 +2720,7 @@ export function ComposerView(input: ComposerViewProps) {
     registerModelPicker,
     openChange: (open) => {
       // Self-heal a stale catalog without re-probing on every open.
-      if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
+      if (!open || (!canReload && !canPickProvider) || Date.now() - lastModelRefresh.current < 60_000) return
       lastModelRefresh.current = Date.now()
       void props.onReloadModels(false).catch(() => {})
     },
@@ -2574,6 +2861,9 @@ export function ComposerView(input: ComposerViewProps) {
     <Label size={12} weight={500} color={t.text}>{String(attachmentCount)}</Label>
   </Button>, [compactAttachments, details, attachmentCount, t])
   const noticeIds = useMemo(() => new Set(notices.flatMap(n => n.file ? [n.file.id] : [])), [notices])
+  // Reference only, borrowed or fresh: no upload is deleted here. A fresh
+  // upload nobody references is reclaimed by the daemon sweep after its
+  // grace, and a borrowed one stays the original thread's file.
   const removeAttachment = useCallback((a: Attachment) => {
     setAttachments(list => list.filter(item => item.id !== a.id))
     setText(current => withoutAttachment(current, a.label))
@@ -2592,16 +2882,17 @@ export function ComposerView(input: ComposerViewProps) {
       tileNodes={tileNodes.current}
       textPreviewId={textPreviewId}
       onTextPreviewId={setTextPreviewId}
+      onPreviewPdf={props.currentThreadId ? openPdfAttachment : undefined}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment, props.currentThreadId, openPdfAttachment])
 
   // The compact strip in prompt order: ordering scans the draft, so it recomputes only when
   // the text or the attachments move, not on selection, hover or streaming renders.
   const stripItems = useMemo(() => details ? [] : inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
     remove: () => removeAttachment(a),
     label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
-    open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
-  })), [details, text, attachments, noticeIds, removeAttachment, openTokenPreview])
+    open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) || canPreviewPdf(a) ? openTokenPreview(a.label) : setShowAttachments(true),
+  })), [details, text, attachments, noticeIds, removeAttachment, openTokenPreview, canPreviewPdf])
 
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
@@ -2625,6 +2916,8 @@ export function ComposerView(input: ComposerViewProps) {
     const action = composerEscapeAction({
       composing: selection.composing,
       secretCaught: secretCatchRef.current.length > 0,
+      secretNameOpen: secretCatchRef.current[0]?.phase === 'name',
+      secretStoring: secretStoringRef.current !== null,
       editingQueued: !!editingQueuedRef.current,
       completionOpen: completion.menuOpen,
       stashOpen: stashOpen && stashEntries.length > 0,
@@ -2642,6 +2935,8 @@ export function ComposerView(input: ComposerViewProps) {
     e.preventDefault()
     e.stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
+    else if (action === 'cancel-secret-name') { setHeadPhase('detected'); focusEditor() }
+    // 'secret-storing': consumed above, the pending store is left alone.
     else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft') }
     else if (action === 'dismiss-completion') completion.onKey('escape', false)
     else if (action === 'close-stash') setStashOpen(false)
@@ -2652,7 +2947,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
-  const submitControl = <ComposerSubmit stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
+  const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
     steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
     advanceHint={props.advanceHint} compare={props.compare} hasStop={!!props.onStop} actionsRef={footerActionsRef} />
 
@@ -2663,7 +2958,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
-            : <SecretNameForm key={secretCatch.match.name} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} />)}
+            : <SecretNameForm key={secretCatch.id} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} speakStoreBlocked={speakStoreBlocked} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
@@ -2720,14 +3015,15 @@ export function ComposerView(input: ComposerViewProps) {
           }),
         }}
       >
-        <div testId="composer-editor" backdrop={legacy ? undefined : surface.editor} style={{
+        <div testId="composer-editor" backdrop={legacy && !props.chatOnly ? undefined : surface.editor} style={{
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
-          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
-          ...(!legacy && !surface.attached && { borderWidth: 1, borderColor: t.border }),
-          backgroundColor: legacy ? undefined : surface.fill,
+          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly ? 0 : COMPOSER_RADIUS,
+          ...((props.chatOnly || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
+          backgroundColor: legacy && !props.chatOnly ? undefined : surface.fill,
+          ...(props.chatOnly && props.readOnly ? { opacity: 0.5, pointerEvents: 'none' as const } : {}),
         }}>
-          {surface.attached && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
+          {surface.attached && !props.chatOnly && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}
           {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
@@ -2737,16 +3033,17 @@ export function ComposerView(input: ComposerViewProps) {
             {/* Four compact rows. Larger batches scroll independently of the editor. */}
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
               {/* A pending paste notice always shows, compact tray or not: the conversion is never silent and the inline undo stays one click away. Its file is left out of the strip and tray above, so it has one row and one remove control. */}
+              <PasteNoticeAnnouncer identity={pasteIdentity} />
               {notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
                 onPreview={file ? () => setTextPreviewId(file.id) : undefined}
                 onInline={() => finishPaste(notice, true)}
-                onKeep={() => { dismissPaste(notice.hash); focusEditor() }}
+                onKeep={() => { dismissPaste(notice.hash); const kept = pasteKeepSpoken(pendingUploads.current.has(notice.hash), notice.edit.token); if (kept) offerPasteSpoken(pasteIdentity, kept); else keptPastes.current.add(notice.hash); focusEditor() }}
                 onRemove={() => finishPaste(notice, false)} />)}
               {attachmentTray}
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, minWidth: 0 }}>
-              {!legacy && addControl}
-              <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
+              {(!legacy || props.chatOnly) && addControl}
+              <div onAuxClick={openEditMenu} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
                 {!text && (
                   <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
                     <Label color={legacy ? muted(t, 0.4) : t.textSecondary} lineHeight={LINE_HEIGHT} truncate>
@@ -2789,7 +3086,7 @@ export function ComposerView(input: ComposerViewProps) {
                       if (hits.length) {
                         const queue = secretCatchRef.current
                         const fresh = newHeldSecrets(queue.map(entry => entry.match), hits, keptSecrets)
-                        if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ match, phase: 'detected' as const }))])
+                        if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ id: nextSecretIdRef.current++, match, phase: 'detected' as const }))])
                       }
                       // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
                       // when both apply, IME composition text is never converted, and the paste-inline shortcut stays inline.
@@ -2835,7 +3132,8 @@ export function ComposerView(input: ComposerViewProps) {
                     // its ordinary key notification into a completion or send.
                     if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return
                     // A caught key: ↵ goes to the name form (the message is not sent: a key must not go out by habit), ⌘↵ keeps it
-                    // as text and sends, Esc keeps it as text.
+                    // as text and sends, Esc keeps it as text from detection or cancels the name form back to detection.
+                    // While a store is pending, neither chord keeps the raw key as text.
                     const caught = secretCatchRef.current[0]
                     if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
                     if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
@@ -2843,29 +3141,53 @@ export function ComposerView(input: ComposerViewProps) {
                       if (secretWorkspace) setHeadPhase('name')
                       return
                     }
-                    if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
+                    if (caught && e.key === 'escape') {
+                      e.preventDefault()
+                      if (secretStoringRef.current === null) {
+                        if (caught.phase === 'name') setHeadPhase('detected')
+                        else keepSecret(false)
+                      }
+                      return
+                    }
                     // Esc leaves a queued edit: the text stays as a normal draft.
                     if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
-                    // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
-                    // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
-                    if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
-                      const key = (e.key ?? '').toLowerCase()
-                      if (key === 's') { e.preventDefault(); stashCurrent(); return }
-                      if (key === 'e') {
-                        e.preventDefault()
-                        const last = currentQueue()?.at(-1)
-                        if (last) editQueuedItem(last)
-                        else setFeedback('No queued follow-up to edit')
-                        return
-                      }
-                      if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
+                    // Stash (`composer/stash.ts`): ⌘⇧S by default, rebindable in Settings › Keyboard (#35).
+                    // Never during IME composition; a bare hand-edited chord does not steal typing, and
+                    // the shipped default yields to an explicit binding on the same chord.
+                    const stash = commandChord('stash-draft')
+                    if (stash && chordMatches(stash, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (stash.mod || stash.ctrl || stash.alt || stash.key.length > 1)
+                      && (isCustomized('stash-draft') || !customChordClaim(e, ['stash-draft']))) {
+                      e.preventDefault(); stashCurrent(); return
+                    }
+                    // Queued editing: ⌘⇧E by default, rebindable in Settings › Keyboard (#35). Never during
+                    // IME composition; a bare hand-edited chord does not steal typing, and the shipped
+                    // default yields to an explicit binding on the same chord.
+                    const editQueued = commandChord('edit-newest-queued')
+                    if (editQueued && chordMatches(editQueued, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (editQueued.mod || editQueued.ctrl || editQueued.alt || editQueued.key.length > 1)
+                      && (isCustomized('edit-newest-queued') || !customChordClaim(e, ['edit-newest-queued']))) {
+                      e.preventDefault()
+                      const last = currentQueue()?.at(-1)
+                      if (last) editQueuedItem(last)
+                      else setFeedback('No queued follow-up to edit')
+                      return
+                    }
+                    // Send oldest queued: ⌘⇧↵ by default, rebindable in Settings › Keyboard (#35). Never
+                    // during IME composition; a bare hand-edited chord does not steal typing, and the shipped
+                    // default yields to an explicit binding on the same chord.
+                    const sendOldest = commandChord('send-oldest-queued')
+                    if (sendOldest && chordMatches(sendOldest, e) && !props.readOnly && !tokenEditor.current?.selection().composing
+                      && (sendOldest.mod || sendOldest.ctrl || sendOldest.alt || /^f\d+$/.test(sendOldest.key))
+                      && (isCustomized('send-oldest-queued') || !customChordClaim(e, ['send-oldest-queued']))) {
+                      e.preventDefault(); sendOldestQueued(); return
                     }
                     // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
                     // running it is send-and-advance (#256): send, then move to the next thread (or start this chat in
                     // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
                     if (isAdvanceKey(e.key, e.modifiers)) {
                       e.preventDefault()
-                      void submit(running ? 'steer' : 'queue', !running)
+                      void submit(running && !props.chatOnly ? 'steer' : 'queue', !running)
                       return
                     }
                     if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
@@ -2893,8 +3215,16 @@ export function ComposerView(input: ComposerViewProps) {
                   theme={editorTheme}
                   style={editorStyle}
                 />
+                {editMenu && (
+                  <ContextMenu at={editMenu} priority={9} width={192} testId="composer-edit-menu" onClose={() => setEditMenu(null)}>
+                    {editRows({ value: editMenu.value, start: editMenu.start, end: editMenu.end, disabled: !!props.readOnly || (!!props.launch && sending) || editMenu.composing }).map(row => (
+                      <MenuItem key={row.action} id={row.action} label={row.label} shortcut={row.shortcut} disabled={row.disabled}
+                        testId={`composer-edit-${row.action}`} onSelect={() => actEditMenu(row.action)} />
+                    ))}
+                  </ContextMenu>
+                )}
               </div>
-              {!legacy && submitControl}
+              {(!legacy || props.chatOnly) && submitControl}
             </div>
             {editingQueued && (
               <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
@@ -2905,7 +3235,8 @@ export function ComposerView(input: ComposerViewProps) {
                 <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
               </div>
             )}
-            {feedback && !error && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
+            {externalSecretStore && secretCatch?.phase !== 'name' && <div testId="secret-store-pending" {...(pendingSecretSpeaker ? { role: 'status', 'aria-label': `Storing ${externalSecretStore.name} in ${externalSecretStore.file}` } : {})}><Label color={muted(t, 0.6)} size={12}>{`Storing ${externalSecretStore.name} in ${externalSecretStore.file}…`}</Label></div>}
+            {feedback && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
             {error && (
               <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>
                 <Label color={t.red} size={12} lineHeight={16}>
@@ -2915,6 +3246,7 @@ export function ComposerView(input: ComposerViewProps) {
             )}
           </div>
         </div>
+        {!props.chatOnly && (
         <ComposerFooter
           legacyControls={legacy ? { add: addControl, submit: submitControl } : undefined}
           attached={surface.attached}
@@ -2962,6 +3294,7 @@ export function ComposerView(input: ComposerViewProps) {
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
+        )}
       </div>
     </div>
   )
@@ -2973,6 +3306,7 @@ interface ComposerFooterActions {
   addFiles: () => void
   addFolder: () => void
   stashCurrent: () => void
+  copyPromptLink: () => void
   openStash: () => void
   toggleStash: () => void
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
@@ -3002,6 +3336,7 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const stashChord = useCommandChord('stash-draft')
   const clipboardSend = sendTargets(machines)
   const clipboardPaste = clipboardSources(machines)
   return (
@@ -3021,7 +3356,10 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
     </PickerItem>
     <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
       <Label color={t.text}>Stash prompt</Label>
-      <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+      {stashChord && <Label color={muted(t, 0.6)} size={12}>{shortcutLabel(chordCaps(stashChord).join(''))}</Label>}
+    </PickerItem>
+    <PickerItem id="copy-prompt-link" testId="copy-prompt-link" icon={A.copyReference} motion="copyReference" disabled={empty || readOnly} onSelect={() => actionsRef.current.copyPromptLink()}>
+      <Label color={t.text}>Copy prompt link</Label>
     </PickerItem>
     {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" icon={G.stash} motion="stashList" onSelect={() => actionsRef.current.openStash()}>
       <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>
@@ -3044,7 +3382,8 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   )
 })
 
-const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+export const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+  chatOnly?: boolean
   running: boolean
   starting: boolean
   sending: boolean
@@ -3061,8 +3400,9 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const palSend = !!chatOnly && running && !starting && !stopping && (canSend || sending)
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-    {running && canSteer !== undefined && (
+    {!chatOnly && running && canSteer !== undefined && (
       <RunningControls
         showLabel={showLabel}
         sending={sending}
@@ -3081,7 +3421,17 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
         </div>
       </Tip>
     )}
-    <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    <SendButton
+      running={running && !starting && !palSend}
+      stopping={stopping}
+      sending={sending || starting}
+      canSend={canSend}
+      steering={palSend ? false : steering}
+      disabledReason={disabledReason}
+      advanceHint={palSend ? undefined : advanceHint}
+      onSubmit={() => actionsRef.current.submit(palSend ? 'queue' : undefined)}
+      onStop={hasStop ? () => actionsRef.current.stop() : undefined}
+    />
   </div>
 })
 
@@ -3269,31 +3619,25 @@ const ComposerFooter = memo(function ComposerFooter({
 export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
-  const colors = running ? c.destructive : inactive ? c.disabled : c.send
+  const tone = running ? 'destructive' : inactive ? 'disabled' : 'send'
+  const colors = c[tone]
   const glyph = colors.fg
   const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
     <Tip label={label}>
-      <RoundButton fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
-        {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
+      <RoundButton tone={tone} fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
+        {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the busy ring. */}
         <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
-          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon set="current" source={G.stopOutline} size={16} color={glyph} /> : <Icon set="current" name="send" size={20} color={glyph} />}
+          {stopping || sending ? <Spinner size={16} color={glyph} label={stopping ? 'Stopping' : 'Sending'} /> : running ? <Icon set="current" source={G.stopOutline} size={16} color={glyph} /> : <Icon set="current" name="send" size={20} color={glyph} />}
         </SwapOnChange>
       </RoundButton>
     </Tip>
   )
 }
 
-/** `#rrggbb` or `rgb(r, g, b)` as a tuple (the loader's dot colour on the ink button). */
-function rgbOf(color: string): [number, number, number] {
-  const hex = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i)
-  if (hex) return [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16), parseInt(hex[3]!, 16)]
-  const [r = 0, g = 0, b = 0] = (color.match(/[\d.]+/g) ?? []).map(Number)
-  return [r, g, b]
-}
-
-function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
+function RoundButton({ children, tone, fill, motion, disabled, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
+  tone: 'destructive' | 'disabled' | 'send'
   motion: IconMotion
   disabled?: boolean
   fill: string
@@ -3314,6 +3658,14 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
   const [focused, setFocused] = useState(false)
   // `surfaceMode === "split" && "!size-7"`: 28px in a split pane.
   const size = usePaneCompact() ? 28 : 30
+  const fillTransition = { duration: DURATION.quick, ease: [...EASE.out] as [number, number, number, number] }
+  const fillLayer = (key: 'disabled' | 'destructive' | 'send') => (
+    <div
+      key={key}
+      paintTransform={{ initial: false, animate: { opacity: tone === key ? 1 : 0 }, transition: fillTransition, retain: true }}
+      style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: size / 2, backgroundColor: c[key].bg, pointerEvents: 'none' }}
+    />
+  )
   return (
     <div
       testId={testId}
@@ -3329,6 +3681,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
       onKeyDown={onKeyDown}
       paintTransform={iconMotionTransform && hoverPressTransform(hover && !disabled, !disabled)}
       style={{
+        position: 'relative',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -3336,18 +3689,21 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
         height: size,
         borderRadius: size / 2,
         flexShrink: 0,
-        backgroundColor: fill,
+        backgroundColor: PATCHED_NATIVE ? undefined : fill,
         cursor: disabled ? 'default' : 'pointer',
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}
     >
+      {PATCHED_NATIVE && fillLayer('disabled')}
+      {PATCHED_NATIVE && fillLayer('destructive')}
+      {PATCHED_NATIVE && fillLayer('send')}
       <div paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
     </div>
   )
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void }) {
+export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId, onPreviewPdf }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void; onPreviewPdf?: (a: Attachment) => void }) {
   const t = useTheme()
   const g = useGlass()
   const renderer = useGpuixRequired()
@@ -3415,12 +3771,12 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
           ) : (
             <div
               testId={`attachment-${a.label}`}
-              {...(isTextAttachment(a.name, a.media_type) && !a.stale ? {
+              {...(!a.stale && (isTextAttachment(a.name, a.media_type) || (!!onPreviewPdf && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:'))))) ? {
                 role: 'button',
                 tabIndex: 0,
                 'aria-label': `Preview ${a.name}`,
-                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setPreviewId(a.id) },
-                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setPreviewId(a.id) },
+                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; if (onPreviewPdf && isPdfAttachment(a.name, a.media_type)) onPreviewPdf(a); else setPreviewId(a.id) },
+                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') { if (onPreviewPdf && isPdfAttachment(a.name, a.media_type)) onPreviewPdf(a); else setPreviewId(a.id) } },
               } : {})}
               style={{
                 position: 'relative',
@@ -3438,7 +3794,7 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
                 borderWidth: 1,
                 borderColor: a.stale ? t.red : t.borderLight,
                 backgroundColor: raisedFill(g, t.variant === 'dark' ? t.composer : '#ffffff'),
-                cursor: isTextAttachment(a.name, a.media_type) && !a.stale ? 'pointer' : undefined,
+                cursor: !a.stale && (isTextAttachment(a.name, a.media_type) || (!!onPreviewPdf && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:'))))) ? 'pointer' : undefined,
                 // Dimmed while it uploads again to the machine the chat moved to, beside "Uploading…".
                 opacity: moving?.has(a.id) ? 0.5 : 1,
               }}
@@ -3467,10 +3823,7 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
       ))}
       {uploading > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 4, paddingRight: 4, height: 24 }}>
-          <MatrixLoader />
-          <Label color={t.textSecondary} size={12}>
-            Uploading…
-          </Label>
+          <Working mark="upload" size={12} label="Uploading" />
         </div>
       )}
       {open && expanded && <ImageViewer key={open.id} testId="attachment-lightbox" src={open.path} label={open.name} from={expanded.from} source={() => tileSource(open.id)} onClose={() => { setExpanded(null); onPreviewClose?.() }} />}

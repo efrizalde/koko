@@ -24,6 +24,7 @@ import type { ContentPart } from "../state/protocol";
 import { IconButton, T } from "../ui/primitives";
 import { space, useTheme } from "../ui/theme";
 import { AttachmentTextBody } from "./AttachmentTextPreview";
+import { PdfViewerBody } from "./PdfViewer";
 import { LightboxImage } from "./Lightbox";
 import { imageSource, thumbnailSource } from "./MessagePart";
 
@@ -119,6 +120,8 @@ export function AttachmentPreviewPager({
             />
             {part.type === "attachment" ? (
               <DownloadButton name={part.name} assetId={part.asset_id} owner={{ threadId }} />
+            ) : part.type === "media" && item.kind === "pdf" ? (
+              <DownloadButton name={item.name} assetId={part.media.hash} owner={{ threadId }} />
             ) : (
               <DownloadButton name={item.name} image={imageSource(part, localUriFor(item.partIndex), { threadId })} />
             )}
@@ -137,6 +140,14 @@ export function AttachmentPreviewPager({
                 canPageNext={current < items.length - 1}
               />
             </View>
+          ) : item.kind === "pdf" && (part.type === "attachment" || part.type === "media") ? (
+            <PdfViewerBody
+              key={item.partIndex}
+              threadId={threadId}
+              assetId={part.type === "attachment" ? part.asset_id : part.media.hash}
+              name={item.name}
+              owner={{ threadId }}
+            />
           ) : part.type === "attachment" ? (
             <GestureDetector gesture={textSwipe}>
               <View style={{ flex: 1 }}>

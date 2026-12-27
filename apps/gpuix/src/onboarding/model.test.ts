@@ -67,11 +67,11 @@ describe('status line (SPEC §3d)', () => {
     expect(statusLine(states({ 'claude-code': 'disabled', codex: 'missing' }), null, mac)).toBe('Enable or install an agent to continue. Click one to start.')
   })
   test('one ready, one to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'signin', cursor: 'missing' }), 'claude-code', mac)).toBe('Claude Code is ready. Sign in to Codex to use both, side by side.'))
-  test('one ready, three to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'signin', cursor: 'unknown', antigravity: 'signin' }), 'claude-code', mac)).toBe('Claude Code is ready. Sign in to Codex, Cursor, and Antigravity to use them all, side by side.'))
+  test('one ready, three to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'signin', 'grok-build': 'unknown', antigravity: 'signin' }), 'claude-code', mac)).toBe('Claude Code is ready. Sign in to Codex, Grok Build, and Antigravity to use them all, side by side.'))
   test('an agent without models is never something to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', omp: 'models', opencode: 'missing' }), 'claude-code', mac)).toBe('Claude Code is ready. Add more agents anytime to use them side by side.'))
   test('one ready, nothing to sign in to', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'missing', pi: 'missing' }), 'claude-code', mac)).toBe('Claude Code is ready. Add more agents anytime to use them side by side.'))
   test('two ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready' }), 'claude-code', mac)).toBe('You can use Claude Code and Codex side by side. New chats start with Claude Code.'))
-  test('three or more ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready', cursor: 'ready', pi: 'ready' }), 'claude-code', mac)).toBe('All 4 agents are ready to use side by side. New chats start with Claude Code.'))
+  test('three or more ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready', 'grok-build': 'ready', pi: 'ready' }), 'claude-code', mac)).toBe('All 4 agents are ready to use side by side. New chats start with Claude Code.'))
   test('the default is the user pick, not the first ready', () => expect(statusLine(states({ 'claude-code': 'ready', codex: 'ready' }), 'codex', mac)).toContain('New chats start with Codex.'))
   test('the button never names a harness', () => {
     expect(continueLabel(0)).toBe('Continue')
@@ -139,7 +139,7 @@ describe('window material', () => {
   const base = normalizeVariantMaterial({})
   test('the options map to VariantMaterial', () => {
     expect(materialPatch('solid', 'darwin')).toEqual({ material: 'solid' })
-    expect(materialPatch('sidebar', 'darwin')).toEqual({ material: 'translucent', sidebarOpacity: 90, contentOpacity: 100, lastContentOpacity: 90, surfaceOpacity: null, blur: BLUR_MAX })
+    expect(materialPatch('sidebar', 'darwin')).toEqual({ material: 'translucent', sidebarOpacity: 80, contentOpacity: 100, lastContentOpacity: 90, surfaceOpacity: null, blur: BLUR_MAX })
     expect(materialPatch('full', 'darwin')).toEqual({ material: 'translucent', sidebarOpacity: 85, contentOpacity: 85, surfaceOpacity: 60, blur: BLUR_MAX })
   })
   test('Translucent sidebar is exactly the shipped default, so picking it on a fresh install changes nothing', () => {
@@ -188,7 +188,7 @@ describe('window material', () => {
   })
   test('a value still at its default reads Default or Auto', () => {
     const d = applyMaterialPatch(base, materialPatch('sidebar', 'darwin'))
-    expect(materialSummary(d, null)).toBe('Sidebar 90% · Content 100% · Elements Default · Blur 100%')
-    expect(materialSummary({ ...d, blur: null }, null)).toBe('Sidebar 90% · Content 100% · Elements Default · Blur Auto')
+    expect(materialSummary(d, null)).toBe('Sidebar 80% · Content 100% · Elements Default · Blur 100%')
+    expect(materialSummary({ ...d, blur: null }, null)).toBe('Sidebar 80% · Content 100% · Elements Default · Blur Auto')
   })
 })

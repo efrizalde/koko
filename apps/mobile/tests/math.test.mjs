@@ -19,6 +19,17 @@ test("display formulas split out, blank lines inside included, source kept for c
   assert.equal(texToUnicode(segments[1].tex.split("\n")[1]), "a+b");
 });
 
+test("a bare TeX environment splits out whole, source kept for copy", () => {
+  const env = "\\begin{aligned}\nx &= y \\\\\n&= z\n\\end{aligned}";
+  assert.deepEqual(splitMath(`Before\n\n${env}\n\nAfter`), [
+    { kind: "markdown", text: "Before\n" },
+    { kind: "math", tex: env, source: env, fence: false },
+    { kind: "markdown", text: "\nAfter" },
+  ]);
+  assert.equal(hasMath(env), true);
+  assert.equal(hasMath("\\begin{itemize}\\item x\\end{itemize}"), false);
+});
+
 test("math fences typeset; other fences and prices stay literal", () => {
   assert.deepEqual(splitMath("```math\nx^2\n```"), [
     { kind: "math", tex: "x^2", source: "x^2", fence: true },
@@ -46,6 +57,20 @@ test("display math nested in a blockquote or list item splits out; an alert keep
   assert.deepEqual(splitMath("$$x$$").map((s) => s.kind), ["math"]);
 });
 
+test("a bare TeX environment in a blockquote splits out whole; an alert keeps it", () => {
+  const env = "\\begin{aligned}\nx &= y\n\\end{aligned}";
+  const quoted = env.split("\n").map((line) => `> ${line}`).join("\n");
+  assert.deepEqual(splitMath(`> intro\n${quoted}\n> after`), [
+    { kind: "markdown", text: "> intro" },
+    { kind: "math", tex: env, source: env, fence: false },
+    { kind: "markdown", text: "> after" },
+  ]);
+  const alert = `> [!NOTE]\n${quoted}`;
+  assert.deepEqual(splitMath(alert), [{ kind: "markdown", text: alert }]);
+  const unclosed = "> \\begin{aligned}\n> x";
+  assert.deepEqual(splitMath(unclosed), [{ kind: "markdown", text: unclosed }]);
+});
+
 test("a same-line nested formula leaves no empty quote or bullet row", () => {
   assert.deepEqual(splitMath("> $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
   assert.deepEqual(splitMath("- $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
@@ -53,6 +78,14 @@ test("a same-line nested formula leaves no empty quote or bullet row", () => {
     splitMath("> - $$x$$ tail").map((s) => (s.kind === "math" ? `math:${s.tex}` : `md:${s.text}`)),
     ["math:x", "md:>   tail"],
   );
+});
+
+test("an environment inside an inline formula reads as its rows", () => {
+  assert.equal(
+    rewriteInlineMath("so $\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$ holds"),
+    "so `(a, b; c, d)` holds",
+  );
+  assert.equal(texToUnicode("\\underbrace{a+b}_{s}"), "(a+b)ₛ");
 });
 
 test("accent and argument commands keep their argument in inline math", () => {
@@ -79,4 +112,12 @@ test("the typeset page uses the desktop's MathJax, the theme ink and the reader'
   assert.ok(page.includes("color:rgb(30, 30, 30);font-size:19.6px"));
   assert.ok(page.includes(`maxBuffer:${MATH_SOURCE_LIMIT}`));
   assert.ok(page.includes("MathJax.svgStylesheet()"), "hides the assistive copy of each formula");
+});
+
+test("inline font and labelled arrow commands read instead of gluing", () => {
+  assert.equal(texToUnicode("\\mathfrak{g} \\oplus \\mathscr{L}"), "g ⊕ ℒ");
+  assert.equal(texToUnicode("\\bigcup_{i=1}^n A_i"), "⋃ᵢ₌₁ⁿ Aᵢ");
+  assert.equal(texToUnicode("x \\xrightarrow{f} y"), "x →ᶠ y");
+  assert.equal(rewriteInlineMath("so $\\mathfrak{g}$ holds"), "so `g` holds");
+  assert.equal(rewriteInlineMath("costs $5 and $10"), "costs $5 and $10");
 });

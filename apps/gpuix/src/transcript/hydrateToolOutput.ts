@@ -28,6 +28,8 @@ interface Entry {
   session: unknown
   environment: unknown
   wantStream: boolean
+  /** A background read nobody asked to see (a delegation row naming its child): a failure stays quiet. */
+  quiet: boolean
   done: boolean
   resolve: () => void
   promise: Promise<void>
@@ -73,21 +75,30 @@ function applyResult(current: HydrateToolBlock, result: ThreadsToolOutputResult,
 export class ToolOutputHydrator {
   private readonly reads = new DeferredReads(4)
   private readonly entries = new Map<string, Entry>()
+  /** Quiet reads that already failed in this session, by entry key: a row remounting must not fetch again. */
+  private readonly quietFailed = new Map<string, { session: unknown; environment: unknown }>()
   private pending = new Map<ThreadId, Completion[]>()
   private frameCancel: (() => void) | undefined
 
   constructor(private readonly deps: ToolOutputHydrationDeps) {}
 
-  hydrate(threadId: ThreadId, block: HydrateToolBlock): Promise<void> {
+  hydrate(threadId: ThreadId, block: HydrateToolBlock, options?: { quiet?: boolean }): Promise<void> {
     if (!block.outputOmitted && !block.streamOmitted) return Promise.resolve()
     if (!this.deps.open(threadId)) return Promise.resolve()
     const session = this.deps.session(threadId)
     const environment = this.deps.environment()
     const key = entryKey(threadId, block.call.id, block.seq)
+    const failed = this.quietFailed.get(key)
+    if (failed && failed.session === session && failed.environment === environment) {
+      // Once per call for a quiet read. A reader who opens the result still gets a fresh read, with its error.
+      if (options?.quiet) return Promise.resolve()
+      this.quietFailed.delete(key)
+    }
     const existing = this.entries.get(key)
     if (existing) {
       if (existing.session === session && existing.environment === environment) {
         if (block.streamOmitted) existing.wantStream = true
+        if (!options?.quiet) existing.quiet = false
         return existing.promise
       }
       // A reopened or replaced thread must not join the old session's read.
@@ -102,6 +113,7 @@ export class ToolOutputHydrator {
       session,
       environment,
       wantStream: !!block.streamOmitted,
+      quiet: !!options?.quiet,
       done: false,
       resolve,
       promise,
@@ -132,8 +144,13 @@ export class ToolOutputHydrator {
     try {
       result = await this.deps.fetch(entry.threadId, current, open.lastSeq, includeStream)
     } catch (error) {
+      const current = entry.environment === this.deps.environment() && entry.session === this.deps.session(entry.threadId)
+      if (current && entry.quiet) {
+        this.quietFailed.set(entry.key, { session: entry.session, environment: entry.environment })
+        while (this.quietFailed.size > 512) this.quietFailed.delete(this.quietFailed.keys().next().value!)
+      }
       this.finish(entry)
-      if (entry.environment === this.deps.environment() && entry.session === this.deps.session(entry.threadId)) this.deps.report(error)
+      if (current && !entry.quiet) this.deps.report(error)
       return
     }
     if (!valid()) { this.finish(entry); return }

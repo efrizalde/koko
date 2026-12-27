@@ -133,7 +133,8 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
     if (!isFree && !logical) return SOLO;
     const choices = machineChoices({ machines: view.machines, project: logical });
     const key = machineMemoryKey(logical);
-    // Balancing inputs: which machines can run the chosen model, and how busy each one is. The
+    // Which machines can run the chosen model, and how busy each one is. Eligibility counts with
+    // balancing off too, so a default known to lack an account does not strand the new thread. The
     // phone reads providers per machine but accounts only on its own computer, so another
     // machine's eligibility is known-no or unknown, never a guessed yes.
     const eligibility = new Map<MachineId, Eligibility>();
@@ -163,6 +164,7 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
     const resolved = resolveTarget(choices, {
       manual: manualPicks[key] ?? null,
       remembered: remembered ?? null,
+      eligibility,
       ...(prefs.enabled ? { balance: { prefs, eligibility, load } } : {}),
     });
     const chosen = resolved.choice;

@@ -140,6 +140,12 @@ export const N = {
   statusFailed: glyph('octagon-x'),
   statusMonitoring: glyph('radar-02'),
   statusUnread: glyph('inbox-unread'),
+  /** Onboarding terminal login: code brackets, not the command palette mark. */
+  terminalLogin: glyph('terminal'),
+  /** Onboarding tell agents about Koko: a square info mark, not the agent robot. */
+  tellAgents: glyph('information-square'),
+  /** Onboarding auto-update agent CLIs: a package, not the export download. */
+  autoUpdateClis: glyph('package'),
   zoomIn: glyph('zoom-in'),
   zoomOut: glyph('zoom-out'),
   actualSize: glyph('search-focus'),

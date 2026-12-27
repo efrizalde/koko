@@ -1,7 +1,7 @@
 // How a client shows the Coordinator's notes as history and its project map: the section a
 // note sits in, the quiet line under a stale or undated one, a retired claim, and the map's
 // header and rows. Pure and locale-free, so every client words these the same way.
-import type { NoteCategory, NoteSummary, ProjectMap, ProjectMapChange } from "./types.ts";
+import type { NoteCategory, NoteSummary, ProjectMap, ProjectMapChange, Thread } from "./types.ts";
 
 export type NoteGroupKey = NoteCategory | "other" | "undated";
 
@@ -40,6 +40,16 @@ export const NOTES_HISTORY_COPY = {
 } as const;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** Who wrote a note: you, the Coordinator, the writing thread, or an agent. */
+export function noteAuthor(
+  note: Pick<NoteSummary, "created_by_thread">,
+  threads: readonly Pick<Thread, "id" | "title" | "coordinator_project_id">[],
+): string {
+  if (!note.created_by_thread) return "You";
+  const thread = threads.find((item) => item.id === note.created_by_thread);
+  return thread?.coordinator_project_id ? "Coordinator" : thread?.title.trim() || "An agent";
+}
 
 /** "Oct 26" from an ISO timestamp (read in the viewer's time zone) or a plain `YYYY-MM-DD` date. */
 export function monthDay(value: string): string {

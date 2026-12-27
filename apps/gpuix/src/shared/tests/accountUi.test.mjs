@@ -56,6 +56,14 @@ test("an account this machine doesn't list is never shown as selected", () => {
   assert.equal(tabs.some((t) => t.selected), false)
 })
 
+test("a failed provider check does not imply the CLI is missing", () => {
+  const agent = { kind: "antigravity", display_name: "Antigravity", available: false }
+  const tab = (status) => accountTabs(pickerTabs({ ...base, agents: [{ ...agent, ...status }] }))[0]
+  assert.equal(tab({ unavailable_reason: "Could not read Antigravity's version." }).tooltip, "Could not read Antigravity's version.")
+  assert.equal(tab({ unavailable_reason: "ENOENT /home/user/bin/agy" }).tooltip, "Antigravity is unavailable")
+  assert.equal(tab({ available: true }).notSetUp, false)
+})
+
 test("tooltips and sign-in state", () => {
   const tabs = accountTabs(pickerTabs(base))
   assert.equal(tabs[0].tooltip, "Claude Code · CLI account")

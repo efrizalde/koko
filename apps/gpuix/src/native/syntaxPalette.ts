@@ -1,4 +1,5 @@
 import type { SyntaxTheme } from '@gpuix/native/host'
+import type { SyntaxSlots } from '../theme/catalog.ts'
 
 /**
  * Editor token colours for native diffs: Atom One Dark / One Light, the palettes Zed's One themes are built on. Each
@@ -64,17 +65,27 @@ function atContrast(color: Rgb, backgrounds: Rgb[], toward: Rgb, min: number): R
 
 const cache = new Map<string, SyntaxTheme>()
 
+function slotsToPalette(s: SyntaxSlots): Palette {
+  return {
+    comment: s.comment, keyword: s.keyword, string: s.string, stringSpecial: s.tag, escape: s.tag, number: s.constant, boolean: s.constant,
+    typeName: s.entity, typeBuiltin: s.entity, constructor: s.fn, function: s.fn, functionBuiltin: s.tag, macroName: s.fn,
+    property: s.constant, constant: s.constant, variableSpecial: s.invalid, parameter: s.fg, operator: s.tag, punctuation: s.fg,
+    tag: s.tag, attribute: s.constant, label: s.fn, invalid: s.invalid,
+  }
+}
+
 /**
  * The syntax colours for a diff whose rows sit on `backgrounds` (the body and its added, deleted and hunk tints; a
  * translucent one is read over the variant's base). Floor 4.5:1, or 7:1 under Increase contrast.
  */
-export function diffSyntaxTheme(variant: 'dark' | 'light', backgrounds: string[], contrast = false): SyntaxTheme {
+export function diffSyntaxTheme(variant: 'dark' | 'light', backgrounds: string[], contrast = false, slots?: SyntaxSlots | null): SyntaxTheme {
   const base = BASE[variant]
   const solid = backgrounds.map(b => parse(b, base)).filter((b): b is Rgb => b !== null)
-  const key = `${variant}:${contrast}:${solid.map(hex).join(',')}`
+  const slotKey = slots ? `${slots.comment},${slots.keyword},${slots.string},${slots.fn},${slots.entity},${slots.tag},${slots.constant}` : 'default'
+  const key = `${variant}:${contrast}:${slotKey}:${solid.map(hex).join(',')}`
   const cached = cache.get(key)
   if (cached) return cached
-  const palette = variant === 'dark' ? ONE_DARK : ONE_LIGHT
+  const palette = slots ? slotsToPalette(slots) : (variant === 'dark' ? ONE_DARK : ONE_LIGHT)
   const toward: Rgb = variant === 'dark' ? [255, 255, 255] : [0, 0, 0]
   const min = contrast ? 7 : 4.5
   const theme = Object.fromEntries(Object.entries(palette).map(([kind, color]) => [kind, hex(atContrast(parse(color, base)!, solid, toward, min))])) as unknown as SyntaxTheme

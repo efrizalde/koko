@@ -38,7 +38,7 @@ async fn diff_sources_compare_what_their_labels_say() {
 
     let log = fixture
         .orchestrator
-        .git_log(methods::GitLogParams { thread_id: thread.id, limit: None, offset: None, all_branches: false, query: None })
+        .git_log(methods::GitLogParams { thread_id: thread.id, limit: None, offset: None, all_branches: false, query: None, root_id: None })
         .await
         .unwrap();
     assert_eq!(log.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["add b", "init"]);
@@ -85,7 +85,8 @@ async fn diff_sources_compare_what_their_labels_say() {
     let root = fixture.orchestrator.diff(thread.id, DiffSource::Commit { commit: root_commit }, false, None).await.unwrap();
     assert_eq!(paths(&root), ["a.txt"], "a root commit against the empty tree");
 
-    let missing = fixture.orchestrator.diff(thread.id, DiffSource::Commit { commit: "deadbeef".into() }, false, None).await.unwrap_err().to_string();
+    let missing =
+        fixture.orchestrator.diff(thread.id, DiffSource::Commit { commit: "deadbeef".into() }, false, None).await.unwrap_err().to_string();
     assert!(missing.contains("not found"), "{missing}");
 
     // A turn sees only its own edit; the thread sees everything since its first checkpoint.

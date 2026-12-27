@@ -11,6 +11,7 @@ const shown = (row, ctx = {}) =>
     showProject: ctx.showProject,
     selected: ctx.activeId === row.thread.id,
     projectName: ctx.projectName?.(row.thread) ?? "Project",
+    compareLabel: ctx.compareLabel?.(row.thread),
     machine: ctx.machine ? ctx.machine(row.thread.id) : { machineId: "m1", name: "Desk", offline: false, showGlyph: true },
     working: ctx.working?.(row.thread.id) ?? false,
   });
@@ -47,6 +48,7 @@ test("every shown field breaks equality on its own", () => {
     shown(baseRow, { showProject: true }),
     shown(baseRow, { activeId: "a" }),
     shown(baseRow, { projectName: () => "Other" }),
+    shown(baseRow, { compareLabel: () => "Compare 1 of 3" }),
     shown(baseRow, {
       machine: () => ({ machineId: "m2", name: "Desk", offline: false, showGlyph: true }),
     }),

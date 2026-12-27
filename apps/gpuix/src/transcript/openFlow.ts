@@ -65,6 +65,8 @@ export interface OpenStream {
   readonly fresh: boolean
   /** Unsubscribe and apply nothing more; `ready` and `live` settle. */
   stop(): void
+  /** No pane shows this thread (paused) or one does again: a paused stream reads no snapshot on reconnect (#434). */
+  setPaused(paused: boolean): void
 }
 
 const rowKey = (block: Block) => `${block.kind}:${block.id}`
@@ -175,7 +177,13 @@ export function openThreadStream(owner: KokoClient, options: OpenOptions, h: Ope
   if (cached) h.set({ ...cached.data, loaded: true, loadingEarlier: false }, 'cache')
 
   let subscribed = false
-  const stream: OpenStream = { ready, live, get fresh() { return fresh || subscribed }, stop: halt }
+  let paused = false
+  const stream: OpenStream = {
+    ready, live, get fresh() { return fresh || subscribed }, stop: halt,
+    setPaused: next => { paused = next; if (!stopped) sub?.setPaused?.(next) },
+  }
+  /** A subscription made after the pane already left starts paused. */
+  const adoptSub = () => { if (stopped) sub?.unsubscribe(); else if (paused) sub?.setPaused?.(true) }
 
   // ---- resume from the cached cursor: no page at all ----
   const startResume = () => {
@@ -194,7 +202,7 @@ export function openThreadStream(owner: KokoClient, options: OpenOptions, h: Ope
         h.set(seedOver(h.get(), snapshot), 'snapshot')
       },
     )
-    if (stopped) sub.unsubscribe()
+    adoptSub()
   }
 
   // ---- the old order, for daemons known to answer neither ----
@@ -214,7 +222,7 @@ export function openThreadStream(owner: KokoClient, options: OpenOptions, h: Ope
           (_head, replay) => { if (!replay.supported) resolveLive() },
           () => resolveLive(),
         )
-        if (stopped) sub.unsubscribe()
+        adoptSub()
       } catch (error) { fail(error) }
     })()
   }
@@ -230,7 +238,7 @@ export function openThreadStream(owner: KokoClient, options: OpenOptions, h: Ope
       (headSeq, replay) => { head = headSeq; if (!replay.supported) liveReady = true; onHead?.() },
       () => { liveReady = true; onHead?.() },
     )
-    if (stopped) sub.unsubscribe()
+    adoptSub()
     const headKnown = () => new Promise<void>(resolve => { if (head !== undefined) resolve(); else onHead = () => { if (head !== undefined) resolve() } })
     const liveNow = () => new Promise<void>(resolve => {
       if (liveReady) return resolve()

@@ -32,6 +32,7 @@ export function findModel<T extends Pick<ProviderModel, "id" | "resolved_id" | "
     catalog.find((model) => model.resolved_id === id) ??
     catalog.find((model) => model.variants?.some((variant) => sameCursorModel(variant.id, id))) ??
     catalog.find((model) => sameCursorModel(model.id, id)) ??
+    catalog.find((model) => settingsVariant(model, id)) ??
     catalog.find((model) => !!model.resolved_id && withoutContext(model.resolved_id) === base) ??
     catalog.find((model) => isTierOf(model, id))
   );
@@ -64,6 +65,21 @@ function decodeCursorSelector(selector: string): CursorSelection | undefined {
     const selection = JSON.parse(new TextDecoder().decode(bytes)) as CursorSelection;
     return typeof selection.id === "string" && Array.isArray(selection.params) ? selection : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The variant a Grok Build selector (`grok-4.7[context=500000,fast=true]`) names by its settings. The default
+ * combination is listed under the plain id and the defaults are the CLI's own, so a saved selector can spell out
+ * what is the default today. Settings it leaves out are the default's.
+ */
+function settingsVariant(model: Pick<ProviderModel, "id" | "variants"> | undefined, selector: string): ModelVariant | undefined {
+  const settings = /^([^[]+)\[([^\]]*=[^\]]*)\]$/.exec(selector);
+  if (!model?.variants?.length || settings?.[1] !== model.id) return undefined;
+  const wanted = {
+    ...model.variants.find((variant) => variant.id === model.id)?.params,
+    ...Object.fromEntries(settings[2]!.split(",").map((setting) => setting.split("=").map((part) => part.trim()))),
+  };
+  return model.variants.find((variant) => Object.entries(wanted).every(([id, value]) => variant.params[id] === value));
 }
 
 /** Older Cursor threads stored each effort as an opaque variant selector. */
@@ -103,7 +119,7 @@ export function selectedVariant(
   const variants = model?.variants;
   if (!variants?.length) return undefined;
   return (
-    (selected ? variants.find((variant) => variant.id === selected) ?? variants.find((variant) => sameCursorModel(variant.id, selected)) : undefined) ??
+    (selected ? variants.find((variant) => variant.id === selected) ?? variants.find((variant) => sameCursorModel(variant.id, selected)) ?? settingsVariant(model, selected) : undefined) ??
     variants.find((variant) => variant.id === model!.id) ??
     variants[0]
   );
@@ -496,7 +512,7 @@ export function isFavorite(favorites: readonly FavoriteModel[], kind: string, id
 export function favoriteMatches(favorite: Pick<FavoriteModel, "id">, model: Pick<ProviderModel, "id" | "resolved_id" | "variants">): boolean {
   if (favorite.id === model.id) return true;
   if (!model.variants?.length) return false;
-  return model.resolved_id === favorite.id || model.variants.some((variant) => variant.id === favorite.id || sameCursorModel(variant.id, favorite.id));
+  return model.resolved_id === favorite.id || model.variants.some((variant) => variant.id === favorite.id || sameCursorModel(variant.id, favorite.id)) || !!settingsVariant(model, favorite.id);
 }
 
 export function isFavoriteModel(

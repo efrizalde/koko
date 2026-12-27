@@ -1,6 +1,7 @@
 // A visual where no page can run in Koko (no embedded web view): the daemon's picture at the box's size, scrollable when
 // the page is taller, and the one way to use the page, Open in browser. The full-screen viewer and the visual tab show it
 // in place of the live document (`webHost.available` false, `visualFallback.ts`).
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { JsonValue } from '../../../../packages/koko-client/src/types.ts'
@@ -8,7 +9,6 @@ import type { VisualTheme } from '../../../../packages/koko-client/src/visuals.t
 import { observeElementBounds } from '../native/layout.ts'
 import { visualTheme } from '../preview/theme.ts'
 import { Button } from '../kit/Button.tsx'
-import { Spinner } from '../kit/Spinner.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { openVisualInBrowser } from './visualDocs.ts'
@@ -49,7 +49,7 @@ export function VisualStill({ threadId, visualId, theme, lock = null, testId = '
           <Label color={t.textSecondary} size={13} style={{ textAlign: 'center', lineClamp: 2 }}>{error}</Label>
           <Button testId="visual-retry" onClick={retry}>Reload</Button>
         </div>
-          : <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}><Spinner size={12} color={t.textTertiary} /><Label color={t.textTertiary} size={12}>Rendering…</Label></div>}
+          : <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}><Working size={12} label="Rendering" /></div>}
     </div>
     <div testId="visual-still-footer" style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
       <Label color={t.textSecondary} size={12} lineHeight={17} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, whiteSpace: 'normal' }}>{STATIC_VISUAL.hint}</Label>

@@ -32,6 +32,21 @@ export interface FoldedPaste {
 const encoder = new TextEncoder();
 
 /**
+ * Text seeded into the composer from outside it (a shared prompt link, a
+ * file quote) folds at the same threshold as a paste, so a large seed
+ * lands as the same chip instead of a wall of inline text. Null under
+ * the threshold, so small seeds land inline exactly as before.
+ */
+export function foldableSeed(
+  seed: string,
+): { text: string; bytes: number; lines: number } | null {
+  if (seed.length * 4 < LARGE_PASTE_BYTES) return null;
+  const bytes = encoder.encode(seed).length;
+  if (bytes < LARGE_PASTE_BYTES) return null;
+  return { text: seed, bytes, lines: seed.split("\n").length };
+}
+
+/**
  * The one contiguous edit between two drafts: what was removed from
  * `previous` at `start`, and what replaced it in `next`. A paste, a
  * deletion, and ordinary typing all read as this single range, which is

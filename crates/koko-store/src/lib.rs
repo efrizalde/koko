@@ -238,6 +238,12 @@ fn append_event_in_transaction(
                 "INSERT INTO steered_messages(id, thread_id, turn_id, payload) VALUES (?1, ?2, ?3, ?4)",
                 params![message_id.to_string(), thread_id.to_string(), turn_id.map(|id| id.to_string()), serde_json::to_string(message)?],
             )?;
+            // A queued follow-up that joined the turn leaves the queue in the same append, so a
+            // restart can never send it a second time.
+            c.execute(
+                "UPDATE queued_messages SET pending = 0 WHERE id = ?1 AND thread_id = ?2",
+                params![message_id.to_string(), thread_id.to_string()],
+            )?;
         }
         EventPayload::MessageQueueUpdated { message } => {
             c.execute(
@@ -321,6 +327,15 @@ fn append_event_in_transaction(
         EventPayload::ThreadGoalUpdated { goal } => {
             goal::apply_goal_event(c, thread_id, goal.as_ref())?;
         }
+        EventPayload::SessionCleared { .. } => {
+            // The newest clear, for refusing a stop sent from a view older than it (#869). Written in
+            // this transaction, so it commits before the event is published and a failed write fails
+            // the clear instead of leaving a clear no stale stop can see.
+            c.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("last_clear_seq:{thread_id}"), seq.to_string()],
+            )?;
+        }
         _ => {}
     }
     Ok(ThreadEvent { seq, thread_id, turn_id, at, payload })
@@ -330,6 +345,7 @@ fn append_event_in_transaction(
 #[derive(Debug, Clone, PartialEq)]
 pub struct OlderRow {
     pub thread_id: ThreadId,
+    pub project_id: ProjectId,
     pub pinned: bool,
     pub status: ThreadStatus,
     pub keep_out_of_older: bool,
@@ -343,9 +359,15 @@ pub struct OlderRow {
     /// A scheduled check with no reply settled it quietly (`quiet_settled:` meta): it belongs in
     /// Older/Settled at once, not after the inactivity period, until a safeguard lifts it out.
     pub quiet_settled: bool,
+    /// Snoozed right now, until a time still ahead or indefinitely: the person asked to be
+    /// reminded later, so it never archives on its own while settled.
+    pub snoozed: bool,
+    /// An enabled schedule keeps this thread for its runs: archiving it would make those runs
+    /// fail, so it never archives on its own while settled.
+    pub schedule_kept: bool,
 }
 
-/// A thread that could settle by being idle (`Store::settle_candidates`).
+/// A thread that could owe settle cleanup (`Store::settle_candidates`).
 #[derive(Debug, Clone)]
 pub struct SettleRow {
     pub thread_id: ThreadId,
@@ -355,6 +377,12 @@ pub struct SettleRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message or an unanswered request.
     pub waiting: bool,
+    pub pinned: bool,
+    pub keep_out_of_older: bool,
+    /// When it settled into the Settled group, by hand or by the auto-settle setting.
+    pub older_at: Option<DateTime<Utc>>,
+    /// A quiet scheduled check settled it; that alone owes no cleanup.
+    pub quiet_settled: bool,
 }
 
 /// What removing a project moved to Recently deleted.
@@ -1012,6 +1040,38 @@ impl Store {
         self.with(|c| write_thread(c, t))
     }
 
+    /// Mark a thread with a durable problem state. Status becomes Failed,
+    /// except an archived thread stays archived with the marker beside it.
+    /// No event is appended, so a damaged log stays byte-identical.
+    pub fn thread_mark_problem(&self, id: ThreadId, problem: ThreadProblem) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET problem = ?2,
+                    status = CASE WHEN status = 'archived' THEN status ELSE 'failed' END
+                 WHERE id = ?1",
+                params![id.to_string(), problem.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Clear a thread's problem marker after its log decoded cleanly again,
+    /// as a later build that can read the row would find it. An archived
+    /// thread stays archived; any other marked thread returns to Idle. The
+    /// status it held before marking is not recorded, so a thread that was
+    /// Failed for another reason also returns to Idle. No event is appended.
+    pub fn thread_clear_problem(&self, id: ThreadId) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET problem = NULL,
+                    status = CASE WHEN status = 'archived' THEN status ELSE 'idle' END
+                 WHERE id = ?1 AND problem IS NOT NULL",
+                params![id.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The project's Coordinator thread. Archiving it clears the marker, so a
     /// project's slot is free again once its Coordinator is archived.
     pub fn project_coordinator_thread(&self, project_id: ProjectId) -> Result<Option<Thread>> {
@@ -1335,7 +1395,7 @@ impl Store {
             // The message-id index contains only turn starts. Take the largest rowid
             // there before fetching its timestamp, skipping long tails of deltas.
             let mut st = c.prepare(
-                "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
+                "SELECT t.id, t.project_id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
                         (SELECT at FROM events WHERE seq = (
                             SELECT MAX(seq) FROM events INDEXED BY events_turn_started_message_id
                             WHERE thread_id = t.id AND kind = 'turn_started'
@@ -1343,33 +1403,38 @@ impl Store {
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
                           OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
-                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id),
+                        t.snoozed_indefinitely OR (t.snoozed_until IS NOT NULL AND t.snoozed_until > ?1),
+                        EXISTS (SELECT 1 FROM schedules s WHERE s.thread_id = t.id AND s.enabled = 1)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.parent_thread_id IS NULL AND t.subagent IS NULL AND t.delegation IS NULL
                    AND t.inbound IS NULL AND t.coordinator_project_id IS NULL",
             )?;
-            let rows = st.query_map([], |r| {
-                let status: String = r.get(2)?;
-                let created_at = parse_time(r.get(6)?)?;
-                let last_turn = r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?;
-                let reset = r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?;
+            let rows = st.query_map([Utc::now().to_rfc3339()], |r| {
+                let status: String = r.get(3)?;
+                let created_at = parse_time(r.get(7)?)?;
+                let last_turn = r.get::<_, Option<String>>(9)?.map(parse_time).transpose()?;
+                let reset = r.get::<_, Option<String>>(6)?.map(parse_time).transpose()?;
                 Ok(OlderRow {
                     thread_id: parse_uuid(r.get::<_, String>(0)?)?,
-                    pinned: r.get(1)?,
+                    project_id: parse_uuid(r.get::<_, String>(1)?)?,
+                    pinned: r.get(2)?,
                     status: serde_json::from_value(serde_json::Value::String(status)).map_err(other)?,
-                    keep_out_of_older: r.get(3)?,
-                    older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
+                    keep_out_of_older: r.get(4)?,
+                    older_at: r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
-                    waiting: r.get(9)?,
-                    settled_manually: r.get(7)?,
-                    quiet_settled: r.get(10)?,
+                    waiting: r.get(10)?,
+                    settled_manually: r.get(8)?,
+                    quiet_settled: r.get(11)?,
+                    snoozed: r.get(12)?,
+                    schedule_kept: r.get(13)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 
-    /// Threads of these projects that could settle by being idle: not archived, not a subagent or another machine's
+    /// Threads of these projects that could owe settle cleanup: not archived, not a subagent or another machine's
     /// stand-in. `active_at` is when its latest turn started or ended (else its creation), all of it read from the
     /// store, so the idle clock survives a restart.
     pub fn settle_candidates(&self, projects: &[ProjectId]) -> Result<Vec<SettleRow>> {
@@ -1383,7 +1448,10 @@ impl Store {
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind IN ('turn_started','turn_completed','turn_failed')
                           ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
-                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0)
+                          OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
+                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
+                        t.pinned, t.keep_out_of_older, t.older_at,
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.subagent IS NULL AND t.inbound IS NULL AND t.project_id IN ({list})"
             ))?;
@@ -1397,6 +1465,10 @@ impl Store {
                     status: serde_json::from_value(serde_json::Value::String(status)).map_err(other)?,
                     active_at: last_turn.map_or(created_at, |at| at.max(created_at)),
                     waiting: r.get(5)?,
+                    pinned: r.get(6)?,
+                    keep_out_of_older: r.get(7)?,
+                    older_at: r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?,
+                    quiet_settled: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1426,6 +1498,16 @@ impl Store {
                 "UPDATE threads SET older_at = ?2, settled_manually = 0 WHERE id = ?1",
                 params![id.to_string(), older_at.map(|at| at.to_rfc3339())],
             )?;
+            Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
+        })
+    }
+
+    /// Set or clear a thread's latest-turn recap (#178) and return the row. The only writer of the
+    /// column: a thread upsert leaves it alone.
+    pub fn thread_set_recap(&self, id: ThreadId, recap: Option<&koko_protocol::TurnRecap>) -> Result<Option<Thread>> {
+        let json = recap.map(serde_json::to_string).transpose()?;
+        self.with(|c| {
+            c.execute("UPDATE threads SET recap = ?2 WHERE id = ?1", params![id.to_string(), json])?;
             Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
         })
     }
@@ -1624,6 +1706,19 @@ impl Store {
         self.with(|c| {
             let mut st =
                 c.prepare(&format!("{THREAD_SELECT} WHERE delegation IS NOT NULL AND parent_thread_id = ?1 ORDER BY created_at, id"))?;
+            Ok(known_threads(st.query_map([parent_thread_id.to_string()], row_to_thread)?)?)
+        })
+    }
+
+    /// Side chats forked from a thread, oldest first. A promoted side chat
+    /// has the marker cleared and is a normal thread again, so it is not
+    /// listed; neither is an ordinary fork.
+    pub fn side_chat_children(&self, parent_thread_id: ThreadId) -> Result<Vec<Thread>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "{THREAD_SELECT} WHERE json_extract(forked_from, '$.thread_id') = ?1
+                 AND json_extract(forked_from, '$.side_chat') = 1 ORDER BY created_at, id"
+            ))?;
             Ok(known_threads(st.query_map([parent_thread_id.to_string()], row_to_thread)?)?)
         })
     }
@@ -2066,7 +2161,11 @@ impl Store {
     }
 
     /// Replay batches have a byte budget as well as a count. Always return the
-    /// first event even if oversized, so the cursor can make progress.
+    /// first event even if oversized, so the cursor can make progress. Events
+    /// of a kind this build does not know (written by a newer daemon) are
+    /// skipped and do not count toward the limit, so a batch is only empty
+    /// when no readable event is left and the caller's cursor can rest at the
+    /// last returned sequence without a gap or a repeat.
     pub fn events_after_bounded(
         &self,
         thread_id: Option<ThreadId>,
@@ -2076,23 +2175,29 @@ impl Store {
     ) -> Result<Vec<ThreadEvent>> {
         self.with(|c| {
             let sql = match thread_id {
-                Some(_) => {
-                    "SELECT seq, thread_id, turn_id, at, payload FROM events WHERE seq > ?1 AND thread_id = ?2 ORDER BY seq LIMIT ?3"
-                }
-                None => "SELECT seq, thread_id, turn_id, at, payload FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?3",
+                Some(_) => "SELECT seq, thread_id, turn_id, at, payload FROM events WHERE seq > ?1 AND thread_id = ?2 ORDER BY seq",
+                None => "SELECT seq, thread_id, turn_id, at, payload FROM events WHERE seq > ?1 ORDER BY seq",
             };
             let mut st = c.prepare(sql)?;
-            let mut rows = st.query(params![after, thread_id.map(|id| id.to_string()).unwrap_or_default(), limit])?;
+            let mut rows = match thread_id {
+                Some(id) => st.query(params![after, id.to_string()])?,
+                None => st.query(params![after])?,
+            };
             let mut events = Vec::new();
             let mut bytes = 0usize;
-            while let Some(row) = rows.next()? {
+            let mut skipped = SkippedUnknownKinds::default();
+            while events.len() < limit as usize {
+                let Some(row) = rows.next()? else { break };
                 let size = row.get_ref(4)?.as_str()?.len();
                 if !events.is_empty() && bytes.saturating_add(size) > max_bytes {
                     break;
                 }
                 bytes = bytes.saturating_add(size);
-                events.push(row_to_event(row)?);
+                if let Some(event) = row_to_event_skipping_unknown(row, &mut skipped)? {
+                    events.push(event);
+                }
             }
+            skipped.log("replaying events");
             Ok(events)
         })
     }
@@ -2111,34 +2216,58 @@ impl Store {
         self.with(|c| {
             let filter = if thread_id.is_some() { "AND e.thread_id = ?2" } else { "" };
             let sql = format!(
-                "SELECT {} FROM {} WHERE e.seq > ?1 {filter} ORDER BY e.seq LIMIT ?3",
+                "SELECT {} FROM {} WHERE e.seq > ?1 {filter} ORDER BY e.seq",
                 storage::STUBBED_EVENT_COLUMNS,
                 storage::STUBBED_EVENTS_FROM
             );
             let mut st = c.prepare(&sql)?;
             let mut rows = match thread_id {
-                Some(id) => st.query(params![after, id.to_string(), limit])?,
-                None => st.query(params![after, rusqlite::types::Null, limit])?,
+                Some(id) => st.query(params![after, id.to_string()])?,
+                None => st.query(params![after])?,
             };
             let mut events = Vec::new();
             let mut bytes = 0usize;
-            while let Some(row) = rows.next()? {
+            let mut skipped = SkippedUnknownKinds::default();
+            while events.len() < limit as usize {
+                let Some(row) = rows.next()? else { break };
                 let size = storage::stubbed_payload_len(row)?;
                 if !events.is_empty() && bytes.saturating_add(size) > max_bytes {
                     break;
                 }
                 bytes = bytes.saturating_add(size);
-                events.push(match storage::stubbed_event(row)? {
-                    Some(event) => event,
-                    None => row_to_compact_event(row)?,
-                });
+                let event = match storage::stubbed_event(row)? {
+                    Some(event) => Some(event),
+                    None => row_to_compact_event(row, &mut skipped)?,
+                };
+                if let Some(event) = event {
+                    events.push(event);
+                }
             }
+            skipped.log("replaying events");
             Ok(events)
         })
     }
 
     pub fn events_for_thread(&self, thread_id: ThreadId) -> Result<Vec<ThreadEvent>> {
         self.events_for_thread_through(thread_id, i64::MAX)
+    }
+
+    /// Decode every stored event of one thread and discard it, row by row,
+    /// so startup recovery can tell a damaged idle log from a healthy one
+    /// without holding the transcript in memory. Unknown kinds from a
+    /// newer build skip as they do on every whole-log read.
+    pub fn thread_events_readable(&self, thread_id: ThreadId) -> Result<()> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT payload FROM events WHERE thread_id = ?1 ORDER BY seq")?;
+            let mut rows = st.query([thread_id.to_string()])?;
+            let mut skipped = SkippedUnknownKinds::default();
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(0)?;
+                decode_stored_payload(&payload, &mut skipped).map_err(other)?;
+            }
+            skipped.log("checking a thread log at startup");
+            Ok(())
+        })
     }
 
     /// Every turn this thread's rewinds removed, oldest rewind first. Only
@@ -2200,10 +2329,38 @@ impl Store {
         })
     }
 
+    /// The newest events that show whether a limit wait's continuation was
+    /// refused again, in order. Bounded in SQL so counting a retry chain
+    /// never decodes the rest of the conversation.
+    pub fn limit_recovery_events(&self, thread_id: ThreadId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM (
+                     SELECT seq,thread_id,turn_id,at,payload FROM events
+                     WHERE thread_id=?1
+                       AND kind IN ('account_wait','account_wait_ended','turn_started','turn_failed','turn_completed')
+                     ORDER BY seq DESC LIMIT 64
+                 ) ORDER BY seq",
+            )?;
+            Ok(statement.query_map([thread_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     pub fn events_for_thread_recent(&self, thread_id: ThreadId, limit: u32) -> Result<Vec<ThreadEvent>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT seq,thread_id,turn_id,at,payload FROM (SELECT seq,thread_id,turn_id,at,payload FROM events WHERE thread_id=?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq")?;
-            Ok(st.query_map(params![thread_id.to_string(), limit.clamp(1, 1000)], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+            let mut st = c.prepare("SELECT seq,thread_id,turn_id,at,payload FROM events WHERE thread_id=?1 ORDER BY seq DESC")?;
+            let mut rows = st.query(params![thread_id.to_string()])?;
+            let mut events = Vec::new();
+            let mut skipped = SkippedUnknownKinds::default();
+            while events.len() < limit.clamp(1, 1000) as usize {
+                let Some(row) = rows.next()? else { break };
+                if let Some(event) = row_to_event_skipping_unknown(row, &mut skipped)? {
+                    events.push(event);
+                }
+            }
+            skipped.log("reading recent events");
+            events.reverse();
+            Ok(events)
         })
     }
 
@@ -2401,7 +2558,7 @@ impl Store {
     }
 
     /// Latest turn a person started in `thread_id`: not a thread message,
-    /// delegation brief or batch of agent results. Thread
+    /// scheduled run, delegation brief or batch of agent results. Thread
     /// messaging resets its per-pair wake cap on it.
     pub fn thread_latest_person_turn_at(&self, thread_id: ThreadId) -> Result<Option<DateTime<Utc>>> {
         self.with(|c| {
@@ -2409,7 +2566,7 @@ impl Store {
                 "SELECT e.at FROM events e
                  LEFT JOIN thread_messages tm ON tm.id=json_extract(e.payload,'$.message_id')
                  WHERE e.thread_id=?1 AND e.kind='turn_started' AND tm.id IS NULL
-                   AND COALESCE(json_extract(e.payload,'$.message.parts[0].type'),'') NOT IN ('thread_message','agent_results')
+                   AND COALESCE(json_extract(e.payload,'$.message.parts[0].type'),'') NOT IN ('thread_message','agent_results','system_row')
                  ORDER BY e.seq DESC LIMIT 1",
                 [thread_id.to_string()],
                 |row| parse_time(row.get(0)?),
@@ -2533,9 +2690,13 @@ impl Store {
         const BATCH_BYTES: usize = 256 * 1024;
         let thread = thread_id.to_string();
         let mut events = Vec::new();
+        let mut skipped = SkippedUnknownKinds::default();
         let mut after = 0;
+        let mut outcome = Ok(());
         loop {
-            let (more, last) = self.with(|c| {
+            // The batch cursor is the last row scanned, skipped unknown kinds
+            // included, so the next batch starts past them.
+            let batch = self.with(|c| {
                 let mut st = c.prepare_cached(
                     "SELECT seq, thread_id, turn_id, at, payload FROM events WHERE thread_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT ?4",
                 )?;
@@ -2543,23 +2704,31 @@ impl Store {
                 let (mut count, mut bytes, mut last) = (0, 0usize, None);
                 while let Some(row) = rows.next()? {
                     bytes = bytes.saturating_add(row.get_ref(4)?.as_bytes().map_or(0, <[u8]>::len));
-                    let event = row_to_event(row)?;
-                    last = Some(event.seq);
-                    events.push(event);
+                    last = Some(row.get::<_, EventSeq>(0)?);
+                    if let Some(event) = row_to_event_skipping_unknown(row, &mut skipped)? {
+                        events.push(event);
+                    }
                     count += 1;
                     if bytes >= BATCH_BYTES {
                         return Ok((true, last));
                     }
                 }
                 Ok((count == BATCH, last))
-            })?;
-            match last {
-                Some(seq) if more => after = seq,
-                _ => return Ok(events),
+            });
+            match batch {
+                Ok((true, Some(seq))) => after = seq,
+                Ok(_) => break,
+                Err(error) => {
+                    outcome = Err(error);
+                    break;
+                }
             }
             // The std mutex is not fair: re-locking at once would win against a waiting thread nearly every time.
             std::thread::yield_now();
         }
+        skipped.log("reading a thread log");
+        outcome?;
+        Ok(events)
     }
 
     /// Fold bounded batches outside the connection lock. A saved long thread
@@ -2589,11 +2758,13 @@ impl Store {
         const BATCH: usize = 128;
         const BATCH_BYTES: usize = 256 * 1024;
         let mut after = after;
+        let mut skipped = SkippedUnknownKinds::default();
         loop {
-            let (events, bytes) = self.with(|c| {
-                // Exclude only known no-op events. Unknown/new kinds still
-                // enter the fold. Keep this aligned with its no-op arm. Output
-                // deltas stay in: the fold records which invocations streamed.
+            let batch = self.with(|c| {
+                // Exclude only known no-op events. Unknown/new kinds are still
+                // scanned, so the cursor passes them, then skipped. Keep this
+                // aligned with its no-op arm. Output deltas stay in: the fold
+                // records which invocations streamed.
                 // A tool result the fold would leave out anyway is read as its stub,
                 // so a page never loads a multi-megabyte payload (#298).
                 let mut statement = c.prepare_cached(&format!(
@@ -2609,27 +2780,42 @@ impl Store {
                 ))?;
                 let mut rows = statement.query(params![thread_id.to_string(), after, through_seq, BATCH as u32])?;
                 let mut events = Vec::new();
-                let mut bytes = 0;
+                let (mut scanned, mut bytes, mut last) = (0usize, 0usize, None);
                 while let Some(row) = rows.next()? {
                     bytes += storage::stubbed_payload_len(row)?;
-                    events.push(match storage::stubbed_event(row)? {
-                        Some(event) => event,
-                        None => row_to_projection_event(row)?,
-                    });
+                    scanned += 1;
+                    last = Some(row.get::<_, EventSeq>(0)?);
+                    let event = match storage::stubbed_event(row)? {
+                        Some(event) => Some(event),
+                        None => row_to_projection_event(row, &mut skipped)?,
+                    };
+                    if let Some(event) = event {
+                        events.push(event);
+                    }
                     // A single event can exceed the budget, but a batch never
                     // retains several oversized messages before folding them.
                     if bytes >= BATCH_BYTES {
                         break;
                     }
                 }
-                Ok((events, bytes))
-            })?;
-            let done = events.len() < BATCH && bytes < BATCH_BYTES;
-            for event in events {
-                after = event.seq;
-                fold.apply(&event);
+                Ok((events, scanned, bytes, last))
+            });
+            let (events, scanned, bytes, last) = match batch {
+                Ok(batch) => batch,
+                Err(error) => {
+                    skipped.log("folding a transcript");
+                    return Err(error);
+                }
+            };
+            let done = scanned < BATCH && bytes < BATCH_BYTES;
+            if let Some(seq) = last {
+                after = seq;
+            }
+            for event in &events {
+                fold.apply(event);
             }
             if done {
+                skipped.log("folding a transcript");
                 return Ok(());
             }
         }
@@ -2996,8 +3182,8 @@ impl Store {
                 "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens, fast)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                  ON CONFLICT(turn_id) DO UPDATE SET
                     input_tokens = input_tokens + excluded.input_tokens,
                     output_tokens = output_tokens + excluded.output_tokens,
@@ -3008,11 +3194,13 @@ impl Store {
                     other_output_tokens = other_output_tokens + excluded.other_output_tokens,
                     other_cache_read_tokens = other_cache_read_tokens + excluded.other_cache_read_tokens,
                     other_cache_write_tokens = other_cache_write_tokens + excluded.other_cache_write_tokens,
+                    cache_write_1h_tokens = cache_write_1h_tokens + excluded.cache_write_1h_tokens,
                     cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd
                                     WHEN cost_usd IS NULL OR cost_usd < 0 THEN excluded.cost_usd
                                     ELSE cost_usd + excluded.cost_usd END,
                     duration_ms = duration_ms + excluded.duration_ms,
-                    partial = MAX(partial, excluded.partial)",
+                    partial = MAX(partial, excluded.partial),
+                    fast = MAX(fast, excluded.fast)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -3031,6 +3219,8 @@ impl Store {
                     u.usage.other_cache_read_tokens as i64,
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
+                    u.usage.fast as i64,
                 ],
             )?;
             Ok(())
@@ -3048,8 +3238,8 @@ impl Store {
                 "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens, fast)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -3068,6 +3258,8 @@ impl Store {
                     u.usage.other_cache_read_tokens as i64,
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
+                    u.usage.fast as i64,
                 ],
             )?;
             Ok(())
@@ -3132,12 +3324,13 @@ impl Store {
                         SUM((u.cost_usd IS NULL OR u.cost_usd < 0) AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
                         SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
-                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial)
+                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial),
+                        SUM(u.cache_write_1h_tokens), u.fast
                  FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
-                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
+                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0), u.fast
                  ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
-                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)",
+                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0), u.fast",
                 readable = readable_usage_sql("u."),
             );
             let mut st = c.prepare(&detail_sql)?;
@@ -3171,6 +3364,8 @@ impl Store {
                         other_output_tokens: r.get::<_, i64>(16)? as u64,
                         other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
                         other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
+                        cache_write_1h_tokens: r.get::<_, i64>(20)? as u64,
+                        fast: r.get::<_, i64>(21)? != 0,
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
@@ -3211,23 +3406,37 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_tokens ELSE 0 END),
                     SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
                     SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
-                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial)
-                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
+                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_1h_tokens ELSE 0 END),
+                    SUM(cache_write_1h_tokens), fast
+                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model, fast ORDER BY k",
                 readable = readable_usage_sql(""),
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
-                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
+                let unpriced = Usage {
+                    input_tokens: n(9)?,
+                    output_tokens: n(10)?,
+                    cache_read_tokens: n(11)?,
+                    cache_write_tokens: n(12)?,
+                    cache_write_1h_tokens: n(20)?,
+                    fast: n(22)? != 0,
+                    ..Usage::default()
+                };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
                 // An encoded Cursor selection groups under the model it
                 // names, marked fast when it chose fast mode, so it merges
                 // with plain rows for the same model. Stored rows stay as
                 // recorded; only this read decodes.
+                // A turn the agent reported at its fast speed tier is marked the same way.
+                let reported_fast = n(22)? != 0;
                 let key = match (group, r.get_ref(2)?.as_str_or_null()?.and_then(pricing::decode_cursor_selection)) {
                     (methods::UsageGroup::Model, Some((id, true))) => format!("{id} (fast)"),
+                    (methods::UsageGroup::Model, Some((id, false))) if reported_fast => format!("{id} (fast)"),
                     (methods::UsageGroup::Model, Some((id, false))) => id,
+                    (methods::UsageGroup::Model, None) if reported_fast => format!("{} (fast)", r.get::<_, String>(0)?),
                     _ => r.get::<_, String>(0)?,
                 };
                 let cache_saved_usd = pricing::cache_saved(
@@ -3250,6 +3459,8 @@ impl Store {
                         other_output_tokens: n(16)?,
                         other_cache_read_tokens: n(17)?,
                         other_cache_write_tokens: n(18)?,
+                        cache_write_1h_tokens: n(21)?,
+                        fast: reported_fast,
                     },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
@@ -3373,7 +3584,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention, problem, recap FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3531,6 +3742,9 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         snoozed_indefinitely: r.get(33)?,
         snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
         last_turn_attention: TurnAttentionPolicy::from_stored(r.get::<_, Option<String>>(39)?.as_deref()),
+        problem: ThreadProblem::from_stored(r.get::<_, Option<String>>(40)?.as_deref()),
+        // A recap this build cannot read is none: it only ever describes a past turn.
+        recap: r.get::<_, Option<String>>(41)?.and_then(|json| serde_json::from_str(&json).ok()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
@@ -3653,6 +3867,59 @@ fn read_tool_stream_at_start(
     Ok(stream)
 }
 
+/// Stored events skipped by one read because their kind is unknown to this
+/// build (a newer daemon wrote them, then this one read the same data
+/// folder). Counted across the whole read and logged once, never per event,
+/// and the rows stay stored untouched for a build that knows them.
+#[derive(Default)]
+struct SkippedUnknownKinds {
+    count: usize,
+    first_kind: Option<String>,
+}
+
+impl SkippedUnknownKinds {
+    fn note(&mut self, kind: &str) {
+        self.count += 1;
+        if self.first_kind.is_none() {
+            self.first_kind = Some(kind.to_string());
+        }
+    }
+
+    fn log(&self, reading: &str) {
+        if self.count > 0 {
+            tracing::warn!(
+                target: "koko::store",
+                count = self.count,
+                first_kind = self.first_kind.as_deref().unwrap_or_default(),
+                "skipped stored events of a kind this Koko doesn't know while {reading}"
+            );
+        }
+    }
+}
+
+/// Decode one stored payload. `None` only when its `kind` names no variant
+/// this build knows: an additive event from a newer daemon, skipped so the
+/// rest of the log still reads. A corrupt payload of a known kind, a missing
+/// or non-string kind, and malformed JSON all keep their decode error.
+fn decode_stored_payload(payload: &str, skipped: &mut SkippedUnknownKinds) -> std::result::Result<Option<EventPayload>, serde_json::Error> {
+    match serde_json::from_str(payload) {
+        Ok(payload) => Ok(Some(payload)),
+        Err(error) => {
+            #[derive(serde::Deserialize)]
+            struct KindOnly {
+                kind: String,
+            }
+            match serde_json::from_str::<KindOnly>(payload) {
+                Ok(KindOnly { kind }) if !EventPayload::is_known_kind(&kind) => {
+                    skipped.note(&kind);
+                    Ok(None)
+                }
+                _ => Err(error),
+            }
+        }
+    }
+}
+
 fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadEvent> {
     let payload: String = r.get(4)?;
     let turn: Option<String> = r.get(2)?;
@@ -3665,6 +3932,24 @@ fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadEvent> {
         at: parse_time(r.get::<_, String>(3)?)?,
         payload,
     })
+}
+
+/// `row_to_event` for reads that scan the whole log: an unknown kind comes
+/// back as `None` for the caller to skip past, everything else as before.
+fn row_to_event_skipping_unknown(r: &rusqlite::Row<'_>, skipped: &mut SkippedUnknownKinds) -> rusqlite::Result<Option<ThreadEvent>> {
+    let payload: String = r.get(4)?;
+    let Some(mut payload) = decode_stored_payload(&payload, skipped).map_err(other)? else {
+        return Ok(None);
+    };
+    let turn: Option<String> = r.get(2)?;
+    redact_approval_payload(&mut payload);
+    Ok(Some(ThreadEvent {
+        seq: r.get(0)?,
+        thread_id: parse_uuid(r.get::<_, String>(1)?)?,
+        turn_id: turn.map(parse_uuid).transpose()?,
+        at: parse_time(r.get::<_, String>(3)?)?,
+        payload,
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -3696,17 +3981,21 @@ fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> 
     })
 }
 
-fn row_to_projection_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadEvent> {
+fn row_to_projection_event(r: &rusqlite::Row<'_>, skipped: &mut SkippedUnknownKinds) -> rusqlite::Result<Option<ThreadEvent>> {
     // The legacy stored projection decides omission from the persisted value,
     // rather than trusting a transport-only omission marker in imported logs.
-    row_to_compact_event_inner(r, false)
+    row_to_compact_event_inner(r, false, skipped)
 }
 
-fn row_to_compact_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadEvent> {
-    row_to_compact_event_inner(r, true)
+fn row_to_compact_event(r: &rusqlite::Row<'_>, skipped: &mut SkippedUnknownKinds) -> rusqlite::Result<Option<ThreadEvent>> {
+    row_to_compact_event_inner(r, true, skipped)
 }
 
-fn row_to_compact_event_inner(r: &rusqlite::Row<'_>, preserve_omission: bool) -> rusqlite::Result<ThreadEvent> {
+fn row_to_compact_event_inner(
+    r: &rusqlite::Row<'_>,
+    preserve_omission: bool,
+    skipped: &mut SkippedUnknownKinds,
+) -> rusqlite::Result<Option<ThreadEvent>> {
     let kind: String = r.get(4)?;
     let payload = r.get_ref(5)?.as_str()?;
     let turn: Option<String> = r.get(2)?;
@@ -3721,16 +4010,19 @@ fn row_to_compact_event_inner(r: &rusqlite::Row<'_>, preserve_omission: bool) ->
         let Identity { tool_call_id } = serde_json::from_str(payload).map_err(other)?;
         EventPayload::ToolCallOutputDelta { tool_call_id, delta: String::new() }
     } else {
-        serde_json::from_str(payload).map_err(other)?
+        match decode_stored_payload(payload, skipped).map_err(other)? {
+            Some(payload) => payload,
+            None => return Ok(None),
+        }
     };
     redact_approval_payload(&mut payload);
-    Ok(ThreadEvent {
+    Ok(Some(ThreadEvent {
         seq: r.get(0)?,
         thread_id: parse_uuid(r.get::<_, String>(1)?)?,
         turn_id: turn.map(parse_uuid).transpose()?,
         at: parse_time(r.get::<_, String>(3)?)?,
         payload,
-    })
+    }))
 }
 
 fn parse_uuid(s: String) -> rusqlite::Result<Uuid> {
@@ -3907,6 +4199,89 @@ mod tests {
         assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
         let through = events[400].seq;
         assert_eq!(store.events_for_thread_through(thread.id, through).unwrap().len(), 401);
+    }
+
+    #[test]
+    fn an_unknown_event_kind_in_the_log_is_skipped_by_fold_replay_and_snapshot_reads() {
+        let (store, thread) = thread_fixture();
+        let turn = Uuid::now_v7();
+        let assistant = |text: &str| EventPayload::AssistantMessageCompleted {
+            message_id: Uuid::now_v7(),
+            origin: Default::default(),
+            text: text.into(),
+            thinking: None,
+        };
+        // A row as a newer daemon would write it: a kind this build has no
+        // variant for, seeded straight into the log between known events and
+        // again at the tail.
+        let seed_raw = |kind: &str, payload: &str| {
+            store
+                .with(|c| {
+                    c.execute(
+                        "INSERT INTO events(thread_id, turn_id, at, kind, payload) VALUES (?1, ?2, '2026-10-01T00:00:00Z', ?3, ?4)",
+                        params![thread.id.to_string(), turn.to_string(), kind, payload],
+                    )?;
+                    Ok(c.last_insert_rowid())
+                })
+                .unwrap()
+        };
+        let before = store.event_append(thread.id, Some(turn), assistant("before")).unwrap();
+        let unknown = seed_raw("future_kind", r#"{"kind":"future_kind","detail":{"x":1}}"#);
+        let after = store.event_append(thread.id, Some(turn), assistant("after")).unwrap();
+        let trailing = seed_raw("future_kind", r#"{"kind":"future_kind"}"#);
+        assert!(before.seq < unknown && unknown < after.seq && after.seq < trailing);
+
+        // The transcript fold renders the known events around the unknown one.
+        let entries = store.project_transcript_through(thread.id, i64::MAX).unwrap();
+        let texts: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["before", "after"]);
+
+        // The full log read (the snapshot path) skips both unknown rows.
+        let events = store.events_for_thread(thread.id).unwrap();
+        assert_eq!(events.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
+
+        // Replay one event at a time: the cursor rests on each returned
+        // sequence, the next batch starts past the unknown row with no gap
+        // or repeat, and a trailing unknown row ends the replay empty.
+        let first = store.events_after(Some(thread.id), 0, 1).unwrap();
+        assert_eq!(first.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq]);
+        let second = store.events_after(Some(thread.id), before.seq, 1).unwrap();
+        assert_eq!(second.iter().map(|event| event.seq).collect::<Vec<_>>(), [after.seq]);
+        assert!(store.events_after(Some(thread.id), after.seq, 1).unwrap().is_empty());
+        let compact = store.events_after_bounded_compact(Some(thread.id), 0, 10, usize::MAX).unwrap();
+        assert_eq!(compact.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
+        // The unfiltered replay every subscription starts from skips them too.
+        let global = store.events_after(None, 0, 10).unwrap();
+        assert_eq!(global.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
+        let global_compact = store.events_after_bounded_compact(None, 0, 10, usize::MAX).unwrap();
+        assert_eq!(global_compact.iter().map(|event| event.seq).collect::<Vec<_>>(), [before.seq, after.seq]);
+        let recent = store.events_for_thread_recent(thread.id, 1).unwrap();
+        assert_eq!(recent.iter().map(|event| event.seq).collect::<Vec<_>>(), [after.seq]);
+
+        // Skipping is read side only: the unknown rows stay stored untouched.
+        let stored: i64 = store
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM events WHERE thread_id = ?1 AND kind = 'future_kind'",
+                    [thread.id.to_string()],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored, 2);
+
+        // A corrupt payload of a known kind still fails every read loudly.
+        seed_raw("provider_notice", r#"{"kind":"provider_notice"}"#);
+        assert!(store.events_for_thread(thread.id).is_err());
+        assert!(store.project_transcript_through(thread.id, i64::MAX).is_err());
+        assert!(store.events_after(Some(thread.id), 0, 10).is_err());
+        assert!(store.events_after_bounded_compact(Some(thread.id), 0, 10, usize::MAX).is_err());
     }
 
     #[test]
@@ -4273,6 +4648,8 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4362,6 +4739,8 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4515,6 +4894,8 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4673,6 +5054,8 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -5576,6 +5959,8 @@ mod orchestration_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -6221,6 +6606,18 @@ mod orchestration_tests {
             }],
         );
         start(Uuid::now_v7(), vec![ContentPart::AgentResults { items: Vec::new() }]);
+        start(
+            Uuid::now_v7(),
+            vec![
+                ContentPart::SystemRow {
+                    kind: koko_protocol::SystemRowKind::Schedule,
+                    text: "From schedule".into(),
+                    schedule_id: Some(Uuid::now_v7()),
+                    context: None,
+                },
+                ContentPart::Text { text: "Morning routine".into() },
+            ],
+        );
         assert_eq!(store.thread_latest_person_turn_at(thread.id).unwrap(), Some(human.at));
         std::thread::sleep(std::time::Duration::from_millis(5));
         let later = start(Uuid::now_v7(), vec![ContentPart::Text { text: "again".into() }]);
@@ -6491,6 +6888,8 @@ mod coordinator_upgrade_tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),

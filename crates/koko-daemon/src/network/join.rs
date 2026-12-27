@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -486,11 +487,15 @@ fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
 }
 
 /// `POST /network/offer`.
-pub async fn serve_offer(State(state): State<AppState>, Peer(peer): Peer, Json(offer): Json<Offer>) -> Response {
+pub async fn serve_offer(State(state): State<AppState>, Peer(peer): Peer, body: Bytes) -> Response {
     let source = peer.map(|peer| peer.ip());
     if !state.network.offer_limiter.allow(source) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "too many join offers; wait a minute");
     }
+    let offer: Offer = match crate::http::parse_json_body(&body, "send a join offer as a JSON object") {
+        Ok(offer) => offer,
+        Err(message) => return refuse(StatusCode::BAD_REQUEST, message),
+    };
     match accept(&state, source, offer).await {
         Ok(answer) => Json(answer).into_response(),
         Err((status, reason)) => {
@@ -981,11 +986,15 @@ pub async fn merge(state: &AppState, found_id: &str) -> Result<(), JoinError> {
 }
 
 /// `POST /network/merge`: the other network's member asks this machine to merge.
-pub async fn serve_merge(State(state): State<AppState>, Peer(peer): Peer, Json(offer): Json<MergeOffer>) -> Response {
+pub async fn serve_merge(State(state): State<AppState>, Peer(peer): Peer, body: Bytes) -> Response {
     let source = peer.map(|peer| peer.ip());
     if !state.network.offer_limiter.allow(source) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "too many merge offers; wait a minute");
     }
+    let offer: MergeOffer = match crate::http::parse_json_body(&body, "send a merge offer as a JSON object") {
+        Ok(offer) => offer,
+        Err(message) => return refuse(StatusCode::BAD_REQUEST, message),
+    };
     match accept_merge(&state, source, offer).await {
         Ok(answer) => Json(answer).into_response(),
         Err((status, reason)) => {

@@ -22,6 +22,17 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Start `bin` and return what its `initialize` answer says.
 pub async fn initialize(bin: &Path, args: &[String], env: &BTreeMap<String, String>, cwd: &Path) -> Result<AcpAgentCapabilities> {
+    initialize_answer(bin, args, env, cwd, INITIALIZE_TIMEOUT).await.map(|answer| capabilities(&answer))
+}
+
+/// Start `bin` and return its `initialize` answer as it came, an agent's own `_meta` included.
+pub(crate) async fn initialize_answer(
+    bin: &Path,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<Value> {
     let mut cmd = Command::new(bin).no_window();
     koko_protocol::process::strip_spawn_env(&mut cmd);
     cmd.args(args)
@@ -85,7 +96,7 @@ pub async fn initialize(bin: &Path, args: &[String], env: &BTreeMap<String, Stri
         }
         Err(DriverError::ProcessExited("the agent quit before it answered initialize".into()))
     };
-    let result = tokio::time::timeout(INITIALIZE_TIMEOUT, answer).await;
+    let result = tokio::time::timeout(timeout, answer).await;
     drop(stdin);
     let _ = child.start_kill();
     let detail = |text: String| {
@@ -93,10 +104,10 @@ pub async fn initialize(bin: &Path, args: &[String], env: &BTreeMap<String, Stri
         if stderr.is_empty() { text } else { format!("{text}\n{stderr}") }
     };
     match result {
-        Ok(Ok(result)) => Ok(capabilities(&result)),
+        Ok(Ok(result)) => Ok(result),
         Ok(Err(DriverError::ProcessExited(text))) => Err(DriverError::ProcessExited(detail(text))),
         Ok(Err(error)) => Err(DriverError::Protocol(detail(error.to_string()))),
-        Err(_) => Err(DriverError::Protocol(detail(format!("no answer to initialize in {} seconds", INITIALIZE_TIMEOUT.as_secs())))),
+        Err(_) => Err(DriverError::Protocol(detail(format!("no answer to initialize in {} seconds", timeout.as_secs())))),
     }
 }
 

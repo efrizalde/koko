@@ -235,6 +235,7 @@ export const iosIcons = {
   "book.pages": "book.pages.fill",
   "calendar.badge.plus": "calendar.badge.plus",
   "person.crop.circle.badge.checkmark": "person.crop.circle.fill.badge.checkmark",
+  "bubble.left.and.bubble.right": "bubble.left.and.bubble.right.fill",
 } as const satisfies Record<string, SFSymbol>;
 
 export type IconName = keyof typeof iosIcons;
@@ -455,6 +456,7 @@ export const androidIcons = {
   "book.pages": "auto_stories",
   "calendar.badge.plus": "event_available",
   "person.crop.circle.badge.checkmark": "how_to_reg",
+  "bubble.left.and.bubble.right": "bubbles",
 } as const satisfies Record<
   IconName,
   NonNullable<Exclude<SymbolViewProps["name"], string>["android"]>

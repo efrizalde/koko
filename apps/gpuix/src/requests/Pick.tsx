@@ -4,6 +4,7 @@
 // Element picks are a choice card (rows, a status line while the page waits, a confirm with a crop); a file, image or window is a
 // closed form like `Secret.tsx`. All of them are built from the family's parts (`Card.tsx`). The overlay itself is drawn in the
 // page (`pick/pickerScript.ts`); this card only starts it and follows it (`pick/controller.ts`).
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import type { ChildProcess } from 'node:child_process'
@@ -33,6 +34,7 @@ import { addWindowKeyHandler } from '../nav/keys.ts'
 import { KOKO_SCREEN_RECORDING, screenRecordingGranted } from '../pick/screenRecording.ts'
 import { openSystemSettings, systemSettingsFailure } from '../settings/external.ts'
 import { permissionRecoveryLine, permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
+import { PICK_SEARCH_LIMIT, pickSpoken } from './pickSpoken.ts'
 import { agentFor } from './choices.tsx'
 import { paneGlyph } from './glyphs.ts'
 import { AppWell, usePermissionStale } from './Permission.tsx'
@@ -57,7 +59,7 @@ function StatusLine({ glyph, spinner, label, trailing }: { glyph?: string; spinn
   const k = useCardTokens()
   return (
     <div testId="pick-status" role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
-      {spinner ? <Spinner size={14} color={k.t.textSecondary} /> : glyph ? <Icon source={glyph} size={14} color={k.t.textSecondary} /> : null}
+      {spinner ? <Spinner size={14} /> : glyph ? <Icon source={glyph} size={14} color={k.t.textSecondary} /> : null}
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{label}</Label>
       {trailing && <Label color={k.t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{trailing}</Label>}
     </div>
@@ -178,7 +180,8 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<string | null>(folder ? '' : null)
   const [query, setQuery] = useState('')
-  const [hits, setHits] = useState<string[] | null>(null)
+  // Which project and query the hits belong to, so a previous count never speaks under a new query. Null files: failed.
+  const [hits, setHits] = useState<{ key: string; files: string[] | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const asked = useRef(new Set<string>())
@@ -196,14 +199,15 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
   useEffect(() => {
     const term = query.trim()
     if (!term || !projectId || folder) { setHits(null); return }
+    const key = `${projectId}\n${term}`
     let current = true
-    const timer = setTimeout(() => { callThread(approval.thread_id, 'files.search', { project_id: projectId, query: term, limit: 60 }, thread?.machineId).then(result => { if (current) setHits(result.files) }, () => { if (current) setHits([]) }) }, 150)
+    const timer = setTimeout(() => { callThread(approval.thread_id, 'files.search', { project_id: projectId, query: term, limit: PICK_SEARCH_LIMIT }, thread?.machineId).then(result => { if (current) setHits({ key, files: result.files }) }, () => { if (current) setHits({ key, files: null }) }) }, 150)
     return () => { current = false; clearTimeout(timer) }
   }, [query, projectId, folder])
 
   const rows = useMemo<Row[]>(() => {
     const term = query.trim().toLowerCase()
-    if (term && !folder) return (hits ?? []).map(path => ({ entry: { name: basename(path), path, kind: 'file' } as FileEntry, depth: 0 }))
+    if (term && !folder) return (hits?.files ?? []).map(path => ({ entry: { name: basename(path), path, kind: 'file' } as FileEntry, depth: 0 }))
     const out: Row[] = []
     const walk = (dir: string, depth: number) => {
       const list = listings[dir]
@@ -247,10 +251,16 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
   }
   const label = selected === null ? null : selected === '' ? 'the workspace' : basename(selected)
   const header = pickTitle(input.kind, agentFor(approval))
+  const emptyText = !projectId ? 'This chat has no project folder.' : 'No match'
+  const settled = !folder && !!query.trim() && hits?.key === `${projectId}\n${query.trim()}`
+  const failed = settled && hits?.files === null
+  const searching = !!query.trim() && !!projectId && (folder ? Object.values(listings).some(list => list === 'loading') : !settled)
+  const spoken = pickSpoken({ folder, query, count: rows.length, searching, failed, ready: !projectId || !folder || Array.isArray(listings['']), emptyText })
   return (
     <CardShell testId="pick-panel" stealFocus={false}>
       <RequestHeader glyph={folder ? ICONS.folder : G.file} title={header} chip={thread?.cwd ? { label: thread.cwd.split('/').slice(-2).join('/'), mono: true } : undefined} badge={badge} meta={input.prompt ? quote(input.prompt) : undefined} />
-      <Well style={{ gap: 6, paddingLeft: 6, paddingRight: 6 }}>
+      <Well style={{ position: 'relative', gap: 6, paddingLeft: 6, paddingRight: 6 }}>
+        <div testId="pick-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SearchField label={folder ? 'Filter folders' : 'Filter files'} testId="pick-filter" value={query} onChange={setQuery} placeholder={folder ? 'Filter folders' : 'Find a file'} autoFocus size="md" shell={{ height: 28 }}
           interceptKeys={['enter', 'escape']} onKeyDown={e => { if (e.key === 'enter') { e.preventDefault(); void send(selected) } }} />
         <div testId="pick-tree" role="tree" style={{ display: 'flex', flexDirection: 'column', maxHeight: 176, overflowY: 'scroll', minHeight: 0 }}>
@@ -260,7 +270,7 @@ function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input
           {rows.map(({ entry, depth }) => (
             <TreeRow key={entry.path} depth={depth + (folder && !query.trim() ? 1 : 0)} name={entry.name} glyph={entry.kind === 'directory' ? ICONS.folder : G.file} open={entry.kind === 'directory' ? expanded.has(entry.path) : undefined} selected={selected === entry.path} size={entry.kind === 'directory' ? undefined : entry.size ?? undefined} sub={query.trim() && !folder ? entry.path.slice(0, entry.path.length - entry.name.length).replace(/\/$/, '') : undefined} onClick={() => click(entry)} />
           ))}
-          {!rows.length && <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId ? 'This chat has no project folder.' : listings[''] === 'loading' || listings[''] === undefined ? 'Loading…' : query.trim() ? 'No match' : 'Nothing here'}</Label>}
+          {!rows.length && (projectId && (listings[''] === 'loading' || listings[''] === undefined) ? <Working size={12} lineHeight={24} label="Loading files" style={{ paddingLeft: 8 }} /> : failed ? <div role="alert"><Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>Search failed</Label></div> : <Label color={k.t.textTertiary} size={12} lineHeight={24} style={{ paddingLeft: 8 }}>{!projectId || query.trim() ? emptyText : 'Nothing here'}</Label>)}
         </div>
       </Well>
       <Hints
@@ -349,7 +359,7 @@ function ImagePick({ approval, input, badge }: { approval: ApprovalRequest; inpu
             {held.preview ? <Thumb src={held.preview} width={64} height={64} /> : <div style={{ display: 'flex', width: 64, height: 64, alignItems: 'center', justifyContent: 'center', borderRadius: 7, backgroundColor: k.chipBg }}><Icon source={G.file} size={22} color={k.t.textSecondary} /></div>}
             <KeyValues rows={[{ label: 'File', value: held.name }, { label: 'Size', value: formatSize(held.size) }]} />
           </>
-        ) : busy ? <Spinner size={16} color={k.t.textSecondary} /> : (
+        ) : busy ? <Spinner size={16} /> : (
           <>
             <Icon source={G.upload} size={18} color={over ? k.highlightFg : k.t.textSecondary} />
             <Label color={over ? k.highlightFg : k.t.text} size={13} lineHeight={18} weight={500}>{over ? 'Release to attach' : 'Drop the image here'}</Label>

@@ -34,6 +34,8 @@ import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { terminalTooltip } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { beginTabsDrag, endTabsPress, releaseStrip, stripRegistry, trackTabsPress, unregisterTab, useTabsDrop } from './drag.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
+import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 
 const ICONS = { browser: glyph('browser'), diagram: glyph('flowchart'), image: glyph('image-01') }
 const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
@@ -49,6 +51,7 @@ export function useThreadRecord(threadId: string | null): Thread | null {
 /** Label, glyph and tooltip of every tab. Titles come from the live stores (a renamed note renames its tab). */
 export function useTabItems(threadId: string | null, tabs: Tab[], preview: string | null): TabsItem[] {
   const thread = useThreadRecord(threadId)
+  const palAvatar = useThreadPalAvatar()
   const children = useNav((s) => s.children)
   const threads = useApp((s) => s.threads)
   const notes = useNotes((s) => s.notes)
@@ -68,9 +71,11 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
   return useMemo(() => tabs.map((tab): TabsItem => {
     const key = tabKey(tab)
     const common = { key, preview: preview === key, testId: `tab-${key}` }
+    // A Pal's conversation wears the Pal's avatar in place of the harness logo.
+    const agentMark = (id: string | null, kind: string | undefined) => { const pal = palAvatar(id); return pal ? { iconNode: pal } : { mark: kind } }
     switch (tab.kind) {
       // A dot on the chat while an approval waits there (it is hidden behind a document tab).
-      case 'chat': return { ...common, pinned: true, label: thread?.title || 'Untitled', mark: thread?.provider.kind, testId: 'tab-chat', extra: remoteMachine ? <MachinePill machineId={remoteMachine} testId="header-machine" /> : undefined, dirty: tabs.length > 1 && thread?.status === 'awaiting-approval', tooltip: thread?.status === 'awaiting-approval' ? `${thread.title || 'Untitled'} · waiting for approval` : undefined }
+      case 'chat': return { ...common, pinned: true, label: thread?.title || 'Untitled', ...agentMark(threadId, thread?.provider.kind), testId: 'tab-chat', extra: remoteMachine ? <MachinePill machineId={remoteMachine} testId="header-machine" /> : undefined, dirty: tabs.length > 1 && thread?.status === 'awaiting-approval', tooltip: thread?.status === 'awaiting-approval' ? `${thread.title || 'Untitled'} · waiting for approval` : undefined }
       case 'file': { const buffer = fileTabBuffer(threadId, tab); const unsaved = dirty.has(buffer ?? ''); const status = buffer ? activity.get(buffer) : undefined; return { ...common, label: base(tab.path), icon: T.file, dirty: unsaved, ...(status ? { status } : {}), tooltip: `${tab.line ? `${tab.path}:${tab.line}` : tab.path}${unsaved ? ' · unsaved' : ''}` } }
       case 'diff': return tab.path ? { ...common, label: base(tab.path), icon: DOCK_ICONS.changes, tooltip: `Changes in ${tab.path}` } : { ...common, label: 'Changes', icon: DOCK_ICONS.changes }
       case 'terminal': {
@@ -91,14 +96,15 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'mermaid': return { ...common, label: tab.title || 'Diagram', icon: ICONS.diagram }
       case 'svg': return { ...common, label: tab.title || 'Picture', icon: ICONS.image }
       case 'image': return { ...common, label: tab.label || base(tab.source), icon: ICONS.image, tooltip: tab.source }
+      case 'pdf': return { ...common, label: tab.name, icon: N.file, tooltip: tab.name }
       case 'skill': return { ...common, label: tab.name, icon: G.skill, tooltip: `Skill · ${tab.name}` }
       case 'thread': {
         const child = children[tab.id] ?? threads.find((th) => th.id === tab.id) ?? getThreadOpen(tab.id)?.thread ?? undefined
         const phase = child ? subagentThreadPhase(child) : null
-        return { ...common, label: child?.title || tab.title || 'Agent', mark: child?.provider.kind, ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
+        return { ...common, label: child?.title || tab.title || 'Agent', ...agentMark(tab.id, child?.provider.kind), ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
       }
     }
-  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, activity, threadId, recording, attentionVersion])
+  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, activity, threadId, recording, attentionVersion, palAvatar])
 }
 
 /**
@@ -156,7 +162,7 @@ function AddMenu({ leafId, threadId, size }: { leafId: string; threadId: string;
       openTab(threadId, { kind: 'terminal', id: info.id, title: cli ? providers.find((p) => p.kind === cli)?.display_name : undefined, ...(cli ? { cli } : {}) }, { leaf: leafId })
     } catch (error) { toastProblem(error, { action: 'open a terminal', retry: () => void terminal(command, cli), projectId: thread?.project_id }) }
   }
-  const clis = providers.filter((p) => p.available && p.binary_path)
+  const clis = selectableProviders(providers).filter((p) => p.available && p.binary_path)
   if (thread?.subagent) return null
   return (
     <>

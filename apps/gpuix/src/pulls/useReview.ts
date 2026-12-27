@@ -1,7 +1,7 @@
 import { problemLine } from '../problems/describe.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import { afterReviewSubmission, assertReviewDraftHead, bindReviewDraft, readReviewDraft, repairReviewPrompt, type ReviewDraft } from '@/state/prReviewModel'
+import { afterReviewSubmission, assertReviewDraftHead, bindReviewDraft, emptyReviewDraft, repairReviewPrompt, restoreReviewDraft, type ReviewDraft } from '@/state/prReviewModel'
 import type { MergeMethod, PrActionKind, PrDetailResult, PrPageKind, PrPageResult } from '../../../../packages/koko-client/src/types.ts'
 import { load, save as persist } from './persist.ts'
 import { getData } from '../composer/store.ts'
@@ -26,8 +26,14 @@ export function useReview(projectId: string, number: number, repo?: string) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [revision, refresh] = useState(0)
-  const [draft, setDraft] = useState(() => readReviewDraft(load(key, null)))
+  const [restored] = useState(() => restoreReviewDraft(load(key, null)))
+  const [draft, setDraft] = useState(restored.draft)
   const draftRef = useRef(draft)
+  // A stored draft that could not be fully restored stays read-only: saving
+  // the partial copy would overwrite the stored text for good. Only an
+  // explicit discard clears it.
+  const [draftUnreadable, setDraftUnreadable] = useState(restored.unreadable)
+  const unreadableRef = useRef(restored.unreadable)
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -35,12 +41,18 @@ export function useReview(projectId: string, number: number, repo?: string) {
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const save = useCallback((next: ReviewDraft) => {
+    if (unreadableRef.current) return
     draftRef.current = next
     // The shared shell store owns debouncing and environment scoping.
     persist(key, next)
     if (alive.current) setDraft(next)
   }, [key])
   const updateDraft = (patch: Partial<ReviewDraft>) => save(bindReviewDraft(draftRef.current, patch, detail?.head_sha ?? null))
+  const discardUnreadableDraft = () => {
+    unreadableRef.current = false
+    setDraftUnreadable(false)
+    save(emptyReviewDraft())
+  }
   useEffect(() => {
     if (connection !== 'open') return
     let canceled = false
@@ -61,6 +73,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
     if (!detail || submitting.current || !prClient(projectId, machine)) return false
     const submitted = draftRef.current
     const review = ['comment', 'approve', 'request_changes'].includes(action)
+    if (review && unreadableRef.current) { setActionError('This saved draft could not be restored, so it was not sent. Discard it in the review panel to start a new draft.'); return false }
     try {
       if (confirmedHead && confirmedHead !== detail.head_sha) throw new Error('The pull request changed while this confirmation was open. Cancel, review the current changes and open the action again.')
       if (review) assertReviewDraftHead(submitted, detail.head_sha)
@@ -81,6 +94,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
     try {
       // Refused before a thread exists, so a member pull request leaves no orphan chat.
       if (repo) throw new Error("A pull request of a group project can't be checked out into a chat yet. Open that repository as its own project.")
+      if (!prompt && unreadableRef.current) throw new Error('This saved draft could not be restored. Discard it in the review panel to start a new draft.')
       if (!prompt) assertReviewDraftHead(draftRef.current, detail.head_sha)
       const submitted = draftRef.current
       const text = prompt ?? repairReviewPrompt(number, detail.pull_request.title, detail.pull_request.url, detail.head_sha, submitted)
@@ -127,7 +141,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
       return false
     } finally { submitting.current = false }
   }
-  return { detail, loading, error, refresh: () => refresh(n => n + 1), revision, draft, updateDraft, saveDraft: save, busy, actionError, renameError, submit, repair, rename }
+  return { detail, loading, error, refresh: () => refresh(n => n + 1), revision, draft, draftUnreadable, discardUnreadableDraft, updateDraft, saveDraft: save, busy, actionError, renameError, submit, repair, rename }
 }
 
 /** Page data is tagged by source and page so stale replies cannot replace a tab. */

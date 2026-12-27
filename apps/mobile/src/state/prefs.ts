@@ -16,9 +16,11 @@ export type ListPrefs = {
   olderOpen: Record<string, true>;
   /** Personal `@you` reminders in group threads (#443), independent of unread. */
   mentionReminders: MentionReminder[];
+  /** The last deadline wake each thread reminded about (`snooze_woke_at`), so a reminder fires at most once per snooze. */
+  snoozeWokeSeen: Record<string, string>;
 };
 
-export const EMPTY_PREFS: ListPrefs = { unread: {}, attentionDismissals: {}, projectOrder: [], olderOpen: {}, mentionReminders: [] };
+export const EMPTY_PREFS: ListPrefs = { unread: {}, attentionDismissals: {}, projectOrder: [], olderOpen: {}, mentionReminders: [], snoozeWokeSeen: {} };
 
 const fileFor = (environmentId: string) =>
   new File(Paths.document, `koko-list-${environmentId.replace(/[^A-Za-z0-9-]/g, "")}.json`);
@@ -36,6 +38,10 @@ export function readPrefs(environmentId: string): ListPrefs {
       projectOrder: Array.isArray(value.projectOrder) ? value.projectOrder.filter((id) => typeof id === "string") : [],
       olderOpen: value.olderOpen && typeof value.olderOpen === "object" ? value.olderOpen : {},
       mentionReminders: parseMentionReminders(value.mentionReminders),
+      snoozeWokeSeen:
+        value.snoozeWokeSeen && typeof value.snoozeWokeSeen === "object"
+          ? Object.fromEntries(Object.entries(value.snoozeWokeSeen).filter(([, at]) => typeof at === "string"))
+          : {},
     };
   } catch {
     return EMPTY_PREFS;

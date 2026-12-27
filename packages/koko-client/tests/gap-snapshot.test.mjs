@@ -77,3 +77,40 @@ test("without a snapshot handler the client never asks for one", async () => {
   assert.equal("gap_snapshot" in subscribe.params, false);
   client.close();
 });
+
+test("a paused subscription reads no snapshot on reconnect and resumes from its cursor when shown", async () => {
+  const daemon = fakeDaemon((frame, reply) => {
+    if (frame.method !== "events.subscribe") return reply({});
+    reply({ subscription_id: "s1", head_seq: 50, replay_ready: true, snapshot: page });
+  });
+  const client = track(new KokoClient({ url: "ws://127.0.0.1:1/ws", token: "t" }, { createSocket: daemon.createSocket }));
+  const snapshots = [];
+  const sub = client.subscribeEvents(
+    { thread_id: "t1", after_seq: 10, gap_snapshot: { thread_id: "t1", transcript_limit: 60 } },
+    () => {},
+    undefined,
+    undefined,
+    (snapshot, head) => snapshots.push(head),
+  );
+  client.connect();
+  await until(() => snapshots.length === 1, "the first snapshot");
+  // The thread leaves its last pane: the remote subscription ends at once.
+  sub.setPaused(true);
+  await until(
+    () => daemon.sockets[0].sent.some((frame) => frame.method === "events.unsubscribe"),
+    "the pause to unsubscribe",
+  );
+  // The socket drops and reconnects: no subscribe, so no snapshot read for the exited thread.
+  daemon.sockets[0].onclose({ code: 1006 });
+  await client.checkConnection();
+  await until(() => daemon.sockets.length === 2 && client.status === "open", "the reconnect");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(daemon.sockets[1].sent.some((frame) => frame.method === "events.subscribe"), false);
+  // Shown again: it resubscribes from the cursor the snapshot left, gap snapshot included.
+  sub.setPaused(false);
+  await until(() => snapshots.length === 2, "the resume snapshot");
+  const resumed = daemon.sockets[1].sent.find((frame) => frame.method === "events.subscribe");
+  assert.equal(resumed.params.after_seq, 50);
+  assert.deepEqual(resumed.params.gap_snapshot, { thread_id: "t1", transcript_limit: 60 });
+  client.close();
+});

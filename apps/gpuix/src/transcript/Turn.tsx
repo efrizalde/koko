@@ -1,3 +1,6 @@
+import { PixelMark } from '../kit/PixelMark.tsx'
+import type { PixelMarkKind } from '../kit/pixelMarks.ts'
+import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
@@ -16,8 +19,8 @@ import { AgentItemCard } from '../coordinator/AgentItem.tsx'
 // the answer with its error/stopped lines, the "Edited N files" card and the footer.
 import { SubagentDivider } from '../subagents/Page.tsx'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
-import { anyVisible, useTranscriptDensity } from './density.ts'
+import { useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
+import { anyVisible, memberVisible, useTranscriptDensity } from './density.ts'
 import { calendarDateKey, calendarDateLabel, elapsedSince } from '../shared/lib/format.ts'
 import { clockTime } from './clock.ts'
 import { isImageGenerationTool } from '../../../../packages/koko-client/src/toolActivity.ts'
@@ -37,9 +40,12 @@ import { isWindowVisible } from '../native/visibility.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Icon } from '../icons.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
-import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
 import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
+import { useControls } from '../kit/controls.ts'
+import { liveMark, useHeld } from './liveMark.ts'
+import { SwapOnChange } from '../motion/kit.tsx'
 import { MessageAction } from './MessageAction.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
@@ -50,12 +56,11 @@ import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
 import { alpha, Chevron, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
-import { Shimmer } from './motion.tsx'
 import { agentName } from '../requests/model.ts'
 import { TurnProblem, TurnTextProblem } from './TurnProblem.tsx'
 import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
 import { isEventNotice } from './EventNotices.tsx'
-import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
+import { GROUP_TREE, HEADER_STEM, useFindInWork, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
 import { hydrateToolOutput, regenerateReply, reportError, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
 import { EditedFilesCard } from './EditedFiles.tsx'
@@ -63,6 +68,9 @@ import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
 import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { PalMemoryReceipts } from '../pals/Receipts.tsx'
+import { PalThinkingRow, PalTurnActionCards } from '../pals/PalTurnCards.tsx'
+import { usePalForThread, usePalsUi } from '../pals/store.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -112,19 +120,21 @@ export function DateSeparator({ at }: { at: string }) {
   )
 }
 
-/** The orbit loader animates independently; elapsed labels update once a second. */
-function WorkingHeader({ since, lastAt, quiet, threadId }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId }) {
+/** The mark shows what the agent is doing (`liveMark`) and animates independently; elapsed labels update once a second. */
+function WorkingHeader({ since, lastAt, quiet, threadId, doing }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId; /** What the call in flight does; null while the agent thinks. */ doing: PixelMarkKind | null }) {
   const t = useTheme()
   const loop = useLoopVisibility()
   useLoaderSecond(loop.visible)
   const kind = useApp(s => s.open.thread?.provider.kind)
+  const c = useControls()
+  const mark = useHeld(doing)
   const [stopping, setStopping] = useState(false)
   // Nothing has arrived from the agent for a long time and nothing is running: say so, with a way out.
   const silence = quiet ? silenceNotice(Date.now() - lastAt, agentName(kind)) : null
   return (
     <div ref={loop.ref} testId="working-header" style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: -2 }}>
       <div style={{ display: 'flex', width: 16, justifyContent: 'center' }}>
-        <MatrixLoader alpha={0.7} />
+        <SwapOnChange kind="icon" active={mark ?? 'thinking'} style={{ width: 16, height: 16 }}>{mark ? <PixelMark kind={mark} /> : <WorkingGlyph size={16} color={c.accent} />}</SwapOnChange>
       </div>
       <Label color={muted(t)} lineHeight={TEXT.lineHeight}>
         {`Working for ${clockDuration(elapsedSince(since, Date.now()))}`}
@@ -152,6 +162,9 @@ function itemCards(group: TurnGroup) {
 
 export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning, userRef }: { group: TurnGroup; threadId: ThreadId; isLast: boolean; threadRunning: boolean; userRef?: (node: PublicInstance | null) => void }) {
   const t = useTheme()
+  const pal = usePalForThread(threadId)
+  const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
+  const palCalm = !!pal && !showTechnical
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
   const subagent = !!subagentThread
   const firstUserId = useApp(s => (subagent ? s.open.blocks.find(b => b.kind === 'user')?.id : undefined))
@@ -175,7 +188,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         : null
   // A long live turn can start before the loaded page, so its user message (and
   // with it `running`) is missing; the thread's status still says it is live.
-  const running = !failed && isLast && (group.running || (threadRunning && !group.end))
+  // Older daemons could save late output without a second turn end.
+  // Keep that report readable without claiming the idle agent is working.
+  const lateReport = group.continuation && !group.end && !threadRunning
+  const running = !failed && isLast && !lateReport && (group.running || (threadRunning && !group.end))
   const tasksByToolCall = useMemo(() => tasksOf(group.work), [group.work])
   const hierarchy = useMemo(() => buildWorkHierarchy(group.work), [group.work])
   // A context refresh lands in the turn it followed but is its own row below the turn (`Transcript.tsx`), not part of its work;
@@ -188,6 +204,13 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     [group.work, tasksByToolCall],
   )
   const children = useChildThreads(threadId, launches)
+  // A delegation result too large to send with the transcript arrives omitted, and without it the row does not know
+  // which child it started, so it says Working after the agent finishes and cannot open the child. Fetch the saved
+  // result once when the turn appears (the group header counts from it too, expanded or not), quietly: a failed
+  // fetch shows no toast and is not retried on remount.
+  useEffect(() => {
+    for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && isDelegationLaunchBlock(block)) void hydrateToolOutput(threadId, block, { quiet: true })
+  }, [group.work, threadId])
   const cards = useMemo(() => itemCards(group), [group.work, group.answer?.text])
   const signIn = useMemo(() => cachedSignIns(group.work), [group.work])
   const plain = useMemo<RowContext>(() => ({
@@ -205,6 +228,8 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     const disclosureBlocks: Block[] = []
     for (const block of roots) {
       if (
+        block.kind === 'user' ||
+        (lateReport && block.kind === 'assistant') ||
         (block.kind === 'tool' && isAgentLaunchBlock(block, tasksByToolCall.get(block.call.id))) ||
         (block.kind === 'runtime_task' && block.task.kind === 'agent') ||
         isOrchestrationBlock(block) ||
@@ -217,14 +242,14 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       else if (block.kind !== 'visual') disclosureBlocks.push(block)
     }
     return { agentBlocks, disclosureBlocks }
-  }, [roots, tasksByToolCall, group.answer])
+  }, [roots, tasksByToolCall, group.answer, lateReport])
   const [expanded, setExpanded] = useRowState(`work:${group.key}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
-  const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)
+  const foldFindInside = useFindInWork(running ? null : settled.disclosureBlocks, ctx)
   useOpenForFind(foldFindInside, expanded, setExpanded)
   // Density (`density.ts`): a fold whose contents all fold away hides its header too; Find reveals it.
   const density = useTranscriptDensity()
-  const foldVisible = settled.disclosureBlocks.length > 0 && (density === 'all' || !!foldFindInside || anyVisible(settled.disclosureBlocks, density, group.liveThinkingId))
+  const foldVisible = settled.disclosureBlocks.length > 0 && (density === 'all' || !!foldFindInside || anyVisible(settled.disclosureBlocks, density, group.liveThinkingId, ctx.childrenByParent))
   const promptTarget = useFindTarget(group.user?.seq, 'message')
   const promptMark = useFindMark(promptTarget, promptTarget?.occurrence ?? null)
   const markPrompt = promptMark.ref
@@ -259,7 +284,18 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const editable = !subagent && !send && !preparing
   const disabled = threadRunning || running
   const edit = useMemo(() => editable ? { threadId, turnId: group.turnId, disabled } : undefined, [editable, threadId, group.turnId, disabled])
-  const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
+  // Calm mode hides the work, never what the person did: cards they answered and messages they sent into the turn.
+  const palOwn = useMemo(
+    () => (palCalm ? settled.agentBlocks.filter((b) => b.kind === 'approval' || b.kind === 'user') : []),
+    [palCalm, settled.agentBlocks],
+  )
+  const palSent = useMemo(() => (palCalm && running ? roots.filter((b) => b.kind === 'user') : []), [palCalm, running, roots])
+  const doing = useMemo(() => running ? liveMark(group.work) : null, [running, group.work])
+  const endsInRun = useMemo(() => {
+    if (!running || hasLiveWork) return false
+    const last = chunkRuns(roots, tasksByToolCall).at(-1)
+    return last?.kind === 'run' && last.blocks.some(block => memberVisible(block, density, group.liveThinkingId, ctx.childrenByParent))
+  }, [running, hasLiveWork, roots, tasksByToolCall, density, group.liveThinkingId, ctx.childrenByParent])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -272,9 +308,17 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         </div>
       )}
 
-      {running && (
+      {running && palCalm && pal && (
+        <div testId="pal-live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
+          {palSent.length > 0 && <WorkRows compact blocks={palSent} ctx={ctx} />}
+          <PalThinkingRow pal={pal} group={group} />
+          <PalTurnActionCards pal={pal} group={group} threadId={threadId} />
+        </div>
+      )}
+
+      {running && !palCalm && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
+          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} doing={doing} />
           {roots.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <WorkRows compact blocks={roots} ctx={ctx} tone="bright" liveTextId={group.liveTextId} liveThinkingId={group.liveThinkingId} waiting={endsInRun} />
@@ -284,7 +328,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {!hasLiveWork && !endsInRun && (
             <Rise kind="row" style={{ marginTop: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Shimmer text={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
+                <Working mark={preparing && !waiting ? 'setup' : undefined} size={14} label={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
                 {preparing && progress?.step === 'seeding' && (
                   <div testId="workspace-seed-skip" role="button" aria-label="Skip seeding dependencies" tabIndex={0}
                     onClick={() => void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {})}
@@ -299,7 +343,18 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         </div>
       )}
 
-      {!running && (settled.agentBlocks.length > 0 || foldVisible) && (
+      {!running && palCalm && pal && (
+        <>
+          {palOwn.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }}>
+              <WorkRows compact blocks={palOwn} ctx={ctx} />
+            </div>
+          )}
+          <PalTurnActionCards pal={pal} group={group} threadId={threadId} />
+        </>
+      )}
+
+      {!running && !palCalm && (settled.agentBlocks.length > 0 || foldVisible) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 12 }}>
           {settled.agentBlocks.length > 0 && <WorkRows compact blocks={settled.agentBlocks} ctx={ctx} />}
           {foldVisible && (
@@ -464,6 +519,9 @@ export const TurnFooter = memo(function TurnFooter({
   onToggleFilesShowAll?: () => void
 }) {
   const t = useTheme()
+  const pal = usePalForThread(threadId)
+  const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
+  const palCalm = !!pal && !showTechnical
   const projectId = useApp(s => s.open.thread?.project_id)
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
   const answerText = group.answer?.text ?? ''
@@ -474,19 +532,21 @@ export const TurnFooter = memo(function TurnFooter({
   }, [threadId, group.work, group.end])
   // The edited-files card and fork act on the whole turn, so they show once,
   // under its last segment, never repeated under a late report's segment.
-  const diff = useTurnDiff(threadId, group.turnId, !!group.end && lastOfTurn)
+  const diff = useTurnDiff(threadId, group.turnId, !palCalm && !!group.end && lastOfTurn)
   // Regenerate (#252): the last settled turn can be re-asked as-is. A failed
   // turn keeps its own retry (`FailedTurn`); a rewound turn is history.
   const canRegenerate = isLast && lastOfTurn && (!!group.user || group.continuation) && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
   // Fork from here (#277): any settled assistant turn still in the conversation.
-  const canFork = lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
+  const canFork = !palCalm && lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
+          {/* A Pal's reply: what it remembered and read (`pals/Receipts.tsx`); nothing for other threads. */}
+          <PalMemoryReceipts group={group} threadId={threadId} />
           {!hideEditedFiles && group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {!hideEditedFiles && group.end?.error && (
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
           )}
           {!hideEditedFiles && group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
-          {!hideEditedFiles && diff && diff.files.length > 0 && (
+          {!palCalm && !hideEditedFiles && diff && diff.files.length > 0 && (
             <EditedFilesCard
               diff={diff}
               threadId={threadId}
@@ -499,8 +559,8 @@ export const TurnFooter = memo(function TurnFooter({
               onToggleShowAll={onToggleFilesShowAll}
             />
           )}
-          {group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
-          {group.outsideEdits?.map((block) => <OutsideEditsNotice key={block.id} edits={block.edits} />)}
+          {!palCalm && group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
+          {!palCalm && group.outsideEdits?.map((block) => <OutsideEditsNotice key={block.id} edits={block.edits} />)}
           {group.pulls?.map((block) => <PrCard key={block.id} link={block.link} />)}
           {/* The rewind itself is a wavy line before this turn (`RewindRow`); each turn it took out says so here. */}
           {group.discarded ? (
@@ -520,10 +580,10 @@ export const TurnFooter = memo(function TurnFooter({
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
               {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}
-              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
+              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" threadId={threadId} seq={group.answer?.seq} />}
               {answerText.trim() && group.answer && <PinAction threadId={threadId} messageId={group.answer.messageId} testId="answer-pin" />}
               {group.end?.at && (
-                <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>
+                <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
                   {clockTime(group.end.at)}
                 </Label>
               )}

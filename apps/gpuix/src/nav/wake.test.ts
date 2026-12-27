@@ -1,7 +1,7 @@
 // Snooze deadline wakes follow the listed thread array, not every global state publication.
 import { expect, test } from 'bun:test'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
-import { followSnoozeWakes } from './wake.ts'
+import { followSnoozeWakes, snoozeWakeOsNotice } from './wake.ts'
 
 const thread = (id: string, extra: Record<string, unknown> = {}): Thread =>
   ({
@@ -59,4 +59,24 @@ test('3500 unrelated publications do not rescan the listed threads', () => {
   expect(reads).toBe(300)
   expect(wakes).toEqual(['woke-1', 'woke'])
   stopAgain()
+})
+
+test('a deadline wake posts one system reminder only while the window is unfocused', () => {
+  const woke = thread('woke-1', { title: 'Fix login', snooze_woke_at: '2026-12-20T01:00:00Z' })
+  expect(snoozeWakeOsNotice(woke, false)).toEqual({
+    id: 'snooze-woke:woke-1:2026-12-20T01:00:00Z',
+    title: 'Fix login',
+    body: 'Snooze ended',
+    group: 'woke-1',
+  })
+  // Focused: the in-app toast is the reminder. No marker: nothing woke.
+  expect(snoozeWakeOsNotice(woke, true)).toBeNull()
+  expect(snoozeWakeOsNotice(thread('awake'), false)).toBeNull()
+  // Another machine's thread keeps its toast and unread mark only, since a
+  // click here could not open it on its own machine.
+  expect(snoozeWakeOsNotice({ ...woke, machineId: 'm2' } as Thread & { machineId: string }, false)).toBeNull()
+  // A later snooze of the same thread carries a new marker, so it posts again.
+  const later = thread('woke-1', { title: 'Fix login', snooze_woke_at: '2026-12-20T02:00:00Z' })
+  expect(snoozeWakeOsNotice(later, false)?.id).toBe('snooze-woke:woke-1:2026-12-20T02:00:00Z')
+  expect(snoozeWakeOsNotice(thread('untitled', { title: '', snooze_woke_at: '2026-12-20T01:00:00Z' }), false)?.title).toBe('Untitled')
 })

@@ -596,6 +596,7 @@ mod tests {
             seq: 4,
             message: koko_protocol::UserMessage::text("start here"),
             at: Utc::now(),
+            interaction_mode: Default::default(),
         }];
         rows.extend(turn_entries(&(5..=20).map(|seq| (2, seq)).collect::<Vec<_>>()));
         // The newest five rows are all of turn 2; its prompt is pulled in.
@@ -622,6 +623,7 @@ mod tests {
             seq: 1,
             message: koko_protocol::UserMessage::text("start here"),
             at: Utc::now(),
+            interaction_mode: Default::default(),
         }];
         rows.extend(turn_entries(&(2..=20).map(|seq| (2, seq)).collect::<Vec<_>>()));
         for tail in [turn_entries(&[(0, 21)]), turn_entries(&[(3, 21)])] {

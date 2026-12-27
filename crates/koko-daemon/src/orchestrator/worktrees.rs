@@ -10,6 +10,16 @@ pub(super) fn recovery_ref(id: ThreadId) -> String {
     format!("refs/koko/worktree-recovery/{id}")
 }
 
+/// Store key for a removal that has started deleting but not yet recorded
+/// that it finished. The value is the recovery commit the finished record
+/// will carry. Written only after every recovery ref is saved and just
+/// before the first folder is deleted, and cleared only after the finished
+/// record is emitted, so a healthy checkout never carries one and a daemon
+/// stop mid-removal leaves one behind.
+fn removal_started_key(id: ThreadId) -> String {
+    format!("worktree_removal_started:{id}")
+}
+
 /// Cleanup-dialog wording for a landing that ancestry alone would miss.
 /// A plain ancestor merge needs no explanation.
 pub(super) fn landing_explanation(landing: koko_git::Landing) -> Option<String> {
@@ -26,7 +36,92 @@ pub(super) fn landing_explanation(landing: koko_git::Landing) -> Option<String> 
     }
 }
 
+fn fast_forward_verdict(target: &str, commit_count: u32, is_ancestor: bool) -> (WorktreeMergeVerdict, String) {
+    if is_ancestor {
+        let noun = if commit_count == 1 { "commit" } else { "commits" };
+        (WorktreeMergeVerdict::FastForward, format!("Fast-forward. {commit_count} {noun} will land on {target}."))
+    } else {
+        (WorktreeMergeVerdict::Diverged, format!("{target} has moved. A fast-forward is no longer possible."))
+    }
+}
+
 impl Orchestrator {
+    fn removal_started(&self, id: ThreadId) -> Result<Option<String>> {
+        self.inner.store.meta_get(&removal_started_key(id))
+    }
+
+    fn mark_removal_started(&self, id: ThreadId, recovery_commit: &str) -> Result<()> {
+        self.inner.store.meta_set(&removal_started_key(id), recovery_commit)
+    }
+
+    fn clear_removal_started(&self, id: ThreadId) -> Result<()> {
+        self.inner.store.meta_delete_prefix(&removal_started_key(id))
+    }
+
+    /// Delete what a cut-short removal left, record that it finished, and
+    /// clear its marker. Every recovery ref was saved before the marker was
+    /// written, so deleting the remains loses nothing the refs do not keep.
+    /// Safe to run again after a stop inside this step: the folders are
+    /// already gone and the finished record is not emitted twice.
+    async fn finish_interrupted_removal(&self, thread: &Thread, project: &Project, recovery_commit: &str) -> Result<()> {
+        let wt = thread.worktree.as_ref().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree to remove."))?;
+        ensure!(
+            self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
+            "The saved worktree location changed. Restore its original folder before continuing."
+        );
+        let managed = std::fs::canonicalize(&self.inner.paths.worktrees)?;
+        let delete_remains = |path: &Path| -> Result<()> {
+            if std::fs::symlink_metadata(path).is_err() {
+                return Ok(());
+            }
+            ensure!(
+                !std::fs::symlink_metadata(path)?.file_type().is_symlink() && std::fs::canonicalize(path)?.starts_with(&managed),
+                "This worktree points outside the managed folders. Inspect it with Git before cleanup."
+            );
+            std::fs::remove_dir_all(path)?;
+            Ok(())
+        };
+        // Folder worktrees live beside the main one, never inside it.
+        for root in &thread.roots {
+            let Some(tree) = &root.worktree else { continue };
+            let dir = Path::new(&tree.path);
+            if dir == super::root_worktrees::root_worktree_dir(Path::new(&wt.path), root) {
+                delete_remains(dir)?;
+                Repo::new(&root.source_path).worktree_forget_missing(dir).await?;
+            }
+        }
+        delete_remains(Path::new(&wt.path))?;
+        if group_git::is_group(thread) {
+            for member in thread.members.iter().filter(|m| m.included && m.worktree.is_some()) {
+                let tree = Path::new(&member.worktree.as_ref().unwrap().path);
+                Repo::new(&member.source_path).worktree_forget_missing(tree).await?;
+            }
+        } else {
+            Repo::new(&project.path).worktree_forget_missing(Path::new(&wt.path)).await?;
+        }
+        let recorded = self.inner.store.events_for_thread(thread.id)?.iter().rev().find_map(|event| match &event.payload {
+            EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
+            _ => None,
+        });
+        if recorded.as_deref() != Some(recovery_commit) {
+            self.emit(
+                thread.id,
+                None,
+                EventPayload::WorktreeCleaned { branch: wt.branch.clone(), recovery_commit: recovery_commit.to_string() },
+            )?;
+        }
+        self.clear_removal_started(thread.id)
+    }
+
+    fn removal_interrupted_notice(&self, thread_id: ThreadId, text: &str) -> Result<()> {
+        self.emit(
+            thread_id,
+            None,
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text: text.into(), data: None, problem: None },
+        )?;
+        Ok(())
+    }
+
     pub async fn worktree_inspect(&self, id: ThreadId) -> Result<WorktreeInspectResult> {
         let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
         ensure!(thread.delegation.is_none() && thread.subagent.is_none(), "Use this agent’s worktree controls instead.");
@@ -133,9 +228,11 @@ impl Orchestrator {
                 _ => (false, None),
             },
         };
-        // The chat's worktrees of its additional folders count too (#997).
-        let (roots_clean, roots_merged) = self.root_worktrees_state(&thread).await?;
-        let (clean, merged) = (clean && roots_clean, merged && roots_merged);
+        // The chat's worktrees of its additional folders count too (#997),
+        // ignored files included: removal deletes those silently.
+        let (roots_clean, roots_merged, roots_ignored, root_blockers) = self.root_worktrees_state(&thread).await?;
+        blockers.extend(root_blockers);
+        let (clean, merged, ignored_files) = (clean && roots_clean, merged && roots_merged, ignored_files + roots_ignored);
         let eligible = exists && clean && merged && ignored_files == 0 && blockers.is_empty();
         Ok(WorktreeInspectResult {
             path: wt.path.clone(),
@@ -160,6 +257,38 @@ impl Orchestrator {
     }
 
     async fn worktree_remove_locked(&self, p: WorktreeRemoveParams) -> Result<WorktreeInspectResult> {
+        // A removal cut short left its marker behind. Asking to remove again
+        // finishes that removal instead of inspecting a half-deleted folder.
+        if let Some(commit) = self.removal_started(p.thread_id)? {
+            let thread = self.inner.store.thread_get(p.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+            ensure!(
+                !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+                "Stop the running turn before removing its worktree."
+            );
+            ensure!(self.inner.store.queue_list(Some(p.thread_id))?.is_empty(), "Remove queued messages before removing the worktree.");
+            let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+            let wt =
+                thread.worktree.clone().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree to remove."))?;
+            self.finish_interrupted_removal(&thread, &project, &commit).await?;
+            self.removal_interrupted_notice(
+                thread.id,
+                "Worktree removal was cut short. Koko finished removing the checkout. Its source is kept in the recovery refs.",
+            )?;
+            if p.delete_branch && !group_git::is_group(&thread) {
+                Repo::new(&project.path).delete_branch_landed(&wt.branch, "HEAD").await?;
+            }
+            return Ok(WorktreeInspectResult {
+                path: wt.path,
+                branch: wt.branch,
+                exists: false,
+                clean: true,
+                merged: false,
+                merged_explanation: None,
+                ignored_files: 0,
+                blockers: Vec::new(),
+                eligible: false,
+            });
+        }
         let state = self.worktree_inspect(p.thread_id).await?;
         ensure!(state.blockers.is_empty(), "{}", state.blockers.join(" "));
         ensure!(!p.delete_branch || state.merged, "Only a merged branch can be deleted. Keep the branch or merge it first.");
@@ -183,10 +312,17 @@ impl Orchestrator {
             let saved = self.save_container_recovery(&thread, &project).await?;
             let current = self.worktree_inspect(thread.id).await?;
             ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+            // Keep stray files and folder-worktree recovery refs before the
+            // marker, so finishing a cut-short removal loses neither.
+            self.preserve_leftovers(thread.id, Path::new(&thread.cwd), &group_git::container_leftovers(&thread, &project).await?)?;
+            self.save_root_worktrees_recovery(&thread).await?;
+            let commit = saved.first().map(|member| member.commit.clone()).unwrap_or_default();
+            self.mark_removal_started(thread.id, &commit)?;
             self.remove_root_worktrees(&thread, p.force, p.delete_branch).await?;
             let commit = self.remove_container(&mut thread, &project, &saved, p.force).await?;
             self.update_thread(thread.clone())?;
             self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
+            self.clear_removal_started(thread.id)?;
             if p.delete_branch {
                 for member in thread.members.iter().filter(|m| m.included && m.worktree.is_some()) {
                     Repo::new(&member.source_path).delete_branch_landed(&state.branch, "HEAD").await?;
@@ -204,17 +340,179 @@ impl Orchestrator {
         // become permission to discard content, even when force is explicitly set.
         let current = self.worktree_inspect(thread.id).await?;
         ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+        self.save_root_worktrees_recovery(&thread).await?;
+        // From here a stop leaves the marker behind, and the next message
+        // or removal finishes the job instead of using a half-deleted folder.
+        self.mark_removal_started(thread.id, &commit)?;
         self.remove_root_worktrees(&thread, p.force, p.delete_branch).await?;
         source.worktree_remove(Path::new(&state.path), p.force).await?;
         self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
+        self.clear_removal_started(thread.id)?;
         if p.delete_branch {
             source.delete_branch_landed(&state.branch, "HEAD").await?;
         }
         Ok(WorktreeInspectResult { exists: false, eligible: false, ..state })
     }
 
+    /// The thread, project and worktree a branch merge may act on. Every
+    /// guard that does not depend on the chosen target lives here, so the
+    /// preview and the confirm refuse the same way.
+    async fn worktree_merge_context(&self, id: ThreadId) -> Result<(Thread, Project, WorktreeInfo)> {
+        let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        ensure!(thread.delegation.is_none() && thread.subagent.is_none(), "Use this agent’s worktree controls instead.");
+        let wt =
+            thread.worktree.clone().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree branch to merge."))?;
+        ensure!(!group_git::is_group(&thread), "This chat spans several repositories. Merge each branch in its own project.");
+        ensure!(
+            !thread.roots.iter().any(|root| root.worktree.is_some()),
+            "This chat also has worktrees of additional folders. Merge those branches with Git for now."
+        );
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+        ensure!(
+            self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
+            "This folder is not a Koko-managed worktree. Merge its branch with Git after checking its owners."
+        );
+        ensure!(Path::new(&wt.path).exists(), "This worktree folder is missing. Restore it before merging its branch.");
+        let actual = std::fs::canonicalize(&wt.path)?;
+        let managed = std::fs::canonicalize(&self.inner.paths.worktrees)?;
+        ensure!(
+            actual.starts_with(managed) && !std::fs::symlink_metadata(&wt.path)?.file_type().is_symlink(),
+            "This worktree points outside the managed folders. Inspect it with Git before merging."
+        );
+        let source_common =
+            crate::github::run(Path::new(&project.path), "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        let tree_common =
+            crate::github::run(Path::new(&wt.path), "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        ensure!(
+            std::fs::canonicalize(source_common)? == std::fs::canonicalize(tree_common)?,
+            "This folder belongs to another repository. Inspect it with Git before merging."
+        );
+        ensure!(
+            Repo::new(&wt.path).current_branch().await.as_deref() == Some(wt.branch.as_str()),
+            "The checked-out branch changed outside Koko. Restore the conversation’s branch before merging."
+        );
+        ensure!(
+            !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+            "Stop the running turn before merging its branch."
+        );
+        ensure!(self.inner.store.queue_list(Some(id))?.is_empty(), "Remove queued messages before merging the branch.");
+        let owners = self.inner.store.threads_list(Some(thread.project_id), true)?;
+        ensure!(
+            !owners.iter().any(|t| {
+                t.id != id
+                    && t.subagent.is_none()
+                    && (Path::new(&t.cwd).starts_with(&wt.path) || t.worktree.as_ref().is_some_and(|w| w.branch == wt.branch))
+            }),
+            "Another conversation owns this folder or branch. Keep the worktree while it is shared."
+        );
+        Ok((thread, project, wt))
+    }
+
+    pub async fn worktree_merge_preview(&self, p: WorktreeMergePreviewParams) -> Result<WorktreeMergePreviewResult> {
+        let (_thread, project, wt) = self.worktree_merge_context(p.thread_id).await?;
+        let repo = Repo::new(&project.path);
+        let source_head = repo.rev_parse(&format!("refs/heads/{}", wt.branch)).await?;
+        let mut targets: Vec<String> = repo.branches().await?.into_iter().map(|b| b.name).filter(|name| name != &wt.branch).collect();
+        // The branch the task tracks is the project checkout branch, the
+        // same branch cleanup judges merged state against. It goes first.
+        if let Some(current) = repo.current_branch().await
+            && let Some(pos) = targets.iter().position(|name| name == &current)
+        {
+            let current = targets.remove(pos);
+            targets.insert(0, current);
+        }
+        let chosen = match &p.target_branch {
+            Some(target) => {
+                ensure!(target == &wt.branch || targets.contains(target), "Choose a local branch in this repository.");
+                Some(target.clone())
+            }
+            None => targets.first().cloned(),
+        };
+        let base = WorktreeMergePreviewResult {
+            source_branch: wt.branch.clone(),
+            targets,
+            target_branch: chosen.clone(),
+            commits: Vec::new(),
+            commit_count: 0,
+            verdict: WorktreeMergeVerdict::NoTarget,
+            message: "There is no other local branch to merge into.".into(),
+            source_head: source_head.clone(),
+            target_head: None,
+        };
+        let Some(target) = chosen else { return Ok(base) };
+        let target_head = repo.rev_parse(&format!("refs/heads/{target}")).await?;
+        let (commits, commit_count) = repo.range_commits(&target_head, &source_head, 20).await?;
+        let mut result = WorktreeMergePreviewResult {
+            commits: commits.into_iter().map(|(id, subject)| WorktreeMergeCommit { id, subject }).collect(),
+            commit_count,
+            target_head: Some(target_head.clone()),
+            ..base
+        };
+        let (verdict, message) = if target == wt.branch {
+            (WorktreeMergeVerdict::SameBranch, "Choose a different branch to merge into.".into())
+        } else if !Repo::new(&wt.path).is_clean().await? {
+            (WorktreeMergeVerdict::DirtyWorktree, "This worktree has uncommitted changes. Commit or discard them first.".into())
+        } else if repo.branch_landing(&source_head, &target_head).await?.is_some() {
+            (WorktreeMergeVerdict::AlreadyMerged, format!("Already merged into {target}."))
+        } else if let Some((folder, _)) = repo.checked_out_branches().await?.into_iter().find(|(_, branch)| branch == &target) {
+            let project_dir = std::fs::canonicalize(&project.path)?;
+            let folder = std::fs::canonicalize(&folder)?;
+            if project_dir == folder || project_dir.starts_with(&folder) {
+                if Repo::new(&project.path).is_clean().await? {
+                    fast_forward_verdict(&target, commit_count, repo.is_ancestor(&target_head, &source_head).await?)
+                } else {
+                    (WorktreeMergeVerdict::DirtyTarget, format!("{target} has uncommitted changes in the project checkout."))
+                }
+            } else {
+                (
+                    WorktreeMergeVerdict::TargetCheckedOut,
+                    format!("{target} is checked out in another worktree. Merge there or choose another branch."),
+                )
+            }
+        } else {
+            fast_forward_verdict(&target, commit_count, repo.is_ancestor(&target_head, &source_head).await?)
+        };
+        result.verdict = verdict;
+        result.message = message;
+        Ok(result)
+    }
+
+    pub async fn worktree_merge(&self, p: WorktreeMergeParams) -> Result<WorktreeMergeResult> {
+        let _workspace = self.inner.workspace_ops.lock().await;
+        let admission = self.session_admission(p.thread_id).await;
+        let _session = admission.lock().await;
+        let _checkpoint = self.checkpoint_lock(p.thread_id).lock_owned().await;
+        // Preview is advisory: every check runs again here, under the locks.
+        let preview = self
+            .worktree_merge_preview(WorktreeMergePreviewParams { thread_id: p.thread_id, target_branch: Some(p.target_branch.clone()) })
+            .await?;
+        ensure!(
+            preview.source_head == p.expected_source_head && preview.target_head.as_deref() == Some(p.expected_target_head.as_str()),
+            "The branch moved since the preview. Refresh and try again."
+        );
+        let (_thread, project, _wt) = self.worktree_merge_context(p.thread_id).await?;
+        let head = match preview.verdict {
+            WorktreeMergeVerdict::FastForward => {
+                Repo::new(&project.path)
+                    .fast_forward_branch(&p.target_branch, &p.expected_target_head, &p.expected_source_head, Some(Path::new(&project.path)))
+                    .await?
+            }
+            WorktreeMergeVerdict::AlreadyMerged => p.expected_target_head.clone(),
+            _ => return Err(anyhow!("{}", preview.message)),
+        };
+        Ok(WorktreeMergeResult {
+            target_branch: p.target_branch,
+            head,
+            already_merged: preview.verdict == WorktreeMergeVerdict::AlreadyMerged,
+            inspect: self.worktree_inspect(p.thread_id).await?,
+        })
+    }
+
     /// Called under workspace_ops before admitting a send. A missing directory
     /// without our removal receipt is an error, never a switch to the main checkout.
+    /// A folder still carrying a removal marker was being deleted when the
+    /// daemon stopped: finish that removal, then restore the checkout whole
+    /// from its recovery refs, so no turn runs in a half-deleted folder.
     pub(super) async fn restore_worktree_if_cleaned(&self, thread: &Thread) -> Result<()> {
         if thread.delegation.is_some() || thread.subagent.is_some() {
             return Ok(());
@@ -222,29 +520,44 @@ impl Orchestrator {
         let Some(wt) = thread.worktree.as_ref() else {
             return Ok(());
         };
-        if Path::new(&wt.path).exists() {
+        let interrupted = self.removal_started(thread.id)?;
+        if interrupted.is_none() && Path::new(&wt.path).exists() {
             return Ok(());
         }
-        let events = self.inner.store.events_for_thread(thread.id)?;
-        let receipt = events
-            .iter()
-            .rev()
-            .find_map(|event| match &event.payload {
-                EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| anyhow!("This worktree folder is missing. Restore it with Git before continuing this conversation."))?;
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
         ensure!(
             self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
             "The saved worktree location changed. Restore its original folder before continuing."
         );
+        let receipt = match &interrupted {
+            Some(commit) => {
+                self.finish_interrupted_removal(thread, &project, commit).await?;
+                commit.clone()
+            }
+            None => self
+                .inner
+                .store
+                .events_for_thread(thread.id)?
+                .iter()
+                .rev()
+                .find_map(|event| match &event.payload {
+                    EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| anyhow!("This worktree folder is missing. Restore it with Git before continuing this conversation."))?,
+        };
         if group_git::is_group(thread) {
             let mut thread = thread.clone();
             self.restore_container(&mut thread, &project, &receipt).await?;
             let branch = wt.branch.clone();
             self.update_thread(thread.clone())?;
             self.emit(thread.id, None, EventPayload::WorktreeRestored { branch })?;
+            if interrupted.is_some() {
+                self.removal_interrupted_notice(
+                    thread.id,
+                    "Worktree removal was cut short. Koko restored the checkout whole from its recovery refs before this message.",
+                )?;
+            }
             return Ok(());
         }
         let expected = Path::new(&wt.path).to_path_buf();
@@ -253,7 +566,7 @@ impl Orchestrator {
         let commit = source.rev_parse(&format!("{}/source", recovery_ref(thread.id))).await?;
         let head = source.rev_parse(&format!("{}/head", recovery_ref(thread.id))).await?;
         ensure!(commit == receipt, "The worktree recovery ref changed. Inspect it before continuing.");
-        source.worktree_prune().await?;
+        source.worktree_forget_missing(&expected).await?;
         std::fs::create_dir_all(expected.parent().unwrap())?;
         if source.rev_parse(&wt.branch).await.is_ok() {
             source.worktree_add_existing(&expected, &wt.branch).await?;
@@ -267,6 +580,12 @@ impl Orchestrator {
             }
         }
         self.emit(thread.id, None, EventPayload::WorktreeRestored { branch: wt.branch.clone() })?;
+        if interrupted.is_some() {
+            self.removal_interrupted_notice(
+                thread.id,
+                "Worktree removal was cut short. Koko restored the checkout whole from its recovery refs before this message.",
+            )?;
+        }
         Ok(())
     }
 

@@ -8,6 +8,7 @@ mod claude;
 mod codex;
 mod cursor;
 mod cursor_acp;
+mod muse;
 mod opencode;
 mod pi;
 mod picker;
@@ -53,8 +54,8 @@ pub async fn list(kind: ProviderKind, context: &ProbeContext, cursor: Option<&st
         ProviderKind::Pi | ProviderKind::Omp => pi::list(kind, context, cursor, query).await,
         ProviderKind::Cursor => cursor::list(context, cursor, query).await,
         ProviderKind::Antigravity => antigravity::list(context, cursor, query).await,
-        ProviderKind::Acp => acp_agent::list(context, cursor, query).await,
-        ProviderKind::GrokBuild => Ok(SessionsListResult { sessions: vec![], next_cursor: None }),
+        ProviderKind::Acp | ProviderKind::GrokBuild => acp_agent::list(kind, context, cursor, query).await,
+        ProviderKind::Muse => muse::list(context, cursor, query).await,
     }
 }
 
@@ -69,8 +70,8 @@ pub async fn read(kind: ProviderKind, context: &ProbeContext, id: &str) -> Resul
         ProviderKind::Pi | ProviderKind::Omp => pi::read(kind, context, id).await,
         ProviderKind::Cursor => cursor::read(context, id).await,
         ProviderKind::Antigravity => antigravity::read(context, id).await,
-        ProviderKind::GrokBuild => Err(DriverError::Unsupported("Grok Build session history is not implemented yet".into())),
-        ProviderKind::Acp => acp_agent::read(context, id).await,
+        ProviderKind::Acp | ProviderKind::GrokBuild => acp_agent::read(kind, context, id).await,
+        ProviderKind::Muse => muse::read(context, id).await,
     }
 }
 
@@ -96,8 +97,8 @@ pub async fn reader(kind: ProviderKind, context: &ProbeContext) -> Result<Box<dy
         ProviderKind::Opencode => Box::new(opencode::Reader::start(context).await?),
         ProviderKind::Cursor => Box::new(cursor::Reader::new(context)),
         ProviderKind::Antigravity => Box::new(antigravity::Reader::new(context)?),
-        ProviderKind::GrokBuild => return Err(DriverError::Unsupported("Grok Build session reader is not implemented yet".into())),
-        ProviderKind::Acp => Box::new(acp_agent::Reader::new(context)),
+        ProviderKind::Acp | ProviderKind::GrokBuild => Box::new(acp_agent::Reader::new(kind, context)),
+        ProviderKind::Muse => Box::new(muse::Reader::new(context)),
     })
 }
 

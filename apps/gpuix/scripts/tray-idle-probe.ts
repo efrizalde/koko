@@ -76,7 +76,7 @@ try {
     for (const line of text.split('\n')) { const key = line.replace(/[\d.]+/g, '#').slice(0, 160); if (!line.includes('[koko-submit]') && !line.includes('[koko-frame]')) counts.set(key, (counts.get(key) ?? 0) + 1) }
     for (const [k, n] of [...counts].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log(`${String(n).padStart(6)}  ${k}`)
   }
-  if (argv.includes('--bounds')) for (const id of [`children-${ready.parentId}`, 'dock-tabs', 'matrix-loader', 'composer-drop-zone', 'composer-tray', 'thread-request', 'scroll-to-bottom', 'composer-overlay']) for (const { bounds: b } of await app.getByTestId(id).all()) console.log(`[bounds] ${id} ${b ? `${b.x},${b.y} ${b.width}x${b.height}` : 'none'}`)
+  if (argv.includes('--bounds')) for (const id of [`children-${ready.parentId}`, 'dock-tabs', 'working-glyph', 'composer-drop-zone', 'composer-tray', 'thread-request', 'scroll-to-bottom', 'composer-overlay']) for (const { bounds: b } of await app.getByTestId(id).all()) console.log(`[bounds] ${id} ${b ? `${b.x},${b.y} ${b.width}x${b.height}` : 'none'}`)
   if (argv.includes('--tree')) {
     // What paints after each loader inside its bounds (tree order is paint order, absent deferred popups).
     type N = { id: number; type: string; text?: string; testId?: string; style?: Record<string, unknown>; bounds?: { x: number; y: number; width: number; height: number }; children?: N[] }
@@ -86,7 +86,7 @@ try {
     walk(tree, 0)
     const hit = (a: N['bounds'], b: N['bounds'], m = 0) => !!a && !!b && a.x - m < b.x + b.width && b.x < a.x + a.width + m && a.y - m < b.y + b.height && b.y < a.y + a.height + m
     order.forEach((o, i) => {
-      if (o.node.testId !== 'matrix-loader') return
+      if (o.node.testId !== 'working-glyph') return
       const own = o.end
       const after = order.slice(own).filter(x => hit(x.node.bounds, o.node.bounds, Number(arg('--margin', '0'))))
       console.log(`[tree] loader ${o.node.id} at ${JSON.stringify(o.node.bounds)}: ${after.length} after`)

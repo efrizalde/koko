@@ -56,4 +56,17 @@ describe('prompt stash', () => {
     const files = { ...entry('b', ''), attachments: [{ id: 'x', name: 'log.txt', media_type: 'text/plain', size: 1, label: 'file1', path: '/tmp/log.txt' }] }
     expect(stashPreview(files)).toBe('log.txt')
   })
+
+  test('a quote-only prompt previews its quote and keeps its chips', () => {
+    const quote = {
+      id: 'q1', text: 'the retry loop never backs off', role: 'assistant' as const,
+      truncated: false, sourceThreadId: 'thread-1', sourceSeq: 4, comment: 'check this',
+    }
+    const held = { ...entry('c', ''), quotes: [quote] }
+    expect(stashPreview(held)).toBe('the retry loop never backs off')
+    const { stashes, saved } = store()
+    expect(stashes.add(held)).toBe(true)
+    expect(saved()[0]?.quotes).toEqual([quote])
+    expect(stashes.list()[0]?.quotes?.[0]?.comment).toBe('check this')
+  })
 })

@@ -260,6 +260,7 @@ expression: schema_for!(TaskItemsChangedNotification)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

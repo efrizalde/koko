@@ -22,7 +22,7 @@ import { prependThreadHistory, type Block } from '../../../../packages/koko-clie
 import { EARLIER_HISTORY_PAGE, historyPageShowedNothing, historyTop } from '../../../../packages/koko-client/src/historyPaging.ts'
 import type { ApprovalDecision, Diff, ForkEnvironment, Thread, ThreadEvent, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
 import { useNav } from '../nav/store.ts'
-import { machineOfThreadId, threadClient, getPaneIds, getThreadSession, primeThreadHistory, historySession, sessionClient, setSessionOpen, threadSyncKey, reloadPaneThread, getThreadOpen, setThreadOpen, getFocusedPaneId, getPane, getPaneState, onThreadEvent, subscribe, useApp, usePaneAccess, usePaneId } from '../state.ts'
+import { machineOfThreadId, seenThrough, threadClient, getPaneIds, getThreadSession, primeThreadHistory, historySession, sessionClient, setSessionOpen, threadSyncKey, reloadPaneThread, getThreadOpen, setThreadOpen, getFocusedPaneId, getPane, getPaneState, onThreadEvent, subscribe, useApp, usePaneAccess, usePaneId } from '../state.ts'
 import { readClipboardText as readSystemClipboardText, writeClipboardText } from '../platform/os.ts'
 
 export type ToolBlock = Extract<Block, { kind: 'tool' }>
@@ -182,7 +182,7 @@ export async function respondApproval(id: string, decision: ApprovalDecision) {
 }
 
 export async function interrupt(threadId: ThreadId) {
-  await rpc(threadId).call('threads.interrupt', { thread_id: threadId })
+  await rpc(threadId).call('threads.interrupt', { thread_id: threadId, seen_through: seenThrough(threadId) })
 }
 
 export async function answerQuestions(threadId: ThreadId, requestId: string, answers: string[]) {
@@ -232,9 +232,10 @@ const toolOutput = new ToolOutputHydrator({
   },
 })
 
-/** Fetch an omitted result or stream once and fold it into the open transcript. */
-export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock): Promise<void> {
-  return toolOutput.hydrate(threadId, block)
+/** Fetch an omitted result or stream once and fold it into the open transcript. `quiet` reads (a delegation row
+ * naming its child) report no error and are not retried when the row remounts. */
+export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock, options?: { quiet?: boolean }): Promise<void> {
+  return toolOutput.hydrate(threadId, block, options)
 }
 
 // ---- turn diffs (`loadDiff`, `loadFileDiff`) ----

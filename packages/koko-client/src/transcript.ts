@@ -317,7 +317,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
     case "approval":
       return { kind: "approval", id: `approval:${e.approval.id}`, turnId: e.turn_id, at: e.approval.created_at, seq: e.seq ?? 0, approval: e.approval, decision: e.decision ?? null, ...(e.auto ? { auto: true } : {}), ...(e.answered_by ? { answeredBy: e.answered_by } : {}) }
     case "user":
-      return { kind: "user", id: e.id, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, message: e.message }
+      return { kind: "user", id: e.id, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, message: e.message, interactionMode: e.interaction_mode }
     case "assistant": {
       const origin = e.origin ?? ROOT_ORIGIN
       if (origin.kind !== "root") return null

@@ -30,7 +30,7 @@ import { ResponseImage } from './images.tsx'
 import { assetPath, mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
-import { formatDurationMs, isAudioAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { formatDurationMs, isAudioAttachment, isPdfAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { cachedCodeTheme, cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
 import { fileQuoteLabel, splitFileQuotes } from '../../../../packages/koko-client/src/quoteText.ts'
 import { openTab } from '../tabs/open.ts'
@@ -90,11 +90,12 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
 }
 
 /** `SaveToNoteAction`: opens the shared "Save to note" picker (`notes/Overlays.tsx`) with this text. */
-export function SaveToNoteAction({ text, testId }: { text: string; testId?: string }) {
-  const threadId = useApp((s) => s.selectedId)
-  const title = useApp((s) => s.open.thread?.title ?? '')
+export function SaveToNoteAction({ text, testId, threadId: fromThreadId, seq }: { text: string; testId?: string; /** The message's own thread and seq, so the saved link jumps back to it (#312). */ threadId?: string; seq?: number }) {
+  const selectedId = useApp((s) => s.selectedId)
+  const threadId = fromThreadId ?? selectedId
+  const title = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread.title : s.threads.find((thread) => thread.id === threadId)?.title) ?? '')
   const enabled = !!text && !!threadId
-  return <MessageAction testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
+  return <MessageAction testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId!, seq })} />
 }
 
 /** An inline image part (older messages) or one stored outside the event log (#298). */
@@ -124,6 +125,13 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
   const g = useGlass()
   const [hover, setHover] = useState(false)
   const [textPreview, setTextPreview] = useState<{ assetId: string; name: string; size: number } | null>(null)
+  const openAttachmentPreview = (item: { assetId: string; name: string; size: number; pdf?: boolean }) => {
+    if (item.pdf && threadId) {
+      openTab(threadId, { kind: 'pdf', assetId: item.assetId, name: item.name })
+      return
+    }
+    setTextPreview(item)
+  }
   // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
   const [focused, setFocused] = useState(false)
   const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -259,7 +267,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
               image: imagePart?.type === 'image' ? partImageSource(imagePart) : undefined,
               assetPath: imagePart?.type === 'attachment' ? '/assets/' + encodeURIComponent(imagePart.asset_id)
                 : imagePart?.type === 'media' ? assetPath(mediaSource(imagePart.media)) ?? undefined : undefined,
-              open: attachment ? () => setTextPreview(attachment) : open,
+              open: attachment ? () => openAttachmentPreview(attachment) : open,
             }))} />}
             {steered && (
               <Label color={t.link} size={META.size} lineHeight={META.lineHeight} weight={500}>
@@ -270,18 +278,21 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
                 {files.map((p, i) => flight ? (
                   // Only on the flight's row: a box per file, so its rect can be reported (the structure never changes after mount).
-                  <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type !== 'attachment' || p.media_type.startsWith('image/') ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
-                    {p.type !== 'attachment' ? <ResponseImage source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
+                  <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type === 'image' || (p.type === 'media' && p.media.mime.startsWith('image/')) || (p.type === 'attachment' && p.media_type.startsWith('image/')) ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
+                    {p.type === 'media' && isPdfAttachment('', p.media.mime) ? <FileChip name="Document.pdf" assetId={p.media.hash} />
+                      : p.type !== 'attachment' ? <ResponseImage source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
                       : p.media_type.startsWith('image/') ? <AttachmentImage assetId={p.asset_id} name={p.name} />
                       : <FileChip name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} />}
                   </div>
                 ) :
-                  p.type !== 'attachment' ? (
+                  p.type === 'media' && isPdfAttachment('', p.media.mime) ? (
+                    <FileChip key={i} name="Document.pdf" assetId={p.media.hash} onPreview={threadId ? () => openTab(threadId, { kind: 'pdf', assetId: p.media.hash, name: 'Document.pdf' }) : undefined} />
+                  ) : p.type !== 'attachment' ? (
                     <ResponseImage key={i} source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
                   ) : p.media_type.startsWith('image/') ? (
                     <AttachmentImage key={p.asset_id} assetId={p.asset_id} name={p.name} />
                   ) : (
-                    <FileChip key={i} name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
+                    <FileChip key={i} name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} assetId={p.asset_id} onPreview={isPdfAttachment(p.name, p.media_type) && threadId ? () => openTab(threadId, { kind: 'pdf', assetId: p.asset_id, name: p.name }) : isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
                   ),
                 )}
               </div>
@@ -337,7 +348,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
                             </div>
                           ))}
                         </div>
-                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} onOpenAttachment={setTextPreview} /> : chips ? (
+                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} onOpenAttachment={openAttachmentPreview} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
@@ -398,7 +409,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
               )}
               <CopyAction text={text || plainText} testId="user-copy" />
               <ShareImageAction markdown={plainText || text} plain testId="user-share-image" />
-              <SaveToNoteAction text={text || plainText} testId="user-save-note" />
+              <SaveToNoteAction text={text || plainText} testId="user-save-note" threadId={source?.threadId ?? threadId} seq={source?.seq} />
               {pinThreadId && id && !pending && <PinAction threadId={pinThreadId} messageId={id} testId="user-pin" />}
             </div>
             {/* Pinned at rest: one filled pin where the footer will appear, so the state

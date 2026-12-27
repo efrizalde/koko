@@ -1,6 +1,6 @@
 // The chat composer's layout and icon rules, kept pure so they are testable
 // without React Native.
-import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes.ts";
+import { isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes.ts";
 import type { IconName } from "../ui/icons";
 
 export type ComposerHeightCaps = {
@@ -90,7 +90,7 @@ export function draftPartIcon(part: PartLike, stale = false): IconName {
     case "attachment": {
       const name = part.name ?? "";
       const mediaType = part.media_type ?? "";
-      if (isTextAttachment(name, mediaType)) return "doc.plaintext";
+      if (isTextAttachment(name, mediaType) || isPdfAttachment(name, mediaType)) return "doc.plaintext";
       if (mediaType.startsWith("image/")) return "photo";
       return "paperclip";
     }
@@ -107,8 +107,24 @@ export function draftPartOverlayIcon(
   if (stale) return "exclamationmark.arrow.triangle.2.circlepath";
   if (
     part.type === "attachment" &&
-    isTextAttachment(part.name ?? "", part.media_type)
+    (isTextAttachment(part.name ?? "", part.media_type) || isPdfAttachment(part.name ?? "", part.media_type))
   )
     return "doc.plaintext";
   return "xmark";
+}
+
+/**
+ * The composer's spoken name. A reason the thread cannot take a message
+ * (read-only, finished subagent, moved, inbound record) otherwise lives only
+ * in the placeholder, which a screen reader does not reliably speak, so the
+ * reason rides the input's accessible name next to the plain Message label.
+ */
+export function composerInputLabel(
+  running: boolean,
+  reason?: string,
+): string {
+  const base = running ? "Follow-up message" : "Message";
+  const text = reason?.trim();
+  if (!text) return base;
+  return `${base}. ${/[.!?]$/.test(text) ? text : `${text}.`}`;
 }

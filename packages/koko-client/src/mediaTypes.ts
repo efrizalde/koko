@@ -117,6 +117,16 @@ const AUDIO_MEDIA_TYPES: Record<string, string> = {
   opus: "audio/ogg",
 };
 
+/** Whether a path or file name has a `.pdf` extension. */
+export function isPdfFile(path: string): boolean {
+  return fileExtension(path) === "pdf";
+}
+
+/** Whether an attachment is a PDF by reported media type or `.pdf` name. */
+export function isPdfAttachment(name: string, mediaType?: string | null): boolean {
+  return baseMediaType(mediaType) === "application/pdf" || isPdfFile(name);
+}
+
 /** Whether an attachment is audio: an `audio/*` type, or an unambiguously audio name. */
 export function isAudioAttachment(name: string, mediaType?: string | null): boolean {
   if (baseMediaType(mediaType).startsWith("audio/")) return true;

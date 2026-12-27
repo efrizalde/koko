@@ -6,9 +6,10 @@ import { sections as hello } from './hello.tsx'
 import { sections as menus } from './menus.tsx'
 import { sections as controls } from './controls.tsx'
 import { sections as feedback } from './feedback.tsx'
+import { sections as loading } from './loading.tsx'
 import { sections as overlays } from './overlays.tsx'
 import { sections as pickers } from './pickers.tsx'
 import { sections as controlsBoard } from './controlsBoard.tsx'
 import { sections as problem } from './problem.tsx'
 import { sections as problemFamilies } from './problemFamilies.tsx'
-export const gallery: Record<string, ComponentType> = { ...hello, ...menus, ...controls, ...feedback, ...overlays, ...pickers, ...controlsBoard, ...problem, ...problemFamilies }
+export const gallery: Record<string, ComponentType> = { ...hello, ...menus, ...controls, ...feedback, ...loading, ...overlays, ...pickers, ...controlsBoard, ...problem, ...problemFamilies }

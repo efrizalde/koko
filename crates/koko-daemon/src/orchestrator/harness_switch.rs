@@ -105,7 +105,13 @@ impl Orchestrator {
         receiving.provider_session_id = self.compatible_native_session(thread, &target.provider)?;
         self.validate_permission_recorded(thread, &receiving, mode)?;
 
-        let (summary, source, why) = match self.write_switch_handoff(thread).await {
+        // A Pal's old model may be one the person never chose: it does not run again just to hand over.
+        let written = if self.pal_target(thread.id).is_some() {
+            Err("Koko did not run the old model again.".to_owned())
+        } else {
+            self.write_switch_handoff(thread).await
+        };
+        let (summary, source, why) = match written {
             Ok(summary) => (summary, HandoffSource::PreviousHarness, None),
             Err(why) => (self.transcript_summary(thread)?, HandoffSource::Transcript, Some(why)),
         };
@@ -427,7 +433,14 @@ mod tests {
     use uuid::Uuid;
 
     fn user(seq: EventSeq, text: &str) -> TranscriptEntry {
-        TranscriptEntry::User { id: Uuid::now_v7(), turn_id: Uuid::now_v7(), seq, message: UserMessage::text(text), at: chrono::Utc::now() }
+        TranscriptEntry::User {
+            id: Uuid::now_v7(),
+            turn_id: Uuid::now_v7(),
+            seq,
+            message: UserMessage::text(text),
+            at: chrono::Utc::now(),
+            interaction_mode: Default::default(),
+        }
     }
 
     fn tool(seq: EventSeq, name: &str, input: serde_json::Value, output: Option<serde_json::Value>, is_error: bool) -> TranscriptEntry {

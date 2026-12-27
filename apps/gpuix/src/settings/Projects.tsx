@@ -1,7 +1,8 @@
 // Settings → Projects (#297): what happens when a project's threads settle, and its worktrees' disk use with
 // "Clean build output". Sizes load row by row after the list, so a large worktree never holds up the page.
 import { useEffect, useState } from 'react'
-import { DEFAULT_BUILD_OUTPUT_FOLDERS, type CleanupWorktree, type CleanupWorktreeCleanResult, type CleanupWorktreeUsage, type SettleAfter, type ThreadCleanupSettings } from '../../../../packages/koko-client/src/types.ts'
+import { DEFAULT_BUILD_OUTPUT_FOLDERS, type CleanupWorktree, type CleanupWorktreeCleanResult, type CleanupWorktreeUsage, type OlderAfter, type SettleAfter, type ThreadCleanupSettings } from '../../../../packages/koko-client/src/types.ts'
+import { OLDER_AFTER_CHOICES } from '../../../../packages/koko-client/src/older.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Switch } from '../kit/Switch.tsx'
@@ -11,6 +12,9 @@ import { Label, useTheme } from '../ui.tsx'
 import { Row, Section, Select } from './controls.tsx'
 import { formatBytes } from './Storage.tsx'
 import { useResource } from './resource.ts'
+import { SkeletonRows } from './skeletons.tsx'
+import { projectWorktreesSpoken, WORKTREES_EMPTY_BODY, WORKTREES_EMPTY_TITLE, WORKTREES_FAILED_BODY, WORKTREES_FAILED_TITLE } from './projectWorktreesSpoken.ts'
+import { worktreeCleanSpoken } from './worktreeCleanSpoken.ts'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
 
 const TABULAR = { fontVariantNumeric: 'tabular-nums' } as never
@@ -44,14 +48,27 @@ export function Projects() {
     const current = latestSettings()?.thread_cleanup ?? {}
     void updateSettings({ thread_cleanup: { ...current, [project.id]: { ...current[project.id], ...patch } } })
   }
+  const changeOlderAfter = (value: string) => {
+    const current = latestSettings()?.thread_cleanup ?? {}
+    const next = { ...current[project.id] }
+    if (value === 'inherit') delete next.older_after
+    else next.older_after = value as OlderAfter
+    void updateSettings({ thread_cleanup: { ...current, [project.id]: next } })
+  }
   return <>
     <Section id="project-settle" title="When a thread settles">
       {projects.length > 1 && <Row title="Project"><Select label="Project" testId="projects-select" value={project.id} onChange={setProjectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} /></Row>}
+      {settings.older_after !== undefined && <Row searchId="project-auto-settle" title="Auto-settle inactive threads" description="Threads in this project with no new turn settle into the Settled group. Pinned, working, waiting and unread threads stay active.">
+        <Select label="Auto-settle inactive threads" testId="projects-older-after" value={cleanup.older_after ?? 'inherit'} onChange={changeOlderAfter} options={[{ value: 'inherit', label: 'Use the general setting' }, ...OLDER_AFTER_CHOICES]} />
+      </Row>}
       <Row title="Settle threads" description="A thread settles when you archive it, or after it sits idle this long. Finishing a turn never settles it.">
         <Select label="Settle threads" testId="projects-settle-after" value={cleanup.settle_after ?? 'never'} onChange={(value) => change({ settle_after: value as SettleAfter })} options={SETTLE_CHOICES} />
       </Row>
       <Row title="Stop what a thread started when it settles" description="Dev servers and other processes its agent or terminals left running.">
         <Switch aria-label="Stop what a thread started when it settles" testId="projects-stop-on-settle" checked={!!cleanup.stop_on_settle} onCheckedChange={(stop_on_settle) => change({ stop_on_settle })} />
+      </Row>
+      <Row searchId="clean-on-settle" title="Clean build output when it settles" description="Removes the build folders below from the thread’s worktree. Source, tracked files and files in use stay.">
+        <Switch aria-label="Clean build output when it settles" testId="projects-clean-on-settle" checked={!!cleanup.clean_on_settle} onCheckedChange={(clean_on_settle) => change({ clean_on_settle })} />
       </Row>
       <Row title="Clean build output when archiving" description="Removes the build folders below from the thread’s worktree. Source, tracked files and files in use stay.">
         <Switch aria-label="Clean build output when archiving" testId="projects-clean-on-archive" checked={!!cleanup.clean_on_archive} onCheckedChange={(clean_on_archive) => change({ clean_on_archive })} />
@@ -81,10 +98,19 @@ function FolderRow({ cleanup, onSave }: { cleanup: ThreadCleanupSettings; onSave
 function Worktrees({ projectId }: { projectId: string }) {
   const list = useResource('cleanup.worktrees', { project_id: projectId })
   const worktrees = list.data?.worktrees ?? []
-  if (list.error) return <Section id="project-worktrees" title="Worktrees"><Row title="Koko couldn’t list this project’s worktrees" description="Reopen this page to try again." /></Section>
-  if (!list.data) return <Section id="project-worktrees" title="Worktrees"><Row title="Reading worktrees…" /></Section>
-  if (worktrees.length === 0) return <Section id="project-worktrees" title="Worktrees"><Row title="No worktrees" description="Threads that use a worktree show here with the space they take." /></Section>
-  return <Section id="project-worktrees" title="Worktrees">{worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}</Section>
+  const spoken = projectWorktreesSpoken({ loaded: !!list.data, loading: list.loading, failed: !!list.error, count: worktrees.length })
+  return <>
+    <div testId="project-worktrees-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <Section id="project-worktrees" title="Worktrees">
+      {list.error
+        ? <Row title={WORKTREES_FAILED_TITLE} description={WORKTREES_FAILED_BODY} />
+        : !list.data
+          ? <SkeletonRows testId="project-worktrees-loading" label="Reading worktrees" rows={[{ titleWidth: 176, descWidth: 248, control: 'button' }, { titleWidth: 148, descWidth: 212, control: 'button' }]} />
+          : worktrees.length === 0
+            ? <Row title={WORKTREES_EMPTY_TITLE} description={WORKTREES_EMPTY_BODY} />
+            : worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}
+    </Section>
+  </>
 }
 
 /** The last path component, for a worktree with no thread. */
@@ -119,7 +145,8 @@ function WorktreeRow({ worktree }: { worktree: CleanupWorktree }) {
   const keptLines = skipped.slice(0, 3).map((skip) => `Kept ${skip.path}: ${skipWhy(skip)}.`)
   if (skipped.length > 3) keptLines.push(`Kept ${skipped.length - 3} more folders.`)
   const freedLine = result ? (result.freed_bytes > 0 ? `Freed ${formatBytes(result.freed_bytes)}.` : result.removed.length ? 'Removed, but the disk gained no space: other links still hold the files.' : 'Nothing to remove.') : null
-  return <Row title={title} description={<div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, width: '100%' }}>
+  const spoken = worktreeCleanSpoken({ title, busy, freedLine, keptLines, snapshotNote: !!(result?.snapshots_may_hold && result.freed_bytes > 0) })
+  return <><div testId={`worktree-clean-announcer-${folderName(worktree.path)}`} role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} /><Row title={title} description={<div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, width: '100%' }}>
     <Label color={t.textSecondary} size={13} lineHeight={20} truncate>{branch}</Label>
     {freedLine && <Label color={t.text} size={13} lineHeight={20} style={TABULAR}>{freedLine}</Label>}
     {keptLines.map((line) => <Label key={line} color={t.textTertiary} size={12} lineHeight={18} truncate>{line}</Label>)}
@@ -130,7 +157,7 @@ function WorktreeRow({ worktree }: { worktree: CleanupWorktree }) {
       {usage && usage.build_output_bytes > 0 && <Label color={t.textTertiary} size={12} lineHeight={18} style={TABULAR}>{`${formatBytes(usage.build_output_bytes)} build output`}</Label>}
     </div>
     <Button size="sm" testId={`worktree-clean-${folderName(worktree.path)}`} busy={busy} disabled={!usage || usage.build_output_bytes === 0} onClick={() => void clean()}>Clean build output</Button>
-  </Row>
+  </Row></>
 }
 
 /** Why a folder stayed, to follow "Kept <folder>: ". */

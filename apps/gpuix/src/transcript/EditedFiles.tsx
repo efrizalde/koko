@@ -3,6 +3,7 @@
 // compact single card (`EditedFilesCard`, <=5 visible files) and as direct
 // `virtual-list` rows (`EditedFilesHeader`, `EditedFilesRepoRow`, `EditedFileRow`,
 // `EditedFilesMoreRow`) when expanded beyond 5 files so scroll stays O(viewport).
+import { Working } from '../kit/Working.tsx'
 import { Fragment, memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
 import { editedFilesTitle, groupFilesByRepo, includedMembers, type RepoFileGroup } from '../../../../packages/koko-client/src/groups.ts'
@@ -37,7 +38,6 @@ import { Label, useTheme } from '../ui.tsx'
 import { useMessageColumnWidth } from './columnWidth.ts'
 import { T } from './glyphs.ts'
 import { alpha, Chevron, fg, muted, Para, TEXT } from './kit.tsx'
-import { Shimmer } from './motion.tsx'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { filePatch, loadFilePatch, reportError, revertTo, useRowState } from './store.ts'
 import { actOnThreadFile } from './threadFiles.ts'
@@ -548,7 +548,7 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
         <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={columnWidth - 2} compact />
       ) : state === 'loading' ? (
         <div style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>
-          <Shimmer text="Loading changes…" color={muted(t, 0.75)} size={11} lineHeight={16} />
+          <Working size={11} lineHeight={16} label="Loading changes" />
         </div>
       ) : state === 'failed' ? (
         <Para color={t.red} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Unable to load this file’s changes.</Para>

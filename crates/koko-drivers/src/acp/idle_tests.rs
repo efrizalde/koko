@@ -53,6 +53,8 @@ impl AcpFlavor for Wedge {
 /// - `heartbeat`: sends usage and mode updates every 100ms, never progress.
 /// - `progress`: sends a message chunk every 100ms, then answers after ~1.2s.
 /// - `tool_update`: announces a running tool by update only, stays silent ~1.2s, then completes it and answers.
+/// - `stale_tool`: first prompt announces a tool that never completes and answers; second prompt
+///   only repeats that tool's in-progress update, then stays silent until cancelled.
 /// - `stall_initialize` / `stall_new`: alive, but that startup step never answers.
 const FAKE_WEDGE: &str = r##"#!/usr/bin/env python3
 import json, os, select, sys, time
@@ -83,7 +85,21 @@ while True:
     elif method == "session/prompt":
         prompts += 1
         sid = params["sessionId"]
-        if prompts > 1 or mode == "answer":
+        if mode == "stale_tool" and prompts == 1:
+            send({"method": "session/update", "params": {"sessionId": sid, "update":
+                {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress", "title": "Build"}}})
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+        elif mode == "stale_tool" and prompts == 2:
+            # A late update for the earlier turn's tool, then silence: the stale
+            # update must neither refresh the clock nor pause it as running work.
+            send({"method": "session/update", "params": {"sessionId": sid, "update":
+                {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress", "title": "Build"}}})
+            while True:
+                incoming = read()
+                if incoming.get("method") == "session/cancel":
+                    send({"id": mid, "result": {"stopReason": "cancelled"}})
+                    break
+        elif prompts > 1 or mode == "answer":
             send({"method": "session/update", "params": {"sessionId": sid, "update":
                 {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "back"}}}})
             send({"id": mid, "result": {"stopReason": "end_turn"}})
@@ -248,6 +264,25 @@ async fn a_tool_announced_by_update_only_pauses_the_watchdog() {
     // The tool runs silent for ~1.2s against a 500ms bound: waiting on a
     // running tool is not agent silence, however the tool was announced.
     let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the tool turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stale_tool_update_neither_refreshes_nor_pauses_the_next_turn() {
+    let (_root, SpawnedSession { session, mut events }) = start("stale_tool").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the first turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    // The second turn hears only a late in-progress update for the first
+    // turn's tool, then silence. It still fails at the 500ms bound: the
+    // stale update is not progress and not a running tool in this turn.
+    session.send_message("m2", &UserMessage::text("Again")).await.unwrap();
+    let failed = turn_end(&mut events, Duration::from_secs(10)).await.expect("the watchdog fails the silent turn");
+    let DriverEvent::TurnFailed { error, .. } = &failed else { panic!("{failed:?}") };
+    assert!(error.contains("stopped responding"), "{error}");
+    session.send_message("m3", &UserMessage::text("Once more")).await.unwrap();
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the next turn ends");
     assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
     session.close().await.unwrap();
 }

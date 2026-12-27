@@ -19,7 +19,8 @@ test('ordinary changes run only affected jobs, including cache inputs', () => {
   }
   assert.deepEqual(affectedJobs(['apps/gpuix/src/App.tsx']), { ...none, gpuix: true })
   assert.deepEqual(affectedJobs(['apps/mobile/app/index.tsx']), { ...none, mobile: true })
-  assert.deepEqual(affectedJobs(['packages/koko-client/src/types.ts']), { ...none, gpuix: true })
+  // The shared client is imported by both apps, so it runs both jobs.
+  assert.deepEqual(affectedJobs(['packages/koko-client/src/types.ts']), { ...none, gpuix: true, mobile: true })
   assert.deepEqual(affectedJobs(['Cargo.lock', '.cargo/config.toml']), { ...none, rust: true })
   // The test jobs read nextest's profiles and run the flaky-test reporter.
   assert.deepEqual(affectedJobs(['.config/nextest.toml']), { ...none, rust: true })

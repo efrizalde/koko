@@ -85,7 +85,7 @@ function WorkflowRow({ agent, owner, grouped, last, index }: { agent: WorkflowAg
     setBusy(action); setError(null)
     try {
       const client = requireThreadClient(owner.id, owner.machineId)
-      if (thread?.delegation) await client.call('threads.interrupt', { thread_id: thread.id })
+      if (thread?.delegation) await client.call('threads.interrupt', { thread_id: thread.id, seen_through: thread.last_seq })
       else await client.call(action === 'stop' ? 'tasks.stop' : 'tasks.background', thread ? { thread_id: thread.id } : { thread_id: owner.id, task_id: task!.id })
     } catch (e) { setError(failure(action === 'stop' ? 'stop the agent' : 'move the agent to the background', e)) }
     finally { setBusy(null) }

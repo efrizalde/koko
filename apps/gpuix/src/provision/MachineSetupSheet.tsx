@@ -1,5 +1,6 @@
 // Scoped composer setup. Each target keeps its own folder, explicit env consent and operation;
 // retrying one machine never resubmits a successful or queued operation on another.
+import { Working } from '../kit/Working.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useWindowSize } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -191,7 +192,7 @@ function SetupTarget({ client, sourceId, projectId, target, started, register, r
       {failed && <Button testId={`machine-setup-retry-${target.machineId}`} variant="secondary" disabled={busy} onClick={retry}>Change and retry</Button>}
     </> : <>
       {planError && <><ErrorText>{planError}</ErrorText><Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry loading options</Button></>}
-      {!plan && !planError && <Hint>Loading folder and env file options…</Hint>}
+      {!plan && !planError && <Working label="Loading folder and env file options" />}
       {plan?.blocked && <ErrorText>{plan.blocked}</ErrorText>}
       {plan && !plan.blocked && <>
         {partialGroupDetail(plan) && <Hint>{partialGroupDetail(plan)}</Hint>}

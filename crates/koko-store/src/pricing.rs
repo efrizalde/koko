@@ -1,6 +1,12 @@
 //! Offline list prices for usage without an agent-reported cost. These are estimates, not invoices.
 //! Usage is pooled across requests, so its token count cannot select a per-request context tier.
-//! Use standard short-context text rates and the shortest cache retention, without discounts.
+//! Use standard short-context text rates without discounts. Cache writes price
+//! at the short-term rate, except a recorded one-hour part at its own rate.
+//! Basis for old rows (#1442): a turn recorded before its agent's split was kept
+//! has no one-hour part, so all of its writes stay at the short-term rate. That
+//! is not inferred from how an agent usually caches, and the Usage page says so.
+//! A turn the agent reported at its fast speed tier (`Usage::fast`) shows as
+//! "(fast)"; it prices at the standard rate, since no fast rate is listed here.
 
 use koko_protocol::Usage;
 
@@ -10,6 +16,9 @@ struct Rate {
     output: f64,
     cache_read: Option<f64>,
     cache_write: Option<f64>,
+    /// One-hour cache-write rate. Only Anthropic models split writes this
+    /// way, at twice the input rate; absent elsewhere, never guessed.
+    cache_write_1h: Option<f64>,
 }
 
 fn base_model(model: &str) -> &str {
@@ -27,12 +36,19 @@ fn base_model(model: &str) -> &str {
     }
 }
 
-/// Read an encoded Cursor model selection (`cursor-model:` plus base64 JSON
-/// holding `id` and `params`) as the model it names, with whether it chose
-/// fast mode. Stored rows carry padding and alphabet variants, so both
+/// Read a model selection with its settings as the model it names, with whether
+/// it chose fast mode: Grok Build's `grok-4.7[context=500000,fast=true]`, or an
+/// encoded Cursor one (`cursor-model:` plus base64 JSON holding `id` and `params`). Stored rows carry padding and alphabet variants, so both
 /// alphabets decode with or without padding. Anything else is not a
 /// selection this can name: `None`, never a guess.
 pub fn decode_cursor_selection(model: &str) -> Option<(String, bool)> {
+    // Only `[setting=value]`: other harnesses end a model's own id in brackets (`[1m]`).
+    if let Some((id, settings)) = model.strip_suffix(']').and_then(|model| model.split_once('['))
+        && !id.is_empty()
+        && settings.split(',').all(|setting| setting.contains('='))
+    {
+        return Some((id.to_string(), settings.split(',').any(|setting| matches!(setting, "fast=true" | "fast=on"))));
+    }
     let encoded = model.strip_prefix("cursor-model:")?.trim();
     if encoded.is_empty() || encoded.len() > 65_536 {
         return None;
@@ -183,7 +199,8 @@ fn rate(model: &str) -> Option<Rate> {
         "mistral-medium-latest" | "mistral-medium-2604" => (1.5, 7.5, Some(0.15), None),
         _ => return None,
     };
-    Some(Rate { input, output, cache_read, cache_write })
+    let cache_write_1h = base_model(model).starts_with("claude-").then_some(input * 2.0);
+    Some(Rate { input, output, cache_read, cache_write, cache_write_1h })
 }
 
 /// An estimate may cover only part of a row, e.g. output with unknown cache-write pricing.
@@ -205,11 +222,15 @@ pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> CostEstimate {
     };
     let mut dollars = None;
     let mut unpriced = false;
+    // The one-hour part prices at its own rate, the rest at the short-term
+    // rate. Capped so a subset larger than its total cannot invent tokens.
+    let one_hour = usage.cache_write_1h_tokens.min(usage.cache_write_tokens);
     for (tokens, price) in [
         (usage.input_tokens, Some(rate.input)),
         (usage.output_tokens, Some(rate.output)),
         (usage.cache_read_tokens, rate.cache_read),
-        (usage.cache_write_tokens, rate.cache_write),
+        (usage.cache_write_tokens - one_hour, rate.cache_write),
+        (one_hour, rate.cache_write_1h),
     ] {
         if tokens == 0 {
             continue;
@@ -283,6 +304,9 @@ mod tests {
             assert_eq!(estimate_cost(Some(selection), &usage(1_000_000, 0, 0)), CostEstimate { cost_usd: Some(2.0), unpriced: false });
         }
         // Undecodable selectors stay unpriced and are never guessed at.
+        assert_eq!(decode_cursor_selection("grok-4.7[context=500000,fast=true]"), Some(("grok-4.7".into(), true)));
+        assert_eq!(decode_cursor_selection("grok-4.7[context=500000]"), Some(("grok-4.7".into(), false)));
+        assert_eq!(decode_cursor_selection("claude-opus-5-5[1m]"), None, "a model id's own brackets are not settings");
         for bad in ["cursor-model:not-base64!!", "cursor-model:eyJmb28iOiJiYXIifQ", "cursor-model:", "grok-4.5"] {
             assert_eq!(decode_cursor_selection(bad), None, "{bad}");
         }
@@ -290,6 +314,24 @@ mod tests {
             estimate_cost(Some("cursor-model:not-base64!!"), &usage(1_000_000, 0, 0)),
             CostEstimate { cost_usd: None, unpriced: true }
         );
+    }
+
+    #[test]
+    fn one_hour_cache_writes_price_above_short_term_writes() {
+        // Sonnet list rates: $3 input, $3.75 short-term write, $6 one-hour.
+        let split = Usage { cache_write_tokens: 1_000_000, cache_write_1h_tokens: 400_000, ..Usage::default() };
+        assert_eq!(
+            estimate_cost(Some("anthropic/claude-sonnet-4-6"), &split),
+            CostEstimate { cost_usd: Some(4.65), unpriced: false },
+            "600k short-term plus 400k one-hour"
+        );
+        // No one-hour part prices exactly as before.
+        let short_only = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
+        assert_eq!(estimate_cost(Some("anthropic/claude-sonnet-4-6"), &short_only), CostEstimate { cost_usd: Some(3.75), unpriced: false });
+        // A model with no one-hour rate leaves that part unpriced, never
+        // quietly at the short-term rate.
+        let unknown = estimate_cost(Some("openai-codex/gpt-6.2-sol"), &split);
+        assert!(unknown.unpriced && unknown.cost_usd.is_some(), "{unknown:?}");
     }
 
     #[test]
@@ -368,6 +410,50 @@ mod summary_tests {
     }
 
     #[test]
+    fn one_hour_writes_estimate_split_and_reported_cost_wins() {
+        let store = Store::open_in_memory().unwrap();
+        let usage = Usage { cache_write_tokens: 1_000_000, cache_write_1h_tokens: 400_000, ..Usage::default() };
+        turn(&store, ProviderKind::Pi, "anthropic/claude-sonnet-4-6", usage.clone(), None);
+        turn(&store, ProviderKind::Pi, "anthropic/claude-sonnet-4-6", usage, Some(9.0));
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let row = rows.iter().find(|r| r.key == "anthropic/claude-sonnet-4-6").unwrap();
+        // The unreported turn estimates 600k at $3.75 plus 400k at $6 per
+        // million; the reported turn keeps its $9 total untouched.
+        assert!((row.cost_usd - 13.65).abs() < 1e-9, "{}", row.cost_usd);
+        assert_eq!((row.usage.cache_write_tokens, row.usage.cache_write_1h_tokens), (2_000_000, 800_000));
+        let detail = store.usage_detail(None).unwrap();
+        assert_eq!(detail.iter().map(|r| r.usage.cache_write_1h_tokens).sum::<u64>(), 800_000);
+    }
+
+    #[test]
+    fn fast_turns_group_apart_at_the_standard_rate_and_old_rows_stay_short_term() {
+        let store = Store::open_in_memory().unwrap();
+        let million = Usage { input_tokens: 1_000_000, ..Usage::default() };
+        turn(&store, ProviderKind::ClaudeCode, "claude-opus-4-6", million.clone(), None);
+        turn(&store, ProviderKind::ClaudeCode, "claude-opus-4-6", Usage { fast: true, ..million.clone() }, None);
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let plain = rows.iter().find(|r| r.key == "claude-opus-4-6").unwrap();
+        let fast = rows.iter().find(|r| r.key == "claude-opus-4-6 (fast)").unwrap();
+        assert_eq!((plain.turns, fast.turns), (1, 1));
+        assert!(fast.usage.fast && !plain.usage.fast);
+        // No fast rate is listed, so the fast turn estimates at the standard rate, marked estimated.
+        assert_eq!(fast.cost_usd, plain.cost_usd);
+        assert!(fast.cost_estimated && !fast.unpriced);
+        // Other groupings keep one row per key, and the pooled detail carries the tier.
+        let by_provider = store.usage_summary(None, UsageGroup::Provider).unwrap();
+        assert_eq!(by_provider.len(), 1);
+        assert_eq!(by_provider[0].turns, 2);
+        let detail = store.usage_detail(None).unwrap();
+        assert_eq!(detail.iter().filter(|r| r.usage.fast).count(), 1);
+        // A row recorded before the split has no one-hour part: all writes at the short-term rate.
+        let old = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
+        assert!(
+            super::estimate_cost(Some("claude-opus-4-6"), &Usage { cache_write_1h_tokens: 1_000_000, ..old.clone() }).cost_usd
+                > super::estimate_cost(Some("claude-opus-4-6"), &old).cost_usd
+        );
+    }
+
+    #[test]
     fn cache_only_turns_distinguish_known_partial_reported_and_missing_costs() {
         let store = Store::open_in_memory().unwrap();
         let writes = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
@@ -441,6 +527,7 @@ mod summary_tests {
             ProviderKind::Pi,
             ProviderKind::Omp,
             ProviderKind::Antigravity,
+            ProviderKind::Muse,
             ProviderKind::Acp,
         ] {
             turn(&store, provider, "gpt-6.2-sol", fresh.clone(), None);

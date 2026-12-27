@@ -413,3 +413,22 @@ async fn group_issue_list_merges_members_newest_first_and_keeps_going_past_a_fai
     let single = methods::IssueListResult { issues: Vec::new(), has_more: false, labels: Vec::new(), repos: Vec::new() };
     assert_eq!(serde_json::to_value(&single).unwrap(), serde_json::json!({"issues": []}));
 }
+
+#[tokio::test]
+async fn staged_commit_message_diff_excludes_unstaged_and_detects_change() {
+    let fixture = Fixture::new();
+    let dir = fixture.root.join("repo");
+    pr_init_member(&dir, "a.txt");
+    std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+    git_in(&dir, &["add", "a.txt"]);
+    std::fs::write(dir.join("a.txt"), "staged\nunstaged secret\n").unwrap();
+    let repo = Repo::new(&dir);
+    let (diff, staged) = Orchestrator::commit_message_diff(&repo, &[], false).await.unwrap();
+    assert!(diff.contains("+staged"), "{diff}");
+    assert!(!diff.contains("unstaged secret"), "unstaged work leaked: {diff}");
+    Orchestrator::ensure_staged_unchanged(&repo, staged.as_ref()).await.unwrap();
+    git_in(&dir, &["add", "a.txt"]);
+    let error = Orchestrator::ensure_staged_unchanged(&repo, staged.as_ref()).await.unwrap_err();
+    assert_eq!(error.to_string(), "Staged files changed during generation. Retry");
+    assert!(super::commit_message_prompt_diff(&"x".repeat(super::COMMIT_MESSAGE_DIFF_LIMIT + 1), false).contains("[Diff truncated"));
+}

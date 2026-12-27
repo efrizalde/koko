@@ -15,6 +15,10 @@
 //! provider is down, and silence from a degraded pump must not be read
 //! as the provider going quiet.
 //!
+//! A panic while handling an event is quarantined the same way, so one
+//! malformed event cannot kill the pump task and leave the session
+//! looking stuck with its cleanup never run.
+//!
 //! Write-level retries live in the store's `event_append`, where each
 //! attempt is one transaction over the identical payload, so a retried
 //! write can neither duplicate nor mutate the event. This module only
@@ -308,8 +312,25 @@ struct PendingText {
     deadline: tokio::time::Instant,
 }
 
+/// The message a panic carried, for the bounded forensic error. The
+/// payload is only read as text; anything else stays unnamed.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message
+    } else {
+        "unknown panic"
+    }
+}
+
 /// Handle one admitted event (or one coalesced batch of `count` text
 /// fragments, written as the single merged delta) and record its health.
+/// A panic while handling one event is a failed event, not a dead pump:
+/// it is quarantined like a write failure, so a malformed event that
+/// trips the handler cannot stall the session or skip its cleanup. The
+/// same isolation covers the quarantine sink and the transition notice,
+/// which run on this path too.
 async fn dispatch<Handle, HandleFuture, Quarantine, QuarantineFuture, OnTransition>(
     health: &Mutex<PumpHealth>,
     handle: &mut Handle,
@@ -324,8 +345,15 @@ async fn dispatch<Handle, HandleFuture, Quarantine, QuarantineFuture, OnTransiti
     QuarantineFuture: Future<Output = Result<()>>,
     OnTransition: FnMut(PumpTransition),
 {
+    use futures::FutureExt;
+
     let identity = event_identity(&event);
-    let transition = match handle(event).await {
+    let handled = std::panic::AssertUnwindSafe(handle(event)).catch_unwind().await;
+    let outcome = match handled {
+        Ok(outcome) => outcome,
+        Err(payload) => Err(anyhow::anyhow!("handling the event panicked: {}", panic_message(&*payload))),
+    };
+    let transition = match outcome {
         Ok(()) => health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_success(Utc::now(), count),
         Err(error) => {
             tracing::error!(event = %identity, error = %error, "quarantined a provider event that failed to persist");
@@ -333,18 +361,31 @@ async fn dispatch<Handle, HandleFuture, Quarantine, QuarantineFuture, OnTransiti
             // sink retries transient write failures with backoff; if it
             // still fails, the in-memory health record below keeps the
             // failure visible and later events still arrive.
-            if let Err(record_error) = quarantine(identity.clone(), format!("{error:#}"), count).await {
-                tracing::error!(
-                    event = %identity,
-                    error = %record_error,
-                    "could not persist the quarantine record for a provider event"
-                );
+            let recorded = std::panic::AssertUnwindSafe(quarantine(identity.clone(), format!("{error:#}"), count)).catch_unwind().await;
+            match recorded {
+                Ok(Ok(())) => {}
+                Ok(Err(record_error)) => {
+                    tracing::error!(
+                        event = %identity,
+                        error = %record_error,
+                        "could not persist the quarantine record for a provider event"
+                    );
+                }
+                Err(payload) => {
+                    tracing::error!(
+                        event = %identity,
+                        error = %panic_message(&*payload),
+                        "persisting the quarantine record for a provider event panicked"
+                    );
+                }
             }
             health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_failure(&identity, &error, Utc::now(), count)
         }
     };
-    if let Some(transition) = transition {
-        on_transition(transition);
+    if let Some(transition) = transition
+        && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_transition(transition)))
+    {
+        tracing::error!(event = %identity, error = %panic_message(&*payload), "reporting a pump health transition panicked");
     }
 }
 
@@ -825,6 +866,93 @@ mod tests {
         assert_eq!(handled.len(), 3, "first chunk, one capped batch, and the drained remainder: {handled:?}");
         assert_eq!(handled[1].matches('y').count(), TEXT_COALESCE_MAX_EVENTS as usize);
         assert_eq!(handled[2].matches('y').count(), 8, "channel close drains pending text");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_event_is_quarantined_and_later_events_arrive_in_order() {
+        let health = Mutex::new(PumpHealth::default());
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let quarantined = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for (id, delta) in [("m1", "one"), ("m2", "bad"), ("m3", "three"), ("m4", "four"), ("m5", "five")] {
+            tx.send(text_delta(id, delta)).await.unwrap();
+        }
+        tx.send(DriverEvent::Exited { code: Some(0), error: None }).await.unwrap();
+        drop(tx);
+
+        let seen = handled.clone();
+        let recorded = quarantined.clone();
+        run_event_pump(
+            rx,
+            &health,
+            move |event| {
+                let seen = seen.clone();
+                async move {
+                    if let DriverEvent::TextDelta { delta, .. } = &event {
+                        assert_ne!(delta, "bad", "injected handler panic");
+                        seen.lock().unwrap().push(delta.clone());
+                    }
+                    Ok(())
+                }
+            },
+            move |identity, cause, _| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push((identity, cause));
+                    Ok(())
+                }
+            },
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(*handled.lock().unwrap(), ["one", "three", "four", "five"]);
+        let quarantined = quarantined.lock().unwrap();
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(quarantined[0].0, "text_delta:m2");
+        assert!(quarantined[0].1.contains("injected handler panic"), "{}", quarantined[0].1);
+        let health = snapshot(&health);
+        assert_eq!(health.state, PumpState::Healthy, "three sustained successes after the panic recover the pump");
+        assert_eq!(health.accepted, 5);
+        assert_eq!(health.quarantined, 1);
+        assert_eq!(health.last_quarantined_id.as_deref(), Some("text_delta:m2"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_quarantine_sink_and_notice_do_not_stop_the_pump() {
+        let health = Mutex::new(PumpHealth::default());
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for (id, delta) in [("m1", "bad"), ("m2", "two"), ("m3", "three"), ("m4", "four")] {
+            tx.send(text_delta(id, delta)).await.unwrap();
+        }
+        drop(tx);
+
+        let seen = handled.clone();
+        run_event_pump(
+            rx,
+            &health,
+            move |event| {
+                let seen = seen.clone();
+                async move {
+                    if let DriverEvent::TextDelta { delta, .. } = &event {
+                        if delta == "bad" {
+                            anyhow::bail!("injected store failure");
+                        }
+                        seen.lock().unwrap().push(delta.clone());
+                    }
+                    Ok(())
+                }
+            },
+            |_, _, _| async { panic!("injected quarantine panic") },
+            |_| panic!("injected notice panic"),
+        )
+        .await;
+
+        assert_eq!(*handled.lock().unwrap(), ["two", "three", "four"]);
+        let health = snapshot(&health);
+        assert_eq!(health.state, PumpState::Healthy);
+        assert_eq!(health.quarantined, 1, "the failure stays counted even when its record could not persist");
     }
 
     #[test]

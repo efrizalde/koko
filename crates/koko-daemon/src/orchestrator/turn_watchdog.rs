@@ -18,16 +18,18 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use koko_drivers::DriverEvent;
-use koko_protocol::ProviderKind;
+use koko_protocol::{AcpIdleLimit, ProviderKind};
 
 /// How long a turn may make no real progress before it fails. The same
 /// generous budget the ACP flavors use, so a slow model thinking in
 /// silence is not killed.
 pub(super) const DEFAULT_LIMIT: Duration = Duration::from_secs(15 * 60);
-/// Overrides [`DEFAULT_LIMIT`] in seconds, for slow local models and field
-/// diagnosis. The same knob the ACP guard reads; `0` turns the watchdog
-/// off and an unreadable value keeps the default.
+/// Pins the budget in seconds, for slow local models and field diagnosis.
+/// The same knob the ACP guard reads; `0` turns the watchdog off, and an
+/// unreadable or absurd value (over about a year) keeps the default.
 pub(super) const LIMIT_ENV: &str = "KOKO_TURN_IDLE_TIMEOUT_SECS";
+/// The longest pin [`LIMIT_ENV`] may set: about a year.
+const MAX_LIMIT_SECS: u64 = 365 * 24 * 60 * 60;
 /// How often the watchdog looks at the active turn. Far below the budget,
 /// so the trip lands close to it without waking the daemon for nothing.
 pub(super) const TICK: Duration = Duration::from_secs(5);
@@ -37,28 +39,35 @@ const HOST_SLEEP_TOLERANCE: Duration = Duration::from_secs(10);
 
 /// Whether this harness still needs the daemon watch. Cursor, Antigravity,
 /// Grok Build, and ACP agents run on the ACP core, which fails a silent
-/// turn in the driver and honors the user's idle-limit setting there;
-/// watching them again here would override that setting.
+/// turn in the driver; watching them again here would double-guard them.
+/// Both guards honor the same saved idle-limit setting and pin.
 pub(super) fn needs_watch(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp)
+    matches!(
+        kind,
+        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Muse
+    )
 }
 
-/// The budget for one turn of `kind`, given the override's raw value.
-pub(super) fn limit_for(kind: ProviderKind, raw: Option<&str>) -> Option<Duration> {
+/// The budget for one turn of `kind`: a readable environment pin wins,
+/// then the saved setting, then the default. An unreadable or absurd pin
+/// (over about a year) pins nothing, so it cannot disable the watch by
+/// accident. The setting is read when the turn starts, so a change
+/// applies to new turns only.
+pub(super) fn limit_for(kind: ProviderKind, raw: Option<&str>, setting: AcpIdleLimit) -> Option<Duration> {
     if !needs_watch(kind) {
         return None;
     }
     match raw.map(str::trim).filter(|raw| !raw.is_empty()).map(str::parse::<u64>) {
         Some(Ok(0)) => None,
-        Some(Ok(secs)) => Some(Duration::from_secs(secs)),
-        _ => Some(DEFAULT_LIMIT),
+        Some(Ok(secs)) if secs <= MAX_LIMIT_SECS => Some(Duration::from_secs(secs)),
+        _ => setting.resolve(Some(DEFAULT_LIMIT)),
     }
 }
 
-/// The budget for a turn starting now, reading the override from the
-/// daemon's environment.
-pub(super) fn limit_now(kind: ProviderKind) -> Option<Duration> {
-    limit_for(kind, std::env::var(LIMIT_ENV).ok().as_deref())
+/// The budget for a turn starting now, reading the pin from the daemon's
+/// environment and the saved choice from settings.
+pub(super) fn limit_now(kind: ProviderKind, setting: AcpIdleLimit) -> Option<Duration> {
+    limit_for(kind, std::env::var(LIMIT_ENV).ok().as_deref(), setting)
 }
 
 /// A silence budget as a person reads it ("15 minutes", "90 seconds").
@@ -230,8 +239,11 @@ impl super::Orchestrator {
 
     /// A turn made no progress for `silent`: name it in the transcript,
     /// interrupt the provider, and fail the turn through the usual
-    /// cleanup so the thread is usable again at once. The session stays
-    /// for the next message, as it does after a manual stop.
+    /// cleanup so the thread is usable again at once. A session that
+    /// answers the interrupt stays for the next message, as it does
+    /// after a manual stop. One that never answers cannot be trusted
+    /// with the next message, so it is closed and the next message
+    /// restarts the agent, the same split the ACP guard makes.
     async fn fail_silent_turn(
         &self,
         thread_id: koko_protocol::ThreadId,
@@ -259,13 +271,36 @@ impl super::Orchestrator {
         );
         // Unwind the provider first, bounded: a wedged agent may never
         // answer the interrupt, and the turn must still fail.
-        let _ = tokio::time::timeout(Duration::from_secs(5), live.session.interrupt()).await;
+        *live.steers.interrupted.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(response_id);
+        let answered = matches!(tokio::time::timeout(Duration::from_secs(5), live.session.interrupt()).await, Ok(Ok(())));
         // The interrupt may have settled the turn itself; the notice
         // above already names why. Fail it only while it is still the
         // same open response, never a later turn.
-        let still_open = live.turn.lock().await.as_ref().is_some_and(|turn| turn.response_id == response_id && !turn.completed);
-        if !still_open {
-            return;
+        let mut closing = None;
+        if answered {
+            let still_open = live.turn.lock().await.as_ref().is_some_and(|turn| turn.response_id == response_id && !turn.completed);
+            if !still_open {
+                return;
+            }
+        } else {
+            // Claim this exact session before failing the turn, while it
+            // is still the one running this response: a queued message
+            // must never be handed the wedged process, and a turn that
+            // settled meanwhile (a user stop, a crash) ends this path.
+            let mut sessions = self.inner.sessions.lock().await;
+            let turn = live.turn.lock().await;
+            if !sessions.get(&thread_id).is_some_and(|current| std::sync::Arc::ptr_eq(current, live))
+                || live.is_released()
+                || !turn.as_ref().is_some_and(|turn| turn.response_id == response_id && !turn.completed)
+            {
+                return;
+            }
+            let barrier = self.begin_release(thread_id);
+            live.mark_released();
+            live.stop_cleanup.store(true, std::sync::atomic::Ordering::Relaxed);
+            sessions.remove(&thread_id);
+            self.revoke_native_session(live);
+            closing = Some(barrier);
         }
         let problem = koko_protocol::rpc::Problem::new(
             koko_protocol::rpc::ProblemKind::Internal,
@@ -274,11 +309,25 @@ impl super::Orchestrator {
         .with_subject(provider.as_str())
         .with_copy(format!("{name} stopped responding"), format!("No progress for {words}. Send your message again to continue."))
         .with_action(koko_protocol::rpc::ProblemAction::retry("Try again"));
+        // A claimed session is retiring: its own late events are dropped,
+        // and this failure is the one event that still lands.
+        let retiring = closing.is_some();
         if let Err(error) = self
-            .process_driver_event(thread_id, live, DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None }, false)
+            .process_driver_event(thread_id, live, DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None }, retiring)
             .await
         {
             tracing::warn!(%thread_id, %error, "could not fail the silent turn");
+        }
+        if let Some(barrier) = closing {
+            if let Err(error) = self.drain_pending_steers(thread_id, live, None, false, None) {
+                tracing::warn!(%thread_id, %error, "failed to drain pending steers while closing a silent session");
+            }
+            live.continuation.lock().await.take();
+            if let Err(error) = self.restore_active_runtime_tasks(thread_id, live).await {
+                tracing::warn!(%thread_id, %error, "could not restore tasks while closing a silent session");
+            }
+            self.interrupt_runtime_tasks(thread_id, live, "Stopped because the agent stopped responding").await;
+            self.spawn_released_close(thread_id, vec![live.clone()], barrier, "silent session did not close cleanly", None);
         }
     }
 }
@@ -298,21 +347,40 @@ mod tests {
 
     #[test]
     fn only_harnesses_without_a_driver_guard_are_watched() {
-        for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp] {
-            assert_eq!(limit_for(kind, None), Some(DEFAULT_LIMIT), "{kind:?} gets the default budget");
+        for kind in
+            [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp, ProviderKind::Muse]
+        {
+            assert_eq!(limit_for(kind, None, AcpIdleLimit::ProviderDefault), Some(DEFAULT_LIMIT), "{kind:?} gets the default budget");
         }
         for kind in [ProviderKind::Cursor, ProviderKind::Antigravity, ProviderKind::GrokBuild, ProviderKind::Acp] {
-            assert_eq!(limit_for(kind, None), None, "{kind:?} keeps its driver guard");
-            assert_eq!(limit_for(kind, Some("60")), None, "the override never double-guards {kind:?}");
+            assert_eq!(limit_for(kind, None, AcpIdleLimit::FiveMinutes), None, "{kind:?} keeps its driver guard");
+            assert_eq!(limit_for(kind, Some("60"), AcpIdleLimit::FiveMinutes), None, "the pin never double-guards {kind:?}");
         }
     }
 
     #[test]
+    fn the_saved_setting_bounds_the_daemon_watch_and_the_pin_wins() {
+        let kind = ProviderKind::ClaudeCode;
+        assert_eq!(limit_for(kind, None, AcpIdleLimit::FiveMinutes), Some(Duration::from_secs(5 * 60)));
+        assert_eq!(limit_for(kind, None, AcpIdleLimit::TwoHours), Some(Duration::from_secs(120 * 60)));
+        assert_eq!(limit_for(kind, None, AcpIdleLimit::Off), None, "off is honored outside ACP too");
+        assert_eq!(limit_for(kind, Some("3600"), AcpIdleLimit::Off), Some(Duration::from_secs(3600)), "the pin wins over off");
+        assert_eq!(limit_for(kind, Some("0"), AcpIdleLimit::FiveMinutes), None, "a pinned off wins over the setting");
+    }
+
+    #[test]
     fn the_budget_can_be_raised_or_turned_off_but_not_broken_by_a_bad_value() {
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("3600")), Some(Duration::from_secs(3600)));
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("0")), None);
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("soon")), Some(DEFAULT_LIMIT));
-        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("  ")), Some(DEFAULT_LIMIT));
+        let setting = AcpIdleLimit::ProviderDefault;
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("3600"), setting), Some(Duration::from_secs(3600)));
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("0"), setting), None);
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("soon"), setting), Some(DEFAULT_LIMIT));
+        assert_eq!(limit_for(ProviderKind::ClaudeCode, Some("  "), setting), Some(DEFAULT_LIMIT));
+        let absurd = (MAX_LIMIT_SECS + 1).to_string();
+        assert_eq!(
+            limit_for(ProviderKind::ClaudeCode, Some(&absurd), AcpIdleLimit::TenMinutes),
+            Some(Duration::from_secs(10 * 60)),
+            "over about a year pins nothing, so the saved setting decides"
+        );
     }
 
     #[test]

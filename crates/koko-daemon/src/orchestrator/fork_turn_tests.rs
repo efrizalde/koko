@@ -362,9 +362,21 @@ async fn a_named_permission_mode_starts_the_fork_read_only_without_touching_the_
         "the source keeps its own mode"
     );
 
-    // An unnamed mode still inherits the source's.
+    // An unnamed mode still inherits the source's for a plain fork.
     let plain = fixture.orchestrator.fork_thread(fork_params(thread.id, None, ForkEnvironment::Local)).await.unwrap();
     assert_eq!(plain.thread.permission_mode, PermissionMode::FullAccess);
+
+    // A side chat that names no mode still starts read-only: the daemon
+    // defaults it to supervised instead of inheriting full access (#51).
+    let mut params = fork_params(thread.id, None, ForkEnvironment::Local);
+    params.side_chat = Some(true);
+    let unnamed = fixture.orchestrator.fork_thread(params).await.unwrap();
+    assert_eq!(unnamed.thread.permission_mode, PermissionMode::Supervised);
+    assert_eq!(
+        fixture.store.thread_get(unnamed.thread.id).unwrap().unwrap().permission_mode,
+        PermissionMode::Supervised,
+        "stored, not only in the result"
+    );
 }
 
 #[tokio::test]

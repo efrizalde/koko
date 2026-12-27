@@ -88,6 +88,8 @@ impl Host {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -376,6 +378,7 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -391,6 +394,273 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
     assert!(events.iter().any(|event| matches!(&event.payload, EventPayload::WorktreeCleaned { branch, recovery_commit } if branch == &inspected.branch && !recovery_commit.is_empty())));
     let source = koko_git::Repo::new(&repo);
     assert!(source.rev_parse(&inspected.branch).await.is_ok(), "the branch is kept by default");
+}
+
+#[tokio::test]
+async fn storage_free_up_removes_only_safe_worktrees_and_reports_the_rest() {
+    let host = Host::start().await;
+    let repo = host.root.join("storage-repository");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join(".gitignore"), "node_modules/\n.env\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", ".gitignore"], vec!["commit", "-qm", "initial"]] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let project = host.state.orchestrator.add_project(repo.to_string_lossy().into_owned(), Some("Storage fixture".into()), None).unwrap();
+    let client = host.client().await;
+    let mut threads = Vec::new();
+    for title in ["build output only", "local settings", "uncommitted", "brand new"] {
+        let thread = client
+            .call::<ThreadsCreate>(ThreadsCreateParams {
+                roots: None,
+                pin_account: false,
+                project_id: Some(project.id),
+                provider: ProviderInstance::default_for(ProviderKind::Codex),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                use_worktree: Some(true),
+                base_branch: None,
+                title: Some(title.into()),
+                message: None,
+                thread_id: None,
+                message_id: None,
+                members: None,
+                base_branches: None,
+                quoted_from: None,
+                comparison_group_id: None,
+                fresh_base: false,
+                interaction_mode: None,
+            })
+            .await
+            .unwrap();
+        threads.push(thread);
+    }
+    let path = |i: usize| threads[i].worktree.as_ref().unwrap().path.clone();
+    std::fs::create_dir_all(std::path::Path::new(&path(0)).join("node_modules/pkg")).unwrap();
+    std::fs::write(std::path::Path::new(&path(0)).join("node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::write(std::path::Path::new(&path(1)).join(".env"), "TOKEN=1").unwrap();
+    std::fs::write(std::path::Path::new(&path(2)).join("notes.txt"), "draft").unwrap();
+    for thread in &threads[..3] {
+        host.state.orchestrator.archive_thread(thread.id).await.unwrap();
+    }
+
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    let health = |p: &str| listed.worktrees.iter().find(|row| row.path == p).map(|row| row.health);
+    assert_eq!(listed.worktrees.len(), 4);
+    assert_eq!(health(&path(0)), Some(WorktreeHealth::Safe));
+    assert_eq!(health(&path(1)), Some(WorktreeHealth::IgnoredFiles));
+    assert_eq!(health(&path(2)), Some(WorktreeHealth::Dirty));
+    assert_eq!(health(&path(3)), Some(WorktreeHealth::New));
+
+    // Free up re-checks each path: the first turns unsafe after the list, and a path outside the list is refused.
+    std::fs::write(std::path::Path::new(&path(0)).join("late.txt"), "changed after the list").unwrap();
+    let outside = host.root.join("not-a-worktree").to_string_lossy().into_owned();
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams {
+            paths: vec![path(0), path(1), outside.clone()],
+            project_id: Some(project.id),
+        })
+        .await
+        .unwrap();
+    assert!(freed.removed.is_empty());
+    assert_eq!(
+        freed.kept.iter().map(|kept| (kept.path.clone(), kept.health)).collect::<Vec<_>>(),
+        vec![(path(0), WorktreeHealth::Dirty), (path(1), WorktreeHealth::IgnoredFiles), (outside, WorktreeHealth::Blocked),]
+    );
+    std::fs::remove_file(std::path::Path::new(&path(0)).join("late.txt")).unwrap();
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams { paths: vec![path(0)], project_id: Some(project.id) })
+        .await
+        .unwrap();
+    assert_eq!(freed.removed.iter().map(|row| row.path.clone()).collect::<Vec<_>>(), vec![path(0)]);
+    assert!(!std::path::Path::new(&path(0)).exists());
+    for i in 1..4 {
+        assert!(std::path::Path::new(&path(i)).exists(), "worktree {i} stays");
+    }
+    let source = koko_git::Repo::new(&repo);
+    assert!(source.rev_parse(&threads[0].worktree.as_ref().unwrap().branch).await.is_ok(), "the branch is kept");
+    assert!(host.state.store.thread_get(threads[0].id).unwrap().is_some(), "the conversation is kept");
+}
+
+fn storage_git_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(".gitignore"), "node_modules/\n.env\n").unwrap();
+    std::fs::write(dir.join("file.txt"), "one\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", "."], vec!["commit", "-qm", "initial"]] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+async fn storage_thread(client: &Client, project_id: ProjectId, title: &str, members: Option<Vec<String>>) -> Thread {
+    client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project_id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            title: Some(title.into()),
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn storage_free_up_keeps_an_additional_folder_worktree_with_ignored_files() {
+    let host = Host::start().await;
+    let repo = host.root.join("storage-main-repository");
+    let extra = host.root.join("storage-extra-repository");
+    storage_git_repo(&repo);
+    storage_git_repo(&extra);
+    let project = host.state.orchestrator.add_project(repo.to_string_lossy().into_owned(), Some("Storage roots".into()), None).unwrap();
+    let client = host.client().await;
+    let thread = storage_thread(&client, project.id, "additional folder", None).await;
+    let main_path = thread.worktree.as_ref().unwrap().path.clone();
+    // The additional folder's worktree, beside the main one as Koko makes it.
+    let root_id = Uuid::now_v7();
+    let main_dir = std::path::Path::new(&main_path);
+    let folder_dir =
+        main_dir.with_file_name(format!("{}.folders", main_dir.file_name().unwrap().to_string_lossy())).join(root_id.to_string());
+    std::fs::create_dir_all(folder_dir.parent().unwrap()).unwrap();
+    let branch = format!("koko/{}", thread.id);
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&extra)
+        .args(["worktree", "add", "-q", "-b", &branch])
+        .arg(&folder_dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    host.state.orchestrator.archive_thread(thread.id).await.unwrap();
+    let mut stored = host.state.store.thread_get(thread.id).unwrap().unwrap();
+    stored.roots = vec![ThreadRoot {
+        root_id,
+        alias: "extra".into(),
+        source_path: extra.to_string_lossy().into_owned(),
+        effective_path: folder_dir.to_string_lossy().into_owned(),
+        access: RootAccess::ReadWrite,
+        is_git: true,
+        worktree: Some(WorktreeInfo { path: folder_dir.to_string_lossy().into_owned(), branch }),
+        base_branch: Some("main".into()),
+    }];
+    host.state.store.thread_upsert(&stored).unwrap();
+
+    // A local settings file in the additional folder keeps the whole row.
+    std::fs::write(folder_dir.join(".env"), "local").unwrap();
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    assert_eq!(listed.worktrees.len(), 1);
+    assert_eq!(listed.worktrees[0].health, WorktreeHealth::IgnoredFiles, "{:?}", listed.worktrees[0].reasons);
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams { paths: vec![main_path.clone()], project_id: Some(project.id) })
+        .await
+        .unwrap();
+    assert!(freed.removed.is_empty());
+    assert_eq!(freed.kept[0].health, WorktreeHealth::IgnoredFiles);
+    assert!(folder_dir.join(".env").exists(), "the ignored file stays");
+    assert!(main_dir.exists());
+
+    // Build output there is cleaned, then both worktrees go.
+    std::fs::remove_file(folder_dir.join(".env")).unwrap();
+    std::fs::create_dir_all(folder_dir.join("node_modules/pkg")).unwrap();
+    std::fs::write(folder_dir.join("node_modules/pkg/index.js"), "x").unwrap();
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    assert_eq!(listed.worktrees[0].health, WorktreeHealth::Safe, "{:?}", listed.worktrees[0].reasons);
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams { paths: vec![main_path.clone()], project_id: Some(project.id) })
+        .await
+        .unwrap();
+    assert_eq!(freed.removed.len(), 1, "{:?}", freed.kept);
+    assert!(!main_dir.exists() && !folder_dir.exists(), "both worktrees are removed");
+}
+
+#[tokio::test]
+async fn storage_free_up_checks_group_member_ignored_files() {
+    let host = Host::start().await;
+    let folder = host.root.join("storage-group");
+    storage_git_repo(&folder.join("api"));
+    storage_git_repo(&folder.join("web"));
+    let now = chrono::Utc::now();
+    let project = Project {
+        repo: None,
+        repos: Vec::new(),
+        id: Uuid::now_v7(),
+        name: "storage group".into(),
+        path: folder.to_string_lossy().into_owned(),
+        is_git: false,
+        worktrees_default: None,
+        task_prefix: None,
+        brief_in_all_threads: false,
+        coordinator: None,
+        space_id: None,
+        created_at: now,
+        updated_at: now,
+        kind: ProjectKind::Group,
+        members: ["api", "web"]
+            .iter()
+            .map(|path| ProjectMember { path: (*path).into(), name: String::new(), status: MemberStatus::Ok })
+            .collect(),
+        worktree_copy: Vec::new(),
+        roots: Vec::new(),
+        roots_revision: 0,
+        worktree_seed: true,
+        instructions_offer_dismissed: false,
+    };
+    host.state.store.project_insert(&project).unwrap();
+    let client = host.client().await;
+    let members = Some(vec!["api".to_string(), "web".to_string()]);
+    let build_only = storage_thread(&client, project.id, "member build output", members.clone()).await;
+    let local_file = storage_thread(&client, project.id, "member local file", members).await;
+    let path = |thread: &Thread| thread.worktree.as_ref().unwrap().path.clone();
+    std::fs::create_dir_all(std::path::Path::new(&path(&build_only)).join("api/node_modules/pkg")).unwrap();
+    std::fs::write(std::path::Path::new(&path(&build_only)).join("api/node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::write(std::path::Path::new(&path(&local_file)).join("web/.env"), "local").unwrap();
+    for thread in [&build_only, &local_file] {
+        host.state.orchestrator.archive_thread(thread.id).await.unwrap();
+    }
+
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    let health = |p: &str| listed.worktrees.iter().find(|row| row.path == p).map(|row| row.health);
+    assert_eq!(health(&path(&build_only)), Some(WorktreeHealth::Safe), "{:?}", listed.worktrees);
+    assert_eq!(health(&path(&local_file)), Some(WorktreeHealth::IgnoredFiles), "{:?}", listed.worktrees);
+
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams {
+            paths: vec![path(&build_only), path(&local_file)],
+            project_id: Some(project.id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(freed.removed.iter().map(|row| row.path.clone()).collect::<Vec<_>>(), vec![path(&build_only)]);
+    assert_eq!(freed.kept.iter().map(|kept| kept.health).collect::<Vec<_>>(), vec![WorktreeHealth::IgnoredFiles]);
+    assert!(!std::path::Path::new(&path(&build_only)).exists(), "the container is removed");
+    assert!(std::path::Path::new(&path(&local_file)).join("web/.env").exists(), "the member local file stays");
 }
 
 #[tokio::test]
@@ -3711,6 +3981,8 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
+            problem: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4625,6 +4897,97 @@ async fn a_project_gains_and_loses_folders_anywhere_without_changing_identity() 
     assert!(api.is_dir() && specs.is_dir());
 }
 
+/// #997: a main folder that moved is located, not recreated. The project keeps its id, name
+/// and additional folders; a main folder that is still there, another project's main folder
+/// and an additional folder are all refused as the new home.
+#[tokio::test]
+async fn a_missing_main_folder_is_located_without_changing_the_project() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_LOCATE_MAIN_V1));
+
+    let web = host.root.join("dev/web");
+    let moved = host.root.join("work/web");
+    let api = host.root.join("services/api");
+    let other = host.root.join("other/app");
+    for dir in [&web, &moved, &api, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let add = |path: &std::path::Path, name: &str| {
+        let (path, name) = (text(path), name.to_string());
+        let client = &client;
+        async move {
+            client
+                .call::<ProjectsAdd>(ProjectsAddParams { path, name: Some(name), space_id: None, kind: None, members: None })
+                .await
+                .unwrap()
+        }
+    };
+    let project = add(&web, "Checkout").await;
+    let neighbour = add(&other, "Neighbour").await;
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite }],
+        })
+        .await
+        .unwrap();
+
+    let locate = |path: &std::path::Path| {
+        let path = text(path);
+        let client = &client;
+        async move {
+            client
+                .call_raw(
+                    ProjectsLocateMain::NAME,
+                    serde_json::to_value(ProjectsLocateMainParams { project_id: project.id, path, draft: None }).unwrap(),
+                )
+                .await
+        }
+    };
+    // Still there: the main folder is the project's identity and never rebinds.
+    let present = locate(&moved).await.unwrap_err().to_string();
+    assert!(present.contains("still on this computer"), "{present}");
+    let preview = client
+        .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id: project.id, paths: vec![], draft: None })
+        .await
+        .unwrap();
+    assert!(!preview.main_missing);
+
+    std::fs::remove_dir_all(&web).unwrap();
+    let preview = client
+        .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id: project.id, paths: vec![], draft: None })
+        .await
+        .unwrap();
+    assert!(preview.main_missing, "the editor can offer Locate for the main folder");
+    // Neither an additional folder nor another project's main folder can become the main folder.
+    for refused in [&api, &other, &host.root.join("nowhere")] {
+        assert!(locate(refused).await.is_err(), "{}", refused.display());
+    }
+
+    let located = client
+        .call::<ProjectsLocateMain>(ProjectsLocateMainParams { project_id: project.id, path: text(&moved), draft: None })
+        .await
+        .unwrap();
+    assert_eq!((located.id, located.name.as_str()), (project.id, "Checkout"));
+    assert_eq!(located.path, text(&moved));
+    assert_eq!(located.roots.len(), 1, "additional folders stay");
+    assert_eq!(located.roots[0].id, saved.roots[0].id);
+    assert_eq!(located.roots_revision, saved.roots_revision);
+    let neighbour_after = client
+        .call::<ProjectsList>(ProjectsListParams { refresh_git: Some(false) })
+        .await
+        .unwrap()
+        .projects
+        .into_iter()
+        .find(|p| p.id == neighbour.id)
+        .unwrap();
+    assert_eq!(neighbour_after.path, neighbour.path);
+}
+
 #[tokio::test]
 async fn files_and_search_reach_a_projects_folders_and_read_only_ones_refuse_writes() {
     let host = Host::start().await;
@@ -4733,6 +5096,8 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
     let client = host.client().await;
     let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
     assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_V1));
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_ACTIONS_V1));
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_HISTORY_V1));
     let git = |repo: &std::path::Path, args: &[&str]| {
         let output = std::process::Command::new("git")
             .arg("-C")
@@ -4787,6 +5152,7 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -4829,6 +5195,84 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
         .unwrap();
     assert_eq!(git(&api, &["rev-parse", &branch]), committed.commit);
     assert_eq!(git(&api, &["log", "-1", "--format=%s", "main"]), "initial");
+
+    // Commit history reads the folder's own worktree, and its commit diff
+    // comes from that folder, never from the main checkout.
+    let history = client
+        .call::<GitLog>(GitLogParams {
+            thread_id: thread.id,
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+            root_id: Some(api_id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(history.commits[0].subject, "Add routes");
+    assert_eq!(history.branch.as_deref(), Some(branch.as_str()));
+    let main_history = client
+        .call::<GitLog>(GitLogParams { thread_id: thread.id, limit: None, offset: None, all_branches: false, query: None, root_id: None })
+        .await
+        .unwrap();
+    assert!(main_history.commits.iter().all(|commit| commit.subject != "Add routes"));
+    let folder_diff = client
+        .call::<ThreadsDiff>(ThreadsDiffParams {
+            thread_id: thread.id,
+            turn_id: None,
+            source: Some(DiffSource::Commit { commit: committed.commit.clone() }),
+            include_patch: false,
+            path: None,
+            root_id: Some(api_id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(folder_diff.files.len(), 1);
+    assert_eq!(folder_diff.files[0].path, "routes.rs");
+    let plain_history =
+        client.call_raw(GitLog::NAME, json!({ "thread_id": thread.id, "root_id": notes_id })).await.unwrap_err().to_string();
+    assert!(plain_history.contains("not a Git repository"), "{plain_history}");
+    let wrong_source = client
+        .call_raw(ThreadsDiff::NAME, json!({ "thread_id": thread.id, "root_id": api_id, "source": { "kind": "uncommitted" } }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(wrong_source.contains("commit source only"), "{wrong_source}");
+
+    // Stashes act on the folder's worktree; switching its branch is refused, it stays with the chat.
+    std::fs::write(std::path::Path::new(&tree.path).join("routes.rs"), "fn routes() { /* v2 */ }\n").unwrap();
+    let stashed = client
+        .call::<GitStashCreate>(GitStashCreateParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            message: Some("v2".into()),
+            include_untracked: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(stashed.dirty_files, 0);
+    let listed = client.call::<GitStashList>(GitStashListParams { thread_id: thread.id, root_id: Some(api_id) }).await.unwrap();
+    assert_eq!(listed.stashes.len(), 1);
+    assert!(listed.stashes[0].message.contains("v2"), "{}", listed.stashes[0].message);
+    let main_stashes = client.call::<GitStashList>(GitStashListParams { thread_id: thread.id, root_id: None }).await.unwrap();
+    assert!(main_stashes.stashes.is_empty(), "the main checkout has no stash of its own");
+    let popped = client
+        .call::<GitStashPop>(GitStashActionParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            index: 0,
+            expected_id: Some(listed.stashes[0].id.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(popped.dirty_files, 1);
+    let switch = client
+        .call_raw(GitSwitchBranch::NAME, json!({ "thread_id": thread.id, "root_id": api_id, "branch": "main" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(switch.contains("own worktree"), "{switch}");
+    assert_eq!(git(&api, &["branch", "--show-current"]), "main", "the shared checkout never moved");
 
     // Removing the chat's worktree removes its folder worktrees too, keeping their work.
     let inspected = client.call::<WorktreeInspect>(WorktreeInspectParams { thread_id: thread.id }).await.unwrap();
@@ -4885,6 +5329,7 @@ async fn git_refuses_a_read_only_folder_for_writes_but_reads_its_status() {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -4895,9 +5340,220 @@ async fn git_refuses_a_read_only_folder_for_writes_but_reads_its_status() {
         (GitStage::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "paths": ["index.md"] })),
         (GitDiscard::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "paths": ["index.md"] })),
         (GitPush::NAME, json!({ "thread_id": thread.id, "root_id": docs_id })),
+        (PrCreate::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "title": "Docs", "body": "Docs" })),
+        (GitStashCreate::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "include_untracked": true })),
+        (GitStashApply::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "index": 0 })),
+        (GitSwitchBranch::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "branch": "other", "create": true })),
     ] {
         let refused = client.call_raw(method, params).await.unwrap_err().to_string();
         assert!(refused.contains("read-only"), "{method}: {refused}");
     }
     assert!(docs.join("index.md").exists(), "a refused discard deletes nothing");
+    // Reading a read-only folder's stashes and branches is fine.
+    let listed = client.call::<GitStashList>(GitStashListParams { thread_id: thread.id, root_id: Some(docs_id) }).await.unwrap();
+    assert!(listed.stashes.is_empty());
+    client
+        .call::<GitBranches>(GitBranchesParams {
+            project_id: project.id,
+            thread_id: Some(thread.id),
+            root_id: Some(docs_id),
+            repo: None,
+            fetch: false,
+            include_remote: false,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn branch_switching_and_stashes_act_on_a_shared_git_folder_not_the_main_checkout() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let git = |repo: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let (web, api) = (host.root.join("dev/web"), host.root.join("services/api"));
+    for repo in [&web, &api] {
+        std::fs::create_dir_all(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "Fixture"]);
+        git(repo, &["config", "user.email", "fixture@example.test"]);
+        std::fs::write(repo.join("file.txt"), "one\n").unwrap();
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-qm", "initial"]);
+    }
+    git(&api, &["branch", "feature"]);
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = host.state.orchestrator.add_project(text(&web), Some("Folder actions fixture".into()), None).unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite }],
+        })
+        .await
+        .unwrap();
+    let api_id = saved.roots[0].id;
+    let thread = client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project.id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(false),
+            base_branch: None,
+            title: None,
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+
+    // The folder's branches are its own, and switching moves only the folder.
+    let branches = client
+        .call::<GitBranches>(GitBranchesParams {
+            project_id: project.id,
+            thread_id: Some(thread.id),
+            root_id: Some(api_id),
+            repo: None,
+            fetch: false,
+            include_remote: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(branches.current.as_deref(), Some("main"));
+    assert!(branches.branches.iter().any(|b| b.name == "feature" && !b.is_current));
+    assert!(branches.remembered.is_none(), "a folder has no remembered base branch");
+    let switched = client
+        .call::<GitSwitchBranch>(GitSwitchBranchParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            branch: "feature".into(),
+            create: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(switched.branch.as_deref(), Some("feature"));
+    assert_eq!(git(&api, &["branch", "--show-current"]), "feature");
+    assert_eq!(git(&web, &["branch", "--show-current"]), "main", "the main checkout never moved");
+
+    // A stash in the folder leaves the main checkout's files and stash list alone.
+    std::fs::write(api.join("file.txt"), "two\n").unwrap();
+    client
+        .call::<GitStashCreate>(GitStashCreateParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            message: None,
+            include_untracked: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(api.join("file.txt")).unwrap(), "one\n");
+    assert_eq!(git(&web, &["stash", "list"]), "");
+    let listed = client.call::<GitStashList>(GitStashListParams { thread_id: thread.id, root_id: Some(api_id) }).await.unwrap();
+    assert_eq!(listed.stashes.len(), 1);
+    client
+        .call::<GitStashPop>(GitStashActionParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            index: 0,
+            expected_id: Some(listed.stashes[0].id.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(api.join("file.txt")).unwrap(), "two\n");
+
+    // Naming a folder without its thread, or one the thread does not have, is refused.
+    let no_thread =
+        client.call_raw(GitBranches::NAME, json!({ "project_id": project.id, "root_id": api_id })).await.unwrap_err().to_string();
+    assert!(no_thread.contains("needs its thread"), "{no_thread}");
+    let unknown =
+        client.call_raw(GitStashList::NAME, json!({ "thread_id": thread.id, "root_id": Uuid::new_v4() })).await.unwrap_err().to_string();
+    assert!(unknown.contains("folder"), "{unknown}");
+}
+
+#[tokio::test]
+async fn a_pull_request_for_a_folder_never_falls_back_to_the_main_checkout() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_PULL_REQUEST_V1));
+    let (web, api, notes) = (host.root.join("dev/web"), host.root.join("services/api"), host.root.join("design/notes"));
+    for repo in [&web, &api] {
+        std::fs::create_dir_all(repo).unwrap();
+        let output = std::process::Command::new("git").arg("-C").arg(repo).args(["init", "-q", "-b", "main"]).output().unwrap();
+        assert!(output.status.success());
+    }
+    // Only the main checkout has a remote: a folder pull request must not borrow it.
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&web)
+        .args(["remote", "add", "origin", "https://github.com/acme/web.git"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    std::fs::create_dir_all(&notes).unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = host.state.orchestrator.add_project(text(&web), Some("Pull request fixture".into()), None).unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![
+                RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite },
+                RootDraft { id: None, path: text(&notes), alias: None, access: RootAccess::ReadWrite },
+            ],
+        })
+        .await
+        .unwrap();
+    let (api_id, notes_id) = (saved.roots[0].id, saved.roots[1].id);
+    let thread = client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project.id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(false),
+            base_branch: None,
+            title: None,
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    let create = |root_id| json!({ "thread_id": thread.id, "root_id": root_id, "title": "Api", "body": "Api", "commit_first": false });
+    let no_remote = client.call_raw(PrCreate::NAME, create(api_id)).await.unwrap_err().to_string();
+    assert!(no_remote.contains("No git remotes"), "{no_remote}");
+    let plain = client.call_raw(PrCreate::NAME, create(notes_id)).await.unwrap_err().to_string();
+    assert!(plain.contains("not a Git repository"), "{plain}");
+    let unknown = client.call_raw(PrCreate::NAME, create(Uuid::new_v4())).await.unwrap_err().to_string();
+    assert!(unknown.contains("folder"), "{unknown}");
 }
