@@ -1,25 +1,38 @@
 import { afterEach, expect, test } from 'bun:test'
 import { cardKeyHandler, forgetCardUi, getCardUi, patchCardUi, registerCardKeys, releaseCardUi, retainCardUi, setCardStart, settleCardUi } from './ui.ts'
 
-afterEach(() => forgetCardUi('approval-a'))
+afterEach(() => {
+  forgetCardUi('approval-a')
+  for (let i = 0; i < 40; i++) forgetCardUi(`approval-${i}`)
+})
 
-test('one pane leaving keeps sending, highlight, and failure for the remaining pane', () => {
+test('one pane leaving keeps sending, highlight, expanded, and failure for the remaining pane', () => {
   retainCardUi('approval-a')
   retainCardUi('approval-a')
   setCardStart('approval-a', { highlight: -1 })
   // The host key press is in flight in both panes. Pane A leaving must
   // not reset it, or pane B would show live rows over the press, lose
-  // the highlight, and forget the failure when it lands.
-  patchCardUi('approval-a', { sending: 0, highlight: 0 })
+  // the highlight or expanded well, and forget the failure when it lands.
+  patchCardUi('approval-a', { sending: 0, highlight: 0, expanded: true })
   releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, error: '' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, error: '' })
   patchCardUi('approval-a', { sending: null, error: 'Unable to send your answer.' })
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, error: 'Unable to send your answer.' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, expanded: true, error: 'Unable to send your answer.' })
   releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, error: '' })
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, expanded: true, error: 'Unable to send your answer.' })
 })
 
-test('the remaining pane key handler is restored when the newest pane leaves', () => {
+test('the sole pane leaving and returning preserves phase before any press', () => {
+  retainCardUi('approval-a')
+  setCardStart('approval-a', { highlight: -1 })
+  patchCardUi('approval-a', { highlight: 1, expanded: true })
+  releaseCardUi('approval-a')
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ highlight: 1, expanded: true, sending: null, landed: false })
+})
+
+test('the remaining pane key handler is restored when the newest pane leaves, and a sole pane registers again on return', () => {
   const seen: string[] = []
   const leavePaneA = registerCardKeys('approval-a', (key) => { seen.push(`a:${key}`); return true })
   const leavePaneB = registerCardKeys('approval-a', (key) => { seen.push(`b:${key}`); return true })
@@ -29,64 +42,79 @@ test('the remaining pane key handler is restored when the newest pane leaves', (
   leavePaneB()
   expect(cardKeyHandler('approval-a')?.('up')).toBe(true)
   expect(cardKeyHandler('approval-a')?.('2')).toBe(true)
-  expect(seen).toEqual(['b:down', 'a:up', 'a:2'])
   leavePaneA()
   expect(cardKeyHandler('approval-a')).toBeUndefined()
+  const leaveReturn = registerCardKeys('approval-a', (key) => { seen.push(`return:${key}`); return true })
+  expect(cardKeyHandler('approval-a')?.('1')).toBe(true)
+  expect(seen).toEqual(['b:down', 'a:up', 'a:2', 'return:1'])
+  leaveReturn()
 })
 
-test('the sole pane leaving during sending keeps the press claim until the answer lands', () => {
+test('the sole pane leaving during sending keeps the press claim, settling away refuses a return press', () => {
   retainCardUi('approval-a')
   setCardStart('approval-a', { highlight: -1 })
-  patchCardUi('approval-a', { sending: 0, highlight: 0 })
-  // The only pane leaves mid-send. The claim must survive with no pane
-  // showing the card, or returning before the answer lands would show
-  // live rows that could answer a second time.
+  patchCardUi('approval-a', { sending: 0, highlight: 0, expanded: true })
+  // The only pane leaves mid-send. The claim and phase must survive
+  // with no pane showing the card, or returning before the answer
+  // lands would show live rows that could answer a second time.
   releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, error: '' })
-  // Returning shows the same sending row, and leaving again mid-send
-  // still keeps it.
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, landed: false })
   retainCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0 })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true })
   releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0 })
-  // The answer lands while away: the retained claim drops, so nothing
-  // stale is left for a card that will not come back.
+  // The answer lands while away. Returning still sees the landed
+  // sending row, and a patch trying to reopen it cannot.
   settleCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, error: '' })
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, landed: true, error: '' })
+  patchCardUi('approval-a', { sending: 1, highlight: 1 })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, landed: true })
 })
 
-test('a failure landing while the sole pane is away stays for the return, then settles away', () => {
+test('a pane mounting during sending syncs busy, failure, and landed state', () => {
   retainCardUi('approval-a')
-  setCardStart('approval-a', { highlight: -1 })
-  patchCardUi('approval-a', { sending: 1, highlight: 1 })
+  patchCardUi('approval-a', { sending: 1, highlight: 1, expanded: true })
+  // A second pane mounts mid-send and reads the same busy phase.
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 1, highlight: 1, expanded: true, landed: false })
   releaseCardUi('approval-a')
   patchCardUi('approval-a', { sending: null, error: 'Unable to send your answer.' })
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, error: 'Unable to send your answer.' })
-  // Back on screen the failure and highlight are still there for the
-  // retry; leaving settled forgets the entry as before.
-  retainCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, error: 'Unable to send your answer.' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  // Retry, then the answer lands while the mounted pane shows it.
+  patchCardUi('approval-a', { sending: 0, highlight: 0, error: '' })
+  settleCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, landed: true, error: '' })
   releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, error: '' })
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, landed: true })
 })
 
-test('an answer landing while shown keeps the sending row until the last leave, a new press reclaims', () => {
+test('a failure landing while the sole pane is away stays for the return and the next leave', () => {
+  retainCardUi('approval-a')
+  setCardStart('approval-a', { highlight: -1 })
+  patchCardUi('approval-a', { sending: 1, highlight: 1, expanded: true })
+  releaseCardUi('approval-a')
+  patchCardUi('approval-a', { sending: null, error: 'Unable to send your answer.' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  releaseCardUi('approval-a')
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+})
+
+test('bounded cleanup evicts settled unmounted phase, never a press in flight or a mounted card', () => {
   retainCardUi('approval-a')
   patchCardUi('approval-a', { sending: 0, highlight: 0 })
-  // Landed while shown: the row stays sending, never flashing live,
-  // and the entry drops when the card leaves for good.
-  settleCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0 })
   releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, error: '' })
-  // A press after a landed one is a fresh claim: leaving mid-send
-  // keeps it again instead of dropping it as already landed.
-  retainCardUi('approval-a')
-  patchCardUi('approval-a', { sending: 1, highlight: 1 })
-  settleCardUi('approval-a')
-  patchCardUi('approval-a', { sending: 0, highlight: 0 })
-  releaseCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0 })
-  settleCardUi('approval-a')
-  expect(getCardUi('approval-a')).toMatchObject({ sending: null, error: '' })
+  for (let i = 0; i < 40; i++) {
+    retainCardUi(`approval-${i}`)
+    patchCardUi(`approval-${i}`, { highlight: 1, expanded: true })
+    releaseCardUi(`approval-${i}`)
+  }
+  // The in-flight claim survives cleanup. The oldest settled phase is
+  // forgotten, the newest settled phase remains for its return.
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, landed: false })
+  expect(getCardUi('approval-0')).toMatchObject({ highlight: 0, expanded: false })
+  expect(getCardUi('approval-39')).toMatchObject({ highlight: 1, expanded: true })
 })

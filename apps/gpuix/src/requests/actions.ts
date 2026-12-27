@@ -45,6 +45,8 @@ export function cardFor(approval: ApprovalRequest): CardModel | null {
 export const SEND_ERROR = 'Unable to send your choice. Check the connection and pick again.'
 
 async function send(approval: ApprovalRequest, decision: ApprovalDecision, row: number, then?: () => void) {
+  const current = getCardUi(approval.id)
+  if (current.sending !== null || current.landed) return
   patchCardUi(approval.id, { sending: row, error: '', note: false })
   try {
     await respondApproval(approval.id, decision)
@@ -61,7 +63,8 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
   const card = cardFor(approval)
   const row = card?.rows[index]
   if (!card || !row) return false
-  if (getCardUi(approval.id).sending !== null) return true
+  const current = getCardUi(approval.id)
+  if (current.sending !== null || current.landed) return true
   if (row.action.kind === 'decline') {
     patchCardUi(approval.id, { note: true, highlight: index, error: '' })
     return true
@@ -74,7 +77,8 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
 /** The decline note went in (Return): a deny that carries the note; harnesses that drop it get it as the next message. */
 export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note: string, keyboard: boolean) {
   const card = cardFor(approval)
-  if (!card) return
+  const current = getCardUi(approval.id)
+  if (!card || current.sending !== null || current.landed) return
   const reason = note.trim()
   if (keyboard) keyboardAnswer()
   const decision: ApprovalDecision = reason ? { decision: 'deny', reason } : { decision: 'deny' }
@@ -97,7 +101,7 @@ export function moveHighlight(approval: ApprovalRequest, dir: 1 | -1): boolean {
   const card = cardFor(approval)
   if (!card) return false
   const ui = getCardUi(approval.id)
-  if (ui.sending !== null || ui.note) return true
+  if (ui.sending !== null || ui.landed || ui.note) return true
   patchCardUi(approval.id, { highlight: stepHighlight(ui.highlight, dir, card.rows.length) })
   return true
 }
@@ -113,6 +117,7 @@ const overlayOwnsEscape = () => kitOverlayOpen() || getNav().paletteOpen
 export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key: string): boolean {
   if (approval.thread_id !== threadId) return false
   const ui = getCardUi(approval.id)
+  if (ui.landed) return /^[1-9]$/.test(key) || key === 'up' || key === 'down' || key === 'enter' || key === 'escape'
   if (ui.note) return false
   if (/^[1-9]$/.test(key)) return chooseRow(approval, Number(key) - 1, true)
   if (key === 'up') return moveHighlight(approval, -1)
@@ -120,7 +125,7 @@ export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key
   if (key === 'enter') return chooseRow(approval, Math.min(ui.highlight, (cardFor(approval)?.rows.length ?? 1) - 1), true)
   if (key === 'escape') {
     if (overlayOwnsEscape()) return false
-    if (ui.sending === null) cancelTurn(threadId)
+    if (ui.sending === null && !ui.landed) cancelTurn(threadId)
     return true
   }
   return false

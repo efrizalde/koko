@@ -55,6 +55,8 @@ export interface ChoiceOptions {
   onEscape?: () => boolean
   /** False while the rows give way to a status line or a form: only Esc is routed then. */
   active?: boolean
+  /** True when a successful row answers the card for good, so its sending row stays as a landed tombstone. */
+  terminal?: boolean
 }
 
 /** The rows' state and the key handler the card and the empty composer share. */
@@ -70,13 +72,20 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     const row = latest.current.choices[index]
     if (!row) return false
     const current = getCardUi(approval.id)
-    if (current.sending !== null) return true
+    if (current.sending !== null || current.landed) return true
     if (row.decline) { patchCardUi(approval.id, { note: true, highlight: index, error: '' }); return true }
     if (keyboard) keyboardAnswer()
     patchCardUi(approval.id, { sending: index, highlight: index, error: '' })
     void Promise.resolve()
       .then(() => row.run?.())
-      .then(() => { patchCardUi(approval.id, { sending: null }); settleCardUi(approval.id) }, (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
+      .then(() => {
+        // Non-terminal rows (opening settings, checking again) release
+        // for the next action. A terminal answer keeps its sending row:
+        // clearing it first would flash live rows over a landed answer
+        // and let a pane mounting or returning then answer twice.
+        if (latest.current.options.terminal) settleCardUi(approval.id)
+        else patchCardUi(approval.id, { sending: null })
+      }, (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
     return true
   }
 
@@ -88,7 +97,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     const count = latest.current.choices.length
     if (/^[1-9]$/.test(key)) return choose(Number(key) - 1, true)
     if (key === 'up' || key === 'down') {
-      if (current.sending !== null) return true
+      if (current.sending !== null || current.landed) return true
       const from = current.highlight < 0 ? (key === 'down' ? -1 : 0) : current.highlight
       patchCardUi(approval.id, { highlight: stepHighlight(from, key === 'down' ? 1 : -1, count) })
       return true
@@ -106,6 +115,8 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
   useEffect(() => registerCardKeys(approval.id, (key) => handler.current(key)), [approval.id])
 
   const sendNote = async () => {
+    const current = getCardUi(approval.id)
+    if (current.sending !== null || current.landed) return
     keyboardAnswer()
     patchCardUi(approval.id, { sending: choices.length - 1, error: '', note: false })
     try { await declineWithNote(approval, note); settleCardUi(approval.id) } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }) }
@@ -119,7 +130,7 @@ const parts = (label: string | Part[]): Part[] => (typeof label === 'string' ? [
 /** The rows themselves; the decline row opens its note field in place. */
 export function ChoiceRows({ approval, title, choices, state, sendingLive = true }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean }) {
   const { ui } = state
-  const sending = ui.sending !== null
+  const sending = ui.sending !== null || ui.landed
   return (
     <OptionList label={title}>
       {choices.map((row, i) => {

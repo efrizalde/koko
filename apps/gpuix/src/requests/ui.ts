@@ -1,10 +1,11 @@
 // The interaction state of a card on screen: the highlighted row, whether the decline note is open, the choice in
 // flight and its error. Module state, because digits and arrows also arrive from the composer (`Composer.tsx`), which is
 // not a child of the card. Keyed by approval id and held by every pane showing it: one pane leaving never resets the
-// sending row, highlight, or failure the remaining pane still shows. The entry goes when the last pane leaves, unless a
-// press is still in flight: the sole pane leaving mid-send keeps the claim, so returning before the answer lands shows
-// the sending row again instead of live rows that could answer twice. A failure landing while away stays for the return;
-// a landed answer drops the entry when no pane is showing it, or on the last leave when one is (`settleCardUi`).
+// phase the remaining pane still shows. The sole pane leaving keeps that phase too, so returning shows the same
+// highlight, expanded well, failure, or sending row instead of live rows that could answer twice. A failure landing
+// while away stays for the return. A landed answer stays as a bounded tombstone (`settleCardUi`), so returning after
+// it settles still refuses a second press. Settled entries no pane shows are evicted oldest first; a press in flight
+// and a card on screen are never evicted.
 import { useSyncExternalStore } from 'react'
 
 export interface CardUi {
@@ -16,13 +17,15 @@ export interface CardUi {
   error: string
   /** The clamped command, diff or plan shows in full. */
   expanded: boolean
+  /** A terminal answer landed. The sending row stays and no second press runs. */
+  landed: boolean
 }
 
-const IDLE: CardUi = { highlight: 0, note: false, sending: null, error: '', expanded: false }
+const IDLE: CardUi = { highlight: 0, note: false, sending: null, error: '', expanded: false, landed: false }
 const cards = new Map<string, CardUi>()
-/** Answers that landed while a pane still shows the sending row: the entry drops on the last leave, not mid-send. */
-const landed = new Set<string>()
 const listeners = new Set<() => void>()
+const mounts = new Map<string, number>()
+const MAX_CARDS = 32
 
 /** A card's starting state when it differs from `IDLE` (a default answer highlighted first, or none at all). Stable objects, so
  *  `useSyncExternalStore` sees the same snapshot until the first patch. */
@@ -35,37 +38,57 @@ export function setCardStart(id: string, start: Partial<CardUi>) {
 export const getCardUi = (id: string): CardUi => cards.get(id) ?? starts.get(id) ?? IDLE
 
 export function patchCardUi(id: string, patch: Partial<CardUi>) {
-  if (patch.sending != null) landed.delete(id)
-  cards.set(id, { ...getCardUi(id), ...patch })
+  const current = getCardUi(id)
+  // A landed terminal answer is a tombstone: a later patch may move the
+  // highlight for display, but it cannot reopen the sending claim.
+  const next = current.landed && patch.sending !== undefined ? { ...patch, sending: current.sending, landed: true } : patch
+  cards.delete(id)
+  cards.set(id, { ...current, ...next })
+  pruneCardUi(id)
   for (const listener of listeners) listener()
 }
 
-/** Panes showing one card. Its shared state goes only when the last pane leaves, and never while a press is in flight. */
-const mounts = new Map<string, number>()
+/** Bounded cleanup for phase and landed tombstones no pane shows. */
+function pruneCardUi(keep: string) {
+  while (cards.size > MAX_CARDS) {
+    const oldest = [...cards.entries()].find(([id, ui]) => id !== keep && !mounts.has(id) && (ui.sending === null || ui.landed))?.[0]
+    if (!oldest) break
+    cards.delete(oldest)
+    starts.delete(oldest)
+  }
+  while (starts.size > MAX_CARDS) {
+    const oldest = [...starts.keys()].find(id => id !== keep && !mounts.has(id) && !cards.has(id))
+    if (!oldest) break
+    starts.delete(oldest)
+  }
+}
+
+/**
+ * Panes showing one card. Leaving only drops the mount count: phase,
+ * a press in flight, a failure, and a landed tombstone survive the sole
+ * pane leaving and returning. Bounded cleanup runs on release.
+ */
 export function retainCardUi(id: string) {
   mounts.set(id, (mounts.get(id) ?? 0) + 1)
 }
 export function releaseCardUi(id: string) {
   const left = (mounts.get(id) ?? 1) - 1
-  if (left > 0) { mounts.set(id, left); return }
-  mounts.delete(id)
-  if (getCardUi(id).sending === null || landed.has(id)) forgetCardUi(id)
+  if (left > 0) mounts.set(id, left)
+  else mounts.delete(id)
+  pruneCardUi(id)
 }
 
 /**
- * The answer landed. No pane showing the card: drop the retained claim
- * now, since the card will not come back. A pane still showing it keeps
- * its sending row until the last leave, so the rows never flash live
- * over a landed answer.
+ * A terminal answer landed, shown or away. Keep the sending row and
+ * refuse every later press for this approval, including a return after
+ * the card left. The tombstone is bounded by `pruneCardUi`.
  */
 export function settleCardUi(id: string) {
-  if (mounts.has(id)) landed.add(id)
-  else forgetCardUi(id)
+  patchCardUi(id, { landed: true, error: '' })
 }
 
 export function forgetCardUi(id: string) {
   mounts.delete(id)
-  landed.delete(id)
   starts.delete(id)
   if (cards.delete(id)) for (const listener of listeners) listener()
 }

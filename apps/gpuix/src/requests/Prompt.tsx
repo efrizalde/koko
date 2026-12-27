@@ -21,7 +21,7 @@ import { threadProvider } from './actions.ts'
 import { agentName } from './model.ts'
 import { RG } from './glyphs.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { someoneIsTyping } from './ui.ts'
+import { patchCardUi, releaseCardUi, retainCardUi, someoneIsTyping, useCardUi } from './ui.ts'
 import {
   clearPromptRequestError,
   forgetPromptRequestSpoken,
@@ -48,7 +48,8 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
   const hostKey = passwordPurpose(input) === 'ssh_host_key'
   const title = useApp((s) => s.threads.find((t) => t.id === approval.thread_id)?.title ?? (s.open.thread?.id === approval.thread_id ? s.open.thread.title : null))
   const provider = harnessKind(input.harness) ?? threadProvider(approval.thread_id)
-  const [expanded, setExpanded] = useState(false)
+  const expanded = useCardUi(approval.id).expanded
+  useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
   const instance = useId()
   const { spoken, busyAction, error } = usePromptRequestSpoken(approval.id)
   const meta = passwordMeta(input, title ?? null)
@@ -80,7 +81,9 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
   )
   const toggleCommand = () => {
     const next = !expanded
-    setExpanded(next)
+    // Shared phase, not pane-local state: a pane mounting during the
+    // press and the sole pane returning after leaving see the same well.
+    patchCardUi(approval.id, { expanded: next })
     offerPromptRequestNotice(approval.id, `expand:${instance}`, next ? 'Showing all lines.' : 'Showing less.')
   }
   const command = input.command ? <CodeWell command={input.command} expanded={expanded} onToggle={toggleCommand} /> : null
@@ -205,7 +208,7 @@ function HostKeyCard({ approval, input, threadId, header, command, announcer, er
     { label: 'Trust and connect', testId: 'hostkey-trust', run: () => answer(true, 'Trust and connect') },
     { label: 'Don’t connect', testId: 'hostkey-refuse', run: () => answer(false, 'Don’t connect') },
   ]
-  const state = useChoices(approval, threadId, choices, { initial: null, enterInert: true, onEscape: () => true })
+  const state = useChoices(approval, threadId, choices, { initial: null, enterInert: true, terminal: true, onEscape: () => true })
   const { sending, highlight } = state.ui
   const previousHighlight = useRef(highlight)
   useEffect(() => {

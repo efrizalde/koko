@@ -181,3 +181,23 @@ test('a landed answer forgets the entry, so nothing speaks after', () => {
   expect(promptRequestBusyAction('approval-a')).toBeNull()
   expect(promptRequestHead('approval-a')).toBeNull()
 })
+
+test('a pane mounting during sending syncs busy, then failure or landed cleanup', () => {
+  const trust = { kind: 'trust' as const, line: 'Sending your choice: Trust and connect.' }
+  expect(offerPromptRequestBusy('approval-a', trust)).toBe(true)
+  // The mounting pane reads the same busy action and claims the line
+  // after the pressing pane leaves before delivery.
+  expect(promptRequestBusyAction('approval-a')).toEqual(trust)
+  expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('pending')
+  releasePromptRequestSpoken('approval-a', 'pane-a')
+  expect(claimPromptRequestSpoken('approval-a', 'pane-b')).toBe('pending')
+  offerPromptRequestError('approval-a', failure)
+  expect(promptRequestBusyAction('approval-a')).toBeNull()
+  expect(promptRequestError('approval-a')).toBe(failure)
+  // Retry from the mounted pane, then a landed answer forgets speech.
+  expect(offerPromptRequestBusy('approval-a', trust)).toBe(true)
+  forgetPromptRequestSpoken('approval-a')
+  expect(promptRequestBusyAction('approval-a')).toBeNull()
+  expect(promptRequestError('approval-a')).toBe('')
+  expect(promptRequestHead('approval-a')).toBeNull()
+})
