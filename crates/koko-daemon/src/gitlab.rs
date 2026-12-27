@@ -387,6 +387,28 @@ fn time(value: &Value, key: &str) -> Option<DateTime<Utc>> {
     value.get(key).and_then(Value::as_str).and_then(|raw| raw.parse().ok())
 }
 
+/// The signed-in account's numeric id on this host, cached per host and token
+/// (`forge::cached_viewer`), so polling a detail does not ask every time. A
+/// failed lookup answers `None` and only costs the pencil for authors.
+async fn viewer_id(client: &ClientState) -> Option<String> {
+    let key = crate::forge::viewer_key(&format!("gitlab:{}", client.remote.host), &client.token);
+    let now = std::time::Instant::now();
+    if let Some(id) = crate::forge::cached_viewer(&key, now) {
+        return Some(id);
+    }
+    let url = client.remote.api_base.join("user").ok()?;
+    let id = client.json(Method::GET, url, None).await.ok()?.get("id")?.as_u64()?.to_string();
+    crate::forge::remember_viewer(key, id.clone(), now);
+    Some(id)
+}
+
+/// Who may rename a merge request: anyone with merge access, and its author,
+/// whom GitLab lets edit their own merge request whatever their role.
+fn can_rename(value: &Value, can_merge: bool, viewer: Option<&str>) -> bool {
+    let author = value.pointer("/author/id").and_then(Value::as_u64).map(|id| id.to_string());
+    can_merge || viewer.is_some_and(|viewer| author.as_deref() == Some(viewer))
+}
+
 fn author(value: &Value) -> (String, Option<String>) {
     let user = value.get("author").or_else(|| value.get("user")).unwrap_or(&Value::Null);
     (text(user, "username"), user.get("avatar_url").and_then(Value::as_str).map(str::to_owned))
@@ -682,10 +704,11 @@ fn people(value: &Value) -> Vec<PrPerson> {
 pub(crate) async fn pr_detail(cwd: &Path, remote: Remote, number: u64) -> Result<PrDetailResult> {
     ensure!(number > 0, "Choose a merge request number greater than zero.");
     let client = ClientState::connect(cwd, remote).await?;
-    let (value, settings, commits) = tokio::join!(
+    let (value, settings, commits, viewer) = tokio::join!(
         client.json(Method::GET, client.project_endpoint(&format!("merge_requests/{number}")), None),
         fetch_project_settings(&client),
-        client.page(client.project_endpoint(&format!("merge_requests/{number}/commits")), 1, 1)
+        client.page(client.project_endpoint(&format!("merge_requests/{number}/commits")), 1, 1),
+        viewer_id(&client)
     );
     let value = value?;
     let pull_request = parse_mr(&client.remote, &value, &settings).context("GitLab returned an invalid merge request")?;
@@ -726,9 +749,7 @@ pub(crate) async fn pr_detail(cwd: &Path, remote: Remote, number: u64) -> Result
             can_enable_auto_merge: can_merge && open,
             can_disable_auto_merge: armed && can_merge,
             can_mark_ready: true,
-            // No finer edit signal is read yet: merge access is the rename gate,
-            // so a read-only viewer never sees the pencil.
-            can_rename: can_merge,
+            can_rename: can_rename(&value, can_merge, viewer.as_deref()),
             merge_methods: merge_methods(&settings, &value),
             // Approval is not exposed for merge requests yet: no header action.
             login: None,
@@ -1893,5 +1914,15 @@ mod tests {
         .unwrap();
         assert_eq!(plain.url, "https://gitlab.example.com/a/b/-/jobs/4");
         assert_eq!(plain.external_url, None);
+    }
+
+    #[test]
+    fn merge_access_or_authorship_shows_the_rename_pencil() {
+        let mr = serde_json::json!({ "author": { "id": 7, "username": "ada" } });
+        assert!(can_rename(&mr, true, None), "merge access alone");
+        assert!(can_rename(&mr, false, Some("7")), "the author without merge access");
+        assert!(!can_rename(&mr, false, Some("8")), "another read-only viewer");
+        assert!(!can_rename(&mr, false, None), "unknown viewer: no pencil");
+        assert!(!can_rename(&serde_json::json!({}), false, Some("7")), "no author recorded");
     }
 }

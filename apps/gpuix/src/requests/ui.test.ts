@@ -113,3 +113,18 @@ test('bounded idle cleanup evicts abandoned cards, never an in-flight claim', ()
   expect(getCardUi('approval-active-send').sending).toBeNull()
   expect(getCardUi('approval-active-cancel')).toMatchObject({ cancelling: false, cancelled: false, noteText: '' })
 })
+
+test('one pane leaving keeps the sending row for the remaining pane', () => {
+  const leavePaneA = retainCardUi('approval-a')
+  const leavePaneB = retainCardUi('approval-a')
+  // A decline row that landed stays sending in both panes. Pane A leaving
+  // must not forget it, or pane B would show live rows and Escape could
+  // press over the terminal decline.
+  patchCardUi('approval-a', { sending: 2, note: false, error: '' })
+  leavePaneA()
+  expect(getCardUi('approval-a').sending).toBe(2)
+  leavePaneB()
+  // The sole pane leaving preserves the phase for a return, so the row is
+  // still the settled lock, not a fresh idle card.
+  expect(getCardUi('approval-a').sending).toBe(2)
+})
