@@ -5,7 +5,9 @@
 //
 // Not meant to be run directly: launch through scripts/bench-chat-native.ts, which sets scratch env.
 import '../src/native/local-build.ts'
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useState } from 'react'
+import { BoundedMarkdown } from '../src/transcript/markdown.tsx'
+import { useStreamEffects } from '../src/transcript/motion.tsx'
 import { installUiFont } from '../src/platform/fonts.ts'
 import { writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -133,11 +135,24 @@ function countPrefix(prefix: string): number | null {
   return count
 }
 
+let append: ((text: string) => void) | undefined
+function StreamFixture() {
+  const [text, setText] = useState('~~~diff\n' + '-const previous = 1\n+const next = 2\n'.repeat(4) + '~~~\n')
+  const stream = useStreamEffects(text, true)
+  useLayoutEffect(() => {
+    append = chunk => setText(previous => previous + chunk)
+    return () => { append = undefined }
+  }, [])
+  return <BoundedMarkdown text={text} stream={stream} />
+}
+
 function Fixture() {
   const host = useGpuixRequired()
   useLayoutEffect(() => { installUiFont(host) }, [host])
   renderer = host as unknown as RendererLike
-  return <div testId="bench-root" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}><Transcript /></div>
+  return <div testId="bench-root" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
+    {process.env.KOKO_BENCH_STREAM ? <StreamFixture /> : <Transcript />}
+  </div>
 }
 
 const server = Bun.serve({
@@ -146,6 +161,18 @@ const server = Bun.serve({
     if (!renderer) return Response.json({ error: 'not rendered' }, { status: 503 })
     const body = await req.json().catch(() => ({})) as { action?: string; row?: boolean; open?: boolean }
     try {
+      if (append && body.action === 'stream') {
+        const start = performance.now()
+        for (let i = 0; i < 100; i++) {
+          append(i === 99 ? 'painted100' : 'more text ')
+          await Bun.sleep(16)
+        }
+        while (!renderer.getPaintedText().some(line => line.includes('painted100'))) {
+          if (performance.now() - start > 15000) throw new Error('Final streaming text was not painted')
+          await Bun.sleep(5)
+        }
+        return Response.json({ chunks: 100, elapsedMs: performance.now() - start })
+      }
       if (inner && body.action === 'toggle') {
         // Distance to the next group cancels scrolling and tracks the actual disclosure height.
         const nodes = treeNodes()

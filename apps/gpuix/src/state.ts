@@ -362,6 +362,12 @@ export function primeThreadHistory(id: ThreadId, machineId?: MachineId) {
     }))
   }, 250)
 }
+/** The newest event sequence this window holds for a thread, sent with Stop so the daemon refuses a stop meant for a
+ *  round that a clear from another device has since ended (#869). None when the thread is not open here. */
+export function seenThrough(id: ThreadId): number | undefined {
+  const open = historySession(id, machineOfThreadId(id))?.open
+  return open?.loaded ? open.lastSeq : undefined
+}
 /** A pane without a machine id is explicitly local, even if a remote id matches. */
 export const historySession = (id: ThreadId, machineId?: MachineId) => sessions.get(sessionKey(id, machineId))
 /** The client a session reads and subscribes through: the app's own for the machine the user is at, else that machine's. */
