@@ -2,7 +2,7 @@
 // approval's, but each row runs its own action (`requests.act`, an answer, opening System Settings) instead of an `approvalCard`
 // decision. The highlight lives in `ui.ts`, so ↑ ↓ from the empty composer move it too (`registerCardKeys`).
 import { problemSentence } from '../problems/sentence.ts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { sendToThread } from '../composer/store.ts'
 import { reportError, respondApproval } from '../transcript/store.ts'
@@ -12,7 +12,7 @@ import { agentName, forwardsDeclineReason, stepHighlight, type Part } from './mo
 import { getPals } from '../pals/store.ts'
 import { palForThread } from '../../../../packages/koko-client/src/pals.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { getCardUi, retainCardUi, patchCardUi, registerCardKeys, setCardStart, useCardUi } from './ui.ts'
+import { getCardUi, patchCardUi, registerCardKeys, retainCardUi, setCardStart, settleCardSend, useCardUi } from './ui.ts'
 
 export interface Choice {
   label: string | Part[]
@@ -63,7 +63,8 @@ export interface ChoiceOptions {
 export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choices: Choice[], options: ChoiceOptions = {}) {
   if (options.initial !== undefined && options.initial !== 0) setCardStart(approval.id, { highlight: options.initial ?? -1 })
   const ui = useCardUi(approval.id)
-  const [note, setNote] = useState('')
+  const note = ui.noteText
+  const setNote = (noteText: string) => patchCardUi(approval.id, { noteText })
   const latest = useRef({ choices, options })
   latest.current = { choices, options }
   useEffect(() => retainCardUi(approval.id), [approval.id])
@@ -72,11 +73,11 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     const row = latest.current.choices[index]
     if (!row) return false
     const current = getCardUi(approval.id)
-    if (current.sending !== null) return true
+    if (current.sending !== null || current.sent || current.cancelling || current.cancelled) return true
     if (latest.current.options.beforeChoose && !latest.current.options.beforeChoose()) return true
     if (row.decline) { patchCardUi(approval.id, { note: true, highlight: index, error: '' }); return true }
     if (keyboard) keyboardAnswer()
-    patchCardUi(approval.id, { sending: index, highlight: index, error: '' })
+    patchCardUi(approval.id, { sending: index, sent: false, highlight: index, error: '' })
     void Promise.resolve()
       .then(() => row.run?.())
       .then(() => patchCardUi(approval.id, { sending: null }), (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
@@ -91,7 +92,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     const count = latest.current.choices.length
     if (/^[1-9]$/.test(key)) return choose(Number(key) - 1, true)
     if (key === 'up' || key === 'down') {
-      if (current.sending !== null) return true
+      if (current.sending !== null || current.sent || current.cancelling || current.cancelled) return true
       const from = current.highlight < 0 ? (key === 'down' ? -1 : 0) : current.highlight
       patchCardUi(approval.id, { highlight: stepHighlight(from, key === 'down' ? 1 : -1, count) })
       return true
@@ -109,9 +110,11 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
   useEffect(() => registerCardKeys(approval.id, (key) => handler.current(key)), [approval.id])
 
   const sendNote = async (): Promise<boolean> => {
+    const current = getCardUi(approval.id)
+    if (current.sending !== null || current.sent || current.cancelling || current.cancelled) return false
     keyboardAnswer()
-    patchCardUi(approval.id, { sending: choices.length - 1, error: '', note: false })
-    try { await declineWithNote(approval, note); return true } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }); return false }
+    patchCardUi(approval.id, { sending: choices.length - 1, sent: false, error: '', note: false })
+    try { await declineWithNote(approval, getCardUi(approval.id).noteText); settleCardSend(approval.id); return true } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }); return false }
   }
 
   return { ui, note, setNote, choose, onKey, sendNote }
