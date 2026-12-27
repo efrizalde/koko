@@ -13,7 +13,7 @@ import { Label } from '../ui.tsx'
 import { useCardTokens } from './Card.tsx'
 import { RG } from './glyphs.ts'
 import { actOnRequest, useRequestProgress } from './progress.ts'
-import { deadlineVisibleLine, offerDeadlineSpoken } from './deadlineSpoken.ts'
+import { armDeadlineSpoken, cancelDeadlineSpoken, deadlineVisibleLine, offerDeadlineSpoken } from './deadlineSpoken.ts'
 
 /** The reader stopped interacting this long ago: the countdown resumes. */
 export const RESUME_AFTER_MS = 5000
@@ -55,12 +55,19 @@ export function DeadlineHint({ approvalId, deadline, chosen }: { approvalId: str
   const time = formatCountdown(state.remainingMs)
   const warningBucket = state.phase === 'running' && state.remainingMs <= 60_000
   const expiredBucket = state.phase === 'running' && state.remainingMs <= 0
+  const endsAt = progress?.ends_at || deadline.ends_at
   useEffect(() => {
     offerDeadlineSpoken(approvalId, { phase: state.phase, chosen, time, remainingMs: state.remainingMs })
-    // Offer on phase, default, warning, and expiry changes only. The
-    // ticking seconds stay visual and browsable through the timer label.
+    // Arm the shell timers with the exact default label. They keep
+    // running after this card or its pane leaves and the tick stops.
+    // Pause and hold cancel them; a resume rearms from its new ends_at.
+    if (state.phase === 'running' && state.remainingMs > 0) armDeadlineSpoken(approvalId, { chosen, endsAt })
+    else cancelDeadlineSpoken(approvalId, chosen)
+    // Offer and arm on phase, default, ends_at, warning, and expiry
+    // changes only. The ticking seconds stay visual and browsable
+    // through the timer label, and never speak.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [approvalId, chosen, state.phase, warningBucket, expiredBucket])
+  }, [approvalId, chosen, endsAt, state.phase, warningBucket, expiredBucket])
   if (state.phase === 'held') return <Label color={k.t.textTertiary} size={12} lineHeight={16} truncate>Koko waits for your answer.</Label>
   const quiet = (text: string) => <Label color={k.t.textSecondary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{text}</Label>
   const strong = (text: string) => <Label color={k.t.text} size={12} lineHeight={16} weight={500} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' } as never}>{text}</Label>

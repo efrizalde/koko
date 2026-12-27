@@ -8,9 +8,12 @@
 // Lines queue in this shared store, keyed by the approval id, not in a
 // card. The shell announcer claims each line, so a card or pane leaving
 // cannot strand a pending expiry or clear a delivered line before its
-// hold ends. A newer phase replaces an undelivered older phase, so rapid
-// pause and resume cannot speak stale state. Returning to the same phase
-// does not repeat it.
+// hold ends. Warning and expiry timers also live here, armed from the
+// daemon's `ends_at`, so they still fire after the card and its ticking
+// render leave. Pause and hold cancel them, resume rearms them, and a
+// resolved answer silences anything not yet delivered. A newer phase
+// replaces an undelivered older phase, so rapid pause and resume cannot
+// speak stale state. Returning to the same phase does not repeat it.
 
 export type DeadlineSpokenPhase = 'running' | 'paused' | 'held' | 'warning' | 'expired'
 
@@ -41,6 +44,12 @@ interface DeadlineEntry {
   warningDelivered: boolean
   /** Warning offered but replaced before delivery, so resume still owes it. */
   warningOwed: boolean
+  /** The default's label when a card has named it, else null for the defaults. */
+  chosen: string | null
+  /** The `ends_at` the shell timers are armed for, or null while paused, held, or settled. */
+  armedEndsAt: number | null
+  /** The approval resolved: no stale offer or timer may speak for it again. */
+  settled: boolean
 }
 
 /** Abandoned cards cannot grow the store without bound. */
@@ -52,7 +61,15 @@ const WARNING_MS = 60_000
 let entries: ReadonlyMap<string, DeadlineEntry> = new Map()
 const listeners = new Set<() => void>()
 const holdTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const deadlineTimers = new Map<string, { warning?: ReturnType<typeof setTimeout>; expiry?: ReturnType<typeof setTimeout> }>()
 const notify = () => { for (const listener of listeners) listener() }
+
+function clearDeadlineTimers(id: string): void {
+  const timers = deadlineTimers.get(id)
+  if (timers?.warning) clearTimeout(timers.warning)
+  if (timers?.expiry) clearTimeout(timers.expiry)
+  deadlineTimers.delete(id)
+}
 
 export const deadlineSpokenEntries = (): ReadonlyMap<string, DeadlineEntry> => entries
 export function subscribeDeadlineSpoken(listener: () => void): () => void {
@@ -67,18 +84,19 @@ function setEntry(id: string, entry: DeadlineEntry): void {
   while (next.size > MAX_ENTRIES) {
     // A live deadline keeps its entry: only settled cards with nothing
     // queued may be forgotten to make room.
-    const oldest = [...next.entries()].find(([key, value]) => key !== id && value.queue.length === 0)?.[0]
+    const oldest = [...next.entries()].find(([key, value]) => key !== id && value.queue.length === 0 && value.armedEndsAt === null)?.[0]
     if (!oldest) break
     const timer = holdTimers.get(oldest)
     if (timer) clearTimeout(timer)
     holdTimers.delete(oldest)
+    clearDeadlineTimers(oldest)
     next.delete(oldest)
   }
   entries = next
   notify()
 }
 
-const emptyEntry = (): DeadlineEntry => ({ queue: [], nextLine: 1, lastKey: '', lastRemainingMs: null, warningDelivered: false, warningOwed: false })
+const emptyEntry = (): DeadlineEntry => ({ queue: [], nextLine: 1, lastKey: '', lastRemainingMs: null, warningDelivered: false, warningOwed: false, chosen: null, armedEndsAt: null, settled: false })
 
 /** The exact visible hint line, without the announcer's closing period. */
 export function deadlineVisibleLine({ phase, chosen, time }: Pick<DeadlineSpokenOffer, 'phase' | 'chosen' | 'time'>): string {
@@ -101,6 +119,7 @@ function spokenLine(phase: DeadlineSpokenPhase, offer: DeadlineSpokenOffer): str
  */
 export function offerDeadlineSpoken(id: string, offer: DeadlineSpokenOffer): void {
   const entry = entries.get(id) ?? emptyEntry()
+  if (entry.settled) return
   let phase: DeadlineSpokenPhase = offer.phase
   if (offer.phase === 'running' && offer.remainingMs <= 0) phase = 'expired'
   else if (
@@ -112,10 +131,20 @@ export function offerDeadlineSpoken(id: string, offer: DeadlineSpokenOffer): voi
 
   const key = `${phase}\0${offer.chosen ?? ''}`
   if (entry.lastKey === key) {
-    if (entry.lastRemainingMs !== offer.remainingMs) setEntry(id, { ...entry, lastRemainingMs: offer.remainingMs })
+    if (entry.lastRemainingMs !== offer.remainingMs || entry.chosen !== offer.chosen) {
+      setEntry(id, { ...entry, chosen: offer.chosen, lastRemainingMs: offer.remainingMs })
+    }
     return
   }
 
+  // Pausing, holding, and running out end the armed wait. The shell
+  // timers must not fire a warning or expiry the daemon no longer owns.
+  if (phase === 'paused' || phase === 'held' || phase === 'expired') clearDeadlineTimers(id)
+  const warningCrossed = phase === 'paused'
+    && offer.remainingMs <= WARNING_MS
+    && !entry.warningDelivered
+    && entry.lastRemainingMs !== null
+    && entry.lastRemainingMs > WARNING_MS
   const queue = entry.queue.filter(line => line.delivered)
   queue.push({ id: entry.nextLine, text: spokenLine(phase, offer), phase, owner: null, delivered: false })
   setEntry(id, {
@@ -124,7 +153,114 @@ export function offerDeadlineSpoken(id: string, offer: DeadlineSpokenOffer): voi
     nextLine: entry.nextLine + 1,
     lastKey: key,
     lastRemainingMs: offer.remainingMs,
-    warningOwed: entry.warningOwed || phase === 'warning',
+    warningOwed: phase === 'held' || phase === 'expired' ? false : entry.warningOwed || phase === 'warning' || warningCrossed,
+    chosen: offer.chosen,
+    armedEndsAt: phase === 'paused' || phase === 'held' || phase === 'expired' ? null : entry.armedEndsAt,
+  })
+}
+
+export interface DeadlineSpokenArm {
+  /** The default's label from the card. Omit it to keep the label already known. */
+  chosen?: string | null
+  /** The daemon's `ends_at` for the running wait. */
+  endsAt: string | number | null
+}
+
+/**
+ * Arm the shell warning and expiry timers for a running deadline. The
+ * card may leave and its ticking render stop; these timers stay. Arming
+ * the same `ends_at` again only refreshes the default's label. A new
+ * `ends_at` on resume replaces both timers.
+ */
+export function armDeadlineSpoken(id: string, arm: DeadlineSpokenArm): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.settled) return
+  const chosen = 'chosen' in arm ? arm.chosen ?? null : entry.chosen
+  const endsAt = typeof arm.endsAt === 'number' ? arm.endsAt : arm.endsAt ? Date.parse(arm.endsAt) : Number.NaN
+  if (!Number.isFinite(endsAt)) {
+    cancelDeadlineSpoken(id, chosen)
+    return
+  }
+  if (entry.armedEndsAt === endsAt && deadlineTimers.has(id)) {
+    if (entry.chosen !== chosen) setEntry(id, { ...entry, chosen })
+    return
+  }
+
+  clearDeadlineTimers(id)
+  const remainingMs = endsAt - Date.now()
+  if (remainingMs <= 0) {
+    offerDeadlineSpoken(id, { phase: 'running', chosen, time: '0:00', remainingMs: 0 })
+    return
+  }
+
+  const warningDue = remainingMs <= WARNING_MS
+    && !entry.warningDelivered
+    && (entry.warningOwed || (entry.lastRemainingMs !== null && entry.lastRemainingMs > WARNING_MS))
+  setEntry(id, {
+    ...entry,
+    chosen,
+    armedEndsAt: endsAt,
+    lastRemainingMs: warningDue ? entry.lastRemainingMs : remainingMs,
+  })
+
+  const timers: { warning?: ReturnType<typeof setTimeout>; expiry?: ReturnType<typeof setTimeout> } = {}
+  if (remainingMs > WARNING_MS && !entry.warningDelivered) {
+    timers.warning = setTimeout(() => {
+      const current = entries.get(id)
+      if (!current || current.settled || current.armedEndsAt !== endsAt) return
+      offerDeadlineSpoken(id, { phase: 'running', chosen: current.chosen, time: '1:00', remainingMs: WARNING_MS })
+    }, remainingMs - WARNING_MS)
+  }
+  timers.expiry = setTimeout(() => {
+    const current = entries.get(id)
+    if (!current || current.settled || current.armedEndsAt !== endsAt) return
+    offerDeadlineSpoken(id, { phase: 'running', chosen: current.chosen, time: '0:00', remainingMs: 0 })
+  }, remainingMs)
+  deadlineTimers.set(id, timers)
+
+  // Resume, or a return after crossing while away, can owe the warning
+  // already. It speaks once here; the expiry timer above stays armed.
+  if (warningDue) {
+    const seconds = Math.ceil(remainingMs / 1000)
+    offerDeadlineSpoken(id, { phase: 'running', chosen, time: seconds >= 60 ? '1:00' : `0:${String(seconds).padStart(2, '0')}`, remainingMs })
+  }
+}
+
+/** Pause or hold: cancel the shell timers until a resume rearms them. */
+export function cancelDeadlineSpoken(id: string, chosen?: string | null): void {
+  clearDeadlineTimers(id)
+  const entry = entries.get(id)
+  if (!entry) return
+  const nextChosen = chosen === undefined ? entry.chosen : chosen
+  if (entry.armedEndsAt !== null || entry.chosen !== nextChosen) {
+    setEntry(id, { ...entry, chosen: nextChosen, armedEndsAt: null })
+  }
+}
+
+/**
+ * The approval resolved. An auto answer is the expiry itself, so it
+ * speaks even when the resolved event beats the shell timer. Any other
+ * answer silences undelivered deadline lines and cancels the timers; a
+ * line already delivered keeps its hold. `known` names a deadline the
+ * shell progress saw before any card offered or armed it.
+ */
+export function resolveDeadlineSpoken(id: string, auto: boolean, known = false): void {
+  const entry = entries.get(id)
+  if (!entry && !known) return
+  clearDeadlineTimers(id)
+  if (auto) {
+    offerDeadlineSpoken(id, { phase: 'running', chosen: entry?.chosen ?? null, time: '0:00', remainingMs: 0 })
+    const current = entries.get(id) ?? entry ?? emptyEntry()
+    setEntry(id, { ...current, armedEndsAt: null, warningOwed: false, settled: true })
+    return
+  }
+  const current = entry ?? emptyEntry()
+  setEntry(id, {
+    ...current,
+    queue: current.queue.filter(line => line.delivered),
+    armedEndsAt: null,
+    warningOwed: false,
+    settled: true,
   })
 }
 
@@ -178,6 +314,7 @@ export function releaseDeadlineSpoken(id: string, instance: string): void {
 export function resetDeadlineSpoken(): void {
   for (const timer of holdTimers.values()) clearTimeout(timer)
   holdTimers.clear()
+  for (const id of [...deadlineTimers.keys()]) clearDeadlineTimers(id)
   entries = new Map()
   notify()
 }

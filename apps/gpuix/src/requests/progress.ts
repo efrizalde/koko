@@ -8,6 +8,7 @@ import { REQUESTS_PROGRESS_NOTIFICATION, type RequestProgress, type ThreadEvent 
 import { onLiveEvent } from '../nav/live.ts'
 import { getPaneIds, getPaneState, localClient, threadClient } from '../state.ts'
 import { openTerminalTab } from '../tabs/open.ts'
+import { armDeadlineSpoken, cancelDeadlineSpoken, resolveDeadlineSpoken } from './deadlineSpoken.ts'
 
 const items = new Map<string, RequestProgress>()
 const listeners = new Set<() => void>()
@@ -39,10 +40,37 @@ export function applyProgress(next: RequestProgress, options: { openTerminal?: b
   if (isStale(items.get(next.approval_id), next)) return
   items.set(next.approval_id, next)
   emit()
+  // The shell owns a question deadline's warning and expiry timers, so
+  // they survive the card and pane leaving. Asking arms or rearms from
+  // `ends_at`; paused and held cancel until a resume arms a new one.
+  if (next.kind === 'question') {
+    if (next.phase === 'asking' && next.ends_at) armDeadlineSpoken(next.approval_id, { endsAt: next.ends_at })
+    else if (next.phase === 'paused' || next.phase === 'held') cancelDeadlineSpoken(next.approval_id)
+  }
 }
 
 export function forgetProgress(approvalId: string) {
+  cancelDeadlineSpoken(approvalId)
   if (items.delete(approvalId)) emit()
+}
+
+/** A deadline answer the daemon made itself carries `auto` in its response. */
+function autoDeadlineAnswer(event: Extract<ThreadEvent, { kind: 'approval_resolved' }>): boolean {
+  if (event.decision.decision !== 'submit') return false
+  const response = event.decision.response
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return false
+  const auto = (response as Record<string, unknown>).auto
+  return !!auto && typeof auto === 'object' && !Array.isArray(auto)
+}
+
+function resolveProgress(event: Extract<ThreadEvent, { kind: 'approval_resolved' }>) {
+  const progress = items.get(event.approval_id)
+  const knownDeadline = progress?.kind === 'question'
+    && (!!progress.ends_at || progress.remaining_ms != null || progress.phase === 'paused' || progress.phase === 'held')
+  forgetProgress(event.approval_id)
+  // Auto is expiry and speaks. A person's answer, a decline, or a restart
+  // silences undelivered deadline lines instead of letting a timer speak.
+  resolveDeadlineSpoken(event.approval_id, autoDeadlineAnswer(event), knownDeadline)
 }
 
 type Client = NonNullable<ReturnType<typeof localClient>>
@@ -133,7 +161,7 @@ export function startRequestProgress() {
   stops = [
     client.onNotification(REQUESTS_PROGRESS_NOTIFICATION, (params) => applyProgress(params as RequestProgress)),
     client.onStatus((status) => { if (status === 'open') void refreshProgress() }),
-    onLiveEvent((event: ThreadEvent) => { if (event.kind === 'approval_resolved') forgetProgress(event.approval_id) }),
+    onLiveEvent((event: ThreadEvent) => { if (event.kind === 'approval_resolved') resolveProgress(event) }),
   ]
   if (client.status === 'open') void refreshProgress()
 }

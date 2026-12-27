@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
+  armDeadlineSpoken,
+  cancelDeadlineSpoken,
   claimDeadlineSpoken,
   deadlineHead,
   deadlineVisibleLine,
@@ -7,7 +9,9 @@ import {
   offerDeadlineSpoken,
   releaseDeadlineSpoken,
   resetDeadlineSpoken,
+  resolveDeadlineSpoken,
 } from './deadlineSpoken.ts'
+import { applyProgress, forgetProgress } from './progress.ts'
 
 const running = { phase: 'running' as const, chosen: 'In a 32 px row', time: '9:41', remainingMs: 581_000 }
 const paused = { phase: 'paused' as const, chosen: 'In a 32 px row', time: '9:41', remainingMs: 581_000 }
@@ -20,6 +24,16 @@ function deliver(id: string, instance = 'shell') {
   expect(deliverDeadlineSpoken(id, head!.id, instance)).toBe(true)
   return head!
 }
+
+async function untilHead(id: string, text: string) {
+  const deadline = Date.now() + 1000
+  while (deadlineHead(id)?.text !== text) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${text}, head is ${deadlineHead(id)?.text ?? 'empty'}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 beforeEach(() => resetDeadlineSpoken())
 
@@ -148,6 +162,120 @@ describe('deadline spoken results', () => {
     expect(deadlineHead('a')?.id).toBe(first.id)
     await new Promise(resolve => setTimeout(resolve, 650))
     expect(deadlineHead('a')).toBeNull()
+  })
+
+  test('shell expiry fires from ends_at after the pane and card leave and ticking stops', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '0:30', remainingMs: 30_000 })
+    deliver('a')
+    await sleep(650)
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    // No card offers another phase and no tick runs from here.
+    await untilHead('a', 'Time is up. Going with “In a 32 px row”.')
+    deliver('a')
+  })
+
+  test('shell warning fires at one minute after the card leaves, ticking seconds never speak', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '1:01', remainingMs: 61_000 })
+    const first = deliver('a')
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 60_040 })
+    // Ticking offers of the same phase do not replace or repeat the line.
+    offerDeadlineSpoken('a', { ...running, time: '1:00', remainingMs: 60_500 })
+    expect(deadlineHead('a')?.id).toBe(first.id)
+    await sleep(650)
+    await untilHead('a', 'One minute left. Going with “In a 32 px row” in 1:00 unless you pick.')
+    deliver('a')
+  })
+
+  test('pause and held cancel shell timers, resume rearms expiry from the new ends_at', async () => {
+    armDeadlineSpoken('paused', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    offerDeadlineSpoken('paused', { ...paused, time: '0:30', remainingMs: 30_000 })
+    cancelDeadlineSpoken('paused', 'In a 32 px row')
+    await sleep(80)
+    expect(deadlineHead('paused')?.text).toBe('Paused while you choose. 0:30 left.')
+
+    armDeadlineSpoken('paused', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    await untilHead('paused', 'Time is up. Going with “In a 32 px row”.')
+
+    armDeadlineSpoken('held', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    offerDeadlineSpoken('held', held)
+    cancelDeadlineSpoken('held', 'In a 32 px row')
+    await sleep(80)
+    expect(deadlineHead('held')?.text).toBe('Koko waits for your answer.')
+  })
+
+  test('warning replaced by pause speaks on resume rearm, then expiry stays armed', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '2:00', remainingMs: 120_000 })
+    deliver('a')
+    await sleep(650)
+    offerDeadlineSpoken('a', { ...running, time: '0:59', remainingMs: 59_000 })
+    offerDeadlineSpoken('a', { ...paused, time: '0:59', remainingMs: 59_000 })
+    cancelDeadlineSpoken('a', 'In a 32 px row')
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 59_000 })
+    expect(deadlineHead('a')?.text).toBe('One minute left. Going with “In a 32 px row” in 0:59 unless you pick.')
+    deliver('a')
+  })
+
+  test('pause after crossing one minute while away still owes warning on resume', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '2:00', remainingMs: 120_000 })
+    deliver('a')
+    await sleep(650)
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 120_000 })
+    offerDeadlineSpoken('a', { ...paused, time: '0:59', remainingMs: 59_000 })
+    cancelDeadlineSpoken('a', 'In a 32 px row')
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 59_000 })
+    expect(deadlineHead('a')?.text).toBe('One minute left. Going with “In a 32 px row” in 0:59 unless you pick.')
+    deliver('a')
+  })
+
+  test('resolved manual answer silences undelivered lines and cancels expiry', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '0:30', remainingMs: 30_000 })
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    resolveDeadlineSpoken('a', false)
+    expect(deadlineHead('a')).toBeNull()
+    await sleep(80)
+    expect(deadlineHead('a')).toBeNull()
+    offerDeadlineSpoken('a', { ...running, time: '0:00', remainingMs: 0 })
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    await sleep(80)
+    expect(deadlineHead('a')).toBeNull()
+  })
+
+  test('resolved auto answer speaks expiry before the shell timer and only once', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '0:30', remainingMs: 30_000 })
+    deliver('a')
+    await sleep(650)
+    armDeadlineSpoken('a', { chosen: 'In a 32 px row', endsAt: Date.now() + 40 })
+    resolveDeadlineSpoken('a', true)
+    expect(deadlineHead('a')?.text).toBe('Time is up. Going with “In a 32 px row”.')
+    const expiry = deliver('a')
+    await sleep(80)
+    expect(deadlineHead('a')?.id).toBe(expiry.id)
+  })
+
+  test('shell progress arms, pause cancels, resume rearms, held cancels after the card leaves', async () => {
+    const progress = (phase: 'asking' | 'paused' | 'held', updatedAt: string, endsAt?: number) => ({
+      approval_id: 'progress-a',
+      thread_id: 'thread-a',
+      kind: 'question' as const,
+      phase,
+      ends_at: endsAt ? new Date(endsAt).toISOString() : null,
+      remaining_ms: phase === 'paused' ? 30_000 : null,
+      updated_at: updatedAt,
+    })
+    applyProgress(progress('asking', '2026-12-27T00:00:00Z', Date.now() + 40))
+    applyProgress(progress('paused', '2026-12-27T00:00:01Z'))
+    await sleep(80)
+    expect(deadlineHead('progress-a')).toBeNull()
+
+    applyProgress(progress('asking', '2026-12-27T00:00:02Z', Date.now() + 40))
+    await untilHead('progress-a', 'Time is up. Going with the defaults.')
+    forgetProgress('progress-a')
+
+    applyProgress(progress('asking', '2026-12-27T00:00:03Z', Date.now() + 40))
+    applyProgress(progress('held', '2026-12-27T00:00:04Z'))
+    await sleep(80)
+    expect(deadlineHead('progress-a')?.text).toBe('Time is up. Going with the defaults.')
+    forgetProgress('progress-a')
   })
 
   test('identical approval ids are one shared deadline, different approvals stay apart', () => {
