@@ -771,6 +771,8 @@ impl Engine {
         if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
             let _ = child.kill().await;
         }
+        // Chats may still hold this when the daemon exits, so the folder is not left to `drop`.
+        let _ = std::fs::remove_dir_all(&self.profile);
     }
 
     /// A private browser context for one chat, behind its own guard.
@@ -1236,7 +1238,7 @@ impl Engine {
     }
 
     /// Decide on a request the browser holds for us. Never waits: a site that needs the user's word
-    /// stays held on the tab for the tool call that is running, or is dropped when none is.
+    /// stays held on the tab for the tool call that is running, or the next one, to ask about.
     fn paused(&self, chat: &Chat, tab: &Tab, session: &str, params: &Value) {
         let request = params["requestId"].as_str().unwrap_or_default();
         let address = params["request"]["url"].as_str().unwrap_or_default();

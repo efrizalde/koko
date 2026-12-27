@@ -401,7 +401,7 @@ expression: scopes
 - - browser.status
   - "orchestration:read"
 - - browser.setup
-  - "access:write"
+  - "orchestration:operate"
 - - browser.frame
   - "orchestration:read"
 - - browser.command

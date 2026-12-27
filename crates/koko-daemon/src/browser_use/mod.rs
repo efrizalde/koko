@@ -151,6 +151,8 @@ struct Slot {
     /// One agent call at a time; a subagent's waits for its parent's.
     agent: tokio::sync::Mutex<Agent>,
     chat: Mutex<Option<Arc<Chat>>>,
+    /// Held while the chat's browser is opened: an agent's call and the user can both want it.
+    opening: tokio::sync::Mutex<()>,
     away: Mutex<Option<Away>>,
     live: Mutex<Live>,
     /// Bumped by anything a live view shows.
@@ -232,6 +234,7 @@ impl Slot {
         Self {
             agent: Default::default(),
             chat: Mutex::default(),
+            opening: Default::default(),
             away: Mutex::default(),
             live: Mutex::default(),
             changed: watch::Sender::new(1),
@@ -526,6 +529,7 @@ impl BrowserUse {
     /// The chat's browser, opened when it has none. Returns what the agent should know about a browser that had to be
     /// opened again.
     async fn chat(&self, slot: &Arc<Slot>) -> Result<(Arc<Chat>, Option<String>)> {
+        let _opening = slot.opening.lock().await;
         if let Some(chat) = slot.chat() {
             return Ok((chat, None));
         }
@@ -534,9 +538,10 @@ impl BrowserUse {
         }
         let engine = self.engine().await?;
         self.make_room(slot).await;
-        let away = locked(&slot.away).take().unwrap_or_default();
         let reach = Arc::new(Mutex::new(guard::Reach::default()));
-        let chat = engine.chat(reach, slot.changed.clone(), away.next_tab).await?;
+        let next_tab = locked(&slot.away).as_ref().map_or(0, |away| away.next_tab);
+        let chat = engine.chat(reach, slot.changed.clone(), next_tab).await?;
+        let away = locked(&slot.away).take().unwrap_or_default();
         *locked(&slot.chat) = Some(chat.clone());
         self.apply_reach(&chat, false);
         let mut told = None;
@@ -551,19 +556,22 @@ impl BrowserUse {
             {
                 tracing::debug!(target: "koko::browser", %error, "could not put cookies back");
             }
+            // Every tab is there before the wait for the one in front, so a call that ends early loses none.
+            let mut front = None;
             for (index, url) in away.urls.iter().enumerate() {
                 let Ok(tab) = chat.new_tab().await else { break };
                 tab.state().url = url.clone();
-                if index != away.front {
-                    chat.engine.cdp.send(Some(&tab.session), "Page.navigate", json!({ "url": url }));
+                if index == away.front {
+                    front = Some((tab, url));
                 } else {
-                    let page = page::Page { tab: &tab, cdp: &chat.engine.cdp };
-                    let _ = page.call("Page.navigate", json!({ "url": url })).await;
-                    tab.until(Duration::from_secs(8), |state| state.epoch > 0 && !state.loading).await;
+                    chat.engine.cdp.send(Some(&tab.session), "Page.navigate", json!({ "url": url }));
                 }
             }
-            if let Some(tab) = chat.tabs().get(away.front) {
+            if let Some((tab, url)) = front {
                 chat.set_active(tab.id);
+                let page = page::Page { tab: &tab, cdp: &chat.engine.cdp };
+                let _ = page.call("Page.navigate", json!({ "url": url })).await;
+                tab.until(Duration::from_secs(8), |state| state.epoch > 0 && !state.loading).await;
             }
             told = Some(if away.idle {
                 "The browser was closed while idle: its tabs were opened again, still signed in, but anything typed is gone.".into()
@@ -694,16 +702,11 @@ impl BrowserUse {
                     }
                     chat.cast(None);
                     let left = {
-                        let mut live = locked(&slot.live);
-                        let left = live.user_drives && live.watched.is_none_or(|at| at.elapsed() > browser.inner.idle_chat);
-                        if left {
-                            live.user_drives = false;
-                        }
-                        left
+                        let live = locked(&slot.live);
+                        live.user_drives && live.watched.is_none_or(|at| at.elapsed() > browser.inner.idle_chat)
                     };
                     if left {
-                        chat.user_drives.store(false, Ordering::Release);
-                        slot.touch();
+                        live::release(&slot, &chat);
                     }
                     let idle = locked(&slot.last_used).elapsed() > browser.inner.idle_chat && slot.agent.try_lock().is_ok();
                     if idle { browser.put_away(&slot).await } else { open += 1 }

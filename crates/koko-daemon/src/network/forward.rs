@@ -7,12 +7,12 @@
 //!
 //! **Narrowing.** The caller's permission mode travels with the call. On the target it maps per class:
 //!
-//! | mode | read | operate (send, interrupt, rename, preview) | note and task writes | terminal commands | computer and browser use |
+//! | mode | read | operate (send, interrupt, rename, preview) | note and task writes | terminal commands | computer use | browser use |
 //! | --- | --- | --- | --- | --- | --- |
-//! | supervised | run | ask | ask | ask | ask per app or site |
-//! | accept-edits | run | ask | ask | ask | ask per app or site |
-//! | auto | run | run | run | ask | ask per app or site |
-//! | full-access | run | run | run | run | ask per app or site |
+//! | supervised | run | ask | ask | ask | ask per app | as the mode says on the target |
+//! | accept-edits | run | ask | ask | ask | ask per app | as the mode says on the target |
+//! | auto | run | run | run | ask | ask per app | as the mode says on the target |
+//! | full-access | run | run | run | run | ask per app | as the mode says on the target |
 //!
 //! The design says accept-edits "runs file and note writes". No forwarded tool writes files, and the
 //! existing rule that notes and tasks ask for consent outside Full access/Auto applies on the target in
@@ -69,7 +69,7 @@ pub enum ToolClass {
     NoteWrite,
     /// Messages, interrupts or renames a thread, opens a preview.
     Operate,
-    /// `koko_computer_*` and `koko_browser_*`. Consent per app or site is always asked on the target.
+    /// `koko_computer_*` and `koko_browser_*`. The target asks: per app always, per site as the capped mode says.
     Computer,
     /// `koko_machines`.
     Machines,
@@ -160,7 +160,7 @@ pub fn decide(cap: PermissionMode, class: ToolClass) -> Decision {
             FullAccess => Decision::Run,
             _ => Decision::Ask,
         },
-        // Consent per app or site is asked on the target in every mode.
+        // The target asks for its own consent: per app in every mode, per site as the capped mode says.
         ToolClass::Computer => Decision::Ask,
         ToolClass::Delegation | ToolClass::NotForwarded => Decision::Ask,
     }

@@ -156,6 +156,9 @@ const LASTING_WORDS: &[&str] = &[
     "beli",
 ];
 
+/// Characters a label is read for.
+const LABEL: usize = 60;
+
 fn has_words(label: &str, words: &[&str]) -> bool {
     let label = format!(
         " {} ",
@@ -183,13 +186,19 @@ pub(super) fn stakes(facts: &Facts, local: bool) -> Stakes {
     if facts.tag == "IFRAME" {
         return Stakes::Ask;
     }
-    // Long names are cards and rows whose text happens to hold the word.
-    let says = |words: &[&str]| [&facts.name, &facts.words].iter().any(|label| label.chars().count() <= 60 && has_words(label, words));
-    if (facts.button || facts.submits || facts.role == "button") && (says(PAY_WORDS) || (facts.card && facts.submits)) {
+    // Long names are cards and rows whose text happens to hold the word. A real button is judged by how its label begins.
+    let real = facts.button || facts.submits;
+    let says = |words: &[&str]| {
+        [&facts.name, &facts.words].into_iter().any(|label| match label.char_indices().nth(LABEL) {
+            None => has_words(label, words),
+            Some((end, _)) => real && has_words(&label[..end], words),
+        })
+    };
+    if (real || facts.role == "button") && (says(PAY_WORDS) || (facts.card && facts.submits)) {
         return Stakes::Refuse(PAYS);
     }
     let posts = facts.submits && !facts.search && facts.method.as_deref().is_some_and(|method| method.eq_ignore_ascii_case("post"));
-    let acts = facts.button || facts.submits || matches!(facts.role.as_str(), "button" | "menuitem" | "clickable" | "link" | "switch");
+    let acts = real || matches!(facts.role.as_str(), "button" | "menuitem" | "clickable" | "link" | "switch");
     if posts || (acts && says(LASTING_WORDS)) { Stakes::Ask } else { Stakes::None }
 }
 
@@ -385,6 +394,10 @@ mod tests {
         }
         assert_eq!(stakes(&button("Delete"), true), Stakes::None, "this computer's own pages are exempt");
         assert_eq!(stakes(&Facts { words: "Delete all".into(), ..button("Next") }, false), Stakes::Ask, "the words shown count too");
+        let long = "Send message to the whole support team about the order that has not arrived yet";
+        assert_eq!(stakes(&button(long), false), Stakes::Ask, "a long label does not hide what a button does");
+        let card = Facts { role: "clickable".into(), name: long.into(), tag: "DIV".into(), ..Default::default() };
+        assert_eq!(stakes(&card, false), Stakes::None, "a card's text is not its label");
         assert_eq!(stakes(&Facts { tag: "IFRAME".into(), role: "frame".into(), ..Default::default() }, false), Stakes::Ask);
     }
 

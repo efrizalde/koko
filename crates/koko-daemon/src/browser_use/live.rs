@@ -25,7 +25,8 @@ const MAX_WAIT: Duration = Duration::from_secs(10);
 const AGENT_PACE: Duration = Duration::from_millis(120);
 const USER_PACE: Duration = Duration::from_millis(40);
 const MAX_EVENTS: usize = 64;
-const MAX_TEXT: usize = 10_000;
+/// Characters of one paste.
+const MAX_TEXT: usize = 100_000;
 /// Longer text was pasted, not typed.
 const TYPED: usize = 32;
 
@@ -69,7 +70,7 @@ pub(super) fn take(slot: &Slot, chat: &Chat) {
     slot.touch();
 }
 
-fn release(slot: &Slot, chat: &Chat) {
+pub(super) fn release(slot: &Slot, chat: &Chat) {
     chat.user_drives.store(false, Ordering::Release);
     {
         let mut live = locked(&slot.live);
@@ -287,13 +288,10 @@ impl BrowserUse {
                     page.wheel(x, y, dx.clamp(-4000.0, 4000.0), dy.clamp(-4000.0, 4000.0)).await
                 }
                 BrowserInput::Text { text } => {
-                    ensure!(text.len() <= MAX_TEXT, "That is too much text at once.");
+                    let length = text.chars().count();
+                    ensure!(length <= MAX_TEXT, "That is too much text at once: a paste holds up to 100,000 characters.");
                     // Lines and tabs in one go come from a paste or an input method too.
-                    if text.chars().count() > TYPED || text.contains(char::is_control) {
-                        page.insert(&text).await
-                    } else {
-                        type_text(&page, &text).await
-                    }
+                    if length > TYPED || text.contains(char::is_control) { page.insert(&text).await } else { type_text(&page, &text).await }
                 }
                 BrowserInput::Key { key } => {
                     let (modifiers, key) = policy::chord(&key)?;

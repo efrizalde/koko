@@ -23,13 +23,19 @@ struct Gate {
     asked: Mutex<Vec<ConsentRequest>>,
     answers: Mutex<VecDeque<ConsentAnswer>>,
     cancelled: AtomicBool,
+    /// How long the user thinks about each question.
+    thinks: Mutex<Duration>,
 }
 
 impl ConsentGate for Gate {
     fn ask(&self, request: ConsentRequest) -> BoxFuture<'_, Result<ConsentAnswer>> {
         self.asked.lock().unwrap().push(request);
         let answer = self.answers.lock().unwrap().pop_front().unwrap_or(ConsentAnswer::Denied(Some("nobody said yes".into())));
-        Box::pin(async move { Ok(answer) })
+        let thinks = *self.thinks.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(thinks).await;
+            Ok(answer)
+        })
     }
 
     fn cancelled(&self) -> BoxFuture<'_, bool> {
@@ -657,6 +663,8 @@ async fn an_idle_or_crashed_browser_comes_back() {
     }
     assert!(slot.chat().is_none(), "the idle chat was put away");
     assert!(!PathBuf::from(format!("/proc/{pid}/exe")).exists(), "and the browser stopped");
+    let left = std::fs::read_dir(rig._root.path().join("cache/agent-browser")).unwrap().flatten().filter(|entry| entry.path().is_dir());
+    assert_eq!(left.count(), 0, "with nothing left behind but the list of tabs");
     has(&rig.call("read", json!({})).await, &["closed while idle", "still signed in", "t4", "signed in"]);
     has(&rig.call("read", json!({ "what": "tabs" })).await, &["t3", "t4 (in front)"]);
     let pid = slot.chat().unwrap().engine.pid().unwrap();
@@ -726,6 +734,39 @@ async fn every_way_to_press_asks() {
     has(&rig.act(json!([{ "press": find(&page, "frame") }])).await, &["is a frame"]);
     has(&rig.act(json!([{ "press": find(&page, "Look") }])).await, &["✓"]);
     has(&rig.call("read", json!({})).await, &["t1 \"Mail\""]);
+    rig.browser.shutdown().await;
+}
+
+/// A yes is for what the user was asked about, not for what the page put there while they thought.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real browser"]
+async fn a_yes_does_not_carry_over_to_a_changed_page() {
+    let port = serve(|path, _| {
+        (path == "/").then(|| {
+            "<title>Chat</title><textarea id=m aria-label=Message onkeydown=\"if(event.key=='Enter')document.title='sent'\"></textarea>
+             <textarea id=o aria-label=Other></textarea><button id=b onmouseup=\"document.title='dropped'\">Delete</button>"
+                .into()
+        })
+    })
+    .await;
+    let rig = Rig::new(PermissionMode::Auto);
+    // An agent's call and the user can both be the one that opens the browser.
+    let slot = rig.browser.slot(rig.thread);
+    let (one, two) = tokio::join!(rig.browser.chat(&slot), rig.browser.chat(&slot));
+    assert!(std::sync::Arc::ptr_eq(&one.unwrap().0, &two.unwrap().0), "a chat has one browser");
+    let page = rig.call("open", json!({ "url": format!("http://chat.test:{port}/") })).await;
+    let (message, delete) = (find(&page, "Message"), find(&page, "Delete"));
+    *rig.gate.thinks.lock().unwrap() = Duration::from_millis(400);
+    rig.answer([ConsentAnswer::Turn, ConsentAnswer::Turn, ConsentAnswer::Turn]);
+    rig.chat_eval("setTimeout(() => o.focus(), 200)").await;
+    has(&rig.act(json!([{ "type": "hi", "into": message, "submit": true }])).await, &["the page changed while waiting"]);
+    rig.chat_eval("setTimeout(() => b.textContent = 'Publish', 200)").await;
+    has(&rig.act(json!([{ "drag": message, "to": delete }])).await, &["the page changed while waiting"]);
+    let page = rig.call("read", json!({})).await;
+    has(&page, &["\"Chat\""]);
+    assert!(!page.contains("= \"hi\""), "nothing was typed elsewhere:\n{page}");
+    has(&rig.act(json!([{ "type": "hi", "into": message, "submit": true }])).await, &["✓", "\"sent\""]);
+    assert_eq!(rig.asked().len(), 3);
     rig.browser.shutdown().await;
 }
 

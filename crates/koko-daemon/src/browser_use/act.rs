@@ -803,6 +803,17 @@ impl Run<'_> {
         Ok(now)
     }
 
+    /// Ask, or refuse, before keys that leave a mark. After a wait for the user the same thing must still have the keyboard.
+    async fn weigh_keys(&mut self, tab: &Arc<Tab>, site: &Site, stakes: Stakes, action: String) -> Result<()> {
+        let held = if stakes == Stakes::Ask { self.page(tab).focused().await? } else { None };
+        if self.weigh(site, stakes, action).await? {
+            let now = self.page(tab).focused().await?;
+            let same = held.zip(now).is_some_and(|((frame, then), (now, still))| now == frame && same_deed(&still, &then));
+            ensure!(same, "{CHANGED}");
+        }
+        Ok(())
+    }
+
     async fn click_at(&mut self, tab: &Arc<Tab>, [x, y]: [f64; 2], step: &Step) -> Result<String> {
         let shot = self.agent.shots.get(&tab.id).filter(|shot| shot.epoch == tab.state().epoch).cloned();
         let shot = shot.context("click_at needs a screenshot of this page first: its numbers are pixels in that picture")?;
@@ -856,9 +867,9 @@ impl Run<'_> {
         }
         // On a button, a space or a new line is a press.
         let presses = !facts.editable && text.contains([' ', '\n']);
+        let sends = || format!("Send “{}” from {}", clip(text, 80), field(&facts));
         if step.submit || presses {
-            self.weigh(&site, policy::enter_stakes(&facts, site.is_local()), format!("Send “{}” from {}", clip(text, 80), field(&facts)))
-                .await?;
+            self.weigh_keys(tab, &site, policy::enter_stakes(&facts, site.is_local()), sends()).await?;
         }
         if !facts.editable && target.is_none() {
             // Games and drawn editors listen to keys, not to a field.
@@ -873,12 +884,7 @@ impl Run<'_> {
             {
                 // The field threw the text away: it only listens to keys, where a new line is Enter.
                 if text.contains('\n') && !step.submit {
-                    self.weigh(
-                        &site,
-                        policy::enter_stakes(&facts, site.is_local()),
-                        format!("Send “{}” from {}", clip(text, 80), field(&facts)),
-                    )
-                    .await?;
+                    self.weigh_keys(tab, &site, policy::enter_stakes(&facts, site.is_local()), sends()).await?;
                 }
                 self.page(tab).type_keys(text).await?;
             }
@@ -962,10 +968,7 @@ impl Run<'_> {
             }
             if sends || (key.key == " " && !facts.editable) {
                 let action = format!("Press {chord} in {}", field(&facts));
-                if self.weigh(&site, policy::enter_stakes(&facts, site.is_local()), action).await? {
-                    let now = self.page(tab).focused().await?.filter(|(now, still)| *now == frame && same_deed(still, &facts));
-                    ensure!(now.is_some(), "{CHANGED}");
-                }
+                self.weigh_keys(tab, &site, policy::enter_stakes(&facts, site.is_local()), action).await?;
             }
         }
         self.show(tab, format!("Pressed {}", clip(chord, 40)), None);
@@ -1004,10 +1007,12 @@ impl Run<'_> {
         let (start, _) = self.aim(tab, from).await?;
         let (end, over) = self.aim(tab, to).await?;
         let site = self.site(tab, &end.element.frame);
-        self.weigh(&site, press_stakes(&over, site.is_local()), format!("Drag {} to {}", quoted(&start.name), quoted(&end.name))).await?;
+        let action = format!("Drag {} to {}", quoted(&start.name), quoted(&end.name));
+        let asked = self.weigh(&site, press_stakes(&over, site.is_local()), action).await?;
         // Bringing the second into view may have moved the first.
         let (_, first) = self.aim(tab, from).await?;
         let (_, second) = self.aim(tab, to).await?;
+        ensure!(!asked || (same_deed(&second.facts, &over.facts) && same_deed(&second.under, &over.under)), "{CHANGED}");
         let (_, check) = self.aim(tab, from).await?;
         ensure!((check.x - first.x).abs() < 2.0 && (check.y - first.y).abs() < 2.0, "they are too far apart to be on screen together");
         self.show(tab, format!("Dragged {}", quoted(&start.name)), Some(&second));
@@ -1066,8 +1071,11 @@ impl Run<'_> {
         let accept = answer == Answer::Accept;
         let site = self.site(tab, &FrameKey { id: tab.root_of(&dialog.session), session: dialog.session.clone(), world: 0 });
         if accept {
-            self.weigh(&site, policy::agree_stakes(&dialog.message, site.is_local()), format!("Agree to “{}”", clip(&dialog.message, 120)))
-                .await?;
+            let action = format!("Agree to “{}”", clip(&dialog.message, 120));
+            if self.weigh(&site, policy::agree_stakes(&dialog.message, site.is_local()), action).await? {
+                let same = tab.state().dialog.as_ref().is_some_and(|now| now.message == dialog.message && now.session == dialog.session);
+                ensure!(same, "{CHANGED}");
+            }
         }
         self.slot.show(if accept { "Accepted the dialog".into() } else { "Dismissed the dialog".into() }, None);
         let mut params = json!({ "accept": accept });

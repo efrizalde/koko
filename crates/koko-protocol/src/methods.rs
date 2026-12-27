@@ -4153,8 +4153,8 @@ pub enum BrowserSetupAction {
 pub struct BrowserSetupParams {
     pub action: BrowserSetupAction,
 }
-// Installs software on the daemon machine, so paired devices cannot call it.
-method!(BrowserSetup, "browser.setup", Some(Scope::AccessWrite), BrowserSetupParams, BrowserStatus);
+// The same pinned download that turning the setting on starts, so whoever may do that may also try it again.
+method!(BrowserSetup, "browser.setup", Some(Scope::OrchestrationOperate), BrowserSetupParams, BrowserStatus);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BrowserTab {
