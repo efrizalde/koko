@@ -27,7 +27,7 @@ import { CoordinatorCard, TidyNotesCard } from '../coordinator/Cards.tsx'
 import { useTidyOffer } from '../coordinator/tidy.ts'
 import { ApprovalCard } from '../requests/ApprovalCard.tsx'
 import { AsyncQuestionPanel, UserInputPanel } from '../requests/Question.tsx'
-import { ExpiredAnswersNotice } from '../requests/ExpiredNotice.tsx'
+import { ExpiredAnswersAnnouncer, ExpiredAnswersNotice } from '../requests/ExpiredNotice.tsx'
 import { clearQuestionDraft, useQuestionDrafts } from '../requests/questionDrafts.ts'
 import { isRowCard } from '../requests/actions.ts'
 import { loginRequestInput, permissionRequestInput, promptRequestInput } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -175,7 +175,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : proposal ? scheduleTitle : 'A question is waiting'
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
   return (
-    <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
+    <><ExpiredAnswersAnnouncer threadId={threadId} /><PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request || showPlan} /></PanelEnter></PanelPresence>
@@ -195,7 +195,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
           <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} onHide={() => collapseRequest(questions[0]!.id)} />
         )}
       </PanelEnter></div>}
-    </StackedPanel></PanelPresence>
+    </StackedPanel></PanelPresence></>
   )
 }
 
