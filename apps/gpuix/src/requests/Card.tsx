@@ -185,13 +185,13 @@ export function RequestBody({ children, style }: { children: ReactNode; style?: 
 }
 
 /** The line that replaces the rows while Koko waits (spinner, what it waits for, the time left), or the green "continuing" line. */
-export function StatusRow({ tone = 'wait', label, trailing, testId }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string }) {
+export function StatusRow({ tone = 'wait', label, trailing, testId, live = true }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; /** False when another surface already speaks this status. */ live?: boolean }) {
   const k = useCardTokens()
   const done = tone === 'done'
   return (
-    <div testId={testId} role="status" aria-label={label} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
+    <div testId={testId} role={live ? 'status' : undefined} aria-label={live ? label : undefined} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} />}
+        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} label={null} />}
       </div>
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{label}</Label>
       {trailing}
@@ -537,15 +537,16 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
 }
 
 /** The note field inside the Decline row: Return sends, Esc goes back. */
-export function NoteField({ agent, value, onChange, onSend, onBack }: { agent: string; value: string; onChange: (value: string) => void; onSend: () => void; onBack: () => void }) {
+export function NoteField({ agent, value, onChange, onSend, onBack, disabled = false }: { agent: string; value: string; onChange: (value: string) => void; onSend: () => void; onBack: () => void; /** A cancel in flight locks the field in every pane, keys included. */ disabled?: boolean }) {
   return (
     <Collapse open height={37}>
       <div style={{ display: 'flex', marginTop: 7, paddingBottom: 0 }}>
         <TextField
-          label={`Tell ${agent} what to do instead`} testId="approval-note" autoFocus value={value} onChange={onChange}
+          label={`Tell ${agent} what to do instead`} testId="approval-note" autoFocus={!disabled} disabled={disabled} value={value} onChange={onChange}
           placeholder={`Tell ${agent} what to do instead`}
           interceptKeys={['enter', 'escape']}
           onKeyDown={(e) => {
+            if (disabled) { e.preventDefault(); return }
             if (e.key === 'escape') { e.preventDefault(); onBack() } else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); onSend() }
           }}
           shell={{ flexGrow: 1, height: 30, borderRadius: 8 }}

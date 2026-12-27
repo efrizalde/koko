@@ -8,6 +8,7 @@ expression: names
 - daemon.drain
 - daemon.drain_cancel
 - storage.stats
+- assets.pin
 - storage.reclaim
 - diagnostics.unrecognized
 - diagnostics.clear

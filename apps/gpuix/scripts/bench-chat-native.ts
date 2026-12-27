@@ -28,6 +28,8 @@ const REPO = path.resolve(CURRENT_GPU, '../..')
 const ROOT_ARG = argValue('--root')
 // --inner edit|read|command|terminal measures native group and first preview toggles with motion by default.
 const inner = argValue('--inner')
+// --stream drives the production Markdown renderer with 100 appended chunks.
+const streaming = argv.includes('--stream')
 if (inner && !['edit', 'read', 'command', 'terminal'].includes(inner)) throw new Error('Expected edit, read, command or terminal')
 const JSON_OUT = argValue('--json')
 const SCRATCH_ROOT = mkdtempSync(path.join(tmpdir(), 'koko-chat-native-'))
@@ -41,6 +43,8 @@ function stageRoot(): { gpu: string; root: string } {
   mkdirSync(path.join(stage, 'packages'), { recursive: true })
   mkdirSync(path.join(stage, 'scripts'), { recursive: true })
   cpSync(path.join(baselineGpu, 'src'), path.join(gpu, 'src'), { recursive: true })
+  if (existsSync(path.join(baselineGpu, 'blood'))) cpSync(path.join(baselineGpu, 'blood'), path.join(gpu, 'blood'), { recursive: true })
+  if (existsSync(path.join(baselineGpu, 'packaging'))) cpSync(path.join(baselineGpu, 'packaging'), path.join(gpu, 'packaging'), { recursive: true })
   cpSync(path.join(baselineGpu, 'package.json'), path.join(gpu, 'package.json'))
   cpSync(path.join(baselineGpu, 'tsconfig.json'), path.join(gpu, 'tsconfig.json'))
   cpSync(path.resolve(baselineGpu, '../../packages/koko-client'), path.join(stage, 'packages', 'koko-client'), { recursive: true })
@@ -68,6 +72,7 @@ const env: Record<string, string> = {
   KOKO_APPEARANCE: process.env.KOKO_APPEARANCE ?? 'dark',
   KOKO_REDUCED_MOTION: process.env.KOKO_REDUCED_MOTION ?? (inner ? '0' : '1'),
   KOKO_BENCH_INNER: inner ?? '',
+  KOKO_BENCH_STREAM: streaming ? '1' : '',
   KOKO_GPUIX_ENVIRONMENT: 'local',
   GPUIX_BACKGROUND: '1',
   KOKO_FULL_RATE: '1',
@@ -146,13 +151,21 @@ let result: Record<string, unknown> | undefined
 let stage = 'start'
 try {
   const { app } = run
-  const header = app.getByTestId('worked-bench-turn')
+  const header = app.getByTestId(streaming ? 'bench-root' : 'worked-bench-turn')
   stage = 'wait header'
   await header.waitFor({ timeoutMs: 60_000 })
   await Bun.sleep(900)
   // Let continuous loop animations settle before measuring.
   await Bun.sleep(600)
-  if (inner) {
+  if (streaming) {
+    stage = 'stream'
+    const before = await control('metrics')
+    const mark = frameLines.length
+    const timing = await control('stream')
+    const frames = parseWindow(mark)
+    const after = await control('metrics')
+    result = { kind: 'native streaming Markdown', startedAt, before, after, timing, frames }
+  } else if (inner) {
     const samples = []
     for (let cycle = 0; cycle < 6; cycle++) {
       for (const [row, open] of [[false, true], [true, true], [true, false], [false, false]]) {

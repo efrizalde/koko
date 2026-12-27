@@ -4,10 +4,10 @@ import { useEffect, useState } from 'react'
 import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../state.ts'
 import { ICONS } from '../icons.tsx'
-import { cancelTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
+import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
-import { claimCardAnswerFloor, patchCardUi, releaseCardUi, retainCardUi, useCardUi } from './ui.ts'
+import { claimCardAnswerFloor, patchCardUi, retainCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
 
@@ -26,10 +26,9 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const card = approvalCard(approval, provider, undefined, pal?.profile.name)
   const ui = useCardUi(approval.id)
   // Typed decline words are shared phase: returning keeps them, and a
-  // second pane shows the same field instead of an empty one.
-  const note = ui.noteText
-  const setNote = (noteText: string) => patchCardUi(approval.id, { noteText })
-  useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
+  // second pane shows the same field instead of an empty one. The one
+  // retain closure preserves the phase when the sole pane leaves.
+  useEffect(() => retainCardUi(approval.id), [approval.id])
   // Inside the answer floor clicks and keys do nothing, and the hint says the card is about to take answers.
   const floor = answerFloorMs(approval)
   const [answerable, setAnswerable] = useState(floor === 0 || (ui.answerableAt !== null && ui.answerableAt <= Date.now()))
@@ -46,11 +45,12 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const rows = card.rows
   const last = rows.length - 1
   const sending = ui.sending !== null
+  const cancelling = ui.cancelling || ui.cancelled
   const highlight = Math.min(ui.highlight, last)
   // The file or diff well already shows the path; a folder chip beside it only repeats it.
   const chip = card.chip ?? (card.well?.kind !== 'file' && card.well?.kind !== 'diff' && folderLabel(cwd) ? { label: folderLabel(cwd)! } : undefined)
   const toggle = () => patchCardUi(approval.id, { expanded: !ui.expanded })
-  const back = () => patchCardUi(approval.id, { note: false })
+  const back = () => { if (!cancelling) patchCardUi(approval.id, { note: false }) }
   return (
     <CardShell testId="approval-panel" onKey={(e) => (isPrimaryNotAltGr(e.modifiers) && e.key === 'e' ? (toggle(), true) : !answerable ? true : handleCardKey(approval, threadId, e.key ?? ''))}>
       <RequestHeader glyph={GLYPHS[card.glyph]} title={card.title} chip={chip} chipGlyph={card.chip ? undefined : ICONS.folder} badge={count > 1 ? `1 of ${count}` : undefined} meta={card.meta} />
@@ -62,22 +62,22 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
           return (
             <OptionRow
               key={row.id} n={i + 1} label={row.label} description={row.description} testId={`approval-row-${i + 1}`}
-              highlighted={highlight === i && (!sending || ui.sending === i)} dim={sending && ui.sending !== i}
-              sending={ui.sending === i} disabled={sending || !answerable} enterHint={answerable && !sending}
-              onClick={() => { if (!answerable) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
+              highlighted={highlight === i && (!sending || ui.sending === i)} dim={cancelling || (sending && ui.sending !== i)}
+              sending={ui.sending === i} disabled={sending || cancelling || !answerable} enterHint={answerable && !cancelling && !sending}
+              onClick={() => { if (!answerable || cancelling) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
             >
-              {open && <NoteField agent={card.agent} value={note} onChange={setNote} onSend={() => sendDecline(approval, threadId, note, true)} onBack={back} />}
+              {open && <NoteField agent={card.agent} value={ui.noteText} onChange={(noteText) => patchCardUi(approval.id, { noteText })} disabled={cancelling || sending} onSend={() => sendDecline(approval, threadId, ui.noteText, true)} onBack={back} />}
             </OptionRow>
           )
         })}
       </OptionList>
       <Hints
         error={ui.error}
-        left={sending ? <HintText>Sending your choice…</HintText> : !answerable ? <HintText>You can answer in a moment…</HintText> : ui.note
+        left={cancelling ? <HintText>Cancelling turn…</HintText> : sending ? <HintText>Sending your choice…</HintText> : !answerable ? <HintText>You can answer in a moment…</HintText> : ui.note
           // A harness that drops a deny's reason gets the note as the next message (`sendDecline`): say so before it goes.
           ? <><Kbd keys={['↵']} /><HintText>{forwardsDeclineReason(approval, provider) ? 'to send your note' : 'to send it as your next message'}</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>
           : <><Kbd keys={['↑', '↓']} /><HintText>to move</HintText><HintText>·</HintText><Kbd keys={['1']} /><HintText>–</HintText><Kbd keys={[String(rows.length)]} /><HintText>or</HintText><Kbd keys={['↵']} /><HintText>to choose</HintText></>}
-        right={sending || ui.note ? undefined : <CancelLink onClick={() => cancelTurn(threadId, false)} />}
+        right={sending || cancelling || ui.note ? undefined : <CancelLink onClick={() => void cancelApprovalTurn(approval, threadId, false)} />}
       />
     </CardShell>
   )
