@@ -7,6 +7,8 @@ import { composerEscapeAction, type ComposerEscapeState } from './escapeStop.ts'
 const idle: ComposerEscapeState = {
   composing: false,
   secretCaught: false,
+  secretNameOpen: false,
+  secretStoring: false,
   editingQueued: false,
   completionOpen: false,
   stashOpen: false,
@@ -44,6 +46,17 @@ describe('composerEscapeAction', () => {
     expect(composerEscapeAction({ ...running, editingQueued: true })).toBe('cancel-queued-edit')
     expect(composerEscapeAction({ ...running, completionOpen: true })).toBe('dismiss-completion')
     expect(composerEscapeAction({ ...running, stashOpen: true })).toBe('close-stash')
+  })
+
+  test('secret Escape follows the phase, including a pending store started outside the name field', () => {
+    // Detection keeps the key as text. Opening the name form changes the same
+    // press to a cancel back to detection. Pressing Store from the button,
+    // picker, or editor then makes Escape a consumed no-op until the store
+    // settles; a failure leaves the name form open, so the next press cancels.
+    expect(composerEscapeAction({ ...running, secretCaught: true })).toBe('keep-secret')
+    expect(composerEscapeAction({ ...running, secretCaught: true, secretNameOpen: true })).toBe('cancel-secret-name')
+    expect(composerEscapeAction({ ...running, secretCaught: true, secretNameOpen: true, secretStoring: true, completionOpen: true })).toBe('secret-storing')
+    expect(composerEscapeAction({ ...running, secretCaught: true, secretNameOpen: true })).toBe('cancel-secret-name')
   })
 
   test('a picker or menu open takes the press: no stop until it is closed', () => {
