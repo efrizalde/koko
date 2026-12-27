@@ -2501,6 +2501,7 @@ impl Orchestrator {
     /// The stored events stay untouched.
     pub async fn recover_after_restart(&self) -> Result<()> {
         self.forget_retired_resend_markers();
+        self.sweep_interrupted_clones();
         self.fail_all_subagent_messages("Not delivered — native session ended before delivery could be confirmed.")?;
         let mut damaged = HashSet::new();
         self.reconcile_open_work_after_restart(&mut damaged).await?;
