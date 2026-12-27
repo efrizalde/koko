@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { claimCardAnswerFloor, claimCardCancel, claimCardSend, getCardUi, patchCardUi, resetCardUi, retainCardUi, settleCardCancel, settleCardSend } from './ui.ts'
+import { cardKeyHandler, claimCardAnswerFloor, claimCardCancel, claimCardSend, getCardUi, patchCardUi, registerCardKeys, resetCardUi, retainCardUi, setCardStart, settleCardCancel, settleCardSend } from './ui.ts'
 
 afterEach(resetCardUi)
 
@@ -127,4 +127,107 @@ test('one pane leaving keeps the sending row for the remaining pane', () => {
   // The sole pane leaving preserves the phase for a return, so the row is
   // still the settled lock, not a fresh idle card.
   expect(getCardUi('approval-a').sending).toBe(2)
+})
+
+test('the remaining pane key handler is restored when the newest pane leaves, and a sole pane registers again on return', () => {
+  const seen: string[] = []
+  const leavePaneA = registerCardKeys('approval-a', (key) => { seen.push(`a:${key}`); return true })
+  const leavePaneB = registerCardKeys('approval-a', (key) => { seen.push(`b:${key}`); return true })
+  expect(cardKeyHandler('approval-a')?.('down')).toBe(true)
+  // Pane B leaves while sending or after a failure: digits and arrows
+  // in pane A route to pane A again, not to nothing.
+  leavePaneB()
+  expect(cardKeyHandler('approval-a')?.('up')).toBe(true)
+  expect(cardKeyHandler('approval-a')?.('2')).toBe(true)
+  leavePaneA()
+  expect(cardKeyHandler('approval-a')).toBeUndefined()
+  const leaveReturn = registerCardKeys('approval-a', (key) => { seen.push(`return:${key}`); return true })
+  expect(cardKeyHandler('approval-a')?.('1')).toBe(true)
+  expect(seen).toEqual(['b:down', 'a:up', 'a:2', 'return:1'])
+  leaveReturn()
+})
+
+test('one pane leaving keeps sending, highlight, expanded, and failure for the remaining pane', () => {
+  const leavePaneA = retainCardUi('approval-a')
+  const leavePaneB = retainCardUi('approval-a')
+  setCardStart('approval-a', { highlight: -1 })
+  // The host key press is in flight in both panes. Pane A leaving must
+  // not reset it, or pane B would show live rows over the press, lose
+  // the highlight or expanded well, and forget the failure when it lands.
+  patchCardUi('approval-a', { sending: 0, highlight: 0, expanded: true })
+  leavePaneA()
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, error: '' })
+  patchCardUi('approval-a', { sending: null, error: 'Unable to send your answer.' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, expanded: true, error: 'Unable to send your answer.' })
+  leavePaneB()
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 0, expanded: true, error: 'Unable to send your answer.' })
+  leaveReturn()
+})
+
+test('the sole pane leaving and returning preserves phase before any press', () => {
+  const leave = retainCardUi('approval-a')
+  setCardStart('approval-a', { highlight: -1 })
+  patchCardUi('approval-a', { highlight: 1, expanded: true })
+  leave()
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ highlight: 1, expanded: true, sending: null, sent: false })
+  leaveReturn()
+})
+
+test('the sole pane leaving during sending keeps the press claim, settling away refuses a return press', () => {
+  const leave = retainCardUi('approval-a')
+  setCardStart('approval-a', { highlight: -1 })
+  patchCardUi('approval-a', { sending: 0, highlight: 0, expanded: true })
+  // The only pane leaves mid-send. The claim and phase must survive
+  // with no pane showing the card, or returning before the answer
+  // lands would show live rows that could answer a second time.
+  leave()
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, sent: false })
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true })
+  leaveReturn()
+  // The answer lands while away. Returning still sees the settled
+  // sending row, and a patch trying to reopen it cannot.
+  settleCardSend('approval-a')
+  const leaveSettled = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, sent: true, error: '' })
+  patchCardUi('approval-a', { sending: 1, highlight: 1 })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, sent: true })
+  expect(claimCardSend('approval-a', 1)).toBe(false)
+  leaveSettled()
+})
+
+test('a pane mounting during sending syncs busy, failure, and settled state', () => {
+  const leavePaneA = retainCardUi('approval-a')
+  patchCardUi('approval-a', { sending: 1, highlight: 1, expanded: true })
+  // A second pane mounts mid-send and reads the same busy phase.
+  const leavePaneB = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 1, highlight: 1, expanded: true, sent: false })
+  leavePaneA()
+  patchCardUi('approval-a', { sending: null, error: 'Unable to send your answer.' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  // Retry, then the answer lands while the mounted pane shows it.
+  patchCardUi('approval-a', { sending: 0, highlight: 0, error: '' })
+  settleCardSend('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, highlight: 0, expanded: true, sent: true, error: '' })
+  leavePaneB()
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: 0, sent: true })
+  leaveReturn()
+})
+
+test('a failure landing while the sole pane is away stays for the return and the next leave', () => {
+  const leave = retainCardUi('approval-a')
+  setCardStart('approval-a', { highlight: -1 })
+  patchCardUi('approval-a', { sending: 1, highlight: 1, expanded: true })
+  leave()
+  patchCardUi('approval-a', { sending: null, error: 'Unable to send your answer.' })
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  const leaveReturn = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  leaveReturn()
+  const leaveAgain = retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ sending: null, highlight: 1, expanded: true, error: 'Unable to send your answer.' })
+  leaveAgain()
 })

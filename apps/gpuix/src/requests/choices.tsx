@@ -57,6 +57,8 @@ export interface ChoiceOptions {
   active?: boolean
   /** False while another press owns the card: choosing is handled, but no row runs. */
   beforeChoose?: () => boolean
+  /** True when a successful row answers the card for good, so its sending row stays as a settled tombstone. */
+  terminal?: boolean
 }
 
 /** The rows' state and the key handler the card and the empty composer share. */
@@ -80,7 +82,14 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     patchCardUi(approval.id, { sending: index, sent: false, highlight: index, error: '' })
     void Promise.resolve()
       .then(() => row.run?.())
-      .then(() => patchCardUi(approval.id, { sending: null }), (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
+      .then(() => {
+        // Non-terminal rows (opening settings, checking again) release
+        // for the next action. A terminal answer keeps its sending row:
+        // clearing it first would flash live rows over a landed answer
+        // and let a pane mounting or returning then answer twice.
+        if (latest.current.options.terminal) settleCardSend(approval.id)
+        else patchCardUi(approval.id, { sending: null })
+      }, (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
     return true
   }
 
@@ -123,9 +132,9 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
 const parts = (label: string | Part[]): Part[] => (typeof label === 'string' ? [{ text: label }] : label)
 
 /** The rows themselves; the decline row opens its note field in place. */
-export function ChoiceRows({ approval, title, choices, state, sendingLive = true, disabled = false }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean; /** Another press owns the card, so every row mirrors it instead of silently refusing. */ disabled?: boolean }) {
+export function ChoiceRows({ approval, title, choices, state, sendingLive = true, disabled = false, enterHint = true }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean; /** Another press owns the card, so every row mirrors it instead of silently refusing. */ disabled?: boolean; /** False when Return is inert for these rows, so no Enter glyph contradicts the hint. */ enterHint?: boolean }) {
   const { ui } = state
-  const sending = ui.sending !== null
+  const sending = ui.sending !== null || ui.sent
   return (
     <OptionList label={title}>
       {choices.map((row, i) => {
@@ -134,10 +143,10 @@ export function ChoiceRows({ approval, title, choices, state, sendingLive = true
           <OptionRow
             key={row.testId} n={i + 1} label={parts(row.label)} testId={row.testId}
             highlighted={ui.highlight === i && (!sending || ui.sending === i)} dim={(sending && ui.sending !== i) || disabled}
-            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending || disabled}
+            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending || disabled} enterHint={enterHint && !sending && !disabled}
             onClick={() => { patchCardUi(approval.id, { highlight: i }); if (!open) state.choose(i, false) }}
           >
-            {open && <NoteField agent={agentFor(approval)} value={state.note} onChange={state.setNote} onSend={() => void state.sendNote()} onBack={() => patchCardUi(approval.id, { note: false })} />}
+            {open && <NoteField agent={agentFor(approval)} value={state.note} onChange={state.setNote} disabled={sending || disabled} onSend={() => void state.sendNote()} onBack={() => patchCardUi(approval.id, { note: false })} />}
           </OptionRow>
         )
       })}

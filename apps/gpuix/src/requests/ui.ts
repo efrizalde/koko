@@ -61,7 +61,11 @@ function pruneIdleCardUi() {
 }
 
 export function patchCardUi(id: string, patch: Partial<CardUi>) {
-  const next = { ...getCardUi(id), ...patch }
+  const current = getCardUi(id)
+  // A settled send is a tombstone: a later patch may move the highlight
+  // for display, but it cannot reopen the sending claim.
+  const guarded = current.sent && patch.sending !== undefined ? { ...patch, sending: current.sending, sent: true } : patch
+  const next = { ...current, ...guarded }
   cards.delete(id)
   cards.set(id, next)
   notify()
@@ -144,6 +148,7 @@ export function resetCardUi() {
   cards.clear()
   starts.clear()
   mounts.clear()
+  cardKeys.clear()
   notify()
 }
 
@@ -171,11 +176,21 @@ export const registerCardFocus = (focus: () => void) => {
 }
 export const focusCard = () => focusRoot?.()
 
-/** Key handlers of cards that are not built from `approvalCard` rows (sign-in, permission): the empty composer routes digits,
- *  ↑ ↓ and Esc to the card on screen through them, as it does through `handleCardKey`. Keyed by approval id. */
-const cardKeys = new Map<string, (key: string) => boolean>()
+/** Key handlers of cards that are not built from `approvalCard` rows (sign-in, permission, host key): the empty composer
+ *  routes digits, ↑ ↓ and Esc to the card on screen through them, as it does through `handleCardKey`. Keyed by approval
+ *  id, one handler per pane showing the card. The newest pane answers; when it leaves, the remaining pane's handler is
+ *  restored, so its digits and arrows keep working instead of going dead with the pane that left. */
+const cardKeys = new Map<string, Array<(key: string) => boolean>>()
 export function registerCardKeys(approvalId: string, handler: (key: string) => boolean): () => void {
-  cardKeys.set(approvalId, handler)
-  return () => { if (cardKeys.get(approvalId) === handler) cardKeys.delete(approvalId) }
+  const handlers = cardKeys.get(approvalId) ?? []
+  handlers.push(handler)
+  cardKeys.set(approvalId, handlers)
+  return () => {
+    const current = cardKeys.get(approvalId)
+    if (!current) return
+    const at = current.indexOf(handler)
+    if (at >= 0) current.splice(at, 1)
+    if (current.length === 0) cardKeys.delete(approvalId)
+  }
 }
-export const cardKeyHandler = (approvalId: string) => cardKeys.get(approvalId)
+export const cardKeyHandler = (approvalId: string) => cardKeys.get(approvalId)?.at(-1)
