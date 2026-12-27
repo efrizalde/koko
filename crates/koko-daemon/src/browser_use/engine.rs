@@ -403,6 +403,21 @@ impl Chat {
         locked(&self.rules).verdict(url)
     }
 
+    /// Something of this chat goes on the clipboard, which every chat's pages share.
+    pub(super) fn copied(&self) {
+        *locked(&self.engine.clipboard) = Some(self.context.clone());
+    }
+
+    /// What is on the clipboard came from this chat.
+    pub(super) fn may_paste(&self) -> bool {
+        locked(&self.engine.clipboard).as_ref() == Some(&self.context)
+    }
+
+    /// The user allowed this site by name.
+    pub(super) fn allows(&self, site: &Site) -> bool {
+        locked(&self.rules).allows(site)
+    }
+
     fn owned(&self, tab: Arc<Tab>) -> bool {
         let mut tabs = locked(&self.tabs);
         if tabs.tabs.len() >= MAX_TABS {
@@ -572,6 +587,8 @@ pub(super) struct Engine {
     pub cdp: Arc<Cdp>,
     /// When a chat last opened or closed.
     busy_at: Mutex<Instant>,
+    /// The chat whose pages filled the clipboard last. The browser has one for all of them.
+    clipboard: Mutex<Option<String>>,
     child: tokio::sync::Mutex<Child>,
     profile: PathBuf,
     /// Where the browser takes commands when that is a port.
@@ -740,6 +757,7 @@ impl Engine {
         let engine = Arc::new(Self {
             cdp,
             busy_at: Mutex::new(Instant::now()),
+            clipboard: Mutex::default(),
             child: tokio::sync::Mutex::new(child),
             profile,
             debug_port,
@@ -879,8 +897,8 @@ impl Engine {
                     let from = state.from;
                     drop(state);
                     self.filter_requests(&session, from);
-                    let local_open = chat.tabs().iter().any(|tab| tab.site_of(&tab.target).is_some_and(|site| site.is_local()));
-                    locked(&chat.reach).local_open = local_open;
+                    let open = chat.tabs().iter().filter_map(|tab| tab.site_of(&tab.target)).map(|site| site.place).collect();
+                    locked(&chat.reach).open = open;
                     chat.touch();
                 }
             }
@@ -1309,6 +1327,7 @@ impl Engine {
 
     /// Let a main document through, watching its requests from the first one when it is not local.
     fn open_document(&self, chat: &Chat, session: &str, place: Place, go: impl FnOnce()) {
+        locked(&chat.reach).open.insert(place);
         if place != Place::Local {
             locked(&chat.reach).outside = true;
             self.filter_requests(session, place);

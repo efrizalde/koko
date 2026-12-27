@@ -13215,6 +13215,24 @@ mod tests {
         fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::Deny { reason: None }).await.unwrap();
         assert!(matches!(asking.await.unwrap().unwrap(), ConsentAnswer::Denied(_)));
         assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+
+        // A question whose call ended, because the user took control or pressed Stop, leaves with it.
+        let asking = ask(Ask::Act, "press", "Press “Send”");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a card");
+        asking.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the card goes with its call");
     }
 
     #[tokio::test]

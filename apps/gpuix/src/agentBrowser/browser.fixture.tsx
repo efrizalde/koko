@@ -30,6 +30,7 @@ const VIEWS: Record<string, BrowserView | null> = {
   drive: { ...base, tabs, driver: 'user', busy: false },
   'hand-over': { ...base, busy: false, hand_over: 'Sign in to your Greenleaf account' },
   long: { ...base, tabs: [tab(1, 'https://docs.greenleaf.example/en/latest/guides/growing/indoor/monstera-deliciosa?section=light', 'Growing Monstera deliciosa indoors: light, water and soil')], busy: false, hand_over: 'Sign in to your Greenleaf account, then open Orders and pick the one that has not arrived yet' },
+  'long-title': { ...base, tabs: [tab(1, 'https://docs.greenleaf.example/en/latest/guides/growing/indoor/monstera-deliciosa?section=light', 'Growing Monstera deliciosa indoors: light, water and soil'), tab(2, 'https://greenleaf.example/care', 'Plant care')], driver: 'user', busy: false },
   stopped: { ...base, busy: false, stopped: true },
   dialog: { ...base, driver: 'user', busy: false, dialog: { kind: 'prompt', message: 'Which size would you like?' } },
   problem: { ...base, tabs: [tab(1, 'http://localhost:5173/', '')], busy: false, problem: 'Nothing answers at localhost:5173. Start the dev server first.' },

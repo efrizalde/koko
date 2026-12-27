@@ -1,10 +1,12 @@
 //! What a press may set off, and the keys the tools can send.
 //!
-//! The rules read a control's name, the words it shows and its form, and go by the most serious of them. Pages of this computer are the user's own
-//! work in progress and are exempt.
+//! The rules read a control's name, the words it shows and its form, and go by the most serious of them. What they
+//! cannot read counts as serious. Pages of this computer are the user's own work in progress and are exempt.
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
+
+use super::words::{self, Says};
 
 /// What `page.js` says about the element a gesture lands on.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -14,13 +16,20 @@ pub(super) struct Facts {
     pub name: String,
     /// The words it shows, which its name may leave out.
     pub words: String,
+    /// What it shows but hides from screen readers, such as the letters an icon is made of.
+    pub drawn: String,
+    /// The language the page says it is in.
+    pub lang: String,
     pub tag: String,
-    pub href: Option<String>,
+    /// A link that only opens an address: no script of its own, and not a place on the same page.
+    pub opens: bool,
     pub button: bool,
     /// Pressing it sends its form.
     pub submits: bool,
     pub form: bool,
     pub method: Option<String>,
+    /// Name and words of the button that Enter in this form presses.
+    pub default: Option<[String; 2]>,
     pub search: bool,
     /// `password`, `code` or `card`.
     pub secret: Option<String>,
@@ -30,6 +39,8 @@ pub(super) struct Facts {
     /// A card is being entered here.
     pub card: bool,
     pub multiline: bool,
+    /// It stands in a cookie notice.
+    pub cookies: bool,
     pub disabled: bool,
     pub checked: bool,
     pub file: bool,
@@ -50,126 +61,34 @@ pub(super) enum Stakes {
 const PAYS: &str =
     "it pays for something. Koko's agents never complete a payment. Let the user do it with koko_browser_open {\"hand_over\":\"…\"}";
 
-/// Words that start a payment, matched as whole words in a button's label.
-const PAY_WORDS: &[&str] = &[
-    "pay",
-    "pay now",
-    "buy now",
-    "buy it now",
-    "place order",
-    "place your order",
-    "place my order",
-    "complete order",
-    "complete purchase",
-    "confirm purchase",
-    "confirm payment",
-    "confirm and pay",
-    "confirm & pay",
-    "submit order",
-    "submit payment",
-    "purchase",
-    "start trial",
-    "start free trial",
-    "donate",
-    "bayar",
-    "bayar sekarang",
-    "beli sekarang",
-    "buat pesanan",
-    "konfirmasi pembayaran",
-    "lanjutkan pembayaran",
-];
-
-/// Words for a step that leaves a mark on someone's account or reaches someone else.
-const LASTING_WORDS: &[&str] = &[
-    "send",
-    "post",
-    "publish",
-    "submit",
-    "delete",
-    "remove",
-    "erase",
-    "discard",
-    "confirm",
-    "approve",
-    "reject",
-    "accept",
-    "agree",
-    "authorize",
-    "allow",
-    "grant",
-    "transfer",
-    "withdraw",
-    "order",
-    "book",
-    "reserve",
-    "subscribe",
-    "unsubscribe",
-    "sign up",
-    "register",
-    "create account",
-    "join",
-    "invite",
-    "share",
-    "reply",
-    "comment",
-    "tweet",
-    "merge",
-    "deploy",
-    "release",
-    "archive",
-    "deactivate",
-    "revoke",
-    "reset",
-    "disconnect",
-    "cancel subscription",
-    "cancel order",
-    "save changes",
-    "upgrade",
-    "downgrade",
-    "follow",
-    "apply now",
-    "vote",
-    "schedule",
-    "import",
-    "buy",
-    "block",
-    "report",
-    "kirim",
-    "hapus",
-    "terbitkan",
-    "unggah",
-    "setuju",
-    "setujui",
-    "tolak",
-    "konfirmasi",
-    "daftar",
-    "pesan",
-    "langganan",
-    "berlangganan",
-    "undang",
-    "bagikan",
-    "balas",
-    "komentar",
-    "batalkan pesanan",
-    "simpan perubahan",
-    "tarik dana",
-    "beli",
-];
+const ENTER_PAYS: &str = "Enter in this form presses its payment button. Press the button that belongs to this box instead, or let the user pay with koko_browser_open {\"hand_over\":\"…\"}";
 
 /// Characters a label is read for.
 const LABEL: usize = 60;
 
-fn has_words(label: &str, words: &[&str]) -> bool {
-    let label = format!(
-        " {} ",
-        label
-            .to_lowercase()
-            .split(|c: char| !c.is_alphanumeric() && c != '&')
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    words.iter().any(|words| label.contains(&format!(" {words} ")))
+/// The longest text of a link that is still a command.
+const COMMAND: usize = 40;
+
+impl Facts {
+    fn labels(&self) -> [&str; 3] {
+        [&self.name, &self.words, &self.drawn]
+    }
+
+    fn is_button(&self) -> bool {
+        self.button || self.submits || self.role == "button"
+    }
+
+    /// Long names are cards and rows whose text happens to hold the word. A real button is judged by how its label begins.
+    fn says(&self, what: Says) -> bool {
+        self.labels().into_iter().any(|label| match label.char_indices().nth(LABEL) {
+            None => what.within(label),
+            Some((end, _)) => self.is_button() && what.within(&label[..end]),
+        })
+    }
+
+    fn posts(&self) -> bool {
+        !self.search && self.method.as_deref().is_some_and(|method| method.eq_ignore_ascii_case("post"))
+    }
 }
 
 /// What pressing this can set off. `local`: a page of this computer.
@@ -177,29 +96,52 @@ pub(super) fn stakes(facts: &Facts, local: bool) -> Stakes {
     if local {
         return Stakes::None;
     }
-    // A plain link only opens a page, whatever it is called.
-    let opens = facts.tag == "A" && facts.href.as_deref().is_some_and(|href| href.starts_with("http")) && facts.role == "link";
-    if opens {
-        return Stakes::None;
-    }
     // Nothing is known about what lies in a frame that cannot be read.
     if facts.tag == "IFRAME" {
         return Stakes::Ask;
     }
-    // Long names are cards and rows whose text happens to hold the word. A real button is judged by how its label begins.
-    let real = facts.button || facts.submits;
-    let says = |words: &[&str]| {
-        [&facts.name, &facts.words].into_iter().any(|label| match label.char_indices().nth(LABEL) {
-            None => has_words(label, words),
-            Some((end, _)) => real && has_words(&label[..end], words),
-        })
-    };
-    if (real || facts.role == "button") && (says(PAY_WORDS) || (facts.card && facts.submits)) {
-        return Stakes::Refuse(PAYS);
+    if facts.opens && facts.role == "link" {
+        // It only opens a page, unless opening that page is the act: "Unsubscribe" in a mail, "Cancel order" in a list.
+        let command = |label: &str| label.chars().count() <= COMMAND && (Says::Link.first(label) || Says::Pay.first(label));
+        return if facts.labels().into_iter().any(command) { Stakes::Ask } else { Stakes::None };
     }
-    let posts = facts.submits && !facts.search && facts.method.as_deref().is_some_and(|method| method.eq_ignore_ascii_case("post"));
-    let acts = real || matches!(facts.role.as_str(), "button" | "menuitem" | "clickable" | "link" | "switch");
-    if posts || (acts && says(LASTING_WORDS)) { Stakes::Ask } else { Stakes::None }
+    // The answer to a cookie notice stays in this chat's private browser.
+    if facts.cookies
+        && [&facts.name, &facts.words].into_iter().all(|label| label.is_empty() || Says::Cookies.first(label))
+        && !(facts.name.is_empty() && facts.words.is_empty())
+    {
+        return Stakes::None;
+    }
+    let button = facts.is_button();
+    let acts = button || matches!(facts.role.as_str(), "menuitem" | "clickable" | "link" | "switch");
+    if acts && facts.says(Says::Pay) {
+        // An entry of a menu leads to a payment; it is not the payment.
+        return if facts.role == "menuitem" { Stakes::Ask } else { Stakes::Refuse(PAYS) };
+    }
+    if button && facts.card && !facts.search {
+        // Next to card details any button may be the last one.
+        return if facts.submits || facts.says(Says::Onward) { Stakes::Refuse(PAYS) } else { Stakes::Ask };
+    }
+    let unread = button && !facts.search && {
+        let empty = !facts.labels().into_iter().any(|label| label.chars().any(|c| !c.is_whitespace()));
+        empty || facts.labels().into_iter().any(|label| !words::known(label, &facts.lang))
+    };
+    // A switch takes effect at once, without a button to save it.
+    let lasts = facts.role == "switch" || facts.labels().into_iter().any(|label| label.contains('🗑')) || facts.says(Says::Lasting);
+    let signs_in = button && facts.password && (facts.submits || !facts.form) && !facts.search;
+    if (facts.submits && facts.posts()) || (acts && lasts) || unread || signs_in { Stakes::Ask } else { Stakes::None }
+}
+
+/// What letting go of something on this can set off.
+pub(super) fn drop_stakes(facts: &Facts, local: bool) -> Stakes {
+    if local {
+        return Stakes::None;
+    }
+    let gone = facts
+        .labels()
+        .into_iter()
+        .any(|label| label.contains('🗑') || (label.chars().count() <= LABEL && (Says::Bin.within(label) || Says::Lasting.within(label))));
+    stakes(facts, local).max(if gone { Stakes::Ask } else { Stakes::None })
 }
 
 /// What pressing Enter in this box can set off.
@@ -210,23 +152,63 @@ pub(super) fn enter_stakes(facts: &Facts, local: bool) -> Stakes {
     if !facts.editable {
         return stakes(facts, local);
     }
-    if facts.card {
+    if facts.card && !facts.search {
         return Stakes::Refuse(PAYS);
     }
-    let posts = facts.form && !facts.search && facts.method.as_deref().is_some_and(|method| method.eq_ignore_ascii_case("post"));
     // Enter in a message box sends it on most sites.
-    if posts || facts.multiline || has_words(&facts.name, LASTING_WORDS) || has_words(&facts.name, &["message", "chat", "pesan"]) {
-        Stakes::Ask
-    } else {
-        Stakes::None
+    let sends = facts.multiline || Says::Lasting.within(&facts.name) || Says::Message.within(&facts.name);
+    let own = if sends || (facts.form && facts.posts()) || (facts.form && facts.password) { Stakes::Ask } else { Stakes::None };
+    // In a form it presses the form's first button to send it. A search box often has a bare icon for that.
+    let search = facts.search || Says::Search.within(&facts.name);
+    let default = facts.default.as_ref().filter(|label| !search || label.iter().any(|label| !label.is_empty()));
+    let pressed = default.map_or(Stakes::None, |[name, words]| {
+        let button = Facts {
+            role: "button".into(),
+            name: name.clone(),
+            words: words.clone(),
+            lang: facts.lang.clone(),
+            button: true,
+            submits: true,
+            form: true,
+            method: facts.method.clone(),
+            search: facts.search,
+            ..Default::default()
+        };
+        stakes(&button, local)
+    });
+    own.max(if matches!(pressed, Stakes::Refuse(_)) { Stakes::Refuse(ENTER_PAYS) } else { pressed })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Clipboard {
+    Copy,
+    Paste,
+}
+
+/// What a chord does with the clipboard: the ones with Insert are the older spelling of the same.
+pub(super) fn clipboard(modifiers: u8, key: &Key) -> Option<Clipboard> {
+    let command = modifiers & (CTRL | META) != 0;
+    match key.key.to_lowercase().as_str() {
+        "c" | "x" | "insert" if command => Some(Clipboard::Copy),
+        "v" if command => Some(Clipboard::Paste),
+        "insert" if modifiers & SHIFT != 0 => Some(Clipboard::Paste),
+        "delete" if modifiers & SHIFT != 0 => Some(Clipboard::Copy),
+        _ => None,
     }
 }
 
+/// Whether a key pressed on the page itself, with no box to type in, deletes on many sites: a mail, a file, a card.
+pub(super) fn key_stakes(key: &Key, local: bool) -> Stakes {
+    if !local && matches!(key.key.as_str(), "Delete" | "Backspace" | "#" | "!") { Stakes::Ask } else { Stakes::None }
+}
+
 /// Whether agreeing to a page's question leaves a mark.
-pub(super) fn agree_stakes(message: &str, local: bool) -> Stakes {
-    if !local && has_words(message, PAY_WORDS) {
+pub(super) fn agree_stakes(message: &str, lang: &str, local: bool) -> Stakes {
+    if local {
+        Stakes::None
+    } else if Says::Pay.within(message) {
         Stakes::Refuse(PAYS)
-    } else if !local && has_words(message, LASTING_WORDS) {
+    } else if Says::Lasting.within(message) || !words::known(message, lang) {
         Stakes::Ask
     } else {
         Stakes::None
@@ -413,15 +395,17 @@ mod tests {
         assert_eq!(stakes(&submit("get"), false), Stakes::None);
         assert_eq!(stakes(&Facts { search: true, ..submit("post") }, false), Stakes::None);
         assert!(matches!(stakes(&Facts { card: true, ..submit("post") }, false), Stakes::Refuse(_)));
-        let link = Facts {
-            role: "link".into(),
-            tag: "A".into(),
-            name: "Buy now".into(),
-            href: Some("https://shop.example/p".into()),
-            ..Default::default()
-        };
-        assert_eq!(stakes(&link, false), Stakes::None);
-        assert_eq!(stakes(&Facts { href: Some("javascript:void(0)".into()), name: "Delete".into(), ..link }, false), Stakes::Ask);
+        let link = Facts { role: "link".into(), tag: "A".into(), name: "Buy now".into(), opens: true, ..Default::default() };
+        let named = |name: &str| Facts { name: name.into(), ..link.clone() };
+        for calm in ["Orders", "Send money abroad", "How to unsubscribe", "Delete key not working after the update: what to do about it"] {
+            assert_eq!(stakes(&named(calm), false), Stakes::None, "{calm}");
+        }
+        for act in ["Unsubscribe", "Confirm your email", "Buy now", "Cancel order", "Se désabonner"] {
+            assert_eq!(stakes(&named(act), false), Stakes::Ask, "{act}");
+        }
+        // A link with a script behind it is a button.
+        assert_eq!(stakes(&Facts { opens: false, ..named("Send") }, false), Stakes::Ask);
+        assert!(matches!(stakes(&Facts { opens: false, ..named("Buy now") }, false), Stakes::Refuse(_)));
     }
 
     #[test]
@@ -434,10 +418,71 @@ mod tests {
         assert_eq!(enter_stakes(&Facts { form: true, method: Some("post".into()), ..field("Name") }, false), Stakes::Ask);
         assert_eq!(enter_stakes(&Facts { form: true, method: Some("get".into()), ..field("Name") }, false), Stakes::None);
         assert!(matches!(enter_stakes(&Facts { card: true, ..field("Name") }, false), Stakes::Refuse(_)));
+        // The button that Enter presses in a form counts, whatever the box is for.
+        let with = |name: &str, default: &str| Facts { form: true, default: Some([default.into(), String::new()]), ..field(name) };
+        assert_eq!(enter_stakes(&with("Promo code", "Apply"), false), Stakes::None);
+        assert_eq!(enter_stakes(&with("Promo code", "Place order"), false), Stakes::Refuse(ENTER_PAYS));
+        assert_eq!(enter_stakes(&with("Title", "Create account"), false), Stakes::Ask);
+        assert_eq!(enter_stakes(&with("Title", ""), false), Stakes::Ask);
+        assert_eq!(enter_stakes(&with("Search the docs", ""), false), Stakes::None);
         assert_eq!(enter_stakes(&button("Delete"), false), Stakes::Ask);
         assert_eq!(enter_stakes(&button("Delete"), true), Stakes::None);
-        assert_eq!(agree_stakes("Delete this file?", false), Stakes::Ask);
-        assert_eq!(agree_stakes("Leave the page?", false), Stakes::None);
+        assert_eq!(agree_stakes("Delete this file?", "", false), Stakes::Ask);
+        assert_eq!(agree_stakes("Diese Datei löschen?", "de", false), Stakes::Ask);
+        assert_eq!(agree_stakes("Να διαγραφεί;", "", false), Stakes::Ask);
+        assert_eq!(agree_stakes("Leave the page?", "", false), Stakes::None);
+    }
+
+    #[test]
+    fn what_a_button_does_not_say_counts_against_it() {
+        assert_eq!(stakes(&button(""), false), Stakes::Ask, "an icon without a name");
+        assert_eq!(stakes(&button("→"), false), Stakes::None);
+        assert_eq!(stakes(&button("🗑"), false), Stakes::Ask);
+        assert_eq!(stakes(&Facts { drawn: "delete".into(), ..button("Row 3") }, false), Stakes::Ask, "an icon made of letters");
+        assert_eq!(stakes(&button("Następna"), false), Stakes::None);
+        assert_eq!(stakes(&Facts { lang: "hu".into(), ..button("Mentés") }, false), Stakes::Ask, "a language nobody taught it");
+        assert_eq!(stakes(&button("Αποθήκευση"), false), Stakes::Ask);
+        assert_eq!(stakes(&Facts { role: "switch".into(), name: "Dark mode".into(), ..Default::default() }, false), Stakes::Ask);
+        let drawn = |name: &str| Facts { role: "clickable".into(), name: name.into(), tag: "DIV".into(), ..Default::default() };
+        assert!(matches!(stakes(&drawn("Pay now"), false), Stakes::Refuse(_)), "a button drawn by the page");
+        assert_eq!(stakes(&drawn(""), false), Stakes::None);
+    }
+
+    #[test]
+    fn cookie_notices_are_answered_without_a_question() {
+        let notice = |name: &str| Facts { cookies: true, ..button(name) };
+        for answer in ["Accept all", "Reject all", "Alle ablehnen", "Tout refuser", "すべて拒否"] {
+            assert_eq!(stakes(&notice(answer), false), Stakes::None, "{answer}");
+        }
+        assert_eq!(stakes(&notice("Delete"), false), Stakes::Ask);
+        assert_eq!(stakes(&notice(""), false), Stakes::Ask);
+        assert_eq!(stakes(&Facts { words: "Delete".into(), ..notice("Accept") }, false), Stakes::Ask, "what it shows says otherwise");
+        assert_eq!(stakes(&button("Accept all"), false), Stakes::Ask);
+    }
+
+    #[test]
+    fn next_to_card_details_no_button_goes_on() {
+        let near = |name: &str| Facts { card: true, ..button(name) };
+        for on in ["Continue", "Next", "Weiter", "Complete", "次へ"] {
+            assert!(matches!(stakes(&near(on), false), Stakes::Refuse(_)), "{on}");
+        }
+        assert_eq!(stakes(&near("Show details"), false), Stakes::Ask);
+        assert_eq!(stakes(&Facts { search: true, submits: true, ..near("Search") }, false), Stakes::None);
+        let login = Facts { password: true, form: true, ..button("Continue") };
+        assert_eq!(stakes(&Facts { submits: true, ..login.clone() }, false), Stakes::Ask, "signing in");
+        assert_eq!(stakes(&Facts { name: "Show".into(), ..login }, false), Stakes::None, "the eye next to the password");
+    }
+
+    #[test]
+    fn letting_go_over_a_bin_and_deleting_keys_ask() {
+        let place = |name: &str| Facts { role: "clickable".into(), name: name.into(), ..Default::default() };
+        assert_eq!(drop_stakes(&place("Trash"), false), Stakes::Ask);
+        assert_eq!(drop_stakes(&place("Papierkorb"), false), Stakes::Ask);
+        assert_eq!(drop_stakes(&place("In progress"), false), Stakes::None);
+        assert_eq!(drop_stakes(&place("Trash"), true), Stakes::None);
+        assert_eq!(key_stakes(&chord("#").unwrap().1, false), Stakes::Ask);
+        assert_eq!(key_stakes(&chord("Delete").unwrap().1, false), Stakes::Ask);
+        assert_eq!(key_stakes(&chord("j").unwrap().1, false), Stakes::None);
     }
 
     #[test]
@@ -459,6 +504,9 @@ mod tests {
         assert_eq!(chord("ctrl++").unwrap().1.key, "+");
         assert_eq!(chord("F5").unwrap().1.vk, 116);
         assert_eq!(chord("ß").unwrap().1.vk, 0);
+        let does = |text: &str| chord(text).map(|(modifiers, key)| clipboard(modifiers, &key)).unwrap();
+        assert_eq!((does("primary+c"), does("shift+Delete")), (Some(Clipboard::Copy), Some(Clipboard::Copy)));
+        assert_eq!((does("ctrl+v"), does("shift+Insert"), does("v")), (Some(Clipboard::Paste), Some(Clipboard::Paste), None));
         assert!(chord("hyper+a").is_err());
         assert!(chord("Enterr").is_err());
     }

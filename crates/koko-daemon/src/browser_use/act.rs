@@ -18,6 +18,7 @@ use super::secret::{SecretAnswer, SecretAsk, SecretKind};
 use super::tools::{
     self, ActArgs, Answer, Go, OpenArgs, Output, ReadArgs, ScriptArgs, Scroll, ShotArgs, Step, TabRef, Theme, What, from_page,
 };
+use super::words::Says;
 use super::{Ask, MAX_PASSWORDS, Run, STOPPED};
 
 const MAX_STEPS: usize = 20;
@@ -55,7 +56,14 @@ fn press_stakes(aim: &Aim, local: bool) -> Stakes {
 fn deed(aim: &Aim, name: &str, local: bool) -> String {
     let inner = policy::stakes(&aim.under, local) > policy::stakes(&aim.facts, local);
     let facts = if inner { &aim.under } else { &aim.facts };
-    let shown = if facts.words.is_empty() || facts.name.contains(&facts.words) { quoted(&facts.name) } else { quoted(&facts.words) };
+    let seen = if facts.words.is_empty() { &facts.drawn } else { &facts.words };
+    let shown = if seen.is_empty() || facts.name.contains(seen.as_str()) { quoted(&facts.name) } else { quoted(seen) };
+    if facts.role == "switch" && !inner {
+        return format!("Turn {} {name}", if facts.checked { "off" } else { "on" });
+    }
+    if facts.name.is_empty() && seen.is_empty() {
+        return "Press a button that has no name".into();
+    }
     match (inner, shown == name) {
         (true, _) => format!("Press {shown} in {name}"),
         (false, true) => format!("Press {name}"),
@@ -67,7 +75,11 @@ const CHANGED: &str = "the page changed while waiting for the user. Read it agai
 
 /// Whether a press still does what the user was asked about.
 fn same_deed(now: &Facts, then: &Facts) -> bool {
-    now.name == then.name && policy::stakes(now, false) == policy::stakes(then, false)
+    now.name == then.name
+        && now.words == then.words
+        && now.checked == then.checked
+        && now.default == then.default
+        && policy::stakes(now, false) == policy::stakes(then, false)
 }
 
 impl Run<'_> {
@@ -139,6 +151,7 @@ impl Run<'_> {
         if let Some(url) = &address {
             // Asked before anything loads: a refused site sees no request at all.
             self.permit_url(url).await?;
+            self.permit_address(url).await?;
         }
         ensure!(
             address.is_some() || args.tab.is_some() || args.go.is_some() || args.size.is_some() || args.theme.is_some() || args.new_tab,
@@ -301,6 +314,7 @@ impl Run<'_> {
             self.agent.refs.forget_tab(tab.id);
         }
         self.agent.seen.insert(tab.id, page.clone());
+        self.agent.learned.page(tab.site_of(&tab.target).map(|site| site.name), page.rows.iter().filter_map(|row| row.href.as_deref()));
         tab.state().title = clip(&page.title, 160);
         Ok(page)
     }
@@ -437,6 +451,7 @@ impl Run<'_> {
 
     /// The page as running text, or the lines of it that match.
     async fn article(&mut self, tab: &Tab, query: Option<&str>, offset: usize) -> Result<Output> {
+        self.agent.learned.page(tab.site_of(&tab.target).map(|site| site.name), []);
         let page = self.page(tab);
         let main = page.main_ready().await?;
         let mut text: String = page.run::<Option<String>>(&main, "text", &[json!({ "links": query.is_none() })]).await?.unwrap_or_default();
@@ -801,6 +816,9 @@ impl Run<'_> {
             ),
             Some(&aim),
         );
+        if Says::Copy.within(&aim.facts.name) {
+            self.chat.copied();
+        }
         self.page(tab).click(aim.x, aim.y, button, count, 0).await?;
         Ok(format!("press {target} {name} ✓"))
     }
@@ -838,7 +856,8 @@ impl Run<'_> {
         let (element, facts) = self.page(tab).at(x, y).await?.context("there is no page at that place")?;
         let site = self.site(tab, &element.frame);
         let what = if facts.name.is_empty() { "a place on the page".into() } else { quoted(&facts.name) };
-        if self.weigh(&site, policy::stakes(&facts, site.is_local()), format!("Press {what}")).await? {
+        let deed = deed(&Aim { facts: facts.clone(), ..Default::default() }, &quoted(&facts.name), site.is_local());
+        if self.weigh(&site, policy::stakes(&facts, site.is_local()), deed).await? {
             let now = self.page(tab).at(x, y).await?.filter(|(now, still)| now.frame == element.frame && same_deed(still, &facts));
             ensure!(now.is_some(), "the page changed while waiting for the user. Take a screenshot again");
         }
@@ -880,10 +899,21 @@ impl Run<'_> {
             bail!("{reason}");
         }
         // On a button, a space or a new line is a press.
-        let presses = !facts.editable && text.contains([' ', '\n']);
+        let presses = !facts.editable && text.contains([' ', '\n', '#']);
         let sends = || format!("Send “{}” from {}", clip(text, 80), field(&facts));
+        let mut stakes = Stakes::None;
         if step.submit || presses {
-            self.weigh_keys(tab, &site, policy::enter_stakes(&facts, site.is_local()), sends()).await?;
+            stakes = policy::enter_stakes(&facts, site.is_local());
+            if presses && text.contains('#') && !site.is_local() {
+                stakes = stakes.max(Stakes::Ask);
+            }
+        }
+        let leaks = !site.is_local() && !self.trusts(&site) && self.agent.learned.in_text(&site.name, text);
+        let action =
+            if leaks && stakes == Stakes::None { format!("Type “{}” into {}", clip(text, 120), field(&facts)) } else { sends() };
+        self.weigh_keys(tab, &site, if leaks { stakes.max(Stakes::Ask) } else { stakes }, action).await?;
+        if leaks {
+            self.agent.learned.trust(&site.name);
         }
         if !facts.editable && target.is_none() {
             // Games and drawn editors listen to keys, not to a field.
@@ -1088,19 +1118,30 @@ impl Run<'_> {
         let sends = key.key == "Enter";
         let types = sends || (key.text.is_some() && modifiers & !policy::SHIFT == 0);
         // Pastes count as typing.
-        let pastes = key.key.eq_ignore_ascii_case("v") && modifiers & (policy::CTRL | policy::META) != 0;
-        let copies = matches!(key.key.to_lowercase().as_str(), "c" | "x" | "insert") && modifiers & (policy::CTRL | policy::META) != 0;
-        if (types || pastes || copies)
+        let clipboard = policy::clipboard(modifiers, &key);
+        let (pastes, copies) = (clipboard == Some(policy::Clipboard::Paste), clipboard == Some(policy::Clipboard::Copy));
+        ensure!(!pastes || self.chat.may_paste(), "nothing was copied in this chat, so there is nothing to paste. Type the text instead");
+        let deletes = policy::key_stakes(&key, false) == Stakes::Ask;
+        if (types || pastes || copies || deletes)
             && let Some((frame, facts)) = self.page(tab).focused().await?
         {
             let site = self.site(tab, &frame);
             if !sends && let Some(reason) = policy::secret_refusal(facts.secret.as_deref(), site.is_local()) {
                 bail!("{reason}");
             }
+            if pastes && !site.is_local() && !self.trusts(&site) && self.agent.learned.in_paste(&site.name) {
+                self.weigh_keys(tab, &site, Stakes::Ask, format!("Paste what was copied into {}", field(&facts))).await?;
+                self.agent.learned.trust(&site.name);
+            }
             if sends || (key.key == " " && !facts.editable) {
                 let action = format!("Press {chord} in {}", field(&facts));
                 self.weigh_keys(tab, &site, policy::enter_stakes(&facts, site.is_local()), action).await?;
+            } else if deletes && !facts.editable {
+                self.weigh_keys(tab, &site, policy::key_stakes(&key, site.is_local()), format!("Press {chord} on the page")).await?;
             }
+        }
+        if copies {
+            self.chat.copied();
         }
         self.show(tab, format!("Pressed {}", clip(chord, 40)), None);
         self.page(tab).press_key(modifiers, &key).await?;
@@ -1141,7 +1182,8 @@ impl Run<'_> {
         let (end, over) = self.aim(tab, to).await?;
         let site = self.site(tab, &end.element.frame);
         let action = format!("Drag {} to {}", quoted(&start.name), quoted(&end.name));
-        let asked = self.weigh(&site, press_stakes(&over, site.is_local()), action).await?;
+        let stakes = policy::drop_stakes(&over.facts, site.is_local()).max(policy::drop_stakes(&over.under, site.is_local()));
+        let asked = self.weigh(&site, stakes, action).await?;
         // Bringing the second into view may have moved the first.
         let (_, first) = self.aim(tab, from).await?;
         let (_, second) = self.aim(tab, to).await?;
@@ -1205,7 +1247,7 @@ impl Run<'_> {
         let site = self.site(tab, &FrameKey { id: tab.root_of(&dialog.session), session: dialog.session.clone(), world: 0 });
         if accept {
             let action = format!("Agree to “{}”", clip(&dialog.message, 120));
-            if self.weigh(&site, policy::agree_stakes(&dialog.message, site.is_local()), action).await? {
+            if self.weigh(&site, policy::agree_stakes(&dialog.message, "", site.is_local()), action).await? {
                 let same = tab.state().dialog.as_ref().is_some_and(|now| now.message == dialog.message && now.session == dialog.session);
                 ensure!(same, "{CHANGED}");
             }
@@ -1276,6 +1318,7 @@ impl Run<'_> {
 
     async fn picture(&mut self, tab: &Arc<Tab>, args: ShotArgs) -> Result<Output> {
         let main = self.page(tab).main_ready().await?;
+        self.agent.learned.page(tab.site_of(&tab.target).map(|site| site.name), []);
         let epoch = tab.state().epoch;
         let mut what = "what is on screen".to_owned();
         let (area, edge, beyond) = if let Some(of) = &args.of {
@@ -1422,7 +1465,13 @@ impl Run<'_> {
             locked(&self.slot.live).hand_over = Some(reason.to_owned());
             self.slot.touch();
             let site = tab.site_of(&tab.target).unwrap_or(Site { name: THIS_COMPUTER.into(), place: Place::Local });
-            let asked = self.permit(Ask::HandOver, &site, reason.to_owned()).await;
+            // The card waits for the user, who may also answer with Stop.
+            let slot = self.slot.clone();
+            let asked = tokio::select! {
+                biased;
+                why = slot.ended() => Err(anyhow!("{why}")),
+                asked = self.permit(Ask::HandOver, &site, reason.to_owned()) => asked,
+            };
             if asked.is_err() {
                 locked(&self.slot.live).hand_over = None;
                 self.slot.touch();

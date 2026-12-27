@@ -368,7 +368,7 @@ pub(super) fn definitions() -> Vec<NativeToolDefinition> {
         },
         NativeToolDefinition {
             name: "koko_browser_act".into(),
-            description: "Browser use: run steps on the open page with real mouse and keyboard input, wait for the page to settle, and report what changed. Put the whole sequence in one call when you know it. Steps that send, publish or delete something on a site may ask the user first. To sign in: type the user name, then {\"ask_password\":\"@6\",\"submit\":true}.".into(),
+            description: "Browser use: run steps on the open page with real mouse and keyboard input, wait for the page to settle, and report what changed. Put the whole sequence in one call when you know it. Steps that send, publish or delete something on a site may ask the user first. On a cookie notice press the most private choice. To sign in: type the user name, then {\"ask_password\":\"@6\",\"submit\":true}.".into(),
             input_schema: object(json!({
                 "steps": { "type": "array", "items": step, "minItems": 1, "maxItems": 20 },
                 "screenshot": { "type": "boolean", "description": "Also return a screenshot after the steps." },

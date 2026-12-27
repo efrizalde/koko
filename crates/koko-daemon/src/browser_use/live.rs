@@ -54,13 +54,13 @@ async fn type_text(page: &Page<'_>, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Give the user control. The agent's running call ends at its next look.
+/// Give the user control. The agent's running call ends at its next look. A Stop stays: only handing back, or a new
+/// message, lets the agent in again.
 pub(super) fn take(slot: &Slot, chat: &Chat) {
     chat.user_drives.store(true, Ordering::Release);
     {
         let mut live = locked(&slot.live);
         live.user_drives = true;
-        live.stopped = false;
         live.interrupts += 1;
         live.action = None;
         live.point = None;
@@ -70,15 +70,27 @@ pub(super) fn take(slot: &Slot, chat: &Chat) {
     slot.touch();
 }
 
-pub(super) fn release(slot: &Slot, chat: &Chat) {
+/// Take control back from the user. `handed_back`: they gave it, and did not just leave.
+pub(super) fn release(slot: &Slot, chat: &Chat, handed_back: bool) {
     chat.user_drives.store(false, Ordering::Release);
-    {
+    let held = {
         let mut live = locked(&slot.live);
         live.user_drives = false;
+        live.stopped &= !handed_back;
         live.hand_over = None;
         live.typing = None;
-    }
+        live.held_button.take()
+    };
+    let_go(chat, held);
     slot.touch();
+}
+
+/// The user left with a mouse button down.
+fn let_go(chat: &Chat, held: Option<(f64, f64, &'static str)>) {
+    if let (Some((x, y, button)), Some(tab)) = (held, chat.active()) {
+        let end = super::page::mouse_event("mouseReleased", x, y, button, 1, 0);
+        chat.engine.cdp.send(Some(&tab.session), "Input.dispatchMouseEvent", end);
+    }
 }
 
 impl BrowserUse {
@@ -142,14 +154,17 @@ impl BrowserUse {
         let slot = self.known_slot(thread_id).context("This chat has no browser open.")?;
         slot.used();
         if command == BrowserCommand::Stop {
-            {
+            let held = {
                 let mut live = locked(&slot.live);
                 live.stopped = true;
                 live.user_drives = false;
                 live.hand_over = None;
+                live.typing = None;
                 live.interrupts += 1;
-            }
+                live.held_button.take()
+            };
             if let Some(chat) = slot.chat() {
+                let_go(&chat, held);
                 chat.user_drives.store(false, Ordering::Release);
                 for tab in chat.tabs() {
                     chat.engine.cdp.send(Some(&tab.session), "Page.stopLoading", json!({}));
@@ -161,7 +176,7 @@ impl BrowserUse {
         let (chat, _) = self.chat(&slot).await?;
         match command {
             BrowserCommand::Take => take(&slot, &chat),
-            BrowserCommand::Release => release(&slot, &chat),
+            BrowserCommand::Release => release(&slot, &chat, true),
             command => {
                 ensure!(locked(&slot.live).user_drives, "Take control first.");
                 self.drive(&slot, &chat, command).await?;
@@ -269,15 +284,15 @@ impl BrowserUse {
                     let count = count.unwrap_or(1).clamp(1, 3);
                     match phase {
                         BrowserPointer::Move => {
-                            let held = locked(&slot.live).held_button;
+                            let held = locked(&slot.live).held_button.is_some();
                             page.mouse("mouseMoved", x, y, if held { button } else { "none" }, 0, 0).await
                         }
                         BrowserPointer::Down => {
-                            locked(&slot.live).held_button = true;
+                            locked(&slot.live).held_button = Some((x, y, button));
                             page.mouse("mousePressed", x, y, button, count, 0).await
                         }
                         BrowserPointer::Up => {
-                            locked(&slot.live).held_button = false;
+                            locked(&slot.live).held_button = None;
                             pressed = true;
                             page.mouse("mouseReleased", x, y, button, count, 0).await
                         }
@@ -295,6 +310,11 @@ impl BrowserUse {
                 }
                 BrowserInput::Key { key } => {
                     let (modifiers, key) = policy::chord(&key)?;
+                    match policy::clipboard(modifiers, &key) {
+                        Some(policy::Clipboard::Paste) if !chat.may_paste() => continue,
+                        Some(policy::Clipboard::Copy) => chat.copied(),
+                        _ => {}
+                    }
                     pressed |= key.key == "Tab" || key.key == "Enter";
                     page.press_key(modifiers, &key).await
                 }
@@ -352,7 +372,8 @@ fn view(slot: &Slot, chat: &Chat, rev: u64) -> BrowserView {
         active: front.map(|tab| tab.id),
         driver: if live.user_drives { BrowserDriver::User } else { BrowserDriver::Agent },
         busy: live.busy,
-        stopped: live.stopped,
+        // While the user drives, the agent is out either way.
+        stopped: live.stopped && !live.user_drives,
         hand_over: live.hand_over.clone(),
         action: live.action.clone(),
         point: live.point,

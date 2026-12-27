@@ -15,7 +15,7 @@ use crate::browser_use::{
     APPROVAL_TOOL, Ask, BrowserUse, CallContext, ConsentGate, ConsentRequest, LOCAL_SITE, PASSWORD_WAIT, SecretAnswer, SecretAsk,
     SecretKind, Workspace,
 };
-use crate::computer::ConsentAnswer;
+use crate::computer::{CONSENT_WAIT, ConsentAnswer};
 
 /// Browser-use consent for one tool call, bound to its owning turn.
 struct BrowserConsent<'a> {
@@ -101,8 +101,8 @@ fn summary(request: &ConsentRequest) -> String {
     }
 }
 
-/// Takes the card for a password down when its call ends first: the user took control, or stopped the browser.
-struct PasswordCard {
+/// Takes a card down when its call ends before it is answered: the user took control, or stopped the browser.
+struct OpenCard {
     orchestrator: Orchestrator,
     thread_id: ThreadId,
     turn_id: TurnId,
@@ -111,7 +111,7 @@ struct PasswordCard {
     open: bool,
 }
 
-impl PasswordCard {
+impl OpenCard {
     async fn close(&mut self, reason: Option<&str>) -> Result<bool> {
         self.open = false;
         let decision = ApprovalDecision::Deny { reason: reason.map(str::to_owned) };
@@ -119,7 +119,7 @@ impl PasswordCard {
     }
 }
 
-impl Drop for PasswordCard {
+impl Drop for OpenCard {
     fn drop(&mut self) {
         if !self.open {
             return;
@@ -129,7 +129,7 @@ impl Drop for PasswordCard {
         tokio::spawn(async move {
             let taken = ApprovalDecision::Deny { reason: None };
             if let Err(error) = orchestrator.finish_daemon_card(thread_id, turn_id, &live, card, taken).await {
-                tracing::debug!(%thread_id, %error, "could not take a password card down");
+                tracing::debug!(%thread_id, %error, "could not take a browser card down");
             }
         });
     }
@@ -186,7 +186,16 @@ impl Orchestrator {
         let input = json!({ "ask": ask, "site": request.site, "on_network": request.on_network, "action": request.action });
         let key = if request.ask == Ask::HandOver { format!("{HAND_OVER_KEY}{}", request.key) } else { format!("browser:{}", request.key) };
         let summary = summary(&request);
-        let (_, answer) = self.ask_daemon_approval(thread_id, turn_id, live, key, APPROVAL_TOOL, input, summary, None).await?;
+        let (card, mut decision) = self.open_daemon_card(thread_id, turn_id, live, key, APPROVAL_TOOL, input, summary, None).await?;
+        let mut open = OpenCard { orchestrator: self.clone(), thread_id, turn_id, live: live.clone(), card, open: true };
+        let answer = tokio::time::timeout(CONSENT_WAIT, decision.wait_for(Option::is_some)).await;
+        // A card nobody answered yet stays for the same call made again.
+        open.open = false;
+        let answer = match answer {
+            Ok(Ok(decision)) => decision.clone().map_or(DaemonAnswer::Pending, DaemonAnswer::Decided),
+            Ok(Err(_)) => DaemonAnswer::TurnEnded,
+            Err(_) => DaemonAnswer::Pending,
+        };
         Ok(match answer {
             DaemonAnswer::Decided(ApprovalDecision::AllowAlways) => ConsentAnswer::Session,
             DaemonAnswer::Decided(ApprovalDecision::Submit { response })
@@ -242,7 +251,7 @@ impl Orchestrator {
         let key = format!("browser-password:{}", uuid::Uuid::now_v7());
         let (card, mut decision) =
             self.open_daemon_card(thread_id, turn_id, live, key, PROMPT_REQUEST_TOOL, serde_json::to_value(input)?, summary, None).await?;
-        let mut open = PasswordCard { orchestrator: self.clone(), thread_id, turn_id, live: live.clone(), card, open: true };
+        let mut open = OpenCard { orchestrator: self.clone(), thread_id, turn_id, live: live.clone(), card, open: true };
         let answer = match tokio::time::timeout(PASSWORD_WAIT, super::request_tools::wait_decision(&mut decision)).await {
             Ok(answer) => answer,
             // An answer given in the same instant stands.

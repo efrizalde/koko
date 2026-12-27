@@ -225,12 +225,12 @@ Turn on **Settings › Browser use**, or run `koko browser on`, and agents get a
 - **Watch.** While an agent uses the browser, a live view shows the page and each step in the corner of the chat. Open it larger to see the tabs and the address.
 - **Sign in.** When a page needs a password or a one-time code, a card asks you for it, like the one for `sudo`. It names the site it goes to, and Koko types it into the page for you. The agent only learns that the field was filled: Koko keeps the value out of its text, pictures and steps, and never saves it. You can also cancel, or take control and sign in yourself.
 - **Step in.** Take control to click, type and scroll yourself, then hand it back. Card details and payments are always yours: the agent asks you to take over for them.
-- **Stop.** Stop ends the running step and keeps the agent out of the browser until your next message.
+- **Stop.** Stop ends the running step and keeps the agent out of the browser until your next message, or until you take control and hand it back.
 
 | Permission mode | When the agent asks |
 | :--- | :--- |
 | Supervised, Accept edits | The first time a chat opens a site, and whenever Approve for me asks |
-| Approve for me | Before a step that sends, publishes or deletes something, before giving a site a file, and before opening an address on your network |
+| Approve for me | Before a step that sends, publishes or deletes something or that Koko cannot read, before giving a site a file or a long text from another site, and before opening an address on your network |
 | Full access | Never |
 
 Pages on your own computer count as one site. **Always allow** on a card adds the site to the list in Settings, where you can also block sites. The browser has none of your sign-ins, and forgets its own when the chat's browser is closed or Koko restarts. After a restart the chat's tabs open again, signed out. [Pals](#koko-pals) use it too, each with its own switch. See [what pages can never do](SECURITY.md#pages-in-the-agents-browser).

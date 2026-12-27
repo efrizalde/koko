@@ -94,7 +94,7 @@
     if (el.isContentEditable && !el.parentElement?.isContentEditable) return "textbox";
     return null;
   };
-  const textOf = (el, max = 200) => {
+  const textOf = (el, max = 200, all = false) => {
     let out = "";
     const walk = (node) => {
       if (out.length > max * 2) return;
@@ -102,7 +102,7 @@
       if (node.nodeType !== 1) return;
       const tag = node.tagName;
       if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") return;
-      if (attr(node, "aria-hidden") === "true") return;
+      if (!all && attr(node, "aria-hidden") === "true") return;
       if (tag === "IMG" || attr(node, "role") === "img") { out += " " + (attr(node, "alt") || attr(node, "aria-label") || "") + " "; return; }
       if (tag === "svg" || tag === "SVG") { out += " " + (node.querySelector("title")?.textContent || attr(node, "aria-label") || "") + " "; return; }
       if (node !== el && !visible(node)) return;
@@ -189,7 +189,7 @@
       if (value !== null && value !== "" && value !== name) row.v = value;
       if (states.length) row.s = states;
       if (role === "heading") row.l = Number(attr(el, "aria-level") || el.tagName[1]) || 2;
-      if (role === "link" && el.href) row.h = el.href.length > 300 ? el.href.slice(0, 300) + "…" : el.href;
+      if (role === "link" && el.href) row.h = el.href.length > 1000 ? el.href.slice(0, 1000) + "…" : el.href;
       if (el instanceof HTMLSelectElement) row.o = [...el.options].slice(0, 12).map((o) => clean(o.label || o.text, 40)), row.c = el.options.length;
       if (secretKind(el)) row.x = secretKind(el);
       if (modal) row.m = true;
@@ -351,27 +351,67 @@
   // ---- acting ----
   const describe = (el, extra) => ({ role: roleOf(el) || el.tagName.toLowerCase(), name: nameOf(el, roleOf(el)), ...extra });
   const SHOWN_CARD = "input[autocomplete*='cc-' i]";
+  const SENDS = ["submit", "image"];
+  const unescaped = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
+  // A link that opens an address and does nothing else, as far as its markup tells. A place on this page counts when it is there.
+  const opens = (el) => {
+    if (!(el instanceof HTMLAnchorElement) || !/^https?:$/.test(el.protocol)) return false;
+    if (["onclick", "data-method", "data-turbo-method", "data-confirm", "data-remote"].some((name) => el.hasAttribute(name))) return false;
+    if (!el.href.includes("#") || el.href.split("#")[0] !== location.href.split("#")[0]) return true;
+    const place = unescaped(el.hash.slice(1));
+    return !!place && !!(document.getElementById(place) || document.getElementsByName(place)[0]);
+  };
+  // A plain box that acts like a button. What lies in a label works its field instead.
+  const drawn = (el) => !el.closest("label") && (getComputedStyle(el).cursor === "pointer" || el.hasAttribute("onclick") || (el.hasAttribute("tabindex") && el.tabIndex >= 0));
+  // The control a place belongs to: the nearest real one around it, or the widest drawn one that still reads as a label.
+  const controlOf = (el) => {
+    let box = null;
+    for (let n = el; n && n !== document.body; n = n.parentElement || n.getRootNode().host) {
+      const role = roleOf(n);
+      if (role && CONTROLS.has(role)) return box && (role === "gridcell" || role === "treeitem") ? box : n;
+      if (drawn(n) && textOf(n, 61).length <= 60) box = n;
+    }
+    // Text of a label works its field.
+    return box || el.closest("label")?.control || el;
+  };
+  // A notice about cookies: a panel that floats over the page, or a frame of its own, with nothing to fill in.
+  const COOKIES = /cookie|куки|クッキー|쿠키|คุกกี้|ملفات تعريف الارتباط|कुकी/i;
+  const inCookies = (el) => {
+    for (let n = el.parentElement || el.getRootNode().host; n; n = n.parentElement || n.getRootNode().host) {
+      const floats = n === document.body ? window !== top : ["fixed", "sticky"].includes(getComputedStyle(n).position) || /^(alert)?dialog$/.test(attr(n, "role") || "") || n.tagName === "DIALOG";
+      if (!floats) continue;
+      const says = textOf(n, 4000);
+      return says.length > 60 && says.length < 4000 && COOKIES.test(says) && !n.querySelector("textarea,select,input:not([type=checkbox],[type=radio],[type=hidden],[type=button],[type=submit])");
+    }
+    return false;
+  };
   // What a gesture on this element can set off. Facts are only ever added; what cannot be told is left for the caller to
   // treat as the sensitive case.
   const facts = (id) => {
     const el = id ? get(id) : deepActive();
     if (!el) return null;
-    const hit = el.closest("a[href],button,input,select,textarea,summary,[role]") || el;
+    const hit = controlOf(el);
     const button = hit instanceof HTMLButtonElement || (hit instanceof HTMLInputElement && ["submit", "image", "button"].includes(hit.type));
     const form = hit.form || hit.closest("form");
     const fields = [...(form || document).querySelectorAll("input,textarea")].filter((f) => visible(f));
+    const role = roleOf(hit) || (drawn(hit) ? "clickable" : hit.tagName.toLowerCase());
     const type = hit instanceof HTMLButtonElement || hit instanceof HTMLInputElement ? hit.type : "";
+    const words = textOf(hit, 160), all = textOf(hit, 160, true);
+    const sends = form && [...form.querySelectorAll("button,input"), ...form.elements].find((f) => f.form === form && SENDS.includes(f.type));
+    const cardHere = fields.some((f) => secretKind(f) === "card");
     return describe(hit, {
-      words: textOf(hit, 160),
-      tag: hit.tagName, type, href: hit instanceof HTMLAnchorElement ? hit.href : null, button,
-      submits: !!form && (type === "submit" || type === "image"),
+      role, words, drawn: all === words ? "" : all, lang: hit.closest("[lang]")?.lang || document.documentElement.lang || "",
+      tag: hit.tagName, opens: opens(hit), button,
+      submits: !!form && SENDS.includes(type),
+      default: sends && !sends.disabled ? [nameOf(sends, "button"), textOf(sends, 160, true)] : null,
       form: !!form, method: form ? (type === "submit" && attr(hit, "formmethod")) || attr(form, "method") || "get" : null,
-      search: !!form && (form.getAttribute("role") === "search" || !!form.querySelector("input[type=search]")),
+      search: !!form && !cardHere && (form.getAttribute("role") === "search" || !!form.querySelector("input[type=search]")),
       secret: secretKind(el), editable: el.isContentEditable || el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !["button", "submit", "reset", "checkbox", "radio", "file", "image", "range", "color"].includes(el.type)),
-      password: fields.some((f) => secretKind(f) === "password" || secretKind(f) === "code"),
-      card: fields.some((f) => secretKind(f) === "card") || [...document.querySelectorAll(SHOWN_CARD)].some(visible),
+      password: fields.some((f) => (form || !f.form) && (secretKind(f) === "password" || secretKind(f) === "code")),
+      card: cardHere || [...document.querySelectorAll(SHOWN_CARD)].some(visible),
+      cookies: button && inCookies(hit),
       multiline: el instanceof HTMLTextAreaElement || el.isContentEditable, disabled: !!el.disabled || attr(el, "aria-disabled") === "true",
-      checked: el.checked ?? attr(hit, "aria-checked") === "true", file: el instanceof HTMLInputElement && el.type === "file", multiple: !!el.multiple, select: el instanceof HTMLSelectElement,
+      checked: hit.checked ?? attr(hit, "aria-checked") === "true", file: el instanceof HTMLInputElement && el.type === "file", multiple: !!el.multiple, select: el instanceof HTMLSelectElement,
     });
   };
   const frame = () => new Promise((done) => { let hit = false; const go = () => { if (!hit) { hit = true; done(); } }; requestAnimationFrame(go); setTimeout(go, 50); });

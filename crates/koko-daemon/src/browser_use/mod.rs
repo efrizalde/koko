@@ -18,6 +18,7 @@ mod digest;
 mod engine;
 mod guard;
 mod keep;
+mod leaks;
 mod live;
 #[cfg(test)]
 mod live_tests;
@@ -27,6 +28,7 @@ mod secret;
 #[cfg(test)]
 mod testing;
 mod tools;
+mod words;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -214,8 +216,8 @@ struct Live {
     watched: Option<Instant>,
     /// Picture sizes the views watching now asked for, and when.
     edges: Vec<(u32, Instant)>,
-    /// A mouse button the user holds down.
-    held_button: bool,
+    /// A mouse button the user holds down: where, and which.
+    held_button: Option<(f64, f64, &'static str)>,
 }
 
 #[derive(Default)]
@@ -238,6 +240,8 @@ struct Agent {
     progress: Vec<String>,
     /// The last results were not confirmed: the same step again and again gets an end.
     repeats: Vec<String>,
+    /// What was read where, and what may not be carried on from there unasked.
+    learned: leaks::Learned,
     /// Passwords and codes the user typed: where, how often in a row, and when last.
     typed: HashMap<(String, SecretKind, String), (u32, Instant)>,
 }
@@ -276,6 +280,25 @@ impl Slot {
     async fn interrupted(&self, since: u64) {
         let mut changes = self.changed.subscribe();
         while locked(&self.live).interrupts == since {
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// Resolves once the user stops the agent or the browser closes, with what to tell the agent.
+    async fn ended(&self) -> &'static str {
+        let mut changes = self.changed.subscribe();
+        loop {
+            {
+                let live = locked(&self.live);
+                if live.closed {
+                    return CLOSED;
+                }
+                if live.stopped {
+                    return STOPPED;
+                }
+            }
             if changes.changed().await.is_err() {
                 std::future::pending::<()>().await;
             }
@@ -753,7 +776,8 @@ impl BrowserUse {
                         live.user_drives && live.watched.is_none_or(|at| at.elapsed() > browser.inner.idle_chat)
                     };
                     if left {
-                        live::release(&slot, &chat);
+                        // Leaving is not handing back: a Stop from before stays.
+                        live::release(&slot, &chat, false);
                     }
                     let idle = locked(&slot.last_used).elapsed() > browser.inner.idle_chat && slot.agent.try_lock().is_ok();
                     if idle { browser.put_away(&slot).await } else { open += 1 }
@@ -1007,6 +1031,20 @@ impl Run<'_> {
         if ask == Ask::Site {
             self.chat.grant(site);
         }
+        Ok(())
+    }
+
+    /// The user said yes to this site for more than one step, so it may be told things too.
+    fn trusts(&self, site: &Site) -> bool {
+        self.ctx.permission_mode == PermissionMode::FullAccess || self.chat.allows(site)
+    }
+
+    /// An address the agent made up can carry what it read elsewhere: the user sees it first.
+    async fn permit_address(&mut self, url: &Url) -> Result<()> {
+        let Some(site) = Site::of(url).filter(|site| !site.is_local() && !self.trusts(site)) else { return Ok(()) };
+        let Some(carried) = self.agent.learned.in_address(&site.name, url) else { return Ok(()) };
+        self.permit(Ask::Act, &site, format!("Open an address that carries “{}”", engine::clip(&carried, 120))).await?;
+        self.agent.learned.trust(&site.name);
         Ok(())
     }
 

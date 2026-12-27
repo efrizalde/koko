@@ -159,8 +159,8 @@ pub(super) struct Reach {
     pub files: Option<(u16, &'static str)>,
     /// A page from outside was opened: what asks for an inside address has to be told apart from now on.
     pub outside: bool,
-    /// A page of this computer is open in some tab.
-    pub local_open: bool,
+    /// Where the pages of the tabs come from, one that is about to open included.
+    pub open: HashSet<Place>,
     refusals: VecDeque<String>,
 }
 
@@ -501,13 +501,17 @@ async fn serve(mut client: TcpStream, reach: &SharedReach, upstream: Option<&Ups
         client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
         let mut rest = rest;
         if inside && locked(reach).outside {
-            // A plain socket says who opened it in its first lines. An encrypted one does not, so it needs a page of
-            // this computer to be open.
+            // A plain socket says who opened it in its first lines. An encrypted one does not, so it needs a page to
+            // be open that may ask for this place.
             while rest.is_empty() {
                 ensure!(tokio::time::timeout(HEAD_TIMEOUT, client.read_buf(&mut rest)).await?? > 0, "the connection closed early");
             }
             let refused = if rest[0] == 0x16 {
-                (!locked(reach).local_open).then(|| format!("a page asked for {host}, an address on this computer or its network"))
+                locked(reach)
+                    .open
+                    .iter()
+                    .all(|from| from.is_outside_of(place))
+                    .then(|| format!("a page asked for {host}, an address on this computer or its network"))
             } else {
                 while !rest.windows(4).any(|window| window == b"\r\n\r\n") {
                     ensure!(rest.len() < MAX_HEAD, "the message head is too long");
@@ -784,6 +788,30 @@ mod tests {
         let mut byte = [0; 1];
         let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel closes with its guard");
         assert!(matches!(ended, Ok(0) | Err(_)));
+    }
+
+    /// An encrypted connection names nobody, so it goes by the pages that are open: a device on the network, or a page
+    /// of this computer, opens over https after the internet was seen, and a page of the internet alone reaches neither.
+    #[tokio::test]
+    async fn an_encrypted_way_in_needs_a_page_from_inside() {
+        let (port, _) = origin().await;
+        for (open, passes) in
+            [(vec![Place::Public], false), (vec![Place::Public, Place::Private], false), (vec![Place::Public, Place::Local], true)]
+        {
+            let reach = SharedReach::default();
+            locked(&reach).outside = true;
+            locked(&reach).open = open.iter().copied().collect();
+            let guard = Guard::start_with(reach.clone(), None).await.unwrap();
+            let mut stream = TcpStream::connect(("127.0.0.1", guard.port)).await.unwrap();
+            stream.write_all(format!("CONNECT localhost:{port} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes()).await.unwrap();
+            read_head(&mut stream).await.unwrap();
+            // The first byte of a TLS greeting; the server here answers the rest as plain text.
+            stream.write_all(b"\x16 / HTTP/1.1\r\n\r\n").await.unwrap();
+            let (head, _) = read_head(&mut stream).await.unwrap();
+            assert_eq!(head.contains("200 OK"), passes, "{open:?}: {head}");
+            assert_eq!(locked(&reach).take_refusals().is_empty(), passes);
+        }
+        assert!(!Place::Private.is_outside_of(Place::Private), "a device on the network opens its own pages");
     }
 
     #[test]

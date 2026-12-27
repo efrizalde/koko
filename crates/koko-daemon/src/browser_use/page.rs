@@ -31,6 +31,40 @@ impl std::fmt::Display for DialogOpen {
 
 impl std::error::Error for DialogOpen {}
 
+pub(super) fn mouse_event(kind: &str, x: f64, y: f64, button: &str, count: u8, modifiers: u8) -> Value {
+    let buttons = match (kind, button) {
+        ("mouseReleased", _) | (_, "none") => 0,
+        (_, "right") => 2,
+        (_, "middle") => 4,
+        _ => 1,
+    };
+    json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": count, "modifiers": modifiers, "pointerType": "mouse" })
+}
+
+/// A mouse button or a key that is down.
+struct Held<'a> {
+    page: Page<'a>,
+    method: &'static str,
+    end: Option<Value>,
+}
+
+impl Held<'_> {
+    async fn let_go(mut self) -> Result<()> {
+        let Some(end) = self.end.clone() else { return Ok(()) };
+        let done = self.page.call(self.method, end).await.map(drop);
+        self.end = None;
+        done
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(end) = self.end.take() {
+            self.page.cdp.send(Some(&self.page.tab.session), self.method, end);
+        }
+    }
+}
+
 /// Where a press lands, in the tab's own coordinates.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Aim {
@@ -405,23 +439,23 @@ impl<'a> Page<'a> {
     // ---- input ----
 
     pub(super) async fn mouse(&self, kind: &str, x: f64, y: f64, button: &str, count: u8, modifiers: u8) -> Result<()> {
-        let buttons = match (kind, button) {
-            ("mouseReleased", _) | (_, "none") => 0,
-            (_, "right") => 2,
-            (_, "middle") => 4,
-            _ => 1,
-        };
-        let params = json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": count, "modifiers": modifiers, "pointerType": "mouse" });
-        self.call("Input.dispatchMouseEvent", params).await.map(drop)
+        self.call("Input.dispatchMouseEvent", mouse_event(kind, x, y, button, count, modifiers)).await.map(drop)
     }
 
     pub(super) async fn click(&self, x: f64, y: f64, button: &str, count: u8, modifiers: u8) -> Result<()> {
         self.mouse("mouseMoved", x, y, "none", 0, modifiers).await?;
         for press in 1..=count.max(1) {
+            let held = self.hold("Input.dispatchMouseEvent", mouse_event("mouseReleased", x, y, button, press, modifiers));
             self.mouse("mousePressed", x, y, button, press, modifiers).await?;
-            self.mouse("mouseReleased", x, y, button, press, modifiers).await?;
+            held.let_go().await?;
         }
         Ok(())
+    }
+
+    /// What ends a press that is about to begin. It is sent even when the call is cut short in between, so the user
+    /// never takes over a page with a button or a key held down.
+    fn hold(&self, method: &'static str, end: Value) -> Held<'_> {
+        Held { page: Page { tab: self.tab, cdp: self.cdp }, method, end: Some(end) }
     }
 
     pub(super) async fn press_key(&self, modifiers: u8, key: &Key) -> Result<()> {
@@ -435,13 +469,10 @@ impl<'a> Page<'a> {
         if let Some(command) = policy::edit_command(modifiers, key) {
             down["commands"] = json!([command]);
         }
+        let up = json!({ "type": "keyUp", "key": key.key, "code": key.code, "windowsVirtualKeyCode": key.vk, "modifiers": modifiers });
+        let held = self.hold("Input.dispatchKeyEvent", up);
         self.call("Input.dispatchKeyEvent", down).await?;
-        self.call(
-            "Input.dispatchKeyEvent",
-            json!({ "type": "keyUp", "key": key.key, "code": key.code, "windowsVirtualKeyCode": key.vk, "modifiers": modifiers }),
-        )
-        .await
-        .map(drop)
+        held.let_go().await
     }
 
     /// Put text in at once, as a paste or an input method would.
@@ -470,14 +501,16 @@ impl<'a> Page<'a> {
     /// Drag from one place to another. Pages that use the browser's own drag and drop get its events too.
     pub(super) async fn drag(&self, from: (f64, f64), to: (f64, f64)) -> Result<()> {
         self.tab.state().drag = None;
+        // Off again however this ends: the user's own drags belong to the page.
+        let _off = self.hold("Input.setInterceptDrags", json!({ "enabled": false }));
         self.call("Input.setInterceptDrags", json!({ "enabled": true })).await?;
-        let done = self.drag_steps(from, to).await;
-        self.cdp.send(Some(&self.tab.session), "Input.setInterceptDrags", json!({ "enabled": false }));
-        done
+        self.drag_steps(from, to).await
     }
 
     async fn drag_steps(&self, from: (f64, f64), to: (f64, f64)) -> Result<()> {
         self.mouse("mouseMoved", from.0, from.1, "none", 0, 0).await?;
+        // Cut short, it lets go where it began, which drops nothing anywhere.
+        let mut held = self.hold("Input.dispatchMouseEvent", mouse_event("mouseReleased", from.0, from.1, "left", 1, 0));
         self.mouse("mousePressed", from.0, from.1, "left", 1, 0).await?;
         const STEPS: u32 = 8;
         for step in 1..=STEPS {
@@ -498,7 +531,8 @@ impl<'a> Page<'a> {
                 self.drag_event(kind, to.0, to.1, &data).await?;
             }
         }
-        self.mouse("mouseReleased", to.0, to.1, "left", 1, 0).await
+        held.end = Some(mouse_event("mouseReleased", to.0, to.1, "left", 1, 0));
+        held.let_go().await
     }
 
     async fn drag_event(&self, kind: &str, x: f64, y: f64, data: &Value) -> Result<()> {
