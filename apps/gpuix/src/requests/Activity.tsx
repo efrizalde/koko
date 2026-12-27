@@ -2,7 +2,7 @@ import { AttentionDot } from '../icons.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { observeElementBounds } from '../native/layout.ts'
-import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PermissionMode, RuntimeTask, Thread, ThreadMessageRecord, ThreadTargetState } from '../../../../packages/koko-client/src/types.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { heldHeadline, messageSenderName, plainLine, purposeLabel } from '../../../../packages/koko-client/src/delegations.ts'
@@ -27,6 +27,9 @@ import { Collapse, Rise } from '../motion/kit.tsx'
 import { reportError } from '../transcript/store.ts'
 import { useTheme } from '../ui.tsx'
 import { PanelEnter, PanelPresence } from './Panel.tsx'
+import { heldMessageBusyAction, heldMessageError, heldMessageKey, heldMessageScope, heldMessageSpokenEntries, offerHeldMessageAsk, offerHeldMessageBusy, offerHeldMessageDone, offerHeldMessageError, subscribeHeldMessageSpoken } from './heldMessageSpoken.ts'
+import { useHeldMessageSpoken } from './useHeldMessageSpoken.ts'
+import { machineHub } from '../machines/index.ts'
 
 /** Pending permission mode that differs from the current thread mode (or targets another agent/account). */
 export function pendingPermissionMode(
@@ -111,6 +114,11 @@ export function ActivityPanels({ threadId, data }: { threadId: string; data: Ret
   if (pendingMode) shownModeRef.current = { threadId, mode: pendingMode }
   const shownMode = pendingMode ?? (shownModeRef.current?.threadId === threadId ? shownModeRef.current.mode : null)
   const machineId = data.machineId ?? (thread?.id === threadId ? (thread as { machineId?: string }).machineId : undefined) ?? machineOfThreadId(threadId)
+  // This computer keys as local whether or not a pane names its machine id.
+  let localMachineId: string | undefined
+  try { localMachineId = machineHub().localMachineId } catch { localMachineId = undefined }
+  const heldMachineId = machineId && machineId !== localMachineId ? machineId : undefined
+  const heldSpoken = useHeldMessageSpoken(heldMessageScope(heldMachineId, threadId))
   const [busy, setBusy] = useState<'apply' | 'cancel' | null>(null)
   const runPermissionAction = (kind: 'apply' | 'cancel', errorTitle: string, run: (client: ReturnType<typeof requireThreadClient>) => Promise<unknown>) => {
     setBusy(kind)
@@ -129,6 +137,7 @@ export function ActivityPanels({ threadId, data }: { threadId: string; data: Ret
     runPermissionAction('cancel', 'Unable to cancel permission change', client => client.call('threads.update', { thread_id: threadId, permission_mode: effectiveMode }))
   }
   return <>
+    <div testId="held-message-announcer" role="status" aria-live="polite" aria-label={heldSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <PanelPresence show={!!pendingMode}><PanelEnter><ActivityBody testId="permission-change-panel"><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <Para color={t.textSecondary} size={12} style={{ flexGrow: 1 }}>{`${changed ? 'Selected agent uses' : 'Permissions change to'} ${shownMode === 'full-access' ? 'Full access' : shownMode} ${changed ? 'with your next message.' : 'after this turn.'}`}</Para>
       {!changed && <Button variant="primary" size="sm" testId="permission-apply" disabled={busy !== null} onClick={applyPending}>Stop and apply now</Button>}
@@ -148,7 +157,7 @@ export function ActivityPanels({ threadId, data }: { threadId: string; data: Ret
     </div></ActivityBody></PanelEnter></PanelPresence>
     <PanelPresence show={!!target?.quota_limited && !!thread}>{thread && <LimitRecovery thread={thread} />}</PanelPresence>
     <PanelPresence show={!!away && !!thread}>{thread && away && <AccountAwayCard thread={thread} away={away} />}</PanelPresence>
-    <PanelPresence show={held.length > 0}><PanelEnter><HeldMessages messages={held} onDone={id => setHeld(items => items.filter(m => m.id !== id))} /></PanelEnter></PanelPresence>
+    <PanelPresence show={held.length > 0}><PanelEnter><HeldMessages messages={held} machineId={heldMachineId} onDone={id => setHeld(items => items.filter(m => m.id !== id))} /></PanelEnter></PanelPresence>
   </>
 }
 
@@ -167,25 +176,40 @@ export async function stopRuntimeTask(task: RuntimeTask): Promise<boolean> {
 }
 // Measure visible rows so a short card has no blank tail; long held-message
 // lists still mount only the rows inside the capped viewport.
-function HeldMessages({ messages, onDone }: { messages: ThreadMessageRecord[]; onDone: (id: string) => void }) {
+function HeldMessages({ messages, machineId, onDone }: { messages: ThreadMessageRecord[]; machineId?: string; onDone: (id: string) => void }) {
   const [heights, setHeights] = useState<Record<string, number>>({})
   const measure = useCallback((id: string, height: number) => setHeights(previous => previous[id] === height ? previous : { ...previous, [id]: height }), [])
   // A row enters once, and only if it arrived after the panel first showed: rows there at the start, and rows a scroll brings back, paint plainly.
   const seen = useRef<Set<string> | null>(null)
   seen.current ??= new Set(messages.map(message => message.id))
-  return <virtual-list testId="held-messages-panel" style={{ width: '100%', height: Math.min(256, messages.reduce((total, message) => total + (heights[message.id] ?? 56), 0)) }}>{messages.map(message => <MeasuredHeldRow key={message.id} message={message} seen={seen.current!} onDone={() => onDone(message.id)} onHeight={measure} />)}</virtual-list>
+  return <virtual-list testId="held-messages-panel" style={{ width: '100%', height: Math.min(256, messages.reduce((total, message) => total + (heights[message.id] ?? 56), 0)) }}>{messages.map(message => <MeasuredHeldRow key={message.id} message={message} machineId={machineId} seen={seen.current!} onDone={() => onDone(message.id)} onHeight={measure} />)}</virtual-list>
 }
-function MeasuredHeldRow({ message, seen, onDone, onHeight }: { message: ThreadMessageRecord; seen: Set<string>; onDone: () => void; onHeight: (id: string, height: number) => void }) {
+function MeasuredHeldRow({ message, machineId, seen, onDone, onHeight }: { message: ThreadMessageRecord; machineId?: string; seen: Set<string>; onDone: () => void; onHeight: (id: string, height: number) => void }) {
   const renderer = useGpuixRequired(), ref = useRef<PublicInstance>(null)
   const [play] = useState(() => !seen.has(message.id))
   useEffect(() => { seen.add(message.id) }, [seen, message.id])
   useEffect(() => ref.current ? observeElementBounds(renderer, ref.current.id, event => { if (event.rect) onHeight(message.id, Math.ceil(event.rect.height)) }) : undefined, [renderer, message.id, onHeight])
-  return <div ref={ref} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}><Rise kind="row" play={play}><HeldRow message={message} onDone={onDone} /></Rise></div>
+  return <div ref={ref} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}><Rise kind="row" play={play}><HeldRow message={message} machineId={machineId} announceAsk={play} onDone={onDone} /></Rise></div>
 }
-const HeldRow = memo(function HeldRow({ message, onDone }: { message: ThreadMessageRecord; onDone: () => void }) {
-  const t = useTheme(); const [expanded, setExpanded] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
+const HeldRow = memo(function HeldRow({ message, machineId, announceAsk, onDone }: { message: ThreadMessageRecord; machineId?: string; announceAsk: boolean; onDone: () => void }) {
+  const t = useTheme(); const [expanded, setExpanded] = useState(false)
   const sender = useApp(s => s.threads.find(t => t.id === message.from_thread_id)?.title)
   const name = messageSenderName({ from_thread_id: message.from_thread_id, from_title: sender ?? '' })
-  const act = async (deliver: boolean) => { setBusy(true); setError(''); try { await requireThreadClient(message.to_thread_id).call(deliver ? 'threads.messages.deliver' : 'threads.messages.dismiss', { message_id: message.id }); onDone() } catch(e) { setError(awaySentence(e) ?? problemSentence(e, { action: deliver ? 'deliver the message' : 'dismiss the message' })); setBusy(false) } }
-  return <ActivityBody testId={`held-message-${message.id}`}><div style={{ display: 'flex', gap: 8 }}><AttentionDot variant={t.variant} slot={14} testId={`held-attention-${message.id}`} /><div onClick={() => setExpanded(!expanded)} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, cursor: 'pointer' }}><Para color={t.text} size={12} weight={500}>{heldHeadline(name, message.purpose)}</Para><Para color={muted(t)} size={12} style={{ lineClamp: expanded ? 8 : 2 }}>{expanded ? message.body : plainLine(message.body, 200)}</Para><Collapse open={expanded}><Para color={muted(t)} size={11}>{`${purposeLabel(message.purpose)}${message.held_reason ? ` · ${message.held_reason}` : ''}`}</Para></Collapse></div><Button variant="ghost" size="sm" testId={`held-dismiss-${message.id}`} disabled={busy} onClick={() => void act(false)}>Dismiss</Button><Button variant="primary" size="sm" testId={`held-deliver-${message.id}`} disabled={busy} onClick={() => void act(true)}>Deliver</Button></div>{error && <Para color={t.red} size={11}>{error}</Para>}</ActivityBody>
+  const headline = heldHeadline(name, message.purpose)
+  const key = heldMessageKey(machineId, message.to_thread_id, message.id)
+  useSyncExternalStore(subscribeHeldMessageSpoken, heldMessageSpokenEntries, heldMessageSpokenEntries)
+  const busy = heldMessageBusyAction(key) !== null
+  const error = heldMessageError(key)
+  // Only a live arrival speaks. Rows already there on open stay silent,
+  // and the shared store claims the line once across panes.
+  useEffect(() => { if (announceAsk) offerHeldMessageAsk(key, `${headline}. ${purposeLabel(message.purpose)}. Dismiss or Deliver.`) }, [announceAsk, key, headline, message.purpose])
+  const act = async (deliver: boolean) => {
+    if (!offerHeldMessageBusy(key, deliver ? 'deliver' : 'dismiss', deliver ? 'Delivering message.' : 'Dismissing message.')) return
+    try {
+      await requireThreadClient(message.to_thread_id, machineId).call(deliver ? 'threads.messages.deliver' : 'threads.messages.dismiss', { message_id: message.id })
+      offerHeldMessageDone(key, deliver ? 'Message delivered.' : 'Message dismissed.')
+      onDone()
+    } catch(e) { offerHeldMessageError(key, awaySentence(e) ?? problemSentence(e, { action: deliver ? 'deliver the message' : 'dismiss the message' })) }
+  }
+  return <ActivityBody testId={`held-message-${message.id}`}><div style={{ display: 'flex', gap: 8 }}><AttentionDot variant={t.variant} slot={14} testId={`held-attention-${message.id}`} /><div role="button" tabIndex={0} aria-expanded={expanded} aria-label={`${headline}. ${expanded ? 'Show less' : 'Show more'}`} onClick={() => setExpanded(!expanded)} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setExpanded(!expanded) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, cursor: 'pointer' }}><Para color={t.text} size={12} weight={500}>{headline}</Para><Para color={muted(t)} size={12} style={{ lineClamp: expanded ? 8 : 2 }}>{expanded ? message.body : plainLine(message.body, 200)}</Para><Collapse open={expanded}><Para color={muted(t)} size={11}>{`${purposeLabel(message.purpose)}${message.held_reason ? ` · ${message.held_reason}` : ''}`}</Para></Collapse></div><Button variant="ghost" size="sm" testId={`held-dismiss-${message.id}`} disabled={busy} onClick={() => void act(false)}>Dismiss</Button><Button variant="primary" size="sm" testId={`held-deliver-${message.id}`} disabled={busy} onClick={() => void act(true)}>Deliver</Button></div>{error && <Para color={t.red} size={11}>{error}</Para>}</ActivityBody>
 })
