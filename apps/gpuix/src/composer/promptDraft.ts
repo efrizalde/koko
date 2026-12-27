@@ -57,6 +57,13 @@ export interface AttachmentSeed {
   media_type: string
   size: number
   label: string
+  /**
+   * The upload belongs to the thread this prompt came from, not to this
+   * draft. Removing it, clearing the draft, or editing the queued message
+   * drops only the draft reference and never deletes the file. Absent on a
+   * fresh attachment the person added in this draft.
+   */
+  borrowed?: boolean
 }
 
 /** Image bytes a sent prompt carried inline (or in the media store): they upload again when the draft loads. */
@@ -158,7 +165,7 @@ export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
           const prefix = part.media_type.startsWith('image/') ? 'image' : part.media_type.startsWith('audio/') ? 'audio' : 'file'
           if (token.startsWith(prefix) || (prefix === 'file' && token.startsWith('pasted') && part.name.startsWith('pasted-text'))) labels.set(part.asset_id, token)
         }
-        if (!seeds.some((s) => s.asset_id === part.asset_id)) seeds.push({ asset_id: part.asset_id, name: part.name, media_type: part.media_type, size: part.size })
+        if (!seeds.some((s) => s.asset_id === part.asset_id)) seeds.push({ asset_id: part.asset_id, name: part.name, media_type: part.media_type, size: part.size, borrowed: true })
         break
       case 'image':
         if (imageLabel) imageLabels.add(imageLabel)

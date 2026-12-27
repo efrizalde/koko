@@ -22,15 +22,17 @@ import { AuthedImage } from "../ui/AuthedImage";
 import { signInRequestMessage, type LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import { runtimeTaskStatusWord } from "../../../../packages/koko-client/src/statusWords";
-import { launchCounts, launchGroupTitle, launchState, type ChildPhase } from "../../../../packages/koko-client/src/delegations";
-import { delegateTitle, orchestrationTool, parseDelegateResult, parseSendInput, parseSendResult, sendStateWord } from "../../../../packages/koko-client/src/orchestrationTools";
+import { childEndedAt, childStartedAt, findDelegationChild, launchCounts, launchGroupTitle, launchState, type ChildPhase } from "../../../../packages/koko-client/src/delegations";
+import { delegateTitle, orchestrationTool, parseDelegateInput, parseDelegateResult, parseSendInput, parseSendResult, sendStateWord, type DelegateResult } from "../../../../packages/koko-client/src/orchestrationTools";
 import { findSubagentFor, subagentGroupTitle } from "../../../../packages/koko-client/src/subagents";
 import { purposeLabel } from "../../../../packages/koko-client/src/delegations";
 import { sendFollowUp } from "../state/followUp";
 import { count } from "../state/format";
 import type { JsonValue, RuntimeTask, Thread } from "../state/protocol";
 import { useRemoteRecord, useRemoteRecords } from "../state/remoteDelegations";
-import { errorText, getState, rpc, selectThreads, useAppValue, useListedThread } from "../state/runtime";
+import { errorText, getState, rpc, useListedThread } from "../state/runtime";
+import { shortDuration } from "../state/tasksModel";
+import { useLoadedChildThreads } from "./ChildThreads";
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
 import { Code, CodeBody } from "../ui/Markdown";
@@ -416,25 +418,65 @@ function openTask(task: RuntimeTask) {
   else router.push({ pathname: "/tasks", params: { threadId: task.thread_id, taskId: task.id } });
 }
 
+/**
+ * A delegation result too large to send with the transcript arrives omitted, and without it the row does not know
+ * which child it started. The saved result is fetched once per call and kept for the session, quietly: a failed
+ * fetch shows no toast, is not retried, and leaves the row usable.
+ */
+const delegateOutputs = new Map<string, Promise<JsonValue | null>>();
+function fetchDelegateOutput(threadId: string, block: ToolBlock): Promise<JsonValue | null> {
+  const key = `${threadId}:${block.call.id}`;
+  let pending = delegateOutputs.get(key);
+  if (!pending) {
+    pending = rpc("threads.tool_output", { thread_id: threadId, tool_call_id: block.call.id })
+      .then((saved) => saved.output)
+      .catch(() => null);
+    delegateOutputs.set(key, pending);
+    while (delegateOutputs.size > 256) delegateOutputs.delete(delegateOutputs.keys().next().value!);
+  }
+  return pending;
+}
+
+/** The result a delegation call carried, fetching the saved one once when it arrived omitted. */
+function useDelegateResult(block: ToolBlock, threadId: string): DelegateResult | null {
+  const [fetched, setFetched] = useState<JsonValue | null>(null);
+  const omitted = block.complete && !!block.outputOmitted;
+  useEffect(() => {
+    if (!omitted) return;
+    let live = true;
+    void fetchDelegateOutput(threadId, block).then((output) => { if (live && output != null) setFetched(output); });
+    return () => { live = false; };
+  }, [omitted, threadId, block]);
+  return parseDelegateResult(omitted ? fetched : block.output);
+}
+
 /** "Delegated Fixer · Working": the child's own state once its thread is known. Opens the child. */
-export const DelegationRow = memo(function DelegationRow({ block }: { block: ToolBlock }) {
-  const result = parseDelegateResult(block.output);
-  const child = useListedThread(result?.threadId);
-  const title = delegateTitle(block.call.input, result);
+export const DelegationRow = memo(function DelegationRow({ block, threadId }: { block: ToolBlock; threadId: string }) {
+  const result = useDelegateResult(block, threadId);
+  // Delegated children are not in the main thread list: resolve from the child list the thread screen loaded.
+  const children = useLoadedChildThreads(threadId);
+  const operationId = block.isError ? null : parseDelegateInput(block.call.input).operationId;
+  const listed = useListedThread(result?.threadId);
+  const child = findDelegationChild(children, result, operationId) ?? listed;
+  const title = child?.title || delegateTitle(block.call.input, result);
   // A child on another machine: the computer's own record says when it ended, whatever this phone's copy says.
   const record = useRemoteRecord(result?.taskId);
-  const state = launchState(child, block, record);
+  const state = launchState(child, block, record, result?.status);
+  const openId = child?.id ?? result?.threadId;
+  const endedAt = child ? childEndedAt(child) : null;
+  const duration = endedAt && state.phase !== "working" ? shortDuration(endedAt - childStartedAt(child!)) : null;
+  const meta = duration ? `${state.word} · ${duration}` : state.word;
   return (
     <WorkLine
       glyph={<StatusGlyph phase={state.phase} size={14} animated={state.phase === "working"} />}
       verb="Delegated"
       target={title}
       mono={false}
-      meta={state.word}
+      meta={meta}
       metaTone={state.phase === "failed" ? "negative" : "muted"}
-      chevron={result ? "right" : undefined}
-      label={`Delegated ${title}, ${state.word}${result ? ". Open the agent's thread" : ""}`}
-      onPress={() => result && router.push({ pathname: "/thread/[id]", params: { id: result.threadId } })}
+      chevron={openId ? "right" : undefined}
+      label={`Delegated ${title}, ${meta}${openId ? ". Open the agent's thread" : ""}`}
+      onPress={() => openId && router.push({ pathname: "/thread/[id]", params: { id: openId } })}
     />
   );
 });
@@ -495,9 +537,9 @@ export const SendRow = memo(function SendRow({ block }: { block: ToolBlock }) {
 });
 
 /** Delegation tools that read as their own rows; null for every other call. */
-export function orchestrationRowFor(block: ToolBlock) {
+export function orchestrationRowFor(block: ToolBlock, threadId: string) {
   const tool = orchestrationTool(block.call.name);
-  if (tool === "agent_delegate") return <DelegationRow block={block} />;
+  if (tool === "agent_delegate") return <DelegationRow block={block} threadId={threadId} />;
   if (tool === "thread_send") return <SendRow block={block} />;
   return null;
 }
@@ -505,23 +547,41 @@ export function orchestrationRowFor(block: ToolBlock) {
 /** "3 subagents · 2 working": every agent a turn started, as one disclosure. */
 export const AgentsGroupRow = memo(function AgentsGroupRow({
   launches,
+  threadId,
   expanded,
   onPress,
 }: {
   launches: Block[];
+  threadId: string;
   expanded: boolean;
   onPress: () => void;
 }) {
-  const threads = useAppValue(selectThreads);
+  // Same rule as the rows under it: the child list the thread screen loaded, and a saved result fetched once
+  // per call when it arrived omitted, so the count cannot say working over rows that say done.
+  const children = useLoadedChildThreads(threadId);
   const records = useRemoteRecords();
+  const [fetched, setFetched] = useState<ReadonlyMap<string, JsonValue>>(() => new Map());
+  useEffect(() => {
+    let live = true;
+    for (const block of launches) {
+      if (block.kind !== "tool" || !block.complete || !block.outputOmitted) continue;
+      void fetchDelegateOutput(threadId, block).then((output) => {
+        if (!live || output == null) return;
+        setFetched((current) => current.get(block.call.id) === output ? current : new Map(current).set(block.call.id, output));
+      });
+    }
+    return () => { live = false; };
+  }, [launches, threadId]);
   const phases: ChildPhase[] = launches.map((block) => {
     if (block.kind === "runtime_task") {
       const phase = runtimeStatus(block.task.status).phase;
       return phase === "queued" ? "working" : (phase as ChildPhase);
     }
     if (block.kind === "tool") {
-      const result = parseDelegateResult(block.output);
-      return launchState(result ? threads.find((thread) => thread.id === result.threadId) : undefined, block, result ? records.get(result.taskId) : undefined).phase;
+      const result = parseDelegateResult(block.outputOmitted ? fetched.get(block.call.id) : block.output);
+      const operationId = block.isError ? null : parseDelegateInput(block.call.input).operationId;
+      const child = findDelegationChild(children, result, operationId);
+      return launchState(child, block, result ? records.get(result.taskId) : undefined, result?.status).phase;
     }
     return "done";
   });

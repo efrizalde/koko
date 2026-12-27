@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { TranscriptCache } from '../../../../packages/koko-client/src/transcriptCache.ts'
+import { TranscriptCache, reconcileArchivedSavedCopies } from '../../../../packages/koko-client/src/transcriptCache.ts'
 import { emptyThreadState, type Block, type ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { CACHED_ROWS, SCHEMA, cacheableState, createTranscriptCache, openTranscriptStore } from './diskCache.ts'
@@ -101,6 +101,36 @@ describe('the bun:sqlite transcript cache', () => {
     expect(await cache.load('m', 'b')).toBeUndefined()
     expect((await cache.load('m', 'a'))?.data.thread?.id).toBe('a')
     expect((await cache.load('m', 'c'))?.data.thread?.id).toBe('c')
+  })
+
+  test('closed-client reconciliation removes the archived remote record and keeps the same id local record', async () => {
+    const file = cacheFile()
+    const cache = createTranscriptCache(openStore(file))
+    for (const machine of ['vps-1', 'env:local']) {
+      const s = stateOf('shared', 1)
+      cache.schedule(machine, 'shared', () => ({ lastSeq: s.lastSeq, data: s }))
+    }
+    const live = stateOf('live', 1)
+    cache.schedule('vps-1', 'live', () => ({ lastSeq: live.lastSeq, data: live }))
+    const deleted = stateOf('deleted', 1)
+    cache.schedule('vps-1', 'deleted', () => ({ lastSeq: deleted.lastSeq, data: deleted }))
+    cache.schedule('env:local', 'deleted', () => ({ lastSeq: deleted.lastSeq, data: deleted }))
+    await cache.flush()
+    // Complete read: archived shared goes, absent deleted goes, live stays.
+    const gone = await reconcileArchivedSavedCopies(cache, 'vps-1', async () => ({
+      threads: [
+        { id: 'shared', status: 'archived' },
+        { id: 'live', status: 'idle' },
+      ],
+      complete: true,
+    }))
+    expect(gone.sort()).toEqual(['deleted', 'shared'])
+    const fresh = createTranscriptCache(openStore(file))
+    expect(await fresh.load('vps-1', 'shared')).toBeUndefined()
+    expect(await fresh.load('vps-1', 'deleted')).toBeUndefined()
+    expect((await fresh.load('env:local', 'shared'))?.data.thread?.id).toBe('shared')
+    expect((await fresh.load('env:local', 'deleted'))?.data.thread?.id).toBe('deleted')
+    expect((await fresh.load('vps-1', 'live'))?.data.thread?.id).toBe('live')
   })
 
   test('wiping a machine removes only its records', async () => {

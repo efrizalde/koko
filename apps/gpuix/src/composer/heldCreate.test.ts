@@ -22,10 +22,12 @@ const local = {
     return new Response(new Uint8Array([1, 2, 3]))
   },
 }
+let targetFails: Error | null = null
 const target = {
   endpoint: { url: 'ws://127.0.0.1:2/ws', token: 'test' },
   call: async (method: string, params: { thread_id: string }) => {
     calls.push(`target:${method}:${params.thread_id}`)
+    if (targetFails) throw targetFails
     return { id: params.thread_id }
   },
   fetch: async (path: string, init: RequestInit) => {
@@ -49,6 +51,8 @@ const { createOnMachine } = await import('./store.ts')
 const { newChats } = await import('./newChats.ts')
 const { addPending, pendingFor } = await import('./pending.ts')
 const { optimisticThread } = await import('../../../../packages/koko-client/src/newChat.ts')
+const { ConnectionClosedError, OutcomeUnknownError } = await import('../../../../packages/koko-client/src/client.ts')
+const { OfflineError } = await import('../../../../packages/koko-client/src/machines.ts')
 
 afterAll(() => {
   mock.module('../state.ts', () => realState)
@@ -114,4 +118,54 @@ test('when the machine returns, the held chat copies its attachments and creates
   expect(calls).toContain('target:threads.create:thread-held')
   expect(newChats.get('thread-held' as never)?.state).toBe('created')
   expect(pendingFor('thread-held' as never).find((p) => p.id === 'message-thread-held')).toMatchObject({ state: 'accepted', held: false })
+})
+
+// #534: a machine that is online at send time and goes away while the create is out. The proxy only says
+// `OfflineError` when it already knows; a drop mid-call comes back from the connection itself.
+const online = { machineId: 'online' as never, state: 'online' as const }
+
+test('a create whose connection drops before or after sending queues with the same ids', async () => {
+  for (const [name, error] of [
+    ['offline', new OfflineError('online', false)],
+    ['closed', new ConnectionClosedError('Connection interrupted')],
+    ['unknown', new OutcomeUnknownError()],
+  ] as const) {
+    calls.length = 0
+    targetFails = error
+    enqueue = () => Promise.resolve({ id: `item-${name}` })
+    const result = await createOnMachine(online, params(`thread-${name}`, []))
+    expect(result).toEqual({ queued: { outboxId: `item-${name}` } })
+    // The create went out first, then the outbox write: never queued without trying the machine.
+    expect(calls).toEqual([`target:threads.create:thread-${name}`, 'local:outbox.enqueue'])
+  }
+  targetFails = null
+})
+
+test('an unknown outcome without a message id, or an answer from the daemon, fails instead of queueing', async () => {
+  calls.length = 0
+  targetFails = new OutcomeUnknownError()
+  const bare = { ...(params('thread-bare', []) as object), message_id: undefined } as never
+  await expect(createOnMachine(online, bare)).rejects.toBeInstanceOf(OutcomeUnknownError)
+  targetFails = Object.assign(new Error('Choose a project to run this chat in.'), { code: -32602 })
+  await expect(createOnMachine(online, params('thread-refused-there', []))).rejects.toThrow('Choose a project')
+  expect(calls).toEqual(['target:threads.create:thread-bare', 'target:threads.create:thread-refused-there'])
+  targetFails = null
+})
+
+test('a failed queue write after a mid-create drop fails the chat with its message kept for Retry', async () => {
+  targetFails = new ConnectionClosedError('Connection interrupted')
+  enqueue = () => Promise.reject(new Error('disk is full'))
+  const message = { parts: [{ type: 'text' as const, text: 'look' }] }
+  const thread = optimisticThread({ id: 'thread-write-fails' as never, projectId: 'p1' as never, provider: { kind: 'codex', instance: 'default' }, permissionMode: 'supervised', message })
+  const chat = await newChats.start(
+    { threadId: 'thread-write-fails' as never, messageId: 'message-thread-write-fails' as never, message, worktree: false, thread, machineId: 'online' as never, machineName: 'online' },
+    (first, messageId) => createOnMachine(online, { ...(params('thread-write-fails', []) as object), message: first, message_id: messageId } as never),
+  )
+  expect(chat.state).toBe('failed')
+  expect(chat.message).toEqual(message)
+  // Retry once the disk has room queues the same chat.
+  enqueue = () => Promise.resolve({ id: 'item-retried' })
+  const retried = await newChats.retry('thread-write-fails' as never)
+  expect(retried?.state).toBe('waiting')
+  targetFails = null
 })

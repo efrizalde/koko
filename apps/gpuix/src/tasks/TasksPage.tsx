@@ -40,6 +40,7 @@ import { footVisible } from './batch.ts'
 import { DockShell, dockRoom } from './DockShell.tsx'
 import { RunComposer } from './RunComposer.tsx'
 import { LoadFailure } from './LoadFailure.tsx'
+import { tasksSpoken } from './tasksSpoken.ts'
 import {
   deleteTasks,
   dockEscapedJustNow,
@@ -231,8 +232,12 @@ export function TasksPage() {
   const recovered = useRef(false)
   if (s.error && !s.loaded) recovered.current = true
   else if (task) recovered.current = false
+  const emptyTitle = s.query ? 'No matching tasks' : 'No tasks yet'
+  const emptyBody = s.query ? 'Try another search.' : 'Create a task to keep track of work.'
+  const spoken = tasksSpoken({ query: s.query, count: visible.length, loaded: s.loaded, emptyText: `${emptyTitle}. ${emptyBody}` })
   return (
     <div testId="page-tasks" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%' }}>
+      <div testId="tasks-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {task ? (
         <DetailEnter key={task.id}><TaskDetail task={task} sequence={sequence} /></DetailEnter>
       ) : (
@@ -254,10 +259,10 @@ export function TasksPage() {
           ) : !visible.length && !s.quick ? (
             <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 12 }}>
               <Label color={t.text} size={17}>
-                {s.query ? 'No matching tasks' : 'No tasks yet'}
+                {emptyTitle}
               </Label>
               <Label color={t.textTertiary} size={13}>
-                {s.query ? 'Try another search.' : 'Create a task to keep track of work.'}
+                {emptyBody}
               </Label>
               <Button variant="primary" onClick={() => quickAdd()}>New task</Button>
             </div>

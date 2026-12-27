@@ -1,8 +1,10 @@
 // Settings › Skills (ADE-86): your user skills on every machine. Each skill once, with the machines that have it and whether
 // their copies match ("Different on os-kdi"); Copy… opens the sheet that sends it. "Copy N missing" per machine copies every
 // skill it lacks. Nothing copies by itself. Words come from `packages/koko-client/src/skillSync.ts`.
-import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
+import { useApp } from '../state.ts'
+import { isConnectionPending } from '../settings/resource.ts'
+import { SkeletonSection } from '../settings/skeletons.tsx'
 import { useMemo, useState } from 'react'
 import { SKILL_HOMES, type SkillsNetworkView } from '../../../../packages/koko-client/src/types.ts'
 import { filterCounts, machineSummaries, missingRequests, readersText, SKILL_HOME_DETAILS, skillRows, type SkillFilter, type SkillMachineCell, type SkillMachineSummary, type SkillRowModel } from '../../../../packages/koko-client/src/skillSync.ts'
@@ -23,11 +25,13 @@ import { Dialog } from '../nav/overlay.tsx'
 import { CopySkillSheet } from './CopySkillSheet.tsx'
 import { SkillPage } from './SkillPage.tsx'
 import { copySkill, skillsClient, useSkillsView } from './store.ts'
+import { skillsSpoken } from './skillsSpoken.ts'
 
 /** Rows shown before "Show more": the page stays light with hundreds of skills. */
 const PAGE = 60
 
 export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
+  const status = useApp((s) => s.status)
   const { view, error, loading } = useSkillsView()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<SkillFilter>('all')
@@ -36,9 +40,29 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const [viewing, setViewing] = useState<{ name: string; folder: string } | null>(null)
   const rows = useMemo(() => (view ? skillRows(view, query, filter) : []), [view, query, filter])
   const counts = useMemo(() => (view ? filterCounts(view) : { all: 0, different: 0, missing: 0 }), [view])
-  if (!view) return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : loading ? <Working label="Reading the skills on your machines" /> : <Hint>Connect to a machine to see its skills.</Hint>} /></Section>
+  if (!view) {
+    if (!error && (loading || isConnectionPending(status))) {
+      return (
+        <SkeletonSection
+          blockKey="skills-loading"
+          testId="skills-loading"
+          title="Skills"
+          label="Reading the skills on your machines"
+          announce
+          rows={[
+            { titleWidth: 136, descWidth: 280, control: 'button' },
+            { titleWidth: 108, descWidth: 244, control: 'button' },
+            { titleWidth: 152, descWidth: 264, control: 'button' },
+          ]}
+        />
+      )
+    }
+    return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>Connect to a machine to see its skills.</Hint>} /></Section>
+  }
   const entry = copying ? view.skills.find((skill) => skill.name === copying) ?? null : null
   const several = view.machines.length > 1
+  const emptyText = !view.skills.length ? 'No user skills yet' : query.trim() ? `No skills match “${query.trim()}”.` : filter === 'different' ? 'Every machine has the same version of each skill.' : 'No machine is missing a skill.'
+  const spoken = skillsSpoken({ query, filter, count: rows.length, shown: Math.min(limit, rows.length), emptyText })
   return <>
     {several && <Section id="skills-machines" title="Machines">
       {machineSummaries(view).map((summary) => <MachineRow key={summary.machine.id} view={view} summary={summary} />)}
@@ -48,6 +72,7 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
       { value: 'different', label: 'Different', count: counts.different },
       { value: 'missing', label: 'Missing', count: counts.missing },
     ]} /> : undefined}>
+      <div testId="skills-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <SearchField testId="skills-search" label="Search skills" placeholder="Search skills" value={query} onChange={(next) => { setQuery(next); setLimit(PAGE) }} width="100%" />
       </div>
@@ -55,7 +80,7 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
         const folder = localFolder(view, row.name)
         return <SkillRow key={row.name} row={row} several={several} onCopy={() => setCopying(row.name)} onOpen={folder ? () => setViewing({ name: row.name, folder }) : undefined} />
       })}
-      {rows.length === 0 && <EmptyRows view={view} query={query} filter={filter} clear={() => { setQuery(''); setFilter('all') }} />}
+      {rows.length === 0 && <EmptyRows view={view} query={query} filter={filter} emptyText={emptyText} clear={() => { setQuery(''); setFilter('all') }} />}
       {rows.length > limit && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 10, paddingBottom: 10 }}>
         <Button testId="skills-more" size="sm" variant="ghost" onClick={() => setLimit((current) => current + PAGE)}>{`Show ${Math.min(PAGE, rows.length - limit)} more of ${rows.length - limit}`}</Button>
       </div>}
@@ -149,12 +174,12 @@ function Cell({ cell }: { cell: SkillMachineCell }) {
   </Tip>
 }
 
-function EmptyRows({ view, query, filter, clear }: { view: SkillsNetworkView; query: string; filter: SkillFilter; clear: () => void }) {
+function EmptyRows({ view, query, filter, emptyText, clear }: { view: SkillsNetworkView; query: string; filter: SkillFilter; emptyText: string; clear: () => void }) {
   const t = useTheme()
   const filtered = query.trim() !== '' || filter !== 'all'
   if (!view.skills.length) return <Row title="No user skills yet" description="A skill is a folder with a SKILL.md in one of the folders below. Add one there, and it shows up here for every machine." />
   return <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
-    <Label color={t.textSecondary} size={14} lineHeight={21}>{query.trim() ? `No skills match “${query.trim()}”.` : filter === 'different' ? 'Every machine has the same version of each skill.' : 'No machine is missing a skill.'}</Label>
+    <Label color={t.textSecondary} size={14} lineHeight={21}>{emptyText}</Label>
     {filtered && <Button testId="skills-clear" size="sm" variant="ghost" onClick={clear}>Show all skills</Button>}
   </div>
 }

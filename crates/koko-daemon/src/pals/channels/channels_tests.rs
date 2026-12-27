@@ -157,6 +157,17 @@ fn telegram_photos_become_attachments_and_offsets_advance() {
 }
 
 #[test]
+fn telegram_checks_the_connection_immediately_then_long_polls_even_after_an_empty_batch() {
+    let first = telegram::poll_body(false, None);
+    assert_eq!(first, json!({ "timeout": 0, "allowed_updates": ["message"] }));
+    let idle = telegram::poll_body(true, None);
+    assert_eq!(idle["timeout"], 50);
+    assert!(idle.get("offset").is_none());
+    let resumed = telegram::poll_body(true, Some(78));
+    assert_eq!(resumed, json!({ "timeout": 50, "allowed_updates": ["message"], "offset": 78 }));
+}
+
+#[test]
 fn telegram_send_body_and_errors() {
     let body = telegram::send_body(&ReplyTarget { chat_id: "-100".into(), thread: Some("5".into()), reply_to: Some("9".into()) }, "hi");
     assert_eq!(body["chat_id"], json!("-100"));

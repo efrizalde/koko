@@ -10,7 +10,7 @@ const paths = {
   rust: /^(crates\/|fixtures\/|Cargo\.(toml|lock)$|rust(-toolchain|fmt)\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/report-flaky-tests\.mjs$)/,
   release: /^(scripts\/|\.github\/|dist-workspace\.toml$|Cargo\.toml$|crates\/koko\/dist\.toml$|crates\/koko-drivers\/src\/cursor\/sdk\/|(pr-)?screenshots?-\d+\/)/,
   gpuix: /^(apps\/gpuix\/|packages\/|assets\/release-background\.png$|fixtures\/|crates\/koko-daemon\/src\/visuals\/)/,
-  mobile: /^apps\/mobile\//,
+  mobile: /^(apps\/mobile\/|packages\/)/,
 }
 
 export function affectedJobs(files) {

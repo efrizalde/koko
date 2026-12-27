@@ -73,6 +73,7 @@ export const SETTINGS_SECTIONS = [
   section('acp-agents', 'agents', 'More agents', 'browse catalog agents you can add acp registry agent client protocol add agents local command api key goose gemini'),
   section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
   section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),
+  section('muse', 'agents', 'Muse Code', 'muse meta api key billing'),
   // Tools
   section('tools-gateway', 'tools', 'MCP gateway', 'mcp gateway offer servers to agents turn on off'),
   section('tools-servers', 'tools', 'Servers', 'mcp servers add server command address token secret header environment remove scope projects agents'),
@@ -110,6 +111,7 @@ export const SETTINGS_SECTIONS = [
   section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
   // Storage
   section('storage', 'storage', 'Storage', 'disk space database size vacuum compact images files reclaim'),
+  section('storage-worktrees', 'storage', 'Worktrees', 'worktrees checkouts disk space free up remove clean branches'),
   section('terminal-history', 'storage', 'Terminal command history', 'recorded commands terminal history clear'),
   // About
   section('about-app', 'about', 'About', 'app version update track daemon protocol host data folder'),

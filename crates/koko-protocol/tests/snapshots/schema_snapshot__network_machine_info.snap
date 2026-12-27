@@ -120,6 +120,7 @@ expression: schema_for!(MachineInfo)
         "cursor",
         "antigravity",
         "grok-build",
+        "muse",
         "acp"
       ]
     },

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   findPromptProject,
   projectSwitchPatch,
+  promptLinkRouteParams,
   promptLinkToast,
   promptLinkWaits,
   providerSwitchPatch,
@@ -107,4 +108,54 @@ test("changing provider resets instance and model, staying keeps the instance", 
   assert.deepEqual(providerSwitchPatch("codex", { provider: "codex" }, known), { provider: "codex" });
   assert.equal(providerSwitchPatch("codex", { provider: "unknown" }, known), null);
   assert.equal(providerSwitchPatch("codex", {}, known), null);
+});
+
+test("a tapped prompt link routes with its repo and raw text, nothing else", async () => {
+  const { promptLinkFromParams } = await import("../../../packages/koko-client/src/promptLinks.ts");
+  // The repo rides along, so the route can land the draft in that project.
+  // Permission and send flags drop, a fragment injects nothing, and the raw
+  // text keeps its invisible character for the route to count and disclose.
+  const params = promptLinkRouteParams(
+    "koko://prompt?text=fix%20%E2%80%8Bthis&repo=koko&provider=codex&model=gpt-x&pr=https%3A%2F%2Fexample.com%2Fpull%2F7&permission=full&send=1#repo=site",
+  );
+  assert.deepEqual(params, {
+    text: "fix \u200bthis",
+    repo: "koko",
+    provider: "codex",
+    model: "gpt-x",
+    pr: "https://example.com/pull/7",
+  });
+  const link = promptLinkFromParams(params);
+  assert.equal(link.repo, "koko");
+  assert.equal(link.text, "fix this");
+  assert.equal(link.removedInvisible, 1);
+  // A link with no repo routes with just its text.
+  assert.deepEqual(promptLinkRouteParams("koko://prompt?text=hi"), { text: "hi" });
+});
+
+test("a vendor URL resolves by origin and the toast names the origin", () => {
+  const withOrigin = [
+    { id: "p1", name: "koko", path: "/Users/efri/dev/koko", repo: { remote: "github.com/efrizalde/koko" } },
+  ];
+  assert.equal(findPromptProject(withOrigin, "https://github.com/efrizalde/koko/pull/45")?.id, "p1");
+  assert.equal(findPromptProject(withOrigin, "https://github.com/someone-else/koko"), undefined);
+  assert.equal(
+    promptLinkToast("https://user:secret@github.com/efrizalde/koko/pull/45", 0),
+    "Project github.com/efrizalde/koko is not added here. Draft opened without it.",
+  );
+});
+
+test("a tapped link naming a vendor pull request routes and resolves by origin", async () => {
+  const { promptLinkFromParams } = await import("../../../packages/koko-client/src/promptLinks.ts");
+  const vendor = "https://github.com/efrizalde/koko/pull/45";
+  const params = promptLinkRouteParams(
+    `koko://prompt?text=review%20this&repo=${encodeURIComponent(vendor)}&pr=${encodeURIComponent(vendor)}`,
+  );
+  const link = promptLinkFromParams(params);
+  assert.equal(link.repo, vendor);
+  assert.equal(link.pullRequest, vendor);
+  const withOrigin = [
+    { id: "p1", name: "koko", path: "/Users/efri/dev/koko", repo: { remote: "github.com/efrizalde/koko" } },
+  ];
+  assert.equal(findPromptProject(withOrigin, link.repo)?.id, "p1");
 });

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { VT } from './vt.ts'
-import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, visibleTerminalLines } from './screenReader.ts'
+import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, terminalSearchSpoken, visibleTerminalLines } from './screenReader.ts'
 
 test('the mirror reads the visible lines in order, prompt included, blanks dropped', () => {
   const vt = new VT(20, 4)
@@ -61,4 +61,13 @@ test('a finished command row names its exit code in the mirror', () => {
   const vt = new VT(40, 4)
   vt.write('$ false\r\n\x1b]133;C\x07\x1b]133;D;1\x07$ ')
   expect(visibleTerminalLines(vt.lines(), vt.pens).map(line => line.text)).toEqual(['$ false (exit code 1)', '$'])
+})
+
+test('the scrollback search counter speaks its line, or no match', () => {
+  expect(terminalSearchSpoken('error', 41)).toBe('Line 42.')
+  expect(terminalSearchSpoken('error', -1)).toBe('No match.')
+})
+
+test('opening scrollback search with no query stays silent', () => {
+  expect(terminalSearchSpoken('', -1)).toBe('')
 })

@@ -8,11 +8,13 @@ import { Repositories } from './Repositories.tsx'
 import { Folders } from './Folders.tsx'
 import { NewProject } from './NewProject.tsx'
 import { WorktreeCleanup } from './WorktreeCleanup.tsx'
+import { MergeBranch } from './MergeBranch.tsx'
 import { ExportThread } from './ExportThread.tsx'
 import { ForkSheet } from '../fork/ForkSheet.tsx'
 import { ForkFromTurnDialog } from '../transcript/ForkFromTurnDialog.tsx'
 import { ProvisionSheet } from '../provision/ProvisionSheet.tsx'
 import { AddSecret } from './AddSecret.tsx'
+import { CloneProject } from './CloneProject.tsx'
 import { SnoozeDialog } from './Snooze.tsx'
 import { GoalDialog } from './Goal.tsx'
 
@@ -29,6 +31,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'folders') return <Folders key={key(`folders:${dialog.projectId}`)} projectId={dialog.projectId} initialPaths={dialog.initialPaths} close={close} />
   if (dialog?.kind === 'new-project') return <NewProject key={key('new-project')} paths={dialog.paths} close={close} />
   if (dialog?.kind === 'worktree') return <WorktreeCleanup key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
+  if (dialog?.kind === 'worktree-merge') return <MergeBranch key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'export') return <ExportThread key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'fork') return <ForkSheet key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'fork-turn') return <ForkFromTurnDialog key={key(`${dialog.threadId}:${dialog.turnId ?? ''}`)} threadId={dialog.threadId} turnId={dialog.turnId ?? null} onClose={close} />
@@ -36,6 +39,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'provision') return <ProvisionSheet key={key(`provision:${dialog.machineId ?? ''}:${dialog.projectId}`)} projectId={dialog.projectId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'report') return <ReportProblem key={key('report')} draft={dialog.draft} close={close} />
   if (dialog?.kind === 'crash') return <CrashOffer key={key('crash')} draft={dialog.draft} close={close} />
+  if (dialog?.kind === 'clone-project') return <CloneProject key={key('clone')} close={close} />
   if (dialog?.kind === 'secret') return <AddSecret key={key(`${dialog.threadId ?? ''}:${dialog.projectId ?? ''}`)} threadId={dialog.threadId} projectId={dialog.projectId} close={close} />
   if (dialog?.kind === 'snooze') return <SnoozeDialog key={key(dialog.threadId)} threadId={dialog.threadId} close={close} />
   if (dialog?.kind === 'goal') return <GoalDialog key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />

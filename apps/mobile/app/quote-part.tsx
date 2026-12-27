@@ -12,7 +12,7 @@ import {
   quoteIntoThread,
   quotePart,
 } from "../src/state/quote";
-import { selectedQuoteText } from "../src/state/quoteChipsModel";
+import { selectedCodeLanguage, selectedQuoteText } from "../src/state/quoteChipsModel";
 import { errorText, getState, useListedThread } from "../src/state/runtime";
 import { sideChatRefusal } from "../src/state/sideChatModel";
 import { failedToast } from "../src/ui/failedToast";
@@ -35,6 +35,7 @@ export default function QuotePart() {
   const { width } = useWindowDimensions();
   const [pending] = useState(pendingQuotePart);
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [comment, setComment] = useState("");
   const [saving, setSaving] = useState(false);
   const [startingSide, setStartingSide] = useState(false);
   const parent = useListedThread(pending?.source.threadId);
@@ -61,13 +62,16 @@ export default function QuotePart() {
   };
   // The excerpt lands in a new note in the source thread's project, with
   // the same From link a whole-message save writes, so opening it jumps
-  // back to this message. A failed save keeps the sheet and its selection.
+  // back to this message. Like desktop, the excerpt is bounded to the
+  // quote cap and a selection inside a code block stays code. A failed
+  // save keeps the sheet and its selection.
   const saveToNote = async () => {
     if (!selected || saving) return;
     setSaving(true);
     try {
       const thread = getState().threads.find((candidate) => candidate.id === pending.source.threadId);
-      const body = savedMessageMarkdown(selected, thread?.title ?? "", pending.source.threadId, pending.source.seq);
+      const codeLanguage = selectedCodeLanguage(pending.text, selection) ?? undefined;
+      const body = savedMessageMarkdown(selected, thread?.title ?? "", pending.source.threadId, pending.source.seq, { codeLanguage, comment });
       const note = await createNote({ projectId: thread?.project_id ?? null, body });
       clearPendingQuotePart();
       router.back();
@@ -136,6 +140,30 @@ export default function QuotePart() {
           typography.body,
           {
             flex: 1,
+            color: colors.ink,
+            backgroundColor: colors.surface,
+            borderColor: colors.line,
+            borderWidth: 1,
+            borderRadius: radius.md,
+            paddingHorizontal: space.lg,
+            paddingVertical: space.md,
+          },
+        ]}
+      />
+      {/* The comment rides along only when saving to a note, in the
+          saver's own words between the quote and its From link. */}
+      <TextInput
+        value={comment}
+        onChangeText={setComment}
+        editable={!saving}
+        placeholder="Add a comment (optional)"
+        placeholderTextColor={colors.muted}
+        accessibilityLabel="Comment on this excerpt, optional"
+        returnKeyType="done"
+        style={[
+          typography.body,
+          {
+            minHeight: 48,
             color: colors.ink,
             backgroundColor: colors.surface,
             borderColor: colors.line,

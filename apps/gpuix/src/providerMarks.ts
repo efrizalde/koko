@@ -13,6 +13,7 @@ export const PROVIDER_VECTORS: Record<string, string> = { 'claude-code': claude,
 // 128px rasters (4x the largest provider slot), never tint away the source colours.
 export const PROVIDER_IMAGES = {
   omp: fileURLToPath(new URL('./assets/providers/omp-colour.png', import.meta.url)),
+  muse: fileURLToPath(new URL('./assets/providers/muse-colour.png', import.meta.url)),
   antigravity: fileURLToPath(new URL('./assets/providers/antigravity-colour.png', import.meta.url)),
   opencode: {
     light: fileURLToPath(new URL('./assets/providers/opencode-light.png', import.meta.url)),

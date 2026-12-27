@@ -85,7 +85,7 @@ function AccountWaitRow({ threadId, text }: { threadId: string; text: string }) 
   const run = (method: "threads.account_wait.continue" | "threads.interrupt", action: string) => {
     if (busy) return;
     setBusy(true);
-    rpc(method, { thread_id: threadId })
+    rpc(method, method === "threads.interrupt" ? { thread_id: threadId, seen_through: getState().threads.find((thread) => thread.id === threadId)?.last_seq } : { thread_id: threadId })
       .catch((e) => failedToast(e, action, { params: { thread_id: threadId } }))
       .finally(() => setBusy(false));
   };
@@ -305,7 +305,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   if (row.kind === "agents")
     return (
       <View style={{ paddingTop: space.md }}>
-        <AgentsGroupRow launches={row.launches} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
+        <AgentsGroupRow launches={row.launches} threadId={threadId} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
       </View>
     );
   if (row.kind === "processes")
@@ -676,7 +676,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     }
     case "tool":
-      return orchestrationRowFor(block) ?? <ToolWorkRow block={block} threadId={threadId} signIn={signIn} expanded={expanded} onToggle={setExpanded} />;
+      return orchestrationRowFor(block, threadId) ?? <ToolWorkRow block={block} threadId={threadId} signIn={signIn} expanded={expanded} onToggle={setExpanded} />;
     case "approval": {
       // A summoned card whose turn ended unanswered reads as its record ("ended with the turn").
       const ended = !block.decision && !threadLive(threadId) && !!requestRecord(block.approval, null, false);

@@ -37,7 +37,7 @@ export interface QuoteSelection extends SelectionScope {
   text: string
   /** The copy form when it differs: quote markers restored (#717). Quoting keeps `text`. */
   copyText?: string
-  /** Set when the selection lies inside a fenced code block: its language, '' when unnamed (#312). */
+  /** Set when the selection lies inside a code block: its language, '' when unnamed (#312). */
   codeLanguage?: string
   x: number
   y: number
@@ -146,7 +146,7 @@ export interface MessageMenuState extends SelectionScope {
   selection: string | null
   /** The selection's copy form when quote markers were restored (#717). */
   selectionCopy?: string | null
-  /** Set when the captured selection lies inside a fenced code block (#312). */
+  /** Set when the captured selection lies inside a code block (#312). */
   codeLanguage?: string | null
   x: number
   y: number

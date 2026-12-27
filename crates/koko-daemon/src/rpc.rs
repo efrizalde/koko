@@ -124,12 +124,14 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
+                    features.push(koko_protocol::features::PAL_QUEUE_JOIN_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
                     features.push(koko_protocol::features::FILES_SEARCH_CONTENT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECTS_CLONE_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
@@ -137,10 +139,12 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_MAIN_V1.to_string());
+                    features.push(koko_protocol::features::STORAGE_WORKTREES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
+                    features.push(koko_protocol::features::WORKTREE_MERGE_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
@@ -150,7 +154,33 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         DaemonActivityMethod::NAME => ok(crate::maintenance::activity(state).await.map_err(internal)?),
         StorageStatsGet::NAME => ok(crate::storage::stats(state).await.map_err(internal)?),
+        AssetsPin::NAME => {
+            let p: AssetsPinParams = parse(params)?;
+            // A draft holds a handful of attachments; cap the list so one
+            // call cannot pin the whole store.
+            if p.asset_ids.len() > 256 {
+                return Err(RpcError::invalid_params("too many asset ids to pin"));
+            }
+            state.store.asset_pin(&p.asset_ids).map_err(internal)?;
+            ok(Empty {})
+        }
         StorageReclaim::NAME => ok(crate::storage::reclaim(state).await?),
+        StorageWorktrees::NAME => {
+            let p: StorageWorktreesParams = parse(params)?;
+            if let Some(project_id) = p.project_id {
+                require_project(&ctx.principal, project_id)?;
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            ok(crate::storage_worktrees::list(state, p.project_id, allowed).await.map_err(internal)?)
+        }
+        StorageWorktreesFree::NAME => {
+            let p: StorageWorktreesFreeParams = parse(params)?;
+            if let Some(project_id) = p.project_id {
+                require_project(&ctx.principal, project_id)?;
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            ok(crate::storage_worktrees::free(state, p, allowed).await.map_err(bad)?)
+        }
         DiagnosticsUnrecognized::NAME => ok(UnrecognizedEvents {
             entries: koko_drivers::diagnostics::unrecognized_snapshot()
                 .into_iter()
@@ -556,6 +586,35 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 }
             }
         }
+        // Clones add new projects, so a principal limited to some projects can neither start nor see them (#461).
+        ProjectsCloneStart::NAME
+        | ProjectsCloneList::NAME
+        | ProjectsCloneCancel::NAME
+        | ProjectsCloneRetry::NAME
+        | ProjectsCloneDismiss::NAME
+            if ctx.principal.allowed_projects.is_some() =>
+        {
+            Err(RpcError::forbidden("project access restricted"))
+        }
+        ProjectsCloneStart::NAME => ok(state.orchestrator.clone_start(parse(params)?).map_err(bad)?),
+        ProjectsCloneList::NAME => {
+            let _: ProjectsCloneListParams = parse(params)?;
+            ok(ProjectsCloneListResult { clones: state.orchestrator.clone_list() })
+        }
+        ProjectsCloneCancel::NAME => {
+            let p: ProjectsCloneRefParams = parse(params)?;
+            state.orchestrator.clone_cancel(&p.clone_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        ProjectsCloneRetry::NAME => {
+            let p: ProjectsCloneRetryParams = parse(params)?;
+            ok(state.orchestrator.clone_retry(&p.clone_id, p.shallow).map_err(bad)?)
+        }
+        ProjectsCloneDismiss::NAME => {
+            let p: ProjectsCloneRefParams = parse(params)?;
+            state.orchestrator.clone_dismiss(&p.clone_id).map_err(bad)?;
+            ok(Empty {})
+        }
         ProjectsScanRepos::NAME => {
             if ctx.principal.allowed_projects.is_some() {
                 return Err(RpcError::forbidden("project access restricted"));
@@ -900,7 +959,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
             state.orchestrator.ensure_pal_awake(p.thread_id).map_err(|e| RpcError::new(codes::CONFLICT, e.to_string()))?;
-            let sent = state.orchestrator.send_client_message(p).await.map_err(|e| {
+            let sent = state.orchestrator.send_or_queue_for_pal(p).await.map_err(|e| {
                 let msg = e.to_string();
                 // A refusal that says what to do keeps its words (a file named `busy.png` is not a busy thread).
                 if msg.contains("busy") && crate::problem::typed(&e).is_none() { RpcError::new(codes::THREAD_BUSY, msg) } else { bad(e) }
@@ -1478,10 +1537,18 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(ThreadsSendResult { turn_id, message_id, queued: false })
         }
         ThreadsInterrupt::NAME => {
-            let p: ThreadsInterruptParams = parse(params)?;
+            let p: ThreadsStopParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A stop from a view older than the latest clear was for a round that is gone (#869): refused
+            // before anything is interrupted or the queue is touched. The check and the stop share the
+            // thread's admission gate with clears and sends, so neither can land between them.
             let cause = format!("threads.interrupt from client {:?} (connection {})", ctx.principal.label, ctx.id);
-            state.orchestrator.stop_thread(p.thread_id, &cause).await.map_err(bad)?;
+            if !state.orchestrator.stop_thread_if_current(p.thread_id, p.seen_through, &cause).await.map_err(bad)? {
+                return Err(RpcError::new(
+                    codes::CONFLICT,
+                    "Nothing was stopped: this conversation was cleared after that stop was sent, and the new round keeps running. Stop it again if you meant the new round.",
+                ));
+            }
             ok(Empty {})
         }
         ThreadsSessionClear::NAME => {
@@ -2862,7 +2929,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 GitStashPop::NAME => "pop",
                 _ => "drop",
             };
-            ok(crate::github::stash_action(&cwd, action, p.index).await.map_err(bad)?)
+            ok(crate::github::stash_action(&cwd, action, p.index, p.expected_id.as_deref()).await.map_err(bad)?)
         }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
@@ -3012,6 +3079,16 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: WorktreeRemoveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.worktree_remove(p).await.map_err(bad)?)
+        }
+        WorktreeMergePreview::NAME => {
+            let p: WorktreeMergePreviewParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.worktree_merge_preview(p).await.map_err(bad)?)
+        }
+        WorktreeMerge::NAME => {
+            let p: WorktreeMergeParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.worktree_merge(p).await.map_err(bad)?)
         }
         ApprovalsRespond::NAME => {
             let p: ApprovalsRespondParams = parse(params)?;
@@ -3686,6 +3763,17 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     if let Some(pid) = p.project_id {
         require_project(principal, pid)?;
     }
+    // Only an unrestricted, unbounded, all-kinds read proves a missing thread is gone (deleted while a
+    // client was closed). A project-restricted caller never sees other projects' rows, so absence in
+    // their list must not read as deletion.
+    let complete = principal.allowed_projects.is_none()
+        && p.project_id.is_none()
+        && p.parent_thread_id.is_none()
+        && p.include_archived
+        && p.include_subagents
+        && p.include_inbound
+        && p.since_seq.is_none()
+        && p.settled_limit.is_none();
     let head_seq = state.store.events_head_seq().map_err(internal)?;
     let mut threads = match p.since_seq {
         // Archived rows come back too: the client drops them.
@@ -3775,7 +3863,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     if principal.allowed_projects.is_some() {
         archived.retain(|count| principal.allows_project(count.project_id));
     }
-    Ok(ThreadsListResult { threads, activity, head_seq: Some(head_seq), omitted, archived })
+    Ok(ThreadsListResult { threads, activity, head_seq: Some(head_seq), omitted, archived, complete })
 }
 
 /// `settled_limit`: per project keep every active thread (pinned, running, awaiting approval, or with an activity
@@ -3941,7 +4029,7 @@ pub(crate) async fn thread_find(state: &AppState, p: ThreadsFindParams) -> Resul
     let (from_at, to_at) = (p.from_at, p.to_at);
     let started = std::time::Instant::now();
     let found = tokio::task::spawn_blocking(move || {
-        store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, query.as_ref(), from_at, to_at, offset, limit)
+        store.find_in_transcript(thread.id, &projection.transcript, through_seq, query.as_ref(), from_at, to_at, offset, limit)
     })
     .await
     .map_err(internal)?

@@ -31,6 +31,7 @@ import { useChangedFiles, usePatch } from './useFiles.ts'
 import { readView, saveView } from '../viewState.ts'
 import { useReadingPosition } from '../useReadingPosition.ts'
 import { useClosedFolders } from './folders.ts'
+import { changesSpoken } from './changesSpoken.ts'
 import { A } from '../../motion/actionGlyphs.ts'
 
 const ROW_HEIGHT = 26
@@ -62,10 +63,10 @@ export function Changes({ projectId, number, repo, review, compact = false, view
   const folders = useClosedFolders(key)
   const collapsed = useMemo(() => new Set(folders.entry?.closed ?? []), [folders.entry?.closed])
   const filtering = query.trim() !== ''
-  const rows = useMemo<Row[]>(() => {
-    const shown = filterFiles(files, query)
-    return mode === 'tree' ? flattenTree(shown, collapsed, filtering) : flattenList(shown)
-  }, [files, query, mode, collapsed, filtering])
+  const matched = useMemo(() => filterFiles(files, query), [files, query])
+  const rows = useMemo<Row[]>(() => mode === 'tree' ? flattenTree(matched, collapsed, filtering) : flattenList(matched), [matched, mode, collapsed, filtering])
+  const emptyText = filtering ? 'No files match this filter.' : 'No changed files.'
+  const spoken = changesSpoken({ query, matches: matched.length, loaded: list.loaded, done: list.done, emptyText })
   const order = useMemo(() => visibleFiles(rows), [rows])
   /** Test ids count files only, so `pr-file-1` is the second file whatever the folders between. */
   const fileIndex = useMemo(() => new Map(order.map((f, i) => [f.path, i])), [order])
@@ -113,7 +114,8 @@ export function Changes({ projectId, number, repo, review, compact = false, view
   return <div testId="pr-changes" style={{ ...column, flexGrow: 1, minHeight: 0, paddingTop: 16, paddingBottom: 16, paddingLeft: compact ? 14 : 24, paddingRight: compact ? 14 : 24, gap: 12 }}>
     {list.error && !files.length ? <Problem error={list.error} projectId={projectId} noun="this pull request" refresh={review.refresh} /> : <>
       <div style={{ display: 'flex', flexDirection: compact ? 'column' : 'row', flexGrow: 1, minHeight: 0, gap: 16 }}>
-        <div testId="pr-files-column" style={{ ...column, ...(compact ? { width: '100%', height: COMPACT_LIST_HEIGHT } : { width: LIST_WIDTH }), flexShrink: 0, minHeight: 0, gap: 8 }}>
+        <div testId="pr-files-column" style={{ ...column, position: 'relative', ...(compact ? { width: '100%', height: COMPACT_LIST_HEIGHT } : { width: LIST_WIDTH }), flexShrink: 0, minHeight: 0, gap: 8 }}>
+          <div role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
           <div style={{ ...column, gap: 8, paddingLeft: 6, paddingRight: 6, flexShrink: 0 }}>
             <div style={{ ...row, gap: 6, height: 24 }}>
               <Label color={t.text} size={12.5} lineHeight={16} weight={600} style={num({ flexGrow: 1 })}>{`${fmt(total)} ${total === 1 ? 'file' : 'files'}`}</Label>
@@ -127,7 +129,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
               ? <DirRow key={`d:${r.key}`} row={r} onToggle={toggleDir} />
               : <FileRow key={`f:${r.key}`} index={fileIndex.get(r.key) ?? 0} row={r} hideEmptyStats={gitlab} tree={mode === 'tree'} selected={selected?.path === r.file.path} draft={review.draft.inline.some(c => c.path === r.file.path)} onSelect={select} />)}
             {!list.loaded && <div key="loading" style={{ padding: 8 }}><PrLoading label="Loading files…" rows={6} /></div>}
-            {list.loaded && !rows.length && <div key="empty" style={{ padding: 8 }}><Label color={t.textSecondary} size={13}>{filtering ? 'No files match this filter.' : 'No changed files.'}</Label></div>}
+            {list.loaded && !rows.length && <div key="empty" style={{ padding: 8 }}><Label color={t.textSecondary} size={13}>{emptyText}</Label></div>}
             {list.loaded && !list.done && !list.paused && !list.error && <div key="more" style={{ ...row, height: ROW_HEIGHT, paddingLeft: 8 }}><Working size={12} label={`Loading more files, ${fmt(files.length)} of ${fmt(total)}`} /></div>}
             {(list.paused || (list.error && files.length > 0)) && <div key="resume" style={{ ...column, gap: 6, padding: 8 }}>
               {list.error && <Label color={t.warning} size={12}>{`Could not load more files. ${list.error.message}`}</Label>}

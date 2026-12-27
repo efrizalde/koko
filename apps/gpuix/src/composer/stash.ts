@@ -20,6 +20,8 @@ export interface StashedAttachment {
   hash?: string
   machine?: string
   asset?: string
+  /** Restored from a sent prompt: draft cleanup never deletes this upload. */
+  borrowed?: boolean
 }
 
 export interface StashEntry {

@@ -2,7 +2,7 @@
 // on the thread's machine. Quiet and scannable: the header names when it was
 // generated and through which turn, a stale chip appears when newer turns
 // exist, and generation never blocks reading the recap or the chat beside it.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ThreadRecapState } from '../../../../packages/koko-client/src/types.ts'
 import { callThread } from '../state.ts'
 import { useThreadRecord } from '../tabs/Strip.tsx'
@@ -17,6 +17,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { RECAP_FOOTNOTE, recapMetaLabel, recapView, STALE_DETAIL, STALE_LABEL } from '../../../../packages/koko-client/src/recap.ts'
+import { NO_RECAP_YET, recapSpoken } from './recapSpoken.ts'
 
 const GENERATING_POLL_MS = 2000
 
@@ -68,13 +69,22 @@ export function RecapPane({ threadId }: { threadId: string }) {
     }
   }, [threadId, thread?.project_id])
 
-  if (view.kind === 'loading') return <LoadingLines testId="recap-loading" />
+  const recap = state && state !== 'failed' ? state.recap : null
+  const spoken = recapSpoken(view, recap ? recapMetaLabel(recap.generated_at, recap.turn_count) : null, !!recap?.stale)
+  // One announcer mounted across loading, failed, empty, and ready, so each
+  // state arrives as a label change instead of mounting with content.
+  const shell = (content: ReactNode) => (
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+      <div testId="recap-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      {content}
+    </div>
+  )
+  if (view.kind === 'loading') return shell(<LoadingLines testId="recap-loading" />)
   if (view.kind === 'unavailable') {
-    return <div style={{ padding: 16 }}><ProblemLine error={loadError} action="load the recap" retry={() => void load()} testId="recap-problem" /></div>
+    return shell(<div style={{ padding: 16 }}><ProblemLine error={loadError} action="load the recap" retry={() => void load()} testId="recap-problem" /></div>)
   }
 
-  const recap = state && state !== 'failed' ? state.recap : null
-  return (
+  return shell(
     <div testId="recap-pane" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 16, paddingRight: 8, paddingTop: 4, paddingBottom: 4, flexShrink: 0, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
         <Label color={t.text} size={13} weight={600}>Recap</Label>
@@ -112,7 +122,7 @@ export function RecapPane({ threadId }: { threadId: string }) {
         <Empty testId="recap-empty">
           <EmptyHeader play={false}>
             <EmptyMedia variant="icon" icon={N.clock} />
-            <EmptyTitle>No recap yet</EmptyTitle>
+            <EmptyTitle>{NO_RECAP_YET}</EmptyTitle>
             <EmptyDescription>
               Generate a summary of this thread so far: its objective, decisions, current state, and open items. It is cached with the thread and marked stale as new turns land.
             </EmptyDescription>
@@ -124,6 +134,6 @@ export function RecapPane({ threadId }: { threadId: string }) {
           </EmptyContent>
         </Empty>
       )}
-    </div>
+    </div>,
   )
 }

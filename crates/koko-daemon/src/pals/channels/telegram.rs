@@ -228,6 +228,17 @@ pub(crate) fn send_body(target: &ReplyTarget, text: &str) -> Value {
     body
 }
 
+/// Confirm polling works before announcing a connection, without waiting for a message on an idle bot.
+/// An empty first response still starts long polling, even though it leaves the offset unset.
+pub(super) fn poll_body(announced: bool, offset: Option<i64>) -> Value {
+    let timeout = if announced { POLL_SECONDS } else { 0 };
+    let mut body = json!({ "timeout": timeout, "allowed_updates": ["message"] });
+    if let Some(offset) = offset {
+        body["offset"] = json!(offset);
+    }
+    body
+}
+
 /// The next `offset` after a batch of updates: one past the highest `update_id`.
 pub(crate) fn next_offset(current: Option<i64>, updates: &[Value]) -> Option<i64> {
     updates.iter().filter_map(|update| update.get("update_id").and_then(Value::as_i64)).map(|id| id + 1).chain(current).max()
@@ -248,10 +259,7 @@ impl Transport for Telegram {
         let mut offset: Option<i64> = None;
         let mut announced = false;
         loop {
-            let mut body = json!({ "timeout": POLL_SECONDS, "allowed_updates": ["message"] });
-            if let Some(offset) = offset {
-                body["offset"] = json!(offset);
-            }
+            let body = poll_body(announced, offset);
             let poll = send_json_within(APP, Duration::from_secs(POLL_SECONDS + 15), || self.client.post(&url).json(&body));
             let answer = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),

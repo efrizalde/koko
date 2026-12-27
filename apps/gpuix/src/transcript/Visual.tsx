@@ -17,7 +17,7 @@ import { readFile } from 'node:fs/promises'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { HtmlVisual, JsonValue, VisualAnswerRecord } from '../../../../packages/koko-client/src/types.ts'
 import { clampVisualHeight, visualFrameHeight, VISUAL_COLUMN_WIDTH, type VisualTheme } from '../../../../packages/koko-client/src/visuals.ts'
-import { usePaneAccess, callThread } from '../state.ts'
+import { usePaneAccess, callThread, useApp } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { useChatHidden } from '../tabs/hidden.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
@@ -81,7 +81,6 @@ const still = (on: boolean) => PATCHED_NATIVE ? {} : { opacity: on ? 1 : 0 }
 /** The page's theme for pictures and live documents: the app's tokens and fonts on a transparent page. */
 export function figureTheme(t: Theme): VisualTheme {
   const theme = visualTheme(t)
-  theme.variables['--background'] = 'transparent'
   theme.variables['--font-sans'] = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
   theme.variables['--font-mono'] = `"JetBrains Mono", "SF Mono", ${FONT_MONO}, Menlo, monospace`
   return theme
@@ -145,7 +144,8 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
   const id = docId(threadId, visual.id)
   const theme = useMemo(() => figureTheme(t), [t])
   const doc = useDoc(id)
-  const ask = useVisualAnswer(visual, answer ?? null)
+  const machine = useApp(s => s.selectedMachineId)
+  const ask = useVisualAnswer(visual, answer ?? null, `${machine ?? 'local'}:${threadId}:${visual.id}`)
   const lock = answer?.status === 'answered' ? { state: 'answered', answer: answer.answer ?? null } : null
   const [box, setBox] = useState<LayoutRect | null>(null)
   const width = box ? Math.round(box.width) : null

@@ -245,6 +245,18 @@ impl Orchestrator {
         if decision == channels::ReplyDecision::Skip {
             return;
         }
+        // Before anything calls a model, the judge included.
+        if let Err(error) = self.ensure_pal_has_model(row.pal_id) {
+            tracing::info!(%channel_id, %error, "a chat app message was not answered");
+            if decision == channels::ReplyDecision::Reply {
+                let text = match who {
+                    Speaker::Owner => error.to_string(),
+                    Speaker::Guest => "I could not answer just now.".to_owned(),
+                };
+                self.pal_channel_post(&transport, &message, who, &text).await;
+            }
+            return;
+        }
         let lane = match self.pal_channel_lane(&row, &message, who, &lane_key).await {
             Ok(lane) => lane,
             Err(error) => {

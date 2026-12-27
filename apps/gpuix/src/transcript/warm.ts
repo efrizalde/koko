@@ -4,8 +4,9 @@
 import { useSyncExternalStore } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { createSyncIndicator, type SyncIndicator } from '../../../../packages/koko-client/src/syncIndicator.ts'
-import type { ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
+import type { Block, ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
 import type { StartupThreadIndex } from './openFlow.ts'
+import { estimateRetainedBytes } from './storeRetention.ts'
 
 // ---- daemon capabilities, learned from answers ----
 
@@ -56,6 +57,30 @@ export function takePrefetched(key: string): WarmCopy | undefined {
   return copy
 }
 export const prefetchedCount = () => prefetched.size
+export const prefetchedStates = () => [...prefetched.values()].map(copy => copy.data)
+
+// ---- what retained transcripts weigh (the memory log) ----
+
+/** Values one group may visit per sample. A string costs one visit whatever its length. */
+const MEASURE_NODES = 2_000
+export interface PayloadTotals { threads: number; blocks: number; kb: number; partial: boolean }
+/**
+ * Totals of the transcripts in `states`: numbers only, nothing that names a thread. Copies sharing one block list
+ * count once, also across calls given the same `seen`. `threads` and `blocks` are exact; `kb` is an estimate
+ * (`estimateRetainedBytes`), and omits unvisited values when `partial`.
+ */
+export function measurePayloads(states: readonly ThreadState[], seen = new Set<Block[]>(), nodes = MEASURE_NODES): PayloadTotals {
+  const budget = { nodes }
+  let threads = 0, blocks = 0, bytes = 0
+  for (const state of states) {
+    if (!state.blocks.length || seen.has(state.blocks)) continue
+    seen.add(state.blocks)
+    threads++
+    blocks += state.blocks.length
+    bytes += estimateRetainedBytes(state, budget)
+  }
+  return { threads, blocks, kb: Math.round(bytes / 1024), partial: budget.nodes <= 0 }
+}
 
 /** The cursor each thread's cached copy (disk or prefetch) reflects, so prefetch skips threads that are current. */
 const cachedSeq = new Map<string, number>()

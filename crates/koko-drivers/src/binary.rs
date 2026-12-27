@@ -75,6 +75,7 @@ fn installed_location(kind: ProviderKind) -> Option<PathBuf> {
     let candidates = match kind {
         ProviderKind::Antigravity => antigravity_candidates(home.as_deref(), local_app_data.as_deref()),
         ProviderKind::GrokBuild => grok_candidates(home.as_deref(), std::env::var("GROK_HOME").ok().as_deref()),
+        ProviderKind::Muse => muse_candidates(home.as_deref(), local_app_data.as_deref()),
         _ => return None,
     };
     candidates.into_iter().find(|path| path.is_file())
@@ -116,6 +117,13 @@ pub(crate) fn grok_candidates(home: Option<&Path>, grok_home_var: Option<&str>) 
     }
     candidates.extend([home.join(".grok").join("bin").join(name), home.join(".local").join("bin").join(name)]);
     candidates
+}
+
+/// Where Meta's installer puts `muse`: `~/.local/bin`, and `%LOCALAPPDATA%\Programs\muse` on Windows.
+pub(crate) fn muse_candidates(home: Option<&Path>, local_app_data: Option<&Path>) -> Vec<PathBuf> {
+    let unix = home.map(|home| home.join(".local").join("bin").join("muse"));
+    let windows = local_app_data.map(|local| local.join("Programs").join("muse").join("muse.cmd"));
+    unix.into_iter().chain(windows).collect()
 }
 
 pub(crate) fn antigravity_candidates(home: Option<&Path>, local_app_data: Option<&Path>) -> Vec<PathBuf> {
@@ -250,6 +258,7 @@ pub async fn version_of(bin: &Path, args: &[&str]) -> Option<String> {
         let mut probe = command(bin).no_window();
         probe.args(args).env(crate::grok::DISABLE_AUTOUPDATER.0, crate::grok::DISABLE_AUTOUPDATER.1);
         probe.env(crate::antigravity::DISABLE_AUTO_UPDATE.0, crate::antigravity::DISABLE_AUTO_UPDATE.1);
+        probe.env(crate::muse::DISABLE_AUTOUPDATER.0, crate::muse::DISABLE_AUTOUPDATER.1);
         probe
     };
     let run = async {

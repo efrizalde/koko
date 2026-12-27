@@ -207,9 +207,9 @@ export function newSchedule(prompt = '', projectId: ProjectId | null = null, opt
   setSchedules({ openId: null, creating: { prompt, projectId, nonce: Date.now(), ...options } })
 }
 
-/** Newest first by creation, as the list shows them. */
+/** Newest first by creation, as the list shows them, with finished one-time schedules due for cleanup after the rest (#1523). */
 export function sortedSchedules(map: Record<string, ListedSchedule>): ListedSchedule[] {
-  return Object.values(map).sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return Object.values(map).sort((a, b) => Number(!!a.cleanup_at) - Number(!!b.cleanup_at) || b.created_at.localeCompare(a.created_at))
 }
 
 // ---- the machines ----
@@ -453,23 +453,27 @@ function settle(before: ListedSchedule, schedule: Schedule, open: boolean): List
  * run starts a new kept thread, then resume it. The daemon re-checks the thread at that run, so resuming a
  * schedule whose thread is still moved pauses it again instead of firing into a replacement.
  */
-export async function repointSchedule(schedule: ListedSchedule, target: { thread_id: string; machine_id?: string } | null) {
+export async function repointSchedule(schedule: ListedSchedule, target: { thread_id: string; machine_id?: string } | null): Promise<boolean> {
   try {
     const client = holderClient(schedule.holder)
     const pointed = await client.call('schedules.keep_thread', { id: schedule.id, thread_id: target?.thread_id ?? null, machine_id: target?.machine_id ?? '' })
     putIn(schedule.holder, await client.call('schedules.set_enabled', { id: pointed.id, enabled: true }))
     publish()
+    return true
   } catch (error) {
     toastProblem(error, { action: target ? 'point the schedule at the moved thread' : 'start a new thread for the schedule' })
+    return false
   }
 }
 
-export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean) {
+export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean): Promise<boolean> {
   try {
     putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.set_enabled', { id: schedule.id, enabled }))
     publish()
+    return true
   } catch (error) {
     toastProblem(error, { action: enabled ? 'resume the schedule' : 'pause the schedule' })
+    return false
   }
 }
 

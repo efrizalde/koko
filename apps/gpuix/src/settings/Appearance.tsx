@@ -3,6 +3,7 @@ import { ComposerStyle } from './ComposerStyle.tsx'
 import { IconSetPicker } from './IconPacks.tsx'
 import { ThemePicker } from './ThemePicker.tsx'
 import { BackgroundSettings } from './BackgroundSettings.tsx'
+import { appearanceErrorSpoken } from './appearanceErrorSpoken.ts'
 // Settings › Appearance (desktop `SettingsScreen.tsx` `Appearance`): the three theme cards, then the window
 // material of each theme variant (`platform/translucency.ts`): Solid or Translucent, Sidebar only, and an Advanced
 // section with Contrast, Sidebar opacity, Content opacity, Surface opacity and Blur. The variant in use comes first. Everything
@@ -413,6 +414,7 @@ export function Appearance({ page = 'theme' }: { page?: AppearancePage } = {}) {
   const save = (patch: Parameters<typeof setAppearance>[0]) => run(() => setAppearance(patch))
 
   const errorLine = error && <PageBlock><Label color={t.red}>{error}</Label></PageBlock>
+  const errorAnnouncer = <div testId="appearance-error-announcer" role="status" aria-live="polite" aria-label={appearanceErrorSpoken(error)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
   const interfacePage = <>
     <IconSetPicker />
     <InterfaceSize />
@@ -430,7 +432,7 @@ export function Appearance({ page = 'theme' }: { page?: AppearancePage } = {}) {
 
   if (page === 'background') return <BackgroundSettings />
   if (page === 'interface') return interfacePage
-  if (page === 'workspace') return <>{workspacePage}{errorLine}</>
+  if (page === 'workspace') return <>{errorAnnouncer}{workspacePage}{errorLine}</>
 
   const lightSeed = getResolvedThemeDef('light').seed
   const darkSeed = getResolvedThemeDef('dark').seed
@@ -438,6 +440,7 @@ export function Appearance({ page = 'theme' }: { page?: AppearancePage } = {}) {
   const darkSidebar = mixHexColors(darkSeed.surface, '#ffffff', 0.06)
 
   const themePage = <>
+    {errorAnnouncer}
     <SectionHeading id="theme" title="Theme" />
     <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 22 }}>
       <div style={{ display: 'flex', gap: 12 }}>{(['light', 'dark', 'system'] as const).map((value) => {

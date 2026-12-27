@@ -94,6 +94,12 @@ const DELEGATE_TOOLS = new Set([
   "followuptask",
   "waitagent",
   "listagents",
+  // Muse Code's
+  "subagentwait",
+  "subagentstatus",
+  "subagentreadresult",
+  "subagentsendmessage",
+  "subagentcancel",
 ])
 const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan", "taskcreate", "taskupdate"])
 const IMAGE_GENERATION_TOOLS = new Set(["imagegeneration", "generateimage", "imagegen"])

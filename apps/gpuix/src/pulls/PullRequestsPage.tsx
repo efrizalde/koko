@@ -33,6 +33,7 @@ import { ProjectFilter } from './list/ProjectFilter.tsx'
 import { RepoChips } from './list/RepoChips.tsx'
 import { ALL_PROJECTS, availableScope, groupRows, hasPullRequests, inScope, isGroup, memberName, readRepoMemory, rememberRepos, scopeTargets, type Row, type Scope } from './list/model.ts'
 import { PartialProblem, PrLoading, Problem } from './PrStates.tsx'
+import { pullsSpoken } from './pullsSpoken.ts'
 import { SwapOnChange } from '../motion/kit.tsx'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { publishSurfaceReference, stripUrlCredentials } from '../nav/copySurface.ts'
@@ -173,8 +174,12 @@ function PullRequestsList() {
   const stateWord = filter === 'all' ? '' : `${filter} `
   // A single provider failure must never replace another project's empty list.
   const failure = !data?.rows.length && data?.errors.length === 1 && targets.length === 1 && !isGroup(targets[0]!) ? data.errors[0] : undefined
+  const emptyText = !targets.length ? 'No Git projects' : query.trim() ? `No results for “${query.trim()}”` : `No ${stateWord}pull requests`
+  const capped = targets.some(project => (data?.rows.filter(row => row.project.id === project.id).length ?? 0) >= 30)
+  const spoken = pullsSpoken({ query, searching: query.trim() !== deferredQuery.trim(), results: flat.length, loaded: !!data, failed: !!failure || (!!data?.errors.length && !data.rows.length), capped, emptyText })
   return <div {...PR_SCROLL_LAYOUT} testId="page-pulls" onMouseMove={measure} style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     {(wide || !selection) && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
+      <div testId="pr-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <PullsHeader><ProjectFilter projects={projects.filter(hasPullRequests)} scope={scope} remembered={remembered} counts={counts} onChange={changeScope} compact={wide && list.width < HEADER_COMPACT_PULLS} /><IconButton testId="pr-refresh" icon={A.refreshPulls} motion="refreshPulls" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh testId="pr-refresh-spinner" /> : <Icon source={N.refresh} size={16} color={t.iconSecondary}/>}</SwapOnChange></IconButton></PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         {scopeProject && isGroup(scopeProject) && <RepoChips project={scopeProject} scope={scope} onChange={changeScope} />}
@@ -186,7 +191,7 @@ function PullRequestsList() {
       <virtual-list {...PR_SCROLL_LAYOUT} testId="pr-list" estimatedItemHeight={72} style={{ flexGrow: 1, minHeight: 0 }}>
         {failure ? <div key="gh-error" style={{ padding: 20 }}><Problem error={failure.error} projectId={failure.projectId} refresh={() => refresh(n => n + 1)} /></div> : !data ? <div key="loading" style={{ padding: 24 }}><PrLoading label="Loading pull requests…" kind="list" rows={5} /></div> : <>
           {data.errors.length > 0 && <div key="errors" style={{ padding: 12 }}><PartialProblem failures={data.errors} anyLoaded={data.rows.length > 0} refresh={() => refresh(n => n + 1)} /></div>}
-          {flat.length === 0 && (!data.errors.length || !!data.rows.length) && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}><Label color={t.text} size={16} weight={500}>{!targets.length ? 'No Git projects' : query.trim() ? `No results for “${query.trim()}”` : `No ${stateWord}pull requests`}</Label><Label color={t.textSecondary} size={13}>{!targets.length ? 'Add a project with a GitHub, GitLab or Bitbucket remote to review its pull requests here.' : query.trim() ? '' : `Pull requests from ${scope.project ? targets[0]?.name : 'your projects'} appear here.`}</Label>{query.trim() && <Button size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => setQuery('')}>Clear search</Button>}</div>}
+          {flat.length === 0 && (!data.errors.length || !!data.rows.length) && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}><Label color={t.text} size={16} weight={500}>{emptyText}</Label><Label color={t.textSecondary} size={13}>{!targets.length ? 'Add a project with a GitHub, GitLab or Bitbucket remote to review its pull requests here.' : query.trim() ? '' : `Pull requests from ${scope.project ? targets[0]?.name : 'your projects'} appear here.`}</Label>{query.trim() && <Button size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => setQuery('')}>Clear search</Button>}</div>}
           {groups.flatMap(group => [
             ...(group.label ? [<div key={`group-${group.group ?? 'done'}`} testId={`pr-group-${group.group ?? 'done'}`} style={{ ...row, gap: 6, height: 30, paddingLeft: 16, paddingRight: 8, paddingTop: 8 }}><Label color={t.textSecondary} size={12} lineHeight={16} weight={500}>{group.label}</Label><Label color={t.textTertiary} size={12} lineHeight={16}>{String(group.rows.length)}</Label></div>] : []),
             ...group.rows.map(r => <PrListRow key={keyFor(r)} item={r} selected={!!selection && refOf(selection.project.id, selection.number, selection.repo) === keyFor(r)} focused={focus === keyFor(r)} onOpen={() => open(r)} onOpenInTab={() => openPullTab(targetOf(r.project,r.pr))} onFocus={() => setFocus(keyFor(r))} onKey={key => {

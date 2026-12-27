@@ -1,0 +1,1 @@
+Package { name: "png", ffi: Ffi { symbols: ["koko_png_rows"] } }

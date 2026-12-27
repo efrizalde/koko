@@ -61,6 +61,7 @@ pub fn credential_keys(kind: ProviderKind) -> &'static [&'static str] {
         ProviderKind::Cursor => &["CURSOR_API_KEY"],
         ProviderKind::Antigravity => &["GEMINI_API_KEY"],
         ProviderKind::GrokBuild => &["CURSOR_API_KEY", "XAI_API_KEY", "CURSOR_AUTH_TOKEN", "GROK_AUTH", "GROK_CODE_XAI_API_KEY"],
+        ProviderKind::Muse => &["META_API_KEY"],
         ProviderKind::Acp => crate::acp_agents::INHERITED_CREDENTIALS,
         ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Opencode => &[
             "ANTHROPIC_API_KEY",
@@ -82,6 +83,10 @@ pub fn credential_keys(kind: ProviderKind) -> &'static [&'static str] {
 fn build_environment(settings: &ProviderSettings, kind: ProviderKind, instance: &str) -> Result<BTreeMap<String, String>> {
     let mut env = settings.env.clone();
     if instance == "default" {
+        // A key in the daemon's own environment is not one the person gave Koko, and Muse would bill it.
+        if kind == ProviderKind::Muse {
+            env.entry("META_API_KEY".into()).or_default();
+        }
         return Ok(env);
     }
     let account = settings
@@ -144,6 +149,11 @@ fn build_environment(settings: &ProviderSettings, kind: ProviderKind, instance: 
         // `grok` keeps its login, settings and conversations in its home.
         ProviderKind::GrokBuild => {
             env.insert("GROK_HOME".into(), account.directory.clone());
+        }
+        // Muse keeps its login beside its settings, in the config folder. Conversations are in its data
+        // folder, which accounts share, so a chat continues on another account.
+        ProviderKind::Muse => {
+            env.insert("XDG_CONFIG_HOME".into(), path("config"));
         }
         ProviderKind::Acp => unreachable!("handled above"),
     }
@@ -280,7 +290,7 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
             ProviderKind::Cursor => unreachable!(),
             // `agy acp --login` prints Google's page and reads the code back.
             ProviderKind::Antigravity => &["acp", "--login"],
-            ProviderKind::GrokBuild => &["login"],
+            ProviderKind::GrokBuild | ProviderKind::Muse => &["login"],
             ProviderKind::Acp => unreachable!(),
         };
         let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -615,7 +625,8 @@ async fn harness_sign_out(state: &AppState, instance: &ProviderInstance) -> Resu
     })?;
     let binary = koko_drivers::binary::resolve(instance.kind, context.binary.as_ref()).map_err(|error| anyhow!(error.to_string()))?;
     let mut command = tokio::process::Command::new(binary).no_window();
-    command.args(args).envs(&context.env).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
+    command.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
@@ -820,6 +831,7 @@ pub async fn usage(state: &AppState, instance: ProviderInstance) -> Result<Provi
             let read = koko_drivers::grok::read_account_usage(cwd, context.binary.as_ref(), &context.env);
             tokio::time::timeout(crate::usage::GROK_READ, read).await.ok().flatten().map(|(limits, _)| limits)
         }
+        ProviderKind::Muse => koko_drivers::muse::account::read_account_usage(cwd, context.binary.as_ref(), &context.env).await,
         // Read as the usage monitor does, so both share one set of pauses and never start `agy`
         // twice for the same account. A named account's environment names its own home.
         ProviderKind::Antigravity => {
@@ -1246,5 +1258,27 @@ mod grok_build_tests {
         let mut settings = Settings::default();
         settings.providers.insert(ProviderKind::GrokBuild, provider);
         validate(&settings).unwrap();
+    }
+
+    #[test]
+    fn a_named_muse_account_has_its_own_login_and_no_borrowed_key() {
+        let mut provider = ProviderSettings::default();
+        let directory = std::env::temp_dir().join("muse-second");
+        let account = ProviderAccount { name: "Second".into(), directory: directory.to_string_lossy().into_owned(), ..Default::default() };
+        provider.accounts.insert("second".into(), account);
+        provider.env.insert("META_API_KEY".into(), "key".into());
+        let second = environment(&provider, ProviderKind::Muse, "second").unwrap();
+        assert_eq!(PathBuf::from(&second["XDG_CONFIG_HOME"]), directory.join("config"));
+        // Left out of the process, so the key can't sign this account in as someone else.
+        assert_eq!(second["META_API_KEY"], "");
+        let mut command = tokio::process::Command::new("muse");
+        command.env("META_API_KEY", "inherited");
+        koko_protocol::process::apply_spawn_env(&mut command, &second);
+        assert!(command.as_std().get_envs().any(|(key, value)| key == "META_API_KEY" && value.is_none()));
+        assert!(!second.contains_key("XDG_DATA_HOME"), "conversations are shared, so a chat continues on another account");
+        let default = environment(&provider, ProviderKind::Muse, "default").unwrap();
+        assert_eq!((default["META_API_KEY"].as_str(), default.get("XDG_CONFIG_HOME")), ("key", None));
+        let unset = environment(&ProviderSettings::default(), ProviderKind::Muse, "default").unwrap();
+        assert_eq!(unset["META_API_KEY"], "", "one the daemon inherited is not used either");
     }
 }

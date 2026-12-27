@@ -9,7 +9,7 @@ import {
   type SpaceId,
 } from '../../../../packages/koko-client/src/types.ts'
 
-export const SESSION_PROVIDERS = ['claude-code', 'codex', 'opencode', 'pi', 'omp', 'cursor', 'antigravity', 'acp'] as const
+export const SESSION_PROVIDERS = ['claude-code', 'codex', 'opencode', 'pi', 'omp', 'cursor', 'antigravity', 'muse', 'acp'] as const
 export const SESSION_PAGE_SIZE = 100
 const FETCHES_PER_LOAD = 4
 

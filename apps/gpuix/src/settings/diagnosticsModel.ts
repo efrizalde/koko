@@ -40,3 +40,31 @@ export function pumpStateLabel(pump: ProviderPumpHealth): string {
   if (pump.state === 'starting') return 'Starting'
   return pump.quarantined > 0 ? 'Recovered' : 'Output lost'
 }
+
+/** The empty line the section shows, shared so speech matches the screen. */
+export const NOTHING_CAPTURED = 'Nothing has been captured.'
+
+export type DiagnosticsState = {
+  /** Captured event types, or null before the first list lands. */
+  entries: number | null
+  /** Sessions with lost output that earn a row. */
+  pumps: number
+  loading: boolean
+  clearing: boolean
+}
+
+/**
+ * Spoken summary for the Diagnostics section. The rows and the busy
+ * Clear button are plain text with no live role, so the announcer is
+ * their single spoken source. A re-read replaces the standing count
+ * instead of leaving it current; a failed re-read keeps the count,
+ * matching the rows still on screen. A failed first read hides the
+ * whole section, so it stays silent there too.
+ */
+export function diagnosticsSpoken({ entries, pumps, loading, clearing }: DiagnosticsState): string {
+  if (clearing) return 'Clearing diagnostics.'
+  if (entries == null || loading) return 'Reading diagnostics.'
+  const parts = [entries === 0 ? NOTHING_CAPTURED : `${entries} unrecognized provider event ${entries === 1 ? 'type' : 'types'}.`]
+  if (pumps > 0) parts.push(`${pumps} ${pumps === 1 ? 'session' : 'sessions'} with lost agent output.`)
+  return `Diagnostics ready. ${parts.join(' ')}`
+}

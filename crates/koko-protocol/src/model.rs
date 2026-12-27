@@ -42,6 +42,9 @@ pub enum ProviderKind {
     Cursor,
     Antigravity,
     GrokBuild,
+    // Meta's Muse Code. Daemons before it was added can't read the kind either, and one kind they can't
+    // read fails the whole message: see `ProviderKind::older_peers_read`.
+    Muse,
     // Any agent that speaks the Agent Client Protocol: one from the ACP registry or a local command.
     // Each account of this kind is one agent (`ProviderAccount::acp`). Not in `ProviderKind::ALL`:
     // daemons before 0.28 can't read it, so nothing that loops over the native harnesses (and much of
@@ -53,7 +56,7 @@ pub enum ProviderKind {
 impl ProviderKind {
     /// The native harnesses, each with its own driver and binary. [`ProviderKind::Acp`] is left out on
     /// purpose (see there); [`ProviderKind::EVERY`] has it too.
-    pub const ALL: [ProviderKind; 8] = [
+    pub const ALL: [ProviderKind; 9] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Opencode,
@@ -62,10 +65,17 @@ impl ProviderKind {
         ProviderKind::Cursor,
         ProviderKind::Antigravity,
         ProviderKind::GrokBuild,
+        ProviderKind::Muse,
     ];
 
+    /// Whether every daemon that can join a network reads this kind. A list broadcast to other machines
+    /// leaves the rest out, since an older daemon drops a whole message over one kind it can't read.
+    pub fn older_peers_read(self) -> bool {
+        !matches!(self, ProviderKind::Muse | ProviderKind::Acp)
+    }
+
     /// Every kind this daemon can run: the native harnesses and ACP agents.
-    pub const EVERY: [ProviderKind; 9] = [
+    pub const EVERY: [ProviderKind; 10] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Opencode,
@@ -74,6 +84,7 @@ impl ProviderKind {
         ProviderKind::Cursor,
         ProviderKind::Antigravity,
         ProviderKind::GrokBuild,
+        ProviderKind::Muse,
         ProviderKind::Acp,
     ];
 
@@ -95,6 +106,7 @@ impl ProviderKind {
             ProviderKind::Cursor => "cursor",
             ProviderKind::Antigravity => "antigravity",
             ProviderKind::GrokBuild => "grok-build",
+            ProviderKind::Muse => "muse",
             ProviderKind::Acp => "acp",
         }
     }
@@ -109,6 +121,7 @@ impl ProviderKind {
             ProviderKind::Cursor => "Cursor",
             ProviderKind::Antigravity => "Antigravity",
             ProviderKind::GrokBuild => "Grok Build",
+            ProviderKind::Muse => "Muse Code",
             ProviderKind::Acp => "ACP agents",
         }
     }
@@ -124,6 +137,7 @@ impl ProviderKind {
             ProviderKind::Cursor => "agent",
             ProviderKind::Antigravity => "agy",
             ProviderKind::GrokBuild => "grok",
+            ProviderKind::Muse => "muse",
             // Each ACP agent names its own program; there is none to look up.
             ProviderKind::Acp => "",
         }
@@ -846,6 +860,35 @@ impl TurnAttentionPolicy {
     }
 }
 
+/// A durable problem that keeps a thread from being read normally. The
+/// value names the failure class only, never stored content, so clients
+/// can say why the thread cannot be read without quoting its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadProblem {
+    /// A stored event this build cannot decode. The rows stay untouched;
+    /// the thread can be archived or deleted, and a later build may read
+    /// it again.
+    StoredEventUnreadable,
+}
+
+impl ThreadProblem {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThreadProblem::StoredEventUnreadable => "stored_event_unreadable",
+        }
+    }
+
+    /// A stored value this build does not know reads as no problem, never
+    /// an error that hides the thread.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("stored_event_unreadable") => Some(ThreadProblem::StoredEventUnreadable),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -858,6 +901,12 @@ pub struct Thread {
     pub effort: Option<String>,
     pub permission_mode: PermissionMode,
     pub status: ThreadStatus,
+    /// Set when startup recovery found this thread's stored events
+    /// unreadable. Only recovery writes it and a thread upsert never
+    /// touches it, so a stale copy cannot clear the problem state.
+    /// Status stays Failed, or Archived for an archived thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<ThreadProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeInfo>,
     /// Working directory the agent runs in: the worktree path or the project path.
@@ -960,6 +1009,12 @@ pub struct Thread {
     /// stale copy cannot resurrect a silent turn as needing attention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_attention: Option<TurnAttentionPolicy>,
+    /// A one-line account of the latest turn for the attention list (#178): how it ended, how many
+    /// files it changed and how long it ran. Built from turn facts by the daemon a few seconds after
+    /// the turn ends, never by a model; a new turn clears it and its own end replaces it. Stored with
+    /// the row, but only the store's `thread_set_recap` writes it, so a stale upsert cannot bring an old one back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<TurnRecap>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread
@@ -2039,6 +2094,10 @@ pub struct Usage {
     pub other_cache_read_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub other_cache_write_tokens: u64,
+    /// Some of this usage ran at the agent's fast speed tier, as the agent
+    /// reported it (Claude's `usage.speed`). Absent when nothing said so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 impl Usage {
@@ -2058,6 +2117,7 @@ impl Usage {
         self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
         self.other_cache_read_tokens = self.other_cache_read_tokens.saturating_add(other.other_cache_read_tokens);
         self.other_cache_write_tokens = self.other_cache_write_tokens.saturating_add(other.other_cache_write_tokens);
+        self.fast |= other.fast;
     }
 
     /// Tokens spent beyond the main agent loop, all kinds together.
@@ -5580,6 +5640,36 @@ pub enum PullRequestLinkReason {
     Pushed,
 }
 
+/// How a thread's latest turn ended, for the attention list (#178). Deterministic: every field is a
+/// recorded fact of that turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnRecap {
+    pub turn_id: TurnId,
+    pub outcome: TurnRecapOutcome,
+    /// Files the turn changed, from its checkpoint. Absent when the thread has no checkpoint for the
+    /// turn (no git repository, a group thread, or snapshots off): unknown, never a measured zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_changed: Option<u32>,
+    /// How long the turn ran. Absent for a failure that reported no duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// When the turn ended.
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnRecapOutcome {
+    /// Finished, nothing waiting.
+    Completed,
+    /// Finished, and the thread waits on the person: an approval or a question.
+    Waiting,
+    /// Ended in an error, with or without a reply.
+    Failed,
+    /// Stopped before it finished.
+    Stopped,
+}
+
 /// Last daemon-owned harness update attempt, and what the daily version check
 /// found. Persisted across client reconnects.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -5820,10 +5910,18 @@ mod orchestration_tests {
 
     #[test]
     fn grok_build_is_a_provider_kind_with_its_own_binary() {
-        assert_eq!(ProviderKind::ALL.last(), Some(&ProviderKind::GrokBuild));
         let kind: ProviderKind = "grok-build".parse().unwrap();
         assert_eq!((kind, kind.display_name(), kind.default_binary()), (ProviderKind::GrokBuild, "Grok Build", "grok"));
         assert_eq!(serde_json::to_value(kind).unwrap(), "grok-build");
+    }
+
+    #[test]
+    fn muse_is_native_here_and_unknown_to_older_peers() {
+        let kind: ProviderKind = "muse".parse().unwrap();
+        assert_eq!((kind, kind.display_name(), kind.default_binary()), (ProviderKind::Muse, "Muse Code", "muse"));
+        assert_eq!(serde_json::to_value(kind).unwrap(), "muse");
+        let unread: Vec<_> = ProviderKind::EVERY.into_iter().filter(|kind| !kind.older_peers_read()).collect();
+        assert_eq!(unread, [ProviderKind::Muse, ProviderKind::Acp]);
     }
 
     #[test]

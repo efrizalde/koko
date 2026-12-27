@@ -74,6 +74,8 @@ import { isWindowFocused } from './shell/window.ts'
 import { onWindowStateChange } from './native/windowState.ts'
 import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
+import { DeadlineAnnouncer } from './requests/DeadlineAnnouncer.tsx'
+import { RecordAnnouncer } from './preview/RecordAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
 import { ConnectionShield, useWelcome, Welcome } from './shell/Connection.tsx'
@@ -89,13 +91,14 @@ import { useAccessibilityDisplay } from './platform/material.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { getResolvedBackground, useThemeStudio } from './theme/store.ts'
 import { toast, Toaster } from './shell/toasts.tsx'
+import { MoveBarAnnouncer } from './fork/MoveBar.tsx'
 import { offerCrashReport } from './shell/crash.ts'
 import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
 import { AppUpdateSurface } from './platform/UpdateSurface.tsx'
 import { WhatsNewSurface } from './platform/WhatsNew.tsx'
-import { HarnessUpdatesFollower } from './harnessUpdates/store.ts'
+import { HarnessUpdatesFollower } from './harnessUpdates/store.tsx'
 import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
 import { installWindowSurface } from './platform/surface.ts'
@@ -107,6 +110,7 @@ import { GhSetupSheet } from './pulls/PrStates.tsx'
 import { SINGLE_FILL } from './platform/translucency.ts'
 import { PalsLayer } from './pals/PalsLayer.tsx'
 import { usePalsFeed } from './pals/store.ts'
+import { RemotePalsFeed } from './pals/threadAvatar.tsx'
 
 const INSET = 8
 const CARD_RADIUS = 12
@@ -366,6 +370,8 @@ function Workspace() {
       <OnboardingLayer show={onboarding} />
       <HandoffController />
       <TurnAnnouncer />
+      <DeadlineAnnouncer />
+      <RecordAnnouncer />
       <Palette />
       <ThreadSwitcher />
       <NewChatFromSelectionOverlay />
@@ -377,12 +383,14 @@ function Workspace() {
       <EnvironmentDialogs />
       <WorkspaceDialogs />
       <PalsLayer />
+      <RemotePalsFeed />
       <CloseGuard />
       <CloseDirtyDialog />
       <OutsideFileDialog />
       <WebPageUi />
       <GhSetupSheet />
       <Toaster />
+      <MoveBarAnnouncer />
       <ZoomPill />
       {/* While the daemon connection is lost, nothing in the window takes a click (`shell/Connection.tsx`). */}
       <ConnectionShield paused={onboarding && !releasing} />

@@ -6,14 +6,82 @@
 
 use anyhow::{Result, anyhow};
 use koko_protocol::methods::ThreadsCreateParams;
-use koko_protocol::{PalId, PalLifecycleAction, PalStatus, PalsDeleteParams, PalsOpenResult, ProviderInstance, ThreadId, ThreadStatus};
+use koko_protocol::{
+    PalId, PalLifecycleAction, PalModel, PalStatus, PalsDeleteParams, PalsOpenResult, ProviderInstance, SessionTarget, ThreadId,
+    ThreadStatus,
+};
 
 use super::Orchestrator;
 use crate::pals::{LinkRole, PalError, PalService};
 
+/// A Pal with no chosen model never runs: nothing falls back to a default,
+/// which could be a far costlier model than the person would pick.
+#[derive(Debug, thiserror::Error)]
+#[error("Choose a model for {0} before it can answer. Open its model setting, then send again.")]
+pub(crate) struct PalNeedsModel(pub(crate) String);
+
+/// The agent and model the person chose. A group chat's own pick for the Pal
+/// wins over the Pal's, but never stands in for a Pal that has none.
+pub(super) fn chosen_target(own: &PalModel, group: Option<&PalModel>) -> Option<SessionTarget> {
+    let named = |model: &Option<String>| model.clone().filter(|model| !model.trim().is_empty());
+    let provider = own.provider.clone()?;
+    let model = named(&own.model)?;
+    if let Some(pick) = group
+        && let Some(picked) = named(&pick.model)
+    {
+        return Some(SessionTarget {
+            provider: pick.provider.clone().unwrap_or(provider),
+            model: Some(picked),
+            effort: pick.effort.clone(),
+        });
+    }
+    let effort = group.filter(|pick| pick.provider.is_none()).and_then(|pick| pick.effort.clone()).or_else(|| own.effort.clone());
+    Some(SessionTarget { provider, model: Some(model), effort })
+}
+
 impl Orchestrator {
     pub(crate) fn pals(&self) -> &PalService {
         &self.inner.pals
+    }
+
+    /// What a Pal's conversation runs, whatever the thread was opened with.
+    /// `None`: not a Pal's conversation.
+    pub(super) fn pal_target(&self, thread_id: ThreadId) -> Option<Result<SessionTarget, PalNeedsModel>> {
+        let (pal_id, _) = self.inner.pals.link_of(thread_id)?;
+        let pal = match self.inner.pals.get(pal_id) {
+            Ok(pal) => pal,
+            Err(error) => {
+                tracing::warn!(%pal_id, %thread_id, %error, "could not read a Pal's model");
+                return Some(Err(PalNeedsModel("this Pal".into())));
+            }
+        };
+        let group =
+            self.inner.pals.group_of_lane(thread_id).and_then(|group| {
+                group.members.into_iter().find(|member| member.pal_id == pal_id).and_then(|member| member.settings.model)
+            });
+        Some(
+            chosen_target(&pal.profile.capabilities.model, group.as_ref()).ok_or_else(|| PalNeedsModel(pal.profile.name.trim().to_owned())),
+        )
+    }
+
+    /// Refuse to start work in a Pal's conversation while its Pal has no model.
+    pub(super) fn ensure_pal_model(&self, thread_id: ThreadId) -> Result<(), PalNeedsModel> {
+        match self.pal_target(thread_id) {
+            Some(target) => target.map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// The same check before a conversation is made for a Pal.
+    pub(super) fn ensure_pal_has_model(&self, pal_id: PalId) -> Result<()> {
+        let pal = self.inner.pals.get(pal_id)?;
+        chosen_target(&pal.profile.capabilities.model, None).ok_or_else(|| PalNeedsModel(pal.profile.name.trim().to_owned()))?;
+        Ok(())
+    }
+
+    /// Queued messages held for a model may go now.
+    pub(crate) fn pal_model_changed(&self) {
+        self.inner.queue_wakeup.notify_one();
     }
 
     /// The Pal's canonical conversation, created in free chat when it has none (or its

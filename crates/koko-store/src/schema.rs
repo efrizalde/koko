@@ -1258,6 +1258,49 @@ const MIGRATIONS: &[&str] = &[
       WHERE secret_like != 0 AND command != display_command;
     COMMIT;
     ",
+    // A thread whose stored events this build cannot decode keeps a named
+    // problem marker beside its status, so clients can say why it cannot
+    // be read instead of showing a generic failure. Only startup recovery
+    // writes it; a thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN problem TEXT;
+    COMMIT;
+    ",
+    // Borrowed draft attachments (#1877): a client restoring an attachment
+    // from a sent prompt pins its upload here, so the asset sweep keeps the
+    // file while the draft holds it even if the original thread goes away.
+    // Pins expire, so a draft nobody returns to cannot leak the file forever.
+    "
+    BEGIN;
+    CREATE TABLE asset_pins (
+        asset_id TEXT PRIMARY KEY,
+        expires_at TEXT NOT NULL
+    );
+    COMMIT;
+    ",
+    // Finished one-time schedule cleanup (#1523): the persisted removal date,
+    // set only when the schedule first becomes eligible so an upgrade backlog
+    // gets the full visible grace period. Edits, runs and pauses clear it.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN cleanup_after TEXT;
+    COMMIT;
+    ",
+    // Whether a turn ran at the agent's fast speed tier (#1442). Rows recorded
+    // before it read as standard, which is what they were priced at.
+    "
+    BEGIN;
+    ALTER TABLE turn_usage ADD COLUMN fast INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
+    // The latest turn's recap for the attention list (#178), as JSON. Written
+    // only by its own setter, never by a thread upsert.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN recap TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -1333,6 +1376,13 @@ fn apply(conn: &Connection, version: i64, sql: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn migration_count() -> usize {
     MIGRATIONS.len()
+}
+
+/// How many migrations come before the first one containing `needle`, so a test can stop just
+/// short of it however many migrations land after it.
+#[cfg(test)]
+pub(crate) fn migrations_before(needle: &str) -> Option<usize> {
+    MIGRATIONS.iter().position(|sql| sql.contains(needle))
 }
 
 #[cfg(test)]

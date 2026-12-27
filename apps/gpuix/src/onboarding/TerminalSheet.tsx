@@ -14,6 +14,7 @@ import { Screen as TerminalScreen } from '../terminal/Terminal.tsx'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import type { TerminalInfo } from '../../../../packages/koko-client/src/types.ts'
 import { agents, closeSheet, sheetExited } from './agentsStore.ts'
+import { terminalSheetSpoken } from './terminalSheetSpoken.ts'
 import { bez } from './motion.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -64,6 +65,7 @@ export function TerminalSheetView({ sheet, onClose, onExit, testId = 'agent-shee
             boxShadow: g.on ? undefined : { offsetX: 0, offsetY: 24, blurRadius: 60, spreadRadius: -16, color: t.variant === 'dark' ? 'rgba(0,0,0,0.7)' : 'rgba(13,13,13,0.34)' },
           }}
         >
+          <div testId={`${testId}-announcer`} role="status" aria-live="polite" aria-label={terminalSheetSpoken({ title: sheet.title, ready: !!sheet.info, exited: sheet.exited, error: sheet.error, runKey: RUN_KEY })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
           <GlassEdge radius={20} color={g.frostHighlight} />
           <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8, height: 48, paddingLeft: 18, paddingRight: 10, flexShrink: 0 }}>
             <Icon name="console" size={15} color={t.textSecondary} />

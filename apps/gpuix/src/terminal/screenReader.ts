@@ -59,6 +59,16 @@ export function announcementText(texts: readonly string[]): string {
   return tail.length > 600 ? tail.slice(-600) : tail
 }
 
+/**
+ * What a screen reader hears from the scrollback search counter, the same
+ * words the counter shows. No query yet stays silent, so opening search
+ * does not announce a match that was never looked for.
+ */
+export function terminalSearchSpoken(query: string, match: number): string {
+  if (!query) return ''
+  return match < 0 ? 'No match.' : `Line ${match + 1}.`
+}
+
 export interface CaretLine { text: string; /** Characters before the caret in `text`'s line, prompt included. */ offset: number }
 
 /**

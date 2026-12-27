@@ -4,9 +4,10 @@
 // shows its status in plain words, takes its tokens once (they go to the daemon's secret store and never come back), and sets who
 // may talk, which chats it may answer in, how it answers in group chats and what guests may do. Short setup steps say what to
 // create on each platform; every connection is outbound, so nothing needs a server or a webhook.
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import type { Pal, PalChannel, PalChannelProvider, PalChannelsUpdateParams } from '../../../../../packages/koko-client/src/types.ts'
 import { PAL_CHANNEL_GUEST_LIMIT_MAX, PAL_CHANNEL_GUEST_LIMIT_MIN } from '../../../../../packages/koko-client/src/types.ts'
+import { sameJson } from '../../../../../packages/koko-client/src/pals.ts'
 import { Button } from '../../kit/Button.tsx'
 import { Card } from '../../kit/Card.tsx'
 import { TextField } from '../../kit/Field.tsx'
@@ -53,7 +54,7 @@ export function ChatApps({ pal }: { pal: Pal }) {
     return <Label color={muted(t, 0.8)} size={13}>Chat apps need a newer Koko on the computer this Pal lives on.</Label>
   }
   return (
-    <div testId="pal-chat-apps" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div testId="pal-chat-apps" style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 14 }}>
       {channels.map((channel) => <ChannelCard key={channel.id} channel={channel} />)}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {PROVIDERS.map((provider) => (
@@ -69,26 +70,17 @@ export function ChatApps({ pal }: { pal: Pal }) {
 }
 
 /** One connection: status, tokens, who may talk, how it answers. Every change saves on its own. */
-function ChannelCard({ channel }: { channel: PalChannel }) {
+const ChannelCard = memo(function ChannelCard({ channel }: { channel: PalChannel }) {
   const t = useTheme()
   const name = PROVIDER_NAME[channel.provider]
   const chip = statusChip(channel)
   const hints = ID_HINTS[channel.provider]
   const [error, setError] = useState<Failure | null>(null)
   const [busy, setBusy] = useState<'toggle' | 'test' | 'tokens' | 'delete' | null>(null)
-  const [botToken, setBotToken] = useState('')
-  const [appToken, setAppToken] = useState('')
-  const [owners, setOwners] = useState(formatIds(channel.owner_user_ids))
-  const [people, setPeople] = useState(formatIds(channel.allowed_user_ids))
-  const [chats, setChats] = useState(formatIds(channel.allowed_chat_ids))
   const [showSteps, setShowSteps] = useState(!channel.enabled && channel.secrets.bot_token !== 'set')
   const [confirmDelete, setConfirmDelete] = useState(false)
   /** What the platform said about the tokens, in the daemon's own plain words. */
   const [testProblem, setTestProblem] = useState('')
-  // Another device's edit lands in the boxes the user is not typing in.
-  useEffect(() => { setOwners(formatIds(channel.owner_user_ids)) }, [formatIds(channel.owner_user_ids)])
-  useEffect(() => { setPeople(formatIds(channel.allowed_user_ids)) }, [formatIds(channel.allowed_user_ids)])
-  useEffect(() => { setChats(formatIds(channel.allowed_chat_ids)) }, [formatIds(channel.allowed_chat_ids)])
   useEffect(() => {
     if (!confirmDelete) return
     const timer = setTimeout(() => setConfirmDelete(false), 4000)
@@ -104,14 +96,16 @@ function ChannelCard({ channel }: { channel: PalChannel }) {
     await save({ enabled }, enabled ? `turn on ${name}` : `turn off ${name}`)
     setBusy(null)
   }
-  const saveTokens = async () => {
+  const saveTokens = async (bot: string, app: string) => {
     setBusy('tokens'); setError(null)
     try {
-      await saveChannelTokens(channel.id, { bot: botToken, app: appToken })
-      setBotToken(''); setAppToken(''); setTestProblem('')
+      await saveChannelTokens(channel.id, { bot, app })
+      setTestProblem('')
       toast('Saved the token')
+      return true
     } catch (e) {
       setError(failure('save the token', e))
+      return false
     } finally {
       setBusy(null)
     }
@@ -133,18 +127,10 @@ function ChannelCard({ channel }: { channel: PalChannel }) {
     setBusy('delete'); setError(null)
     try { await deleteChannel(channel.id); toast(`Removed ${channel.label}`) } catch (e) { setError(failure(`remove ${channel.label}`, e)); setBusy(null) }
   }
-  const commitIds = (field: 'owner_user_ids' | 'allowed_user_ids' | 'allowed_chat_ids', text: string, current: string[] | undefined, action: string) => {
-    const ids = parseIds(text)
-    if (sameIds(ids, current)) return
-    const patch: Omit<PalChannelsUpdateParams, 'channel_id'> =
-      field === 'owner_user_ids' ? { owner_user_ids: ids } : field === 'allowed_user_ids' ? { allowed_user_ids: ids } : { allowed_chat_ids: ids }
-    void save(patch, action)
-  }
-  const tokensReady = channel.secrets.bot_token === 'set' && (channel.provider !== 'slack' || channel.secrets.app_token === 'set')
   const audience = channel.audience ?? 'owner'
 
   return (
-    <Card testId={`pal-chat-app-${channel.provider}`}>
+    <Card style={{ width: '100%' }} testId={`pal-chat-app-${channel.provider}`}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -167,7 +153,7 @@ function ChannelCard({ channel }: { channel: PalChannel }) {
           <Label color={t.accentBlue} size={13} lineHeight={18}>{showSteps ? 'Hide setup steps' : `How to set up ${name}`}</Label>
         </div>
         {showSteps && (
-          <div testId={`pal-chat-app-${channel.provider}-steps`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div testId={`pal-chat-app-${channel.provider}-steps`} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 4 }}>
             {SETUP_STEPS[channel.provider].map((step, index) => (
               <Label key={step} color={muted(t, 0.85)} size={13} lineHeight={18}>{`${index + 1}. ${step}`}</Label>
             ))}
@@ -175,87 +161,50 @@ function ChannelCard({ channel }: { channel: PalChannel }) {
         )}
       </div>
 
-      <PalField label={channel.provider === 'slack' ? 'Tokens' : 'Bot token'} hint={tokensReady ? 'Saved. Paste a new one to replace it.' : 'Stored only by Koko on this Pal\'s computer.'} testId={`pal-chat-app-${channel.provider}-tokens`}>
-        <TextField
-          label={channel.provider === 'slack' ? 'Bot token (xoxb-)' : 'Bot token'}
-          placeholder={channel.secrets.bot_token === 'set' ? 'Bot token saved' : channel.provider === 'slack' ? 'Bot token (xoxb-)' : 'Paste the bot token'}
-          value={botToken}
-          mono
-          testId={`pal-chat-app-${channel.provider}-bot-token`}
-          onChange={setBotToken}
-          {...{ secure: true, spellcheck: false, autocomplete: 'off' }}
-        />
-        {channel.provider === 'slack' && (
-          <TextField
-            label="App-level token (xapp-)"
-            placeholder={channel.secrets.app_token === 'set' ? 'App-level token saved' : 'App-level token (xapp-)'}
-            value={appToken}
-            mono
-            testId="pal-chat-app-slack-app-token"
-            onChange={setAppToken}
-            {...{ secure: true, spellcheck: false, autocomplete: 'off' }}
-          />
-        )}
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button size="sm" variant="primary" busy={busy === 'tokens'} disabled={!botToken.trim() && !appToken.trim()} testId={`pal-chat-app-${channel.provider}-save-tokens`} onClick={() => void saveTokens()}>Save token</Button>
-          <Button size="sm" busy={busy === 'test'} disabled={!tokensReady} testId={`pal-chat-app-${channel.provider}-test`} onClick={() => void check()}>Check tokens</Button>
-        </div>
-      </PalField>
+      <TokenFields channel={channel} saving={busy === 'tokens'} testing={busy === 'test'} onSave={saveTokens} onCheck={check} />
 
       <PalField label="Your user id" hint={hints.user} testId={`pal-chat-app-${channel.provider}-owner`}>
-        <TextField
-          label="Your user id" value={owners} mono testId={`pal-chat-app-${channel.provider}-owner-input`}
-          onChange={setOwners}
-          onBlur={() => commitIds('owner_user_ids', owners, channel.owner_user_ids, 'save your user id')}
-          onSubmit={() => commitIds('owner_user_ids', owners, channel.owner_user_ids, 'save your user id')}
-        />
+        <IdField label="Your user id" testId={`pal-chat-app-${channel.provider}-owner-input`}
+          ids={channel.owner_user_ids} onCommit={(ids) => void save({ owner_user_ids: ids }, 'save your user id')} />
       </PalField>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 4 }}>
         <Label color={t.text} size={13} lineHeight={18} weight={500}>Who may talk to the Pal</Label>
-        <div role="radiogroup" aria-label="Who may talk to the Pal" style={{ display: 'flex', flexDirection: 'column' }}>
+        <div role="radiogroup" aria-label="Who may talk to the Pal" style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
           {AUDIENCES.map((option) => (
-            <RadioRow key={option.value} checked={audience === option.value} title={option.title} description={option.description} testId={`pal-chat-app-${channel.provider}-audience-${option.value}`} onSelect={() => void save({ audience: option.value }, 'change who may talk')} />
+            <RadioRow style={{ width: '100%' }} key={option.value} checked={audience === option.value} title={option.title} description={option.description} testId={`pal-chat-app-${channel.provider}-audience-${option.value}`} onSelect={() => void save({ audience: option.value }, 'change who may talk')} />
           ))}
         </div>
       </div>
 
       {audience !== 'owner' && (
         <PalField label="People who may talk" hint="Their user ids, separated by commas." testId={`pal-chat-app-${channel.provider}-people`}>
-          <TextField
-            label="People who may talk" value={people} mono testId={`pal-chat-app-${channel.provider}-people-input`}
-            onChange={setPeople}
-            onBlur={() => commitIds('allowed_user_ids', people, channel.allowed_user_ids, 'save who may talk')}
-            onSubmit={() => commitIds('allowed_user_ids', people, channel.allowed_user_ids, 'save who may talk')}
-          />
+          <IdField label="People who may talk" testId={`pal-chat-app-${channel.provider}-people-input`}
+            ids={channel.allowed_user_ids} onCommit={(ids) => void save({ allowed_user_ids: ids }, 'save who may talk')} />
         </PalField>
       )}
 
       <PalField label="Allowed chats" hint={`${hints.chat} Leave empty to use the Pal yourself in any chat it is in.`} testId={`pal-chat-app-${channel.provider}-chats`}>
-        <TextField
-          label="Allowed chats" value={chats} mono testId={`pal-chat-app-${channel.provider}-chats-input`}
-          onChange={setChats}
-          onBlur={() => commitIds('allowed_chat_ids', chats, channel.allowed_chat_ids, 'save the allowed chats')}
-          onSubmit={() => commitIds('allowed_chat_ids', chats, channel.allowed_chat_ids, 'save the allowed chats')}
-        />
+        <IdField label="Allowed chats" testId={`pal-chat-app-${channel.provider}-chats-input`}
+          ids={channel.allowed_chat_ids} onCommit={(ids) => void save({ allowed_chat_ids: ids }, 'save the allowed chats')} />
       </PalField>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 4 }}>
         <Label color={t.text} size={13} lineHeight={18} weight={500}>In group chats, answer</Label>
-        <div role="radiogroup" aria-label="In group chats, answer" style={{ display: 'flex', flexDirection: 'column' }}>
+        <div role="radiogroup" aria-label="In group chats, answer" style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
           {GROUP_REPLIES.map((option) => (
-            <RadioRow key={option.value} checked={(channel.group_replies ?? 'mentioned') === option.value} title={option.title} description={option.description} testId={`pal-chat-app-${channel.provider}-replies-${option.value}`} onSelect={() => void save({ group_replies: option.value }, 'change how the Pal answers')} />
+            <RadioRow style={{ width: '100%' }} key={option.value} checked={(channel.group_replies ?? 'mentioned') === option.value} title={option.title} description={option.description} testId={`pal-chat-app-${channel.provider}-replies-${option.value}`} onSelect={() => void save({ group_replies: option.value }, 'change how the Pal answers')} />
           ))}
         </div>
       </div>
 
       {(audience !== 'owner' || (channel.allowed_chat_ids ?? []).length > 0) && (
-        <div testId={`pal-chat-app-${channel.provider}-guests`} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div testId={`pal-chat-app-${channel.provider}-guests`} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 8 }}>
           <Label color={t.text} size={13} lineHeight={18} weight={500}>Guests</Label>
           <Label color={muted(t, 0.75)} size={13} lineHeight={18}>{GUEST_NOTE}</Label>
-          <div role="radiogroup" aria-label="What guests may do" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div role="radiogroup" aria-label="What guests may do" style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
             {GUEST_ACCESS.map((option) => (
-              <RadioRow key={option.value} checked={(channel.guest_access ?? 'ask_owner') === option.value} title={option.title} description={option.description} testId={`pal-chat-app-${channel.provider}-guest-${option.value}`} onSelect={() => void save({ guest_access: option.value }, 'change what guests may do')} />
+              <RadioRow style={{ width: '100%' }} key={option.value} checked={(channel.guest_access ?? 'ask_owner') === option.value} title={option.title} description={option.description} testId={`pal-chat-app-${channel.provider}-guest-${option.value}`} onSelect={() => void save({ guest_access: option.value }, 'change what guests may do')} />
             ))}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -299,5 +248,68 @@ function ChannelCard({ channel }: { channel: PalChannel }) {
         </Button>
       </div>
     </Card>
+  )
+}, (prev, next) => sameJson(prev.channel, next.channel))
+
+// Drafts stay with their inputs so each keystroke leaves the other controls alone.
+function IdField({ label, testId, ids, onCommit }: {
+  label: string
+  testId: string
+  ids?: string[]
+  onCommit: (ids: string[]) => void
+}) {
+  const saved = formatIds(ids)
+  const [text, setText] = useState(saved)
+  useEffect(() => { setText(saved) }, [saved])
+  const commit = () => {
+    const next = parseIds(text)
+    if (!sameIds(next, ids)) onCommit(next)
+  }
+  return <TextField label={label} testId={testId} mono value={text} onChange={setText} onBlur={commit} onSubmit={commit} />
+}
+
+function TokenFields({ channel, saving, testing, onSave, onCheck }: {
+  channel: PalChannel
+  saving: boolean
+  testing: boolean
+  onSave: (bot: string, app: string) => Promise<boolean>
+  onCheck: () => Promise<void>
+}) {
+  const [botToken, setBotToken] = useState('')
+  const [appToken, setAppToken] = useState('')
+  const tokensReady = channel.secrets.bot_token === 'set' && (channel.provider !== 'slack' || channel.secrets.app_token === 'set')
+  const save = async () => {
+    if (await onSave(botToken, appToken)) {
+      setBotToken('')
+      setAppToken('')
+    }
+  }
+  return (
+    <PalField label={channel.provider === 'slack' ? 'Tokens' : 'Bot token'} hint={tokensReady ? 'Saved. Paste a new one to replace it.' : 'Stored only by Koko on this Pal\'s computer.'} testId={`pal-chat-app-${channel.provider}-tokens`}>
+      <TextField
+        label={channel.provider === 'slack' ? 'Bot token (xoxb-)' : 'Bot token'}
+        placeholder={channel.secrets.bot_token === 'set' ? 'Bot token saved' : channel.provider === 'slack' ? 'Bot token (xoxb-)' : 'Paste the bot token'}
+        value={botToken}
+        mono
+        testId={`pal-chat-app-${channel.provider}-bot-token`}
+        onChange={setBotToken}
+        {...{ secure: true, spellcheck: false, autocomplete: 'off' }}
+      />
+      {channel.provider === 'slack' && (
+        <TextField
+          label="App-level token (xapp-)"
+          placeholder={channel.secrets.app_token === 'set' ? 'App-level token saved' : 'App-level token (xapp-)'}
+          value={appToken}
+          mono
+          testId="pal-chat-app-slack-app-token"
+          onChange={setAppToken}
+          {...{ secure: true, spellcheck: false, autocomplete: 'off' }}
+        />
+      )}
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Button size="sm" variant="primary" busy={saving} disabled={!botToken.trim() && !appToken.trim()} testId={`pal-chat-app-${channel.provider}-save-tokens`} onClick={() => void save()}>Save token</Button>
+        <Button size="sm" busy={testing} disabled={!tokensReady} testId={`pal-chat-app-${channel.provider}-test`} onClick={() => void onCheck()}>Check tokens</Button>
+      </div>
+    </PalField>
   )
 }

@@ -12,6 +12,7 @@ import { PROTOCOL_VERSION, type DaemonActivity, type DaemonDrainReport, type Dae
 import { normalizeDaemonUrl } from '../../../../packages/koko-client/src/address.ts'
 import { compareVersions, endpointCandidates, formatHost } from './platform.ts'
 import { rejectedSettings, runSettingsCommand, setSettingsRejection, SettingsRejectedError, type SettingsCommandRunner } from './settingsRecovery.ts'
+import { lastStartedVersion, recordStarted, setStartupFailure } from './startupRecovery.ts'
 
 export function desktopVersion() {
   if (process.env.KOKO_GPUIX_VERSION) return process.env.KOKO_GPUIX_VERSION
@@ -429,7 +430,18 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
     const held = prepared?.unlock
     if (prepared) prepared.unlock = undefined
     const unlock = held ?? await startupLock(options.root, deps)
-    try { const endpoint = await resolve(); setSettingsRejection(null); return endpoint } finally { await unlock() }
+    try {
+      const endpoint = await resolve()
+      setSettingsRejection(null)
+      setStartupFailure(null)
+      // The last version that started is what the recovery surface offers to go back to (#343).
+      await recordStarted(options.root, options.version ?? desktopVersion()).catch(error => console.warn('[daemon] Could not record the started version', error))
+      return endpoint
+    } catch (error) {
+      // A rejected settings file has its own recovery offer; any other failed start gets the recovery surface.
+      if (!(error instanceof SettingsRejectedError)) setStartupFailure({ version: options.version ?? desktopVersion(), error, at: deps.now(), lastStarted: lastStartedVersion(options.root) })
+      throw error
+    } finally { await unlock() }
   })().finally(() => { resolving = undefined })
   return Object.assign(resolver, { prepare })
 }

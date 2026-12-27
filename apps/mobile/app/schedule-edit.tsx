@@ -70,7 +70,7 @@ import {
   type MoveCandidate,
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
-import { clockLabel, runHistoryLine, timingLine, waitingProposal, whenLabel, zoneLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { cleanupNote, clockLabel, runHistoryLine, timingLine, waitingProposal, whenLabel, zoneLabel, type ListedSchedule } from "../src/state/schedulesModel";
 import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
@@ -219,6 +219,8 @@ function EditorForm({
   const unavailable = !!schedule?.unavailable;
   const repoLocked = !!schedule?.repo;
   const readOnly = unavailable || repoLocked;
+  // A finished one-time schedule's removal date (#1523), under its timing.
+  const cleanup = schedule ? cleanupNote(schedule) : null;
   const hash = schedule ? approvalHash(schedule) : null;
   // An agent's proposal waiting for approval (#770): Approve and Decline are the actions,
   // never Run now or Pause, until a person approves exactly what is shown.
@@ -713,6 +715,9 @@ function EditorForm({
                     tone={permission === "full-access" ? "negative" : permission === "supervised" ? undefined : "warning"}
                   />
                   <DetailRow label="Each run" value={THREAD_POLICY_LABELS[draft.thread_policy]} />
+                  {draft.thread_policy === "continue" && (
+                    <DetailRow label="If busy" value={(draft.delivery ?? "queue") === "queue" ? "Queue" : "Steer or start"} />
+                  )}
                   <DetailRow label="If it can't run" value={MISSED_LABELS[draft.missed]} />
                   <DetailRow label="Time zone" value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)} />
                 </View>
@@ -882,6 +887,7 @@ function EditorForm({
               </T>
             </View>
           </InsetGroup>
+          {cleanup ? <SectionFooter>{cleanup}</SectionFooter> : null}
         </View>
 
         <View>

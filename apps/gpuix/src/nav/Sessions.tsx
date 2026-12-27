@@ -21,6 +21,7 @@ import { PickerChip } from '../kit/PickerChip.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { collidingSessionLabels, LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionCollisionLabel, type SessionRow } from './sessionPickerModel.ts'
 import { sessionProjectId, useSessionSource } from './sessionSource.ts'
+import { sessionsSpoken } from './sessionsSpoken.ts'
 import { getNav, setNav, useNav, type NavState } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -237,10 +238,32 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
   const hasMore = !!result?.search.pager.hasMore
   const hasNext = hasMore || (search?.pager.lastPage ?? 0) > pageIndex
   const small = muted(t, 1)
+  const emptyTitle = sourceError || errors?.length ? 'Sessions couldn’t be loaded'
+    : unavailable ? (provider === 'all' ? 'No agents available' : `${providerDisplayName(provider)} is unavailable`)
+    : hasMore ? 'No matches in this batch'
+    : q ? `No sessions match “${q}”` : 'No saved sessions here'
+  const emptyDetail = sourceError ? sourceError
+    : errors?.length ? 'Check the agent details below and refresh to retry.'
+    : unavailable ? (provider === 'all' ? 'Install a supported agent, then refresh.' : 'Choose another agent or refresh.')
+    : hasMore ? 'Load more sessions to keep looking.'
+    : q ? 'Try another title, folder, or session ID.'
+    : projectId ? 'Look in all projects or start a conversation in your agent.'
+    : 'Start a conversation in an installed agent, then refresh this list.'
+  const spoken = sessionsSpoken({
+    query: q,
+    filtered: provider !== 'all' || projectId !== scope.projectId,
+    loading,
+    results: visible.length,
+    page: pageIndex,
+    hasMore,
+    errors: errors?.length ?? 0,
+    emptyText: `${emptyTitle}. ${emptyDetail}`,
+  })
 
   return (
     <Dialog onClose={close} width={672} testId="sessions-dialog">
       <DialogHeader title="Resume session" description="Pick a conversation and continue where you left off." onClose={close} />
+      <div testId="sessions-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 20, paddingRight: 20, paddingTop: 8, paddingBottom: 12 }}>
         <Menu
           priority={7}
@@ -353,21 +376,8 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
               <Working size={14} color={small} label={source.loading ? 'Checking agents' : q ? 'Searching sessions' : 'Finding saved sessions'} />
             ) : (
               <>
-                <Label color={t.text} weight={500}>
-                  {sourceError || errors?.length ? 'Sessions couldn’t be loaded'
-                    : unavailable ? (provider === 'all' ? 'No agents available' : `${providerDisplayName(provider)} is unavailable`)
-                    : hasMore ? 'No matches in this batch'
-                    : q ? `No sessions match “${q}”` : 'No saved sessions here'}
-                </Label>
-                <Label color={small}>
-                  {sourceError ? sourceError
-                    : errors?.length ? 'Check the agent details below and refresh to retry.'
-                    : unavailable ? (provider === 'all' ? 'Install a supported agent, then refresh.' : 'Choose another agent or refresh.')
-                    : hasMore ? 'Load more sessions to keep looking.'
-                    : q ? 'Try another title, folder, or session ID.'
-                    : projectId ? 'Look in all projects or start a conversation in your agent.'
-                    : 'Start a conversation in an installed agent, then refresh this list.'}
-                </Label>
+                <Label color={t.text} weight={500}>{emptyTitle}</Label>
+                <Label color={small}>{emptyDetail}</Label>
                 {!sourceError && !errors?.length && !unavailable && !hasMore && (q || projectId) && (
                   <Button size="sm" onClick={() => (q ? changeQuery('') : changeFilters({ projectId: null }))}>{q ? 'Clear search' : 'Show all projects'}</Button>
                 )}

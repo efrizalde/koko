@@ -357,6 +357,8 @@ fn main() {
     method::<GithubStar>(&mut methods);
     method::<WorktreeInspect>(&mut methods);
     method::<WorktreeRemove>(&mut methods);
+    method::<WorktreeMergePreview>(&mut methods);
+    method::<WorktreeMerge>(&mut methods);
     method::<FilesSearch>(&mut methods);
     method::<FilesList>(&mut methods);
     method::<FilesRead>(&mut methods);
@@ -570,6 +572,7 @@ fn main() {
     method::<PalGroupsContinue>(&mut methods);
     method::<PalGroupsStop>(&mut methods);
     method::<PalsDraftsCreate>(&mut methods);
+    method::<PalsHeartbeat>(&mut methods);
     method::<PalsLearningGet>(&mut methods);
     method::<PalsLearningSet>(&mut methods);
     method::<PalsLearningRun>(&mut methods);

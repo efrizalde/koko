@@ -145,7 +145,7 @@ export function ThreadHeader({
           }
         />
       )}
-      {wide && (
+      {wide && !pal && (
         <IconButton
           name="sidebar.right"
           label={inspectorOpen ? "Hide inspector" : "Show inspector"}
@@ -154,7 +154,7 @@ export function ThreadHeader({
         />
       )}
       <IconButton name="magnifyingglass" label="Find in thread" onPress={onFind} />
-      <WorkspaceMenu thread={thread} />
+      {!pal && <WorkspaceMenu thread={thread} />}
     </View>
   );
 }

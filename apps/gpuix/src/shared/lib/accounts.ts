@@ -132,7 +132,7 @@ export function withoutSignIn(kind: ProviderKind): boolean {
 
 /** Agents whose sign-in can happen in the user's browser. */
 export function supportsBrowserLogin(kind: ProviderKind): boolean {
-  return kind === "claude-code" || kind === "codex" || kind === "cursor" || kind === "grok-build"
+  return kind === "claude-code" || kind === "codex" || kind === "cursor" || kind === "grok-build" || kind === "muse"
 }
 /** Agents whose sign-in page shows a code to paste back. */
 export function supportsPasteCode(kind: ProviderKind): boolean {
@@ -147,7 +147,7 @@ export function supportsDeviceCode(kind: ProviderKind): boolean {
  * How a new sign-in starts. The client decides, because the daemon cannot tell
  * a tunnelled client from a local one. On a remote daemon the browser cannot
  * return to the machine, so claude pastes a code and codex uses a
- * device code. Cursor's and Grok Build's pages poll, so they keep the browser.
+ * device code. Cursor's, Grok Build's and Muse Code's pages poll, so they keep the browser.
  */
 export function initialLoginMode(kind: ProviderKind, remote: boolean): AccountLoginMode {
   // Antigravity signs in only through `agy`; omp, OpenCode and pi are never signed in from Koko,

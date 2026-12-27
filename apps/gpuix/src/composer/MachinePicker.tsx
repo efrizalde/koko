@@ -1,6 +1,7 @@
 // The machine chip of a new chat's composer (design §6.1): where the chat runs. Rows in machine order: machines with a checkout
-// of the project (an away one says "Offline · sends when it returns"), then the ones without, which offer project setup. It only
-// exists while there is a choice (`useMachineTarget().show`), so one machine looks as the composer always did.
+// of the project (an away one says "Offline · sends when it returns"), then the ones without, which offer project setup. The chip
+// only exists while there is a choice (`useMachineTarget().show`), so one machine looks as the composer always did. The component
+// itself always mounts in the new chat composer and hides its chip, so its failure announcer below is live before a failure lands.
 import { problemLine } from '../problems/describe.ts'
 import { glyphOfMachine } from '../machines/index.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
@@ -17,6 +18,7 @@ import { useBalancePrefs } from '../machines/balancePrefs.ts'
 import { chooseMachine, clearManualMachine, loadGroupPaths, type MachineTarget } from './machineTarget.ts'
 import { loadMachineLists } from './store.ts'
 import { finishMachineSetup } from './machineSetup.ts'
+import { machinePickerSpoken } from './machinePickerSpoken.ts'
 
 export function MachinePicker({ target, locked }: { target: MachineTarget; locked?: boolean }) {
   const t = useTheme()
@@ -26,14 +28,24 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
   const [error, setError] = useState('')
   const picking = useRef(false)
   // Every machine that can be picked has its agents read once the chip shows, so choosing one paints its chips at once.
-  const online = target.choices.filter((choice) => choice.selectable && choice.state === 'online' && !choice.isLocal).map((choice) => choice.machineId).join(',')
+  // Hidden, the mount is only the announcer: no list reads a shown chip would not have made.
+  const online = target.show ? target.choices.filter((choice) => choice.selectable && choice.state === 'online' && !choice.isLocal).map((choice) => choice.machineId).join(',') : ''
   useEffect(() => { for (const id of online ? online.split(',') : []) void loadMachineLists(id) }, [online])
   const chosen = target.chosen
   // As the mode chip: the label leaves in a narrow footer or a split pane, the glyph stays.
   const showLabel = useFooterFit().labels && !usePaneCompact()
-  if (!target.show || !chosen) return null
+  const errorLine = error || target.groupPathsError || ''
+  // Mounted across shown and hidden states, so a failure that lands while
+  // the picker is away still speaks instead of remounting with its text.
+  // Absolute and 1 by 1, so the hidden mount adds no footer width or gap.
+  const announcer = <div testId="machine-picker-announcer" role="status" aria-live="polite" aria-label={machinePickerSpoken(errorLine)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  // Same fragment shape shown and hidden, announcer first: changing the root
+  // type would remount the live region, and a failure landing in the same
+  // update that hides the chip would mount already carrying its text.
   return (
     <>
+    {announcer}
+    {target.show && chosen && <>
     <PickerMenu
       testId="machine-picker"
       side="top"
@@ -102,7 +114,7 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
         )
       })}
     </PickerMenu>
-    {(error || target.groupPathsError) && <Label color={t.red} size={12} truncate>{error || target.groupPathsError}</Label>}
+    {errorLine && <Label color={t.red} size={12} truncate>{errorLine}</Label>}
     {setup && target.projectId && <MachineSetupSheet projectId={target.projectId} targetId={setup} close={() => setSetup(null)} onReady={(plan) => {
       const hub = machineHub()
       return finishMachineSetup({ projectId: target.projectId!, targetId: setup, paneId, plan }, {
@@ -110,6 +122,7 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
         paths: loadGroupPaths, providers: loadMachineLists, select: chooseMachine,
       })
     }} />}
+    </>}
     </>
   )
 }

@@ -7,7 +7,6 @@ import { useTasks } from '../tasks/store.ts'
 import { useEffect, useState } from 'react'
 import {
   PROVIDER_NAMES,
-  bindingLimit,
   limitFillPercent,
   limitLabel,
   limitPace,
@@ -23,8 +22,8 @@ import {
   staleFix,
   staleReason,
   updatedAgo,
-  windowLabel,
 } from '@/lib/providerUsage'
+import { railWindows } from './railWindows.ts'
 import { useLimitFillMode } from '../usage/fillMode.ts'
 import type { ProviderKind, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
@@ -184,17 +183,6 @@ function TasksReviewDot() {
 type Limit = ProviderLimits['limits'][number]
 
 const ring = { size: 24, radius: 10.25, strokeWidth: 2 }
-
-function railWindows(limits: readonly Limit[], now: number) {
-  const session = limits.filter(limit => windowLabel(limit) === '5h')
-  const weekly = limits.filter(limit => windowLabel(limit) === 'Weekly')
-  const used = (group: readonly Limit[]) => bindingLimit(group, now)?.used ?? null
-  if (!session.length && !weekly.length) return [{ half: undefined, label: '', used: used(limits) }]
-  return [
-    { half: 'top' as const, label: '5h', used: used(session) },
-    { half: 'bottom' as const, label: 'Weekly', used: used(weekly) },
-  ]
-}
 
 function toneColor(t: Theme, tone: ReturnType<typeof limitTone>) {
   return tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.62)

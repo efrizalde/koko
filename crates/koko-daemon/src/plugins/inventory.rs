@@ -553,7 +553,7 @@ pub(super) fn read(ctx: &Context) -> PluginInventory {
             ProviderKind::Cursor => Ok(cursor(ctx)),
             // Koko does not read or change the user's Antigravity plugins.
             ProviderKind::Antigravity => Ok(Vec::new()),
-            ProviderKind::GrokBuild | ProviderKind::Acp => Ok(Vec::new()),
+            ProviderKind::GrokBuild | ProviderKind::Muse | ProviderKind::Acp => Ok(Vec::new()),
         };
         match items {
             Ok(items) => result.plugins.extend(items),

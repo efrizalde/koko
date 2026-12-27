@@ -65,13 +65,13 @@ export type IconMotion =
   'menuPreview' | 'zoomOut' | 'zoomIn' | 'zoomReset' | 'reloadPreview' | 'stopLoading' |
   'closePortForward' | 'dismissNotice' | 'removeRecent' | 'bookmarkPage' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
   'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' | 'revealCurrent' |
-  'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' |
+  'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' | 'cloneRepository' |
   'keyboardShortcuts' | 'openFullDiff' | 'prevHunk' | 'nextHunk' |
   'addGroup' | 'coordinator' | 'markAllRead' | 'pin' | 'settle' | 'reopen' |
   'projectsView' | 'activityView' | 'tagFilter' | 'rename' | 'repositories' | 'moveUp' |
   'moveDown' | 'provision' | 'removeProject' | 'tags' | 'markUnread' | 'copyReference' |
   'exportThread' | 'handoff' | 'migrateThread' | 'neverSettle' | 'forkMachine' | 'continueMachine' | 'splitRight' | 'splitDown' |
-  'removeWorktree' | 'branchInfo' | 'openParent' | 'stop' | 'snooze' | 'snoozeCustom' |
+  'removeWorktree' | 'mergeBranch' | 'branchInfo' | 'openParent' | 'stop' | 'snooze' | 'snoozeCustom' |
   'wake' | 'home' | 'notes' | 'tasks' | 'schedules' | 'pulls' |
   'usage' | 'settings' | 'toggleSidebar' | 'toggleDock' | 'back' | 'forward' |
   'threadActions' | 'actualSize' | 'commands' | 'reloadAgents' | 'agentSettings' | 'about' |
@@ -296,6 +296,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   dismissMentions: ARCHETYPES.pop,
   dismissAll: ARCHETYPES.press,
   addRepository: ARCHETYPES.lift,
+  cloneRepository: ARCHETYPES.nudgeDown,
   addGroup: ARCHETYPES.lift,
   coordinator: ARCHETYPES.pop,
   markAllRead: ARCHETYPES.zoomPop,
@@ -323,6 +324,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   splitRight: ARCHETYPES.nudgeRight,
   splitDown: ARCHETYPES.nudgeDown,
   removeWorktree: ARCHETYPES.gentleRock,
+  mergeBranch: ARCHETYPES.nudgeRight,
   branchInfo: ARCHETYPES.pop,
   openParent: ARCHETYPES.nudgeLeft,
   stop: ARCHETYPES.press,

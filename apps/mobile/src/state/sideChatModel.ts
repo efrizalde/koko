@@ -83,8 +83,7 @@ export function parsePendingSideChat(raw: string | null): PendingSideChat | null
 /**
  * The operation id a start must use: the saved one when it is for this
  * parent (a retry after a restart continues the same side chat), else the
- * fresh one the caller made. One record only, overwritten whole, so deleting
- * an older record can never erase a newer one.
+ * fresh one the caller made.
  */
 export function pendingOperationId(
   pending: PendingSideChat | null,
@@ -92,4 +91,22 @@ export function pendingOperationId(
   fresh: string,
 ): string {
   return pending?.parentId === parentId ? pending.operationId : fresh;
+}
+
+/**
+ * Run store work one piece at a time, in call order. The restart record is
+ * a single slot: a clear that read the old record must finish deleting
+ * before a newer start saves its own, or the late delete erases the new
+ * record and a restart retry starts a second side chat.
+ */
+export function serialQueue(): <T>(run: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return (run) => {
+    const result = tail.then(run, run);
+    tail = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
 }

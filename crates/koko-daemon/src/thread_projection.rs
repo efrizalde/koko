@@ -107,11 +107,14 @@ impl ThreadProjectionCache {
     /// newest cached fold below the requested head reads only the new events.
     pub async fn transcript(&self, store: Store, thread_id: ThreadId, through_seq: EventSeq) -> Result<Arc<ThreadProjection>> {
         self.get_or_build((thread_id, through_seq), move |base| {
-            let (mut fold, after) = match base {
-                Some((seq, projection)) => (projection.transcript.clone(), seq),
+            let (mut fold, after) = match &base {
+                Some((seq, projection)) => (projection.transcript.clone(), *seq),
                 None => (TranscriptFold::omitting_tool_outputs(), 0),
             };
             store.extend_transcript_fold(thread_id, &mut fold, after, through_seq)?;
+            if let Some((_, prior)) = base {
+                fold.reuse_find_index(&prior.transcript);
+            }
             Ok(ThreadProjection::new(fold))
         })
         .await
@@ -196,7 +199,7 @@ impl ThreadProjectionCache {
                     serde_json::to_writer(&mut size, projection.transcript.rows())?;
                     // Include row storage as well as encoded data; avoid allocating
                     // another full JSON string just to enforce the cache budget.
-                    let bytes = size.0 + std::mem::size_of_val(projection.transcript.rows());
+                    let bytes = size.0 + std::mem::size_of_val(projection.transcript.rows()) + projection.transcript.find_index_budget();
                     Ok(Cached { projection: Arc::new(projection), bytes })
                 })
                 .await?

@@ -13,6 +13,7 @@ import { setGroupsState } from './groups.ts'
 import { PalEmptyHero, PalFloatingHeader } from './PalChatHero.tsx'
 import { PalDeskStrip } from './PalDeskStrip.tsx'
 import { PalDetailPane, type PalDetailTab } from './PalDetailPane.tsx'
+import { HeartbeatCard } from './Heartbeat.tsx'
 import { PalSettingsView } from './PalSettings.tsx'
 import { PalsSection } from './PalsSection.tsx'
 import { PalTurnActionCards } from './PalTurnCards.tsx'
@@ -153,6 +154,15 @@ const SAMPLE_TURN: TurnGroup = {
 
 const mode = process.env.PALS_FIXTURE ?? 'both'
 const page = (process.env.PALS_FIXTURE_PAGE || undefined) as PalSettingsPage | undefined
+
+if (page === 'heartbeat' || process.env.PALS_FIXTURE_PAGE === 'heartbeat-chat') PALS[0]!.heartbeat = {
+  enabled: true, interval_minutes: 60, quiet_start: 0, quiet_end: 8, revision: 1, next_at: null, message: process.env.PALS_FIXTURE_PAGE === 'heartbeat-chat' ? {
+    id: '1', thread_id: 'thread-riri', at: '', reason: 'A saved idea was due',
+    text: 'You mentioned a release checklist. Want me to draft one that includes the Nightly flags and a Windows smoke test?',
+  } : null,
+  intentions: [{ id: 'idea', text: 'Revisit the release checklist', due: '', expires: '' }],
+  history: [{ at: '2026-12-26T08:00:00Z', outcome: 'No new context', tokens: 0 }], month_tokens: 2654, preview: 'Revisit an idea',
+}
 
 const SAMPLE_GROUP: PalGroup = {
   id: 'group-release',
@@ -303,6 +313,13 @@ set({
     ],
     pendingApprovals: [],
     pendingQuestions: [],
+    pins: process.env.PALS_FIXTURE_PINS === '0' ? [] : [
+      { message_id: 'pin-1', turn_id: 'turn-1', seq: 1, role: 'assistant', preview: 'Release order: merge the ready pull requests, then bump the version once.', pinned_at: '2026-12-02T09:00:00Z' },
+      { message_id: 'pin-2', turn_id: 'turn-2', seq: 2, role: 'user', preview: 'Never publish on a Friday.', pinned_at: '2026-12-09T09:00:00Z' },
+      { message_id: 'pin-3', turn_id: 'turn-3', seq: 3, role: 'assistant', preview: 'The old smoke checklist, before we split Windows out.', pinned_at: '2026-12-12T09:00:00Z', reverted: true },
+      { message_id: 'pin-4', turn_id: 'turn-4', seq: 4, role: 'assistant', preview: 'Signing certificate renews on 14 March. I will remind you two weeks before, and again on the day if it is still open.', pinned_at: '2026-12-18T09:00:00Z' },
+      { message_id: 'pin-5', turn_id: 'turn-5', seq: 5, role: 'user', preview: 'Keep answers short when I am on my phone.', pinned_at: '2026-12-20T09:00:00Z' },
+    ],
     diffs: {},
     usage: null,
     lastSeq: 12,
@@ -364,16 +381,17 @@ function Fixture() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 120, flexGrow: 1 }}>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <div style={{ paddingLeft: 14, paddingRight: 14, paddingTop: 9, paddingBottom: 9, borderRadius: 16, backgroundColor: ink(t, 0.07), maxWidth: 440 }}>
-              <Label color={t.text} size={14} lineHeight={20}>Hey Riri — ask Scout about the Nightly flags and kick off the smoke suite.</Label>
+              <Label color={t.text} size={14} lineHeight={20}>Hey Riri, ask Scout about the Nightly flags and kick off the smoke suite.</Label>
             </div>
           </div>
           <PalTurnActionCards pal={PALS[0]!} group={SAMPLE_TURN} threadId="thread-riri" />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 560 }}>
-            <Label color={t.text} size={14} lineHeight={21}>Done! Scout confirmed the Nightly packaging flags are clean, and I kicked off the Windows smoke suite in the background — I will ping you as soon as it finishes.</Label>
+            <Label color={t.text} size={14} lineHeight={21}>Done! Scout confirmed the Nightly packaging flags are clean, and I kicked off the Windows smoke suite in the background. I will ping you as soon as it finishes.</Label>
             <PalMemoryReceipts group={SAMPLE_TURN} threadId="thread-riri" />
           </div>
         </div>
         <div style={{ paddingBottom: 16 }}>
+          <HeartbeatCard pal={PALS[0]!} threadId="thread-riri" />
           <PalDeskStrip pal={PALS[0]!} />
         </div>
         <PalFloatingHeader pal={PALS[0]!} />

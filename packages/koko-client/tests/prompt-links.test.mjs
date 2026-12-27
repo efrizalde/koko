@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePromptLink, promptLinkFromParams, promptLinkHref } from "../src/promptLinks.ts";
+import { findPromptLinkProject, parsePromptLink, promptLinkFromParams, promptLinkHref, promptLinkRepoLabel, promptLinkRepoRemote } from "../src/promptLinks.ts";
 import { chatLink, kokoLinkRefusal } from "../src/chatLinks.ts";
 import { parseThreadLink, threadLinkHref } from "../src/forkMachine.ts";
 
@@ -81,4 +81,45 @@ test("router-decoded prompt link params follow the same rules as the raw link", 
   assert.equal(promptLinkFromParams({}), null);
   assert.equal(promptLinkFromParams({ text: "  " }), null);
   assert.equal(promptLinkFromParams({ text: [] }), null);
+});
+
+test("vendor codebase URLs resolve to their origin repository", () => {
+  for (const value of [
+    "https://github.com/Efrizalde/Koko",
+    "https://github.com/efrizalde/koko/pull/45",
+    "https://www.github.com/efrizalde/koko/tree/main/apps",
+    "git@github.com:efrizalde/koko.git",
+    "ssh://git@ssh.github.com:443/efrizalde/koko.git",
+    "github.com/efrizalde/koko",
+    "https://bitbucket.org/team/api/pull-requests/7",
+    "https://codeberg.org/team/api/src/branch/main",
+  ]) assert.match(promptLinkRepoRemote(value), /^(github\.com\/efrizalde\/koko|bitbucket\.org\/team\/api|codeberg\.org\/team\/api)$/, value);
+  // GitLab keeps subgroups and stops at the web marker.
+  assert.equal(promptLinkRepoRemote("https://gitlab.com/team/sub/app/-/merge_requests/3"), "gitlab.com/team/sub/app");
+  assert.equal(promptLinkRepoRemote("git@gitlab.com:team/sub/app.git"), "gitlab.com/team/sub/app");
+  // A self-hosted clone URL keeps its whole path, as the daemon stores it.
+  assert.equal(promptLinkRepoRemote("https://code.example.org:8443/team/sub/app.git"), "code.example.org/team/sub/app");
+  // Plain names and paths are not origins.
+  for (const value of ["koko", "efrizalde/koko", "/Users/efri/dev/koko", "dev/koko", "https://github.com/efrizalde", "ftp://github.com/efrizalde/koko", undefined])
+    assert.equal(promptLinkRepoRemote(value), undefined, String(value));
+  // A credential in the link is neither matched nor shown.
+  assert.equal(promptLinkRepoRemote("https://user:secret@github.com/efrizalde/koko"), "github.com/efrizalde/koko");
+  assert.equal(promptLinkRepoLabel("https://user:secret@github.com/efrizalde/koko/pull/45"), "github.com/efrizalde/koko");
+  assert.ok(!promptLinkRepoLabel("https://user:secret@example.com/").includes("secret"));
+});
+
+test("a vendor URL matches only the project whose origin it is", () => {
+  const projects = [
+    { id: "p1", name: "koko", path: "/Users/efri/dev/koko", repo: { remote: "github.com/efrizalde/koko" } },
+    { id: "p2", name: "group", path: "/Users/efri/dev/group", repos: [{ remote: "gitlab.com/team/sub/app" }] },
+    { id: "p3", name: "plain", path: "/Users/efri/dev/plain" },
+  ];
+  assert.equal(findPromptLinkProject(projects, "https://github.com/efrizalde/koko/pull/45")?.id, "p1");
+  assert.equal(findPromptLinkProject(projects, "https://gitlab.com/team/sub/app/-/issues/1")?.id, "p2");
+  // Same repo name, another owner or host: no fallback to the local name.
+  assert.equal(findPromptLinkProject(projects, "https://github.com/someone-else/koko"), undefined);
+  assert.equal(findPromptLinkProject(projects, "https://evil.example/efrizalde/koko"), undefined);
+  // Plain names still resolve as before.
+  assert.equal(findPromptLinkProject(projects, "Koko")?.id, "p1");
+  assert.equal(findPromptLinkProject(projects, "dev/plain")?.id, "p3");
 });

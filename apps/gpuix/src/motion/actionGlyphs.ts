@@ -8,6 +8,8 @@
 import { glyph, identityGlyph } from '../icons.tsx'
 
 export const A = {
+  /** Clone a repository from its web address into a new project (#461). */
+  cloneRepository: glyph('globe'),
   agentMenu: glyph('more'),
   machineMenu: glyph('more'),
   menuIssue: glyph('more'),
@@ -46,6 +48,7 @@ export const A = {
   lineage: glyph('hierarchy'),
   panelLineage: glyph('flowchart-01'),
   removeWorktree: glyph('trash'),
+  mergeBranch: glyph('git-compare-arrows'),
   sideChat: glyph('bubble-chat-add'),
   newChatSelection: glyph('chat-add-01'),
   openDownstream: glyph('arrow-up-right-01'),

@@ -9,8 +9,9 @@ import { toastProblem } from '../problems/toast.ts'
 import { getClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
-import { pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
+import { diagnosticsSpoken, NOTHING_CAPTURED, pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
 import { useResource } from './resource.ts'
+import { InlineSkeleton } from './skeletons.tsx'
 
 function lastSeen(seconds: number): string {
   return new Date(seconds * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -45,13 +46,17 @@ export function DiagnosticsSection() {
     }
   }
   return (
-    <Section title="Diagnostics">
+    <>
+      <div testId="diagnostics-announcer" role="status" aria-live="polite" aria-label={diagnosticsSpoken({ entries: resource.data ? entries.length : null, pumps: pumps.length, loading: resource.loading, clearing })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <Section title="Diagnostics">
       <Row
         title="Unrecognized provider events"
         description={
-          entries.length
-            ? 'Event types from installed harnesses that Koko does not map yet. Samples are redacted before they are stored, stay on this computer, and expire after 48 hours.'
-            : 'When a harness sends an event type Koko does not map yet, a bounded, redacted sample is kept here instead of being dropped silently. Nothing has been captured.'
+          !resource.data && resource.loading
+            ? <InlineSkeleton width={280} height={13} label="Loading diagnostics" />
+            : entries.length
+              ? 'Event types from installed harnesses that Koko does not map yet. Samples are redacted before they are stored, stay on this computer, and expire after 48 hours.'
+              : `When a harness sends an event type Koko does not map yet, a bounded, redacted sample is kept here instead of being dropped silently. ${NOTHING_CAPTURED}`
         }
       >
         {entries.length > 0 && (
@@ -90,6 +95,7 @@ export function DiagnosticsSection() {
           </Label>
         </Row>
       ))}
-    </Section>
+      </Section>
+    </>
   )
 }

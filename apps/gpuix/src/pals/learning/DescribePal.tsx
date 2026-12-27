@@ -13,6 +13,7 @@ import { problemSentence } from '../../problems/sentence.ts'
 import { ink, Label, useTheme } from '../../ui.tsx'
 import { PalField } from '../Field.tsx'
 import { PalAvatarView } from '../PalAvatar.tsx'
+import { describePalSpoken } from './describePalSpoken.ts'
 import { draftPal } from './learning.ts'
 
 export function DescribePal({ name, applied, onApply }: { name: string; applied: GeneratedPalDraft | null; onApply: (draft: GeneratedPalDraft) => void }) {
@@ -36,6 +37,7 @@ export function DescribePal({ name, applied, onApply }: { name: string; applied:
   const isApplied = !!draft && applied?.draft_id === draft.draft_id
   return (
     <div testId="describe-pal" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div role="status" aria-live="polite" aria-label={describePalSpoken({ busy, draftName: draft?.name ?? null, error, applied: isApplied })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <PalField
         label="Describe your Pal"
         counter={description ? charCounter(description, PAL_DRAFT_DESCRIPTION_MAX_CHARS) : undefined}

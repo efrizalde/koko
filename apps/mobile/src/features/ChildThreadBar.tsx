@@ -57,7 +57,7 @@ export function ChildThreadBar({ thread }: { thread?: Thread | null }) {
   async function stop() {
     setStopping(true);
     try {
-      await rpc("threads.interrupt", { thread_id: thread!.id });
+      await rpc("threads.interrupt", { thread_id: thread!.id, seen_through: thread!.last_seq });
       showToast(`Stopped ${thread!.title || "the agent"}`);
     } catch (e) {
       showToast(errorText(e, `stop ${thread!.title || "the agent"}`));

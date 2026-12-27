@@ -625,13 +625,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. Steering is the one action that does
-not wait for hover when more than one follow-up is queued: while the running
-turn can take a steer, each queued row keeps its Steer control showing at
-rest, and edit, merge, remove, move and pause still reveal around it without
-moving it. A lone queued row with no images stays pinned and shows all its
-actions at rest, as before. A paused row, or a row on a turn
-that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+they will send before anything merges. Queued row actions stay hidden at rest across single and multi-row queues,
+matching Background tasks and Subagents so resting rows show metadata only.
+On hover or keyboard focus, edit, merge, move, pause and remove reveal as
+icon buttons beside a labelled Steer pill on the right while the running
+turn can take a steer. A paused row, or a row on a turn that cannot steer,
+omits Steer and keeps the same hover reveal for its remaining actions. When the latest turn stops, fails, or
 hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
@@ -651,6 +650,30 @@ merge. Editing an earlier message refuses while follow-ups are queued,
 including ones queued from another device: the daemon names the queue,
 the person handles it first, and no queued row is discarded or sent
 into the rewound conversation ahead of the edited message.
+
+**Pal chats take a message at any time.** While a Pal works, what you send
+joins the running turn on its own and reads as an ordinary sent bubble:
+no Steer control, no send mode, no waiting state. A row stays queued only
+when it cannot join, and it says why in place of the "Queued" label:
+"Vega reads this next" when the agent cannot take it, "Answer above and
+Vega reads this" while a card is open (Vega stands for the Pal's name).
+Edit and remove stay. Stop is still the only interrupt. Do not promise
+"instant": the agent reads a joined message at its next step. Other
+threads keep Queue and Steer, and so does a Pal chat on a daemon without
+`pals.queue.join.v1`.
+
+A Pal composer is a chat box: attach, text, send. It shows no model,
+effort, permission, context, project, branch or delivery control, on
+desktop or phone; the Pal's settings hold its model. While a Pal works,
+the single action button stays Stop when the draft is empty and animates
+into Send as soon as text or attachments are ready, while Escape on
+desktop and the phone's add menu keep Stop reachable mid-draft. The
+phone's Pal chat also drops the thread menu, the inspector and the
+workspace entries of the add menu.
+
+A Pal runs only on a model the person picked. Nothing preselects one and no
+Pal screen offers a default. Until then its chat asks for a model and takes
+no message: desktop picks in place, the phone opens the Pal's model setting.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -785,8 +808,10 @@ the input that dismissed: Escape, or Enter or Space choosing a menu
 item, unmounts a menu, context menu or dialog at once with no exit;
 a pointer dismissal (clicking an item, pressing outside, the close
 button, a dialog's own buttons) plays the exit. The last input decides,
-submenus follow their root, and a busy dialog that declines Escape
-stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+submenus follow their root, and a busy dialog that declines dismissal
+(Escape, the close button, or an outside press, asked before any exit
+starts) stays fully present, so a result landing right after the press
+is still seen and heard. Desktop sheets dock to an edge with a 60% scrim;
 mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a

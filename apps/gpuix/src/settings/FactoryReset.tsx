@@ -13,6 +13,7 @@ import { osLabels } from '../platform/os.ts'
 import { factoryReset, type ResetPhase } from '../shell/factoryResetRun.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
+import { factoryResetSpoken } from './factoryResetSpoken.ts'
 
 /** The word to type. */
 export const RESET_WORD = 'reset'
@@ -51,6 +52,7 @@ export function FactoryReset({ run = factoryReset }: { run?: typeof factoryReset
     : `This erases every thread, project, worktree, machine, setting and sign-in Koko keeps ${here}. It can’t be undone.`
 
   return <>
+    <div testId="factory-reset-announcer" role="status" aria-live="polite" aria-label={factoryResetSpoken({ running, phaseLabel: phase ? PHASE_LABEL[phase] : null, error })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Section title="Reset Koko">
       <Row title="Reset Koko" description={`Erase everything Koko keeps ${here} and start again from setup.`}>
         <Button testId="factory-reset" variant="destructive" onClick={open}>Reset Koko</Button>

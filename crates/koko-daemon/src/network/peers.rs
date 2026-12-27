@@ -1074,7 +1074,13 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         PeerGroupsSync::NAME => ok(super::group_sync::serve(state, parse(params)?).await?),
         PeerGroupBundle::NAME => ok(super::group_sync::serve_bundle(state, &link.machine_id, parse(params)?).await?),
         PeerItemEdit::NAME => super::item_edits::serve(state, &link.machine_id, parse(params)?),
-        PeerListSnapshot::NAME => ok(super::list_cache::local(state)?),
+        PeerListSnapshot::NAME => {
+            let mut lists = super::list_cache::local(state)?;
+            if !super::harness_updates::reads_muse(state, &link.machine_id) {
+                lists.threads.retain(|thread| thread.provider.kind != ProviderKind::Muse);
+            }
+            ok(lists)
+        }
         PeerSpacesSync::NAME => ok(super::spaces::serve(state, link, parse(params)?).await?),
         PeerSpaceLogo::NAME => ok(super::spaces::serve_logo(state, parse(params)?)?),
         PeerOpsSync::NAME => {
@@ -1176,7 +1182,7 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         PeerSettingsGet::NAME => ok(crate::settings_share::peer_get(state)),
         PeerSettingsPatch::NAME => ok(crate::settings_share::apply_patch(state, parse(params)?)),
         // Federated notes and tasks (S2): read-only, so `machine:tools` is all it needs.
-        PeerFederatedRead::NAME => ok(super::federated::serve_read(state, parse(params)?).await?),
+        PeerFederatedRead::NAME => ok(super::federated::serve_read(state, &link.machine_id, parse(params)?).await?),
         // The login broker (S4) and keys pushed by another member. `machine:logins` is checked by the caller; the broker
         // checks for itself that this machine is the one the register names.
         PeerLoginBorrow::NAME
@@ -1197,7 +1203,7 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         PeerHarnessUpdatesRun::NAME => {
             let request: PeerHarnessUpdatesRunParams = parse(params)?;
             tracing::info!(target: SESSION_TARGET, machine = %link.machine_id, "a member asked this machine to update its harnesses");
-            ok(crate::harness_updates::start_local(state, &request.kinds))
+            ok(super::harness_updates::serve(state, &link.machine_id, &request.kinds))
         }
         PeerClientTokenMint::NAME => ok(super::client_grant::mint_for_peer(state, link, parse(params)?)?),
         PeerDeviceRevoke::NAME => {

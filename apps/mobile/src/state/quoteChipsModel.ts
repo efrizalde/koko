@@ -62,6 +62,51 @@ export function selectedQuoteText(
   return text.slice(start, end).trim();
 }
 
+/**
+ * The language of the fenced code block a selection lies wholly inside, so
+ * "Save to note" can mark the excerpt as code (#312). The Quote part sheet
+ * holds the raw message text, fences included, and the selection offsets
+ * into it, so this is read off positions, not guessed from matching lines.
+ * An empty string means code with no language named; null means not plainly
+ * code: prose, or a selection touching a fence line or spanning out of the
+ * block. The first and last picked lines may start or end mid-line.
+ */
+export function selectedCodeLanguage(
+  text: string,
+  selection: { start: number; end: number },
+): string | null {
+  let start = Math.max(0, Math.min(text.length, Math.min(selection.start, selection.end)));
+  let end = Math.max(0, Math.min(text.length, Math.max(selection.start, selection.end)));
+  while (start < end && /\s/.test(text[start]!)) start++;
+  while (end > start && /\s/.test(text[end - 1]!)) end--;
+  if (start >= end) return null;
+  let open: { marker: string; language: string; contentStart: number } | null = null;
+  let at = 0;
+  while (at <= text.length) {
+    const newline = text.indexOf("\n", at);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const line = text.slice(at, lineEnd).replace(/\r$/, "");
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open) {
+      if (marker && marker[1]![0] === open.marker[0] && marker[1]!.length >= open.marker.length && !marker[2]!.trim()) {
+        if (start >= open.contentStart && end <= at) return open.language;
+        open = null;
+      }
+    } else if (marker && !(marker[1]![0] === "`" && marker[2]!.includes("`"))) {
+      const word = marker[2]!.trim().split(/\s+/)[0] ?? "";
+      open = {
+        marker: marker[1]!,
+        language: /^[\w#+.-]+$/.test(word) ? word : "",
+        contentStart: newline === -1 ? text.length : newline + 1,
+      };
+    }
+    if (newline === -1) break;
+    at = newline + 1;
+  }
+  // An unclosed fence runs to the end of the message.
+  return open && start >= open.contentStart ? open.language : null;
+}
+
 /** A short stable mark for one quoted text, so parts of one message stay distinct chips. */
 function quoteTextMark(text: string): string {
   let hash = 0x811c9dc5;

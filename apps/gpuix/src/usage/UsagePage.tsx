@@ -16,7 +16,9 @@ import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from '.
 import { ForecastSection } from './Forecast.tsx'
 import { ActiveHours } from './ActiveHours.tsx'
 import { ActivityChart, dollars, providerColor, providerName } from './ActivityChart.tsx'
+import { UsageProfile } from './UsageProfile.tsx'
 import { amount, combine, inputTokens, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
+import { usageSpoken } from './usageSpoken.ts'
 import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
 import { unreadableTurnsLine } from '../../../../packages/koko-client/src/usageUnreadable.ts'
@@ -163,6 +165,16 @@ export function UsagePage() {
   const rows = useMemo(() => data ? combine(data.summary.rows, provider).sort((a, b) =>
     group === 'day' ? b.key.localeCompare(a.key) : amount(b, metric) - amount(a, metric) || b.turns - a.turns) : [], [data, provider, group, metric])
   const max = rows.reduce((n, r) => Math.max(n, amount(r, metric)), 0)
+  const periodPhrase = period === 'all' ? 'all time' : period === '24h' ? 'in the last 24 hours' : `in the last ${period} days`
+  const spoken = tab === 'usage' ? usageSpoken({
+    narrowed: !!provider || requestedPeriod !== '7' || requestedGroup !== 'provider',
+    loading, hasData: !!data, failed: !!error,
+    turns: data && total ? total.turns : null, rows: rows.length, group,
+    periodPhrase, providerName: provider ? providerName(provider) : '',
+    emptyText: provider
+      ? period === 'all' ? `No ${providerName(provider)} usage recorded yet` : `No ${providerName(provider)} activity ${periodPhrase}`
+      : period === 'all' ? 'No usage recorded yet' : period === '24h' ? 'No activity in the last 24 hours' : `No activity in the last ${period} days`,
+  }) : ''
   const refreshAll = () => {
     if (tab === 'usage') refresh(n => n + 1)
     else { askLimits(true, { allAccounts: true }); refetchPooled(n => n + 1) }
@@ -253,15 +265,18 @@ export function UsagePage() {
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Cache writes recorded before the one-hour split price at the 5-minute rate. Fast turns show as (fast) and estimate at standard rates. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
   }
   if (tab === 'usage' && data && total && rows.length) {
+    sections.push({ key: 'profile', content: <UsageProfile period={period} provider={provider} now={data.now} revision={data.revision} providerName={providerName} /> })
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })
     if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue period={period} plans={Object.fromEntries(limits.filter(l => l.plan).map(l => [l.provider, l.plan!]))} agents={providers.some(p => p.turns > 0) ? providers.filter(p => p.turns > 0).map(p => ({ key: p.key, cost: p.cost_usd })) : [{ key: 'all', cost: total.cost_usd }]} /> })
   }
   const lastSection = sections[sections.length - 1]!.key
   const dialogName = dialog && (dialog.kind === 'pooled' || dialog.kind === 'redeem') ? accountFor(dialog.entry)?.name ?? dialog.entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account' : ''
-  return <div testId="page-usage" style={{ ...column, flexGrow: 1, minHeight: 0 }}><virtual-list testId="usage-scroll" style={{ flexGrow: 1, minHeight: 0 }} estimatedItemHeight={140}>{sections.map(({ key, content }) => <div key={key} style={{ ...row, width: '100%', justifyContent: 'center', paddingLeft: 40, paddingRight: 40, paddingTop: key === 'toolbar' ? 26 : key.startsWith('row-') ? 0 : 28, paddingBottom: key === lastSection ? 64 : 0 }}><div style={{ ...column, flexGrow: 1, flexBasis: 0, width: '100%', maxWidth: 960 }}>{content}</div></div>)}</virtual-list>
+  return <div testId="page-usage" style={{ ...column, flexGrow: 1, minHeight: 0, position: 'relative' }}>
+    <div testId="usage-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <virtual-list testId="usage-scroll" style={{ flexGrow: 1, minHeight: 0 }} estimatedItemHeight={140}>{sections.map(({ key, content }) => <div key={key} style={{ ...row, width: '100%', justifyContent: 'center', paddingLeft: 40, paddingRight: 40, paddingTop: key === 'toolbar' ? 26 : key.startsWith('row-') ? 0 : 28, paddingBottom: key === lastSection ? 64 : 0 }}><div style={{ ...column, flexGrow: 1, flexBasis: 0, width: '100%', maxWidth: 960 }}>{content}</div></div>)}</virtual-list>
     {dialog?.kind === 'pooled' && <PooledDialog entry={dialog.entry} accountName={dialogName} machines={machines} onClose={() => setDialog(null)} />}
     {dialog?.kind === 'redeem' && <RedeemDialog entry={dialog.entry} accountName={dialogName} onDone={refreshAll} onClose={() => setDialog(null)} />}
     {dialog?.kind === 'pricing' && <PricingDialog focusModel={dialog.model} models={group === 'model' ? rows.filter(r => r.unpriced).map(r => r.key) : []} onSaved={() => refresh(n => n + 1)} onClose={() => setDialog(null)} />}

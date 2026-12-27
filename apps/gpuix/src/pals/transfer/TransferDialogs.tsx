@@ -18,6 +18,7 @@ import { Label, useTheme } from '../../ui.tsx'
 import { PalAvatarView } from '../PalAvatar.tsx'
 import { moveTargets, packageAsks, packageContents, routineLine } from './logic.ts'
 import { PALS_TRANSFER_FEATURE, localMachineId, useMachineFacts } from './remote.ts'
+import { palTransferSpoken, type PalTransferAction } from './transferSpoken.ts'
 import {
   closeExportPal,
   closeInspect,
@@ -42,6 +43,10 @@ export function TransferDialogs() {
   )
 }
 
+function TransferAnnouncer({ action, testId }: { action: PalTransferAction | null; testId: string }) {
+  return <div testId={testId} role="status" aria-live="polite" aria-label={palTransferSpoken(action)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+}
+
 function Choice({ checked, onChange, title, detail, testId }: { checked: boolean; onChange: (next: boolean) => void; title: string; detail: string; testId: string }) {
   const t = useTheme()
   return (
@@ -59,24 +64,26 @@ function ExportPalDialog({ pal, machineId }: { pal: Pal; machineId: string | nul
   const host = useGpuixRequired()
   const [memory, setMemory] = useState(false)
   const [aboutYou, setAboutYou] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [action, setAction] = useState<PalTransferAction | null>(null)
   const [error, setError] = useState<unknown>(null)
   const name = pal.profile.name || 'this Pal'
+  const busy = action !== null
   const save = async () => {
     if (busy) return
-    setBusy(true)
+    setAction({ kind: 'export', name })
     setError(null)
     try {
       if (await exportPalPackage(host, pal, machineId, { memory, aboutYou })) closeExportPal()
     } catch (failure) {
       setError(failure)
     } finally {
-      setBusy(false)
+      setAction(null)
     }
   }
   const dismiss = () => { if (!busy) closeExportPal() }
   return (
     <Dialog onClose={dismiss} width={480} testId="export-pal">
+      <TransferAnnouncer action={action} testId="export-pal-announcer" />
       <DialogHeader title={`Export ${name}`} description="A .kokopal file with its personality, skills and routines. Routines arrive off wherever it is installed. Models stay with each computer." onClose={dismiss} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 12 }}>
         <Choice checked={memory} onChange={setMemory} title="Include its memory" detail="What it has saved while working with you." testId="export-pal-memory" />
@@ -104,19 +111,20 @@ function Section({ title, lines, testId }: { title: string; lines: string[]; tes
 
 function InspectPackageDialog({ summary }: { summary: PalPackageSummary }) {
   const t = useTheme()
-  const [busy, setBusy] = useState<'install' | 'update' | null>(null)
-  const [error, setError] = useState<unknown>(null)
+  const [action, setAction] = useState<PalTransferAction | null>(null)
+  const [error, setError] = useState<{ failure: unknown; kind: 'install' | 'update' } | null>(null)
   const installed = summary.installed
+  const busy = action?.kind === 'install' || action?.kind === 'update' ? action.kind : null
   const run = async (kind: 'install' | 'update') => {
     if (busy) return
-    setBusy(kind)
+    setAction({ kind, name: kind === 'update' && installed ? installed.name : summary.name })
     setError(null)
     try {
       await (kind === 'install' ? installInspected() : updateFromInspected())
     } catch (failure) {
-      setError(failure)
+      setError({ failure, kind })
     } finally {
-      setBusy(null)
+      setAction(null)
     }
   }
   const dismiss = () => { if (!busy) closeInspect() }
@@ -124,6 +132,7 @@ function InspectPackageDialog({ summary }: { summary: PalPackageSummary }) {
   const newer = installed && installed.package_version !== summary.package_version
   return (
     <Dialog onClose={dismiss} width={520} testId="inspect-pal-package">
+      <TransferAnnouncer action={action} testId="inspect-pal-package-announcer" />
       <DialogHeader title={`Install ${summary.name}?`} description={`Version ${summary.package_version} · ${formatBytes(summary.content_bytes)}. Nothing is installed until you choose.`} onClose={dismiss} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 12, maxHeight: 520, overflowY: 'scroll' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -141,7 +150,7 @@ function InspectPackageDialog({ summary }: { summary: PalPackageSummary }) {
               : `${installed.name} already has this version.`}
           </Label>
         )}
-        {error != null && <ProblemLine error={error} action={busy === 'update' ? `update ${summary.name}` : `install ${summary.name}`} testId="inspect-pal-package-problem" />}
+        {error != null && <ProblemLine error={error.failure} action={`${error.kind} ${summary.name}`} testId="inspect-pal-package-problem" />}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
           <Button size="lg" variant="ghost" disabled={!!busy} onClick={dismiss}>Cancel</Button>
           {newer && <Button size="lg" variant="secondary" busy={busy === 'update'} disabled={!!busy} testId="inspect-pal-package-update" onClick={() => void run('update')}>{`Update ${installed.name}`}</Button>}
@@ -159,24 +168,26 @@ function MovePalDialog({ pal, machineId }: { pal: Pal; machineId: string | null 
   const facts = useMachineFacts()
   const home = machineId ?? localMachineId() ?? ''
   const targets = moveTargets(facts, home, PALS_TRANSFER_FEATURE)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [action, setAction] = useState<PalTransferAction | null>(null)
   const [error, setError] = useState<unknown>(null)
   const name = pal.profile.name || 'this Pal'
+  const busy = action?.kind === 'move' ? action.targetId : null
   const move = async (target: { machineId: string; name: string }) => {
     if (busy) return
-    setBusy(target.machineId)
+    setAction({ kind: 'move', name, targetId: target.machineId, targetName: target.name })
     setError(null)
     try {
       await movePal(pal, machineId, target)
     } catch (failure) {
       setError(failure)
     } finally {
-      setBusy(null)
+      setAction(null)
     }
   }
   const dismiss = () => { if (!busy) closeMovePal() }
   return (
     <Dialog onClose={dismiss} width={480} testId="move-pal">
+      <TransferAnnouncer action={action} testId="move-pal-announcer" />
       <DialogHeader
         title={`Move ${name} to another computer`}
         description="Its personality, memory, skills, routines and what it knows about you go along with its latest messages. The earlier conversation stays here as a chat."

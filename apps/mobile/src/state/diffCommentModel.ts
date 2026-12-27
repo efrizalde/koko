@@ -153,6 +153,55 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
   return base.stale && base === comment ? base : { ...base, stale: true };
 }
 
+/**
+ * Recheck a turn comment against the thread patch, which is cumulative
+ * since the thread started. Each run of added lines in the quote must
+ * still appear in that patch as one contiguous block; when a run does
+ * not, a later turn changed or removed those lines, so the comment goes
+ * stale. Context lines in the quote prove nothing either way (hunk
+ * context is trimmed in the cumulative patch), so they are skipped, and
+ * a quote with no added lines, or a removed-lines quote, stays as it is
+ * rather than going stale on a guess. This never un-stales or moves a
+ * comment: the thread patch numbers lines as they are now, not as the
+ * anchored turn numbered them.
+ */
+export function staleAgainstThreadPatch(comment: DiffComment, patch: string): DiffComment {
+  if (comment.stale || comment.side !== "new") return comment;
+  const runs: string[][] = [];
+  for (const [i, line] of comment.quoted.entries()) {
+    if (line.kind !== "add") continue;
+    // A context line between added lines ends the run: the cumulative
+    // patch may trim that context, so the runs need not stay joined there.
+    if (i > 0 && comment.quoted[i - 1]!.kind === "add") runs[runs.length - 1]!.push(line.text);
+    else runs.push([line.text]);
+  }
+  if (!runs.length) return comment;
+  // The bar reads one file at a time, but a multi-file patch proves
+  // nothing about this comment unless its own file is in there.
+  const sections = patch.split(/(?=^diff --git )/m).filter((section) => section.trim());
+  let own = patch;
+  if (sections.length > 1) {
+    const match = sections.find((section) => {
+      const path = /^\+\+\+ b\/(.+)$/m.exec(section)?.[1] ?? /^rename to (.+)$/m.exec(section)?.[1];
+      return path != null && (comment.path === path || comment.path.endsWith(`/${path}`));
+    });
+    if (!match) return comment;
+    own = match;
+  }
+  const lines = parsePatchLines(own).filter((line) => line.newNo != null);
+  const present = (run: string[]) => {
+    for (let i = 0; i + run.length <= lines.length; i++) {
+      const window = lines.slice(i, i + run.length);
+      const contiguous = window.every(
+        (line, j) => j === 0 || line.newNo === window[j - 1]!.newNo! + 1,
+      );
+      if (contiguous && window.every((line, j) => line.text === run[j])) return true;
+    }
+    return false;
+  };
+  return runs.every(present) ? comment : { ...comment, stale: true };
+}
+
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
 export function diffCommentLabel(
   comment: Pick<DiffComment, "path" | "side" | "startLine" | "endLine">,
@@ -277,6 +326,24 @@ export function revalidateDiffComments(
     const reanchored = reanchorComment(comment, patch);
     if (reanchored !== comment) changed = true;
     return reanchored;
+  });
+  if (changed) publish(threadId, next);
+}
+
+/**
+ * Recheck one file's turn comments against the cumulative thread patch,
+ * so a later turn that changed their quoted lines marks them stale.
+ * Thread-source comments revalidate through `revalidateDiffComments`
+ * instead and are left alone here.
+ */
+export function recheckDiffCommentsAgainstThread(threadId: string, path: string, patch: string) {
+  const held = diffCommentsFor(threadId);
+  let changed = false;
+  const next = held.map((comment) => {
+    if (comment.path !== path || !comment.source.startsWith("turn:")) return comment;
+    const rechecked = staleAgainstThreadPatch(comment, patch);
+    if (rechecked !== comment) changed = true;
+    return rechecked;
   });
   if (changed) publish(threadId, next);
 }

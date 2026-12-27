@@ -2601,8 +2601,13 @@ impl AgentSession for Handle {
         }
         {
             let st = self.0.state.lock().await;
-            if !st.active || st.aborted || st.closed || st.manual_compacting || st.settling {
-                return Err(DriverError::Unsupported("Pi is finishing or stopping this turn. Queue the message instead.".into()));
+            // Compaction and settling pass, so the caller may try again; a turn that ended does not.
+            let busy = "Pi is finishing or stopping this turn. Queue the message instead.";
+            if !st.active || st.aborted || st.closed {
+                return Err(DriverError::Unsupported(busy.into()));
+            }
+            if st.manual_compacting || st.settling {
+                return Err(DriverError::Other(anyhow::anyhow!(busy)));
             }
         }
         let mut params = json!({ "message": prompt_text(message), "streamingBehavior": "steer" });
