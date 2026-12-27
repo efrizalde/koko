@@ -10,6 +10,7 @@
 //
 // Run from apps/gpuix:
 //   bun scripts/bench-chat-native.ts
+//   bun scripts/bench-chat-native.ts --sustained   (five round trips through expanded work)
 //   bun scripts/bench-chat-native.ts --root C:/path/to/baseline/apps/gpuix --json perf/chat-native-baseline.json
 //
 // --root points at a saved baseline apps/gpuix snapshot (src/ + node_modules + package.json); the runner
@@ -42,6 +43,10 @@ function stageRoot(): { gpu: string; root: string } {
   mkdirSync(path.join(stage, 'packages'), { recursive: true })
   mkdirSync(path.join(stage, 'scripts'), { recursive: true })
   cpSync(path.join(baselineGpu, 'src'), path.join(gpu, 'src'), { recursive: true })
+  for (const file of ['packaging/windows/lib.ts', 'packaging/release-tag.ts']) {
+    const source = path.join(baselineGpu, file)
+    if (existsSync(source)) cpSync(source, path.join(gpu, file))
+  }
   cpSync(path.join(baselineGpu, 'package.json'), path.join(gpu, 'package.json'))
   cpSync(path.join(baselineGpu, 'tsconfig.json'), path.join(gpu, 'tsconfig.json'))
   cpSync(path.resolve(baselineGpu, '../../packages/koko-client'), path.join(stage, 'packages', 'koko-client'), { recursive: true })
@@ -87,8 +92,8 @@ const run = await launchFixture(path.join(GPU, 'scripts', 'bench-chat-native-app
     const lines = (remainder + chunk).split('\n')
     remainder = lines.pop() ?? ''
     for (const line of lines) {
-      const match = /\[(?:koko-(submit|work|frame|roots)|scroll-input-paint)\]/.exec(line)
-      if (match) frameLines.push({ kind: match[1] ?? 'input', line, receivedAt: performance.now() })
+      const match = /\[(?:koko-(submit|work|frame|roots)|scroll-input-paint|scroll-layout-frame)\]/.exec(line)
+      if (match) frameLines.push({ kind: match[1] ?? match[0], line, receivedAt: performance.now() })
     }
     if (process.env.CHAT_BENCH_NATIVE_STDERR === '1') process.stderr.write(chunk)
   },
@@ -126,6 +131,10 @@ function parseWindow(fromLine: number) {
     const m = /\[scroll-input-paint\] packets=\d+ firstMs=([\d.]+)/.exec(line)
     return m ? [Number(m[1])] : []
   })
+  const cachedNodes = lines.flatMap(({ line }) => {
+    const m = /\[scroll-layout-frame\] hits=\d+ nodes=(\d+)/.exec(line)
+    return m ? [Number(m[1])] : []
+  })
   // Root prepaint includes virtual row construction and layout. Do not
   // add layoutMs to the phase totals or treat CPU paint as presentation.
   const roots = lines.flatMap(({ line }) => {
@@ -142,6 +151,7 @@ function parseWindow(fromLine: number) {
     frameIntervalMs: distribution(frameIntervals),
     scrollInputToPaintMs: distribution(input),
     scrollPaintsOver60HzBudget: input.filter(ms => ms > 1000 / 60).length,
+    cachedLayoutNodes: distribution(cachedNodes),
     rootRequestMs: distribution(roots.map(r => r.request)),
     rootPrepaintMs: distribution(roots.map(r => r.prepaint)),
     rootPaintMs: distribution(roots.map(r => r.paint)),
@@ -199,6 +209,7 @@ try {
 
 async function measureHistory() {
   const { app } = run
+  const sustained = argv.includes('--sustained')
   stage = 'metrics before'
   const before = await control('metrics')
 
@@ -269,13 +280,15 @@ async function measureHistory() {
   stage = 'scroll bounds'
   const surfaceBounds = await app.getByTestId('transcript-surface').bounds()
   const point = { x: surfaceBounds.x + surfaceBounds.width / 2, y: surfaceBounds.y + surfaceBounds.height / 2 }
-  const steps = 40
+  const steps = sustained ? 240 : 40
   const anchors: unknown[] = []
   const retained: unknown[] = []
   const scrollStart = performance.now()
   stage = 'scroll wheel'
   for (let i = 0; i < steps; i++) {
-    await app.mouse.wheel(point, 0, i < steps / 2 ? -120 : 120)
+    // The expanded fixture opens at the tail. Start upward to avoid measuring a clamped wheel.
+    const delta = sustained ? (i % 48 < 24 ? 100 : -100) : (i < steps / 2 ? -120 : 120)
+    await app.mouse.wheel(point, 0, delta)
     await Bun.sleep(16)
     if (i % 8 === 7) {
       const light = await control<{ anchor: unknown; retained: unknown; bridge: unknown }>('light-metrics').catch(() => null)
@@ -300,7 +313,7 @@ async function measureHistory() {
     afterReopen,
     afterScroll,
     expand,
-    expandReopened: { paintMs: reopenPaintMs },
+    expandReopened,
     collapse,
     scroll: { seconds: scrollElapsed / 1000, steps, anchors, retained },
     windows: { expand: expandWindow, expandReopened: reopenWindow, collapse: collapseWindow, scroll: scrollWindow },
