@@ -67,13 +67,15 @@ describe('held message spoken results', () => {
   })
 
   test('identical ids on different machines stay independent', () => {
+    const localScope = heldMessageScope('desk', 'thread-1')
+    const localKey = heldMessageKey('desk', 'thread-1', 'msg-1')
     const remoteScope = heldMessageScope('machine-2', 'thread-1')
     const remoteKey = heldMessageKey('machine-2', 'thread-1', 'msg-1')
-    offerHeldMessageBusy(key, 'deliver', 'Delivering message.')
+    offerHeldMessageBusy(localKey, 'deliver', 'Delivering message.')
     expect(offerHeldMessageBusy(remoteKey, 'dismiss', 'Dismissing message.')).toBe(true)
-    expect(heldMessageHead(scope)?.text).toBe('Delivering message.')
+    expect(heldMessageHead(localScope)?.text).toBe('Delivering message.')
     expect(heldMessageHead(remoteScope)?.text).toBe('Dismissing message.')
-    expect(claimHeldMessageSpoken(scope, 'pane-a')).toBe('pending')
+    expect(claimHeldMessageSpoken(localScope, 'pane-a')).toBe('pending')
     expect(claimHeldMessageSpoken(remoteScope, 'pane-b')).toBe('pending')
   })
 })

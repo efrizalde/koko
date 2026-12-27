@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import type { ReactNode } from 'react'
-import type { Thread, ThreadTargetState } from '../../../../packages/koko-client/src/types.ts'
+import type { Thread, ThreadMessageRecord, ThreadTargetState } from '../../../../packages/koko-client/src/types.ts'
 
 // Copy the exports: the module namespace has live bindings that mock.module replaces, so restoring
 // the namespace itself in afterAll would hand later test files this file's stubs.
@@ -30,7 +30,15 @@ mock.module('../state.ts', () => ({
   machineOfThreadId: () => undefined,
 }))
 
-const { ActivityPanels, pendingPermissionMode } = await import('./Activity.tsx')
+const realMachines = { ...await import('../machines/index.ts') }
+mock.module('../machines/index.ts', () => ({
+  ...realMachines,
+  machineHub: () => ({ localMachineId: 'desk', onMachineEvent: () => () => {} }),
+  useMachines: () => [],
+}))
+
+const { ActivityPanels, HeldMessageAnnouncer, pendingPermissionMode } = await import('./Activity.tsx')
+const { resetHeldMessageSpoken } = await import('./heldMessageSpoken.ts')
 const { PATCHED_NATIVE } = await import('../native/local-build.ts')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -39,12 +47,15 @@ const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(e
 
 afterAll(() => {
   mock.module('../state.ts', () => realState)
+  mock.module('../machines/index.ts', () => realMachines)
   mock.module('../native/visibility.ts', () => realVisibility)
 })
 
 beforeEach(() => {
   calls = []
   rpcImpl = async () => ({})
+  resetHeldMessageSpoken()
+  realState.set({ threads: [] })
 })
 
 function harness() {
@@ -144,9 +155,9 @@ const makeTarget = (overrides: Partial<ThreadTargetState> = {}): ThreadTargetSta
   ...overrides,
 })
 
-function activityData(thread: Thread, target: ThreadTargetState | null) {
+function activityData(thread: Thread, target: ThreadTargetState | null, held: ThreadMessageRecord[] = []) {
   return {
-    held: [],
+    held,
     setHeld: () => {},
     helpers: [],
     strip: null,
@@ -220,7 +231,7 @@ test('permission change banner shows cancel X button with tooltip and cancels vi
     h.fire(apply, 'click')
     h.fire(cancel, 'click')
     expect(calls).toEqual([
-      { method: 'threads.update', params: { thread_id: 'thread-1', permission_mode: 'full-access' }, machineId: undefined },
+      { method: 'threads.update', params: { thread_id: 'thread-1', permission_mode: 'full-access' }, machineId: 'desk' },
     ])
 
     gate.resolve(thread)
@@ -261,8 +272,8 @@ test('permission change banner apply button sends threads.permissions.apply and 
     h.fire(apply, 'click')
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(calls).toEqual([
-      { method: 'threads.permissions.apply', params: { thread_id: 'thread-1' }, machineId: undefined },
-      { method: 'threads.target.get', params: { thread_id: 'thread-1' }, machineId: undefined },
+      { method: 'threads.permissions.apply', params: { thread_id: 'thread-1' }, machineId: 'desk' },
+      { method: 'threads.target.get', params: { thread_id: 'thread-1' }, machineId: 'desk' },
     ])
   } finally {
     h.close()
@@ -285,6 +296,48 @@ test('permission change banner omits apply and cancel controls when another agen
     expect(h.textUnder(panel)).toContain('Selected agent uses Full access with your next message.')
     expect(h.find('permission-apply')).toBeUndefined()
     expect(h.find('permission-cancel')).toBeUndefined()
+  } finally {
+    h.close()
+  }
+})
+
+
+test('held row scopes sender and client to the explicit local machine, toggle holds only the headline', async () => {
+  const h = harness()
+  const thread = makeThread()
+  const held = {
+    id: 'msg-1', from_thread_id: 'sender', to_thread_id: thread.id, purpose: 'question',
+    body: 'Private body words for the row.', state: 'held', delivery: 'queue', created_at: at,
+    updated_at: at, held_reason: 'Private held reason.',
+  } as ThreadMessageRecord
+  realState.set({ threads: [
+    { ...makeThread({ id: 'sender', title: 'Remote helper' }), machineId: 'studio' },
+    makeThread({ id: 'sender', title: 'Local helper' }),
+  ] as never })
+  const data = activityData(thread, null, [held])
+  try {
+    h.render(<ThemeProvider><div testId="root"><HeldMessageAnnouncer threadId={thread.id} data={data} /><ActivityPanels threadId={thread.id} data={data} /></div></ThemeProvider>)
+    const toggle = h.find('held-expand-msg-1')!
+    expect(toggle).toBeDefined()
+    expect(h.textUnder(toggle)).toContain('Local helper')
+    expect(h.textUnder(toggle)).not.toContain('Private body')
+    expect(h.textUnder(toggle)).not.toContain('Private held reason')
+    expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Private body')
+    expect(h.props(toggle)['aria-expanded']).toBe(false)
+    h.fire(toggle, 'keyDown', { key: 'enter' })
+    expect(h.props(toggle)['aria-expanded']).toBe(true)
+    expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Private held reason')
+
+    h.fire(h.find('held-deliver-msg-1')!, 'click')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(calls).toEqual([
+      { method: 'threads.messages.deliver', params: { message_id: 'msg-1' }, machineId: 'desk' },
+    ])
+    // The stack can now hide: the announcer is its sibling, so the result remains.
+    const empty = activityData(thread, null, [])
+    h.render(<ThemeProvider><div testId="root"><HeldMessageAnnouncer threadId={thread.id} data={empty} /><ActivityPanels threadId={thread.id} data={empty} /></div></ThemeProvider>)
+    await new Promise(resolve => setTimeout(resolve, 900))
+    expect(h.props(h.find('held-message-announcer')!)['aria-label']).toBe('Message delivered.')
   } finally {
     h.close()
   }

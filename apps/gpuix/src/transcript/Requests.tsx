@@ -19,7 +19,7 @@ import { ProvisionRequestPanel } from '../requests/Provision.tsx'
 import { provisionCardInput } from '../../../../packages/koko-client/src/provision.ts'
 import { isVisualAnswerCard, useVisualAnswerStub, VisualAnswerStub } from '../requests/VisualAnswer.tsx'
 import { PickRequestPanel } from '../requests/Pick.tsx'
-import { ActivityPanels, useRequestActivity } from '../requests/Activity.tsx'
+import { ActivityPanels, HeldMessageAnnouncer, useRequestActivity } from '../requests/Activity.tsx'
 import { ComposerTray, trayVisible } from '../requests/ComposerTray.tsx'
 import { PlanStrip } from '../requests/PlanStrip.tsx'
 import { loadQueue, useComposer } from '../composer/store.ts'
@@ -174,7 +174,8 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const collapsible = request && !(approval && isVisualAnswerCard(approval))
   const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : proposal ? scheduleTitle : 'A question is waiting'
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
-  return (
+  return (<>
+    <HeldMessageAnnouncer threadId={threadId} data={activity} />
     <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
@@ -196,7 +197,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
         )}
       </PanelEnter></div>}
     </StackedPanel></PanelPresence>
-  )
+  </>)
 }
 
 /** While a card is unseen — held for a typing pause, or folded away while the reader reads: its question deadline does not
