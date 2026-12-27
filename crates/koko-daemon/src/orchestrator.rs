@@ -1022,7 +1022,8 @@ struct DaemonApproval {
     consumed_by: Option<Uuid>,
 }
 
-/// Meta key prefix holding the sequence of a thread's newest `SessionCleared` event (#869).
+/// Meta key prefix holding the sequence of a thread's newest `SessionCleared` event (#869), written
+/// by the store in the same transaction that appends the clear, before it is published.
 const LAST_CLEAR_PREFIX: &str = "last_clear_seq:";
 
 /// How an answer to a request landed. Two surfaces can answer the same
@@ -2650,13 +2651,6 @@ impl Orchestrator {
                 | EventPayload::RuntimeTaskCompleted { .. }
         ) {
             self.inner.queue_wakeup.notify_one();
-        }
-        // The newest session clear, so a stop sent from a view older than it is refused (#869,
-        // `stop_is_stale`). Clients see the same event at the same sequence.
-        if matches!(ev.payload, EventPayload::SessionCleared { .. })
-            && let Err(error) = self.inner.store.meta_set(&format!("{LAST_CLEAR_PREFIX}{thread_id}"), &ev.seq.to_string())
-        {
-            tracing::warn!(%thread_id, %error, "could not record the session clear for stale stops");
         }
         // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
         if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
@@ -5935,8 +5929,6 @@ impl Orchestrator {
         }
     }
 
-    /// Stop a thread's turn and everything it delegated (user Stop, Lineage Stop).
-    /// `cause` names who asked, for `daemon.log`.
     /// Whether a stop sent from a view of the thread that held events up to `seen_through` was meant for
     /// a round a session clear has since ended (#869): the thread's newest clear came after everything the
     /// sender saw. A stop sent with no view (`None`) is never stale. A thread cleared before this was
@@ -5952,6 +5944,28 @@ impl Orchestrator {
         Ok(cleared > seen)
     }
 
+    /// A client Stop (`threads.interrupt`): refuse a stale one (see `stop_is_stale`), else stop the
+    /// thread. The thread's admission gate is held across the check and the stop, the same gate a
+    /// clear and a send take, so no clear and no new round can land between the check and the
+    /// interrupt and be stopped by a stop meant for the round before them. Returns false when the
+    /// stop was refused as stale and nothing was stopped.
+    pub async fn stop_thread_if_current(
+        &self,
+        thread_id: ThreadId,
+        seen_through: Option<koko_protocol::EventSeq>,
+        cause: &str,
+    ) -> Result<bool> {
+        let admission = self.session_admission(thread_id).await;
+        let _admission = admission.lock().await;
+        if self.stop_is_stale(thread_id, seen_through)? {
+            return Ok(false);
+        }
+        self.stop_thread(thread_id, cause).await?;
+        Ok(true)
+    }
+
+    /// Stop a thread's turn and everything it delegated (user Stop, Lineage Stop).
+    /// `cause` names who asked, for `daemon.log`.
     pub async fn stop_thread(&self, thread_id: ThreadId, cause: &str) -> Result<()> {
         tracing::info!(%thread_id, cause, "stopping the thread and its delegated agents");
         // A thread waiting for a limit to reset has nothing running: Stop ends the wait.

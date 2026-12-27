@@ -1483,15 +1483,15 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsStopParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             // A stop from a view older than the latest clear was for a round that is gone (#869): refused
-            // before anything is interrupted or the queue is touched.
-            if state.orchestrator.stop_is_stale(p.thread_id, p.seen_through).map_err(internal)? {
+            // before anything is interrupted or the queue is touched. The check and the stop share the
+            // thread's admission gate with clears and sends, so neither can land between them.
+            let cause = format!("threads.interrupt from client {:?} (connection {})", ctx.principal.label, ctx.id);
+            if !state.orchestrator.stop_thread_if_current(p.thread_id, p.seen_through, &cause).await.map_err(bad)? {
                 return Err(RpcError::new(
                     codes::CONFLICT,
                     "Nothing was stopped: this conversation was cleared after that stop was sent, and the new round keeps running. Stop it again if you meant the new round.",
                 ));
             }
-            let cause = format!("threads.interrupt from client {:?} (connection {})", ctx.principal.label, ctx.id);
-            state.orchestrator.stop_thread(p.thread_id, &cause).await.map_err(bad)?;
             ok(Empty {})
         }
         ThreadsSessionClear::NAME => {
