@@ -725,8 +725,9 @@ export function useCompletion({
         const now = textNow.current
         const change = skillTextInsertion(name, read, now, start, typed)
         if ('refusal' in change) return toast(change.refusal)
-        if (edit) edit(change.start, change.end, change.body)
-        else setText(`${now.slice(0, change.start)}${change.body}${now.slice(change.end)}`)
+        // A false edit (no laid-out editor, read-only, a native throw) must not drop the loaded text: the
+        // text state takes it instead, as chip insertion does when the composer's tab is behind another.
+        if (!edit || !edit(change.start, change.end, change.body)) setText(`${now.slice(0, change.start)}${change.body}${now.slice(change.end)}`)
       })
       .catch((error) => toastProblem(error, { action: `insert ${name} as text` }))
       .finally(() => setSkillText(null))
@@ -1181,7 +1182,7 @@ function CompletionList({
                       </Label>
                     )}
                   </div>
-                  {item.type === 'skill' && (skillText === item.skill.path || (active && !isAttached && !skillText)) && (
+                  {item.type === 'skill' && (skillText === item.skill.path || (active && !skillText)) && (
                     <div testId={skillText === item.skill.path ? 'completion-skill-text-loading' : 'completion-insert-text'} style={{ display: 'flex', flexShrink: 0 }}>
                       <Label color={muted(t, 0.45)} size={13}>{skillText === item.skill.path ? 'Inserting text…' : '⇧↩ Insert as text'}</Label>
                     </div>

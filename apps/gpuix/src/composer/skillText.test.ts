@@ -14,9 +14,14 @@ test('a SKILL.md without front matter is inserted whole', () => {
 })
 
 test('a draft that changed while the read ran is left alone', () => {
-  const change = skillTextInsertion('release-notes', read(SKILL_MD), 'Please $release', 7, '$rel')
-  expect(change).toEqual({ start: 7, end: 11, body: expect.any(String) })
-  expect(skillTextInsertion('release-notes', read(SKILL_MD), 'something else', 7, '$rel')).toEqual({ refusal: "release-notes wasn't inserted: the draft changed while it loaded." })
+  const refusal = { refusal: "release-notes wasn't inserted: the draft changed while it loaded." }
+  // Kept typing extends the trigger: inserting over `$rel` would leave `ease` behind the body.
+  expect(skillTextInsertion('release-notes', read(SKILL_MD), 'Please $release', 7, '$rel')).toEqual(refusal)
+  expect(skillTextInsertion('release-notes', read(SKILL_MD), 'Please $rel-2', 7, '$rel')).toEqual(refusal)
+  expect(skillTextInsertion('release-notes', read(SKILL_MD), '/release', 0, '/rel')).toEqual(refusal)
+  expect(skillTextInsertion('release-notes', read(SKILL_MD), 'something else', 7, '$rel')).toEqual(refusal)
+  // Words or punctuation after the trigger are not part of it, so they stay put after the body.
+  expect(skillTextInsertion('release-notes', read(SKILL_MD), 'Please $rel, thanks', 7, '$rel')).toEqual({ start: 7, end: 11, body: expect.any(String) })
 })
 
 test('a cut, binary or empty skill inserts nothing and says why', () => {

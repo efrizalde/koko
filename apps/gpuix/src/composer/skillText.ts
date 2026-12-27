@@ -18,6 +18,9 @@ export function skillTextInsertion(
   if (read.truncated) return { refusal: `${name} is too long to insert as text. Pick it as a skill instead.` }
   const body = read.binary ? '' : skillDocument(read.content).body.trim()
   if (!body) return { refusal: `${name} has no instructions to insert.` }
-  if (draft.slice(start, start + typed.length) !== typed) return { refusal: `${name} wasn't inserted: the draft changed while it loaded.` }
+  // The trigger must still end where it did: kept typing that extends it (`$rel` becoming `$release`) would leave the
+  // tail behind (`ease`) after the body, so a token character right after the typed trigger refuses too.
+  const after = draft[start + typed.length] ?? ''
+  if (draft.slice(start, start + typed.length) !== typed || /[A-Za-z0-9:_-]/.test(after)) return { refusal: `${name} wasn't inserted: the draft changed while it loaded.` }
   return { start, end: start + typed.length, body }
 }
