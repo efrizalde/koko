@@ -11,7 +11,7 @@ use koko_protocol::{
 use serde_json::{Value, json};
 
 use super::items::{self, text};
-use crate::catastrophic::{DeleteScope, catastrophic_delete};
+use crate::catastrophic::{DeleteScope, delete_verdict};
 use crate::{DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, TurnAccounting, TurnAnchors};
 
 /// Marks a task id as Muse's own, whose conversation Koko forwards to the agent's thread.
@@ -737,7 +737,7 @@ impl State {
             choices: params["availableChoices"].as_array().cloned().unwrap_or_default(),
             answered: None,
             key: text(&params["subject"]["command"])
-                .is_none_or(|command| catastrophic_delete(&command, &self.deletes).is_none())
+                .is_none_or(|command| delete_verdict(&command, &self.deletes).is_none())
                 .then(|| items::request_key(params)),
             of_agent: params["subagentOrigin"].is_object(),
         };
