@@ -76,7 +76,9 @@ export function SkeletonBar({
   still?: boolean
   style?: StyleDesc
 }) {
-  return <Skeleton width={width} height={height} radius={radius} still={still || REDUCED_MOTION} style={style} />
+  // Cap at the column left beside a row action, so a fixed width bar
+  // shrinks at narrow sizes instead of running under the button.
+  return <Skeleton width={width} height={height} radius={radius} still={still || REDUCED_MOTION} style={{ maxWidth: '100%', ...style }} />
 }
 
 /**
@@ -104,7 +106,7 @@ export function InlineSkeleton({
       aria-busy="true"
       aria-label={announce ? label : undefined}
       paintTransform={SKELETON_FADE}
-      style={{ display: 'flex', alignItems: 'center', paddingTop: padY, paddingBottom: padY }}
+      style={{ display: 'flex', alignItems: 'center', minWidth: 0, maxWidth: '100%', paddingTop: padY, paddingBottom: padY }}
     >
       <SkeletonBar width={width} height={height} radius={radius} />
     </div>
