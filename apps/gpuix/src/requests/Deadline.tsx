@@ -14,7 +14,6 @@ import { useCardTokens } from './Card.tsx'
 import { RG } from './glyphs.ts'
 import { actOnRequest, useRequestProgress } from './progress.ts'
 import { deadlineVisibleLine, offerDeadlineSpoken } from './deadlineSpoken.ts'
-import { useDeadlineSpoken } from './useDeadlineSpoken.ts'
 
 /** The reader stopped interacting this long ago: the countdown resumes. */
 export const RESUME_AFTER_MS = 5000
@@ -54,7 +53,6 @@ export function DeadlineHint({ approvalId, deadline, chosen }: { approvalId: str
   void second
   const state = deadlineState(deadline, progress, Date.now())
   const time = formatCountdown(state.remainingMs)
-  const spoken = useDeadlineSpoken(approvalId)
   const warningBucket = state.phase === 'running' && state.remainingMs <= 60_000
   const expiredBucket = state.phase === 'running' && state.remainingMs <= 0
   useEffect(() => {
@@ -63,13 +61,12 @@ export function DeadlineHint({ approvalId, deadline, chosen }: { approvalId: str
     // ticking seconds stay visual and browsable through the timer label.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approvalId, chosen, state.phase, warningBucket, expiredBucket])
-  const announcer = <div testId="deadline-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-  if (state.phase === 'held') return <>{announcer}<Label color={k.t.textTertiary} size={12} lineHeight={16} truncate>Koko waits for your answer.</Label></>
+  if (state.phase === 'held') return <Label color={k.t.textTertiary} size={12} lineHeight={16} truncate>Koko waits for your answer.</Label>
   const quiet = (text: string) => <Label color={k.t.textSecondary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{text}</Label>
   const strong = (text: string) => <Label color={k.t.text} size={12} lineHeight={16} weight={500} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' } as never}>{text}</Label>
   const ring = ringValue({ size: 14, radius: 5.6, strokeWidth: 1.6, fraction: state.fraction })
   return (
-    <>{announcer}<div testId="deadline-hint" role="timer" aria-live="off" aria-label={deadlineVisibleLine({ phase: state.phase, chosen, time })} style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flexShrink: 1, overflow: 'hidden' }}>
+    <div testId="deadline-hint" role="timer" aria-live="off" aria-label={deadlineVisibleLine({ phase: state.phase, chosen, time })} style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flexShrink: 1, overflow: 'hidden' }}>
       <Swap kind="icon" active={state.phase} style={{ width: 14, height: 14, flexShrink: 0 }}>
         {state.phase === 'paused'
           ? <Icon source={RG.pause} size={13} color={k.t.textTertiary} />
@@ -85,6 +82,6 @@ export function DeadlineHint({ approvalId, deadline, chosen }: { approvalId: str
           ? <>{quiet('Paused while you choose.\u00a0')}{strong(time)}{quiet('\u00a0left')}</>
           : <>{quiet('Going with\u00a0')}{strong(chosen ? `“${chosen}”` : 'the defaults')}{quiet('\u00a0in\u00a0')}{strong(time)}{quiet('\u00a0unless you pick')}</>}
       </div>
-    </div></>
+    </div>
   )
 }

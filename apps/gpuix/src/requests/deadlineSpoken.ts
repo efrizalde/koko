@@ -1,16 +1,16 @@
 // Spoken results for a question deadline (`Deadline.tsx`). The countdown
 // changed in silence: pausing, resuming, holding, crossing one minute,
 // and running out were plain visual text, while the timer label drifted
-// from the visible words. One polite announcer per approval speaks the
-// exact visible line on each phase change. The ticking seconds never
+// from the visible words. One polite shell announcer per approval speaks
+// the exact visible line on each phase change. The ticking seconds never
 // speak.
 //
 // Lines queue in this shared store, keyed by the approval id, not in a
-// card. One mounted hint claims each line, a claimant leaving before
-// delivery hands it to a remaining hint, and a delivered line holds for
-// a beat before the next line can clear it. A newer phase replaces an
-// undelivered older phase, so rapid pause and resume cannot speak stale
-// state. Returning to the same phase does not repeat it.
+// card. The shell announcer claims each line, so a card or pane leaving
+// cannot strand a pending expiry or clear a delivered line before its
+// hold ends. A newer phase replaces an undelivered older phase, so rapid
+// pause and resume cannot speak stale state. Returning to the same phase
+// does not repeat it.
 
 export type DeadlineSpokenPhase = 'running' | 'paused' | 'held' | 'warning' | 'expired'
 
@@ -136,7 +136,7 @@ export function deadlineHead(id: string): { id: number; text: string } | null {
   return head ? { id: head.id, text: head.text } : null
 }
 
-/** Claim the head line for a mounted hint. Idempotent for the owner. */
+/** Claim the head line for the shell announcer. Idempotent for the owner. */
 export function claimDeadlineSpoken(id: string, instance: string): DeadlineSpokenClaim {
   const entry = entries.get(id)
   const head = entry?.queue[0]
@@ -166,7 +166,7 @@ export function deliverDeadlineSpoken(id: string, lineId: number, instance: stri
   return true
 }
 
-/** The claiming hint left: a remaining hint may take an undelivered line. */
+/** The claiming announcer left: a remaining announcer may take an undelivered line. */
 export function releaseDeadlineSpoken(id: string, instance: string): void {
   const entry = entries.get(id)
   const head = entry?.queue[0]

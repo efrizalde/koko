@@ -1,8 +1,9 @@
-// The spoken label for one question deadline (`deadlineSpoken.ts`): empty
-// until this hint claims the head line and the fill lands, and empty in
-// every other pane showing the same thread. The label is keyed to its
-// line, so a new line clears the old one first and a delivered line
-// cannot speak again on return.
+// The spoken label for one question deadline (`deadlineSpoken.ts`), owned
+// by the shell announcer: empty until it claims the head line and the fill
+// lands. The card and its panes never own the label, so either leaving
+// cannot strand a pending line or clear a delivered one early. The label
+// is keyed to its line, so a new line clears the old one first and a
+// delivered line cannot speak again on return.
 import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import {
   claimDeadlineSpoken,
@@ -40,8 +41,8 @@ export function useDeadlineSpoken(approvalId: string): string {
       deliverDeadlineSpoken(approvalId, latest.id, instance)
     }, 50)
     return () => clearTimeout(timer)
-    // The snapshot re-runs this when another hint claims, releases, or
-    // delivers, so a remaining hint picks the line up.
+    // The snapshot re-runs this when a line is offered, replaced, or
+    // advances after its hold.
   }, [approvalId, headId, instance, snapshot])
   useEffect(() => () => releaseDeadlineSpoken(approvalId, instance), [approvalId, instance])
   return head && label?.id === head.id ? label.text : ''

@@ -13,7 +13,7 @@ const running = { phase: 'running' as const, chosen: 'In a 32 px row', time: '9:
 const paused = { phase: 'paused' as const, chosen: 'In a 32 px row', time: '9:41', remainingMs: 581_000 }
 const held = { phase: 'held' as const, chosen: 'In a 32 px row', time: '0:00', remainingMs: 0 }
 
-function deliver(id: string, instance = 'pane-a') {
+function deliver(id: string, instance = 'shell') {
   const head = deadlineHead(id)
   expect(head).not.toBeNull()
   expect(claimDeadlineSpoken(id, instance)).toBe('pending')
@@ -38,14 +38,14 @@ describe('deadline spoken results', () => {
     expect(deadlineHead('a')?.text).toBe('Koko waits for your answer.')
   })
 
-  test('one pane claims, owner leaving hands over, same phase remount stays silent', () => {
+  test('shell claims once, announcer leaving hands over, same phase remount stays silent', () => {
     offerDeadlineSpoken('a', running)
-    expect(claimDeadlineSpoken('a', 'pane-a')).toBe('pending')
-    expect(claimDeadlineSpoken('a', 'pane-b')).toBe('other')
-    releaseDeadlineSpoken('a', 'pane-a')
-    expect(claimDeadlineSpoken('a', 'pane-b')).toBe('pending')
+    expect(claimDeadlineSpoken('a', 'shell-a')).toBe('pending')
+    expect(claimDeadlineSpoken('a', 'shell-b')).toBe('other')
+    releaseDeadlineSpoken('a', 'shell-a')
+    expect(claimDeadlineSpoken('a', 'shell-b')).toBe('pending')
     const head = deadlineHead('a')!
-    expect(deliverDeadlineSpoken('a', head.id, 'pane-b')).toBe(true)
+    expect(deliverDeadlineSpoken('a', head.id, 'shell-b')).toBe(true)
     offerDeadlineSpoken('a', { ...running, time: '9:40', remainingMs: 580_000 })
     expect(deadlineHead('a')?.id).toBe(head.id)
   })
@@ -108,6 +108,46 @@ describe('deadline spoken results', () => {
     expect(deadlineHead('short')?.text).toBe('Time is up. Going with “In a 32 px row”.')
     offerDeadlineSpoken('short', { ...running, chosen: null, time: '0:00', remainingMs: 0 })
     expect(deadlineHead('short')?.text).toBe('Time is up. Going with the defaults.')
+  })
+
+  test('pending expiry survives the card leaving and delivered expiry holds after it leaves', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '0:30', remainingMs: 30_000 })
+    deliver('a')
+    await new Promise(resolve => setTimeout(resolve, 650))
+    offerDeadlineSpoken('a', { ...running, time: '0:00', remainingMs: 0 })
+    // The card leaves here. It never claimed the line, so nothing releases
+    // the shell announcer's pending expiry.
+    releaseDeadlineSpoken('a', 'pane-a')
+    expect(deadlineHead('a')?.text).toBe('Time is up. Going with “In a 32 px row”.')
+    const expiry = deliver('a')
+    releaseDeadlineSpoken('a', 'pane-a')
+    expect(deadlineHead('a')?.id).toBe(expiry.id)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(deadlineHead('a')).toBeNull()
+  })
+
+  test('expiry queued behind a delivered warning still speaks after the card leaves', async () => {
+    offerDeadlineSpoken('a', { ...running, time: '2:00', remainingMs: 120_000 })
+    deliver('a')
+    await new Promise(resolve => setTimeout(resolve, 650))
+    offerDeadlineSpoken('a', { ...running, time: '0:59', remainingMs: 59_000 })
+    const warning = deliver('a')
+    offerDeadlineSpoken('a', { ...running, time: '0:00', remainingMs: 0 })
+    releaseDeadlineSpoken('a', 'pane-a')
+    expect(deadlineHead('a')?.id).toBe(warning.id)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(deadlineHead('a')?.text).toBe('Time is up. Going with “In a 32 px row”.')
+    deliver('a')
+  })
+
+  test('delivered line keeps its shell owner when a pane leaves during the hold', async () => {
+    offerDeadlineSpoken('a', paused)
+    const first = deliver('a')
+    releaseDeadlineSpoken('a', 'pane-a')
+    expect(claimDeadlineSpoken('a', 'pane-b')).toBe('delivered')
+    expect(deadlineHead('a')?.id).toBe(first.id)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(deadlineHead('a')).toBeNull()
   })
 
   test('identical approval ids are one shared deadline, different approvals stay apart', () => {
