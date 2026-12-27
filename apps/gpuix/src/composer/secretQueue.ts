@@ -149,8 +149,13 @@ export function createSecretStoreRegistry() {
       // blocked form speaks the wait line. Once the owner leaves, the
       // pending-line claim decides: a plain pane speaking the storing line
       // suppresses the wait line instead of doubling the pending result.
+      // If that claiming pane opens its own blocked form, its pending line
+      // hides, so the first blocked form speaks the wait line instead.
       const owners = mounted.get(entry.workspaceKey)
-      return !!owners && (owners.has(entry.ownerId) || owners.values().next().value === ownerId)
+      if (!owners?.size) return false
+      const claim = owners.values().next().value
+      return owners.has(entry.ownerId) || claim === ownerId
+        || (claim !== undefined && !!blockedForms.get(entry.token)?.has(claim))
     },
   }
 }

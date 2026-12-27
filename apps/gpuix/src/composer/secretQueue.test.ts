@@ -191,3 +191,48 @@ test('a plain pane claiming the storing line suppresses the wait line', () => {
   unmountBlockedForm()
   unmountBlocked()
 })
+
+test('the plain claiming pane opening a form hands the wait line to the first blocked form', () => {
+  const registry = createSecretStoreRegistry()
+  const workspaceKey = secretStoreWorkspaceKey({ thread_id: 'thread-a' })!
+  const unmountOwner = registry.mount(workspaceKey, 'composer-owner')
+  const unmountPlain = registry.mount(workspaceKey, 'composer-plain')
+  const unmountBlocked = registry.mount(workspaceKey, 'composer-blocked')
+  const pending = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-owner', name: 'FIRST_KEY', file: '.env.local' })!
+  const unmountBlockedForm = registry.mountBlockedForm(pending, 'composer-blocked')
+
+  // Owner leaves: the plain pane claims the storing line, wait line silent.
+  unmountOwner()
+  expect(registry.pendingSpeaker(pending, 'composer-plain')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(false)
+
+  // The plain pane opens its own name form and queues behind the first
+  // blocked form. Its pending line hides, so exactly one wait line speaks,
+  // from the first blocked form.
+  let unmountPlainForm = registry.mountBlockedForm(pending, 'composer-plain')
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-plain')).toBe(false)
+
+  // That form cancelling makes the pane plain again: it resumes the
+  // storing line and the wait line goes silent, still one speaker.
+  unmountPlainForm()
+  expect(registry.pendingSpeaker(pending, 'composer-plain')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(false)
+
+  // Reopen, then the first blocked form cancels: the reopened form is now
+  // first blocked and speaks the wait line alone.
+  unmountPlainForm = registry.mountBlockedForm(pending, 'composer-plain')
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(true)
+  unmountBlockedForm()
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(false)
+  expect(registry.blockedSpeaker(pending, 'composer-plain')).toBe(true)
+
+  // The claiming pane leaving entirely keeps exactly one speaker too.
+  unmountPlainForm()
+  unmountPlain()
+  const unmountBlockedAgain = registry.mountBlockedForm(pending, 'composer-blocked')
+  expect(registry.pendingSpeaker(pending, 'composer-blocked')).toBe(true)
+  expect(registry.blockedSpeaker(pending, 'composer-blocked')).toBe(true)
+  unmountBlockedAgain()
+  unmountBlocked()
+})
