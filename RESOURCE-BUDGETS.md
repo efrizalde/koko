@@ -82,9 +82,9 @@ leaves when no chat has used it for 10 minutes.
 | Downloads | None | Refused |
 
 Measured on a 4-core Linux VM with a debug build (`browser_use::live_tests::measures`), median and worst: the
-first open 323 ms with the browser's start, later opens 178 and 187 ms, reading a page of 800 controls 76 and
-92 ms, a press with its report 153 and 170 ms, a screenshot 133 and 137 ms. A page that never stops painting
-sends a viewer 23 pictures a second of 14 kB each. The browser holds 282 MB with one such chat, and nothing once
+first open 260 ms with the browser's start, later opens 170 and 174 ms, reading a page of 800 controls 74 and
+79 ms, a press with its report 133 and 141 ms, a screenshot 133 and 141 ms. A page that never stops painting
+sends a viewer 23 pictures a second of 14 kB each. The browser holds 285 MB with one such chat, and nothing once
 it is put away.
 
 ## Verification

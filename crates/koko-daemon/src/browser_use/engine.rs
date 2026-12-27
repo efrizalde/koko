@@ -582,7 +582,7 @@ impl Drop for Engine {
 }
 
 /// Delete the scratch profiles a daemon that was killed left behind. Only folders this module made are looked at.
-async fn sweep(root: &Path) {
+pub(super) async fn sweep(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("profile-")) {
         let path = entry.path();
@@ -1233,6 +1233,7 @@ impl Engine {
                     state.history = (back, index + 1 < entries.len());
                 }
             }
+            tab.touch();
             chat.touch();
         });
     }

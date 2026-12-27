@@ -670,7 +670,7 @@ async fn an_idle_or_crashed_browser_comes_back() {
     let pid = slot.chat().unwrap().engine.pid().unwrap();
     std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    has(&rig.call("read", json!({ "what": "tabs" })).await, &["had to be restarted", "t5", "t6"]);
+    has(&rig.call("read", json!({ "what": "tabs" })).await, &["had to be restarted", "t5", "t6 (in front) \"Home\""]);
     has(&rig.call("open", json!({ "tab": "t6" })).await, &["Home"]);
     // Koko itself restarts: the same tabs again. A blank tab does not count.
     rig.browser.chat(&slot).await.unwrap().0.new_tab().await.unwrap();

@@ -74,9 +74,7 @@ impl Workspace for ThreadFiles<'_> {
         let root = root.ok_or_else(|| anyhow!("{path} is outside this workspace, so it cannot be uploaded."))?;
         let parts: Vec<&str> = file.strip_prefix(&root)?.components().filter_map(|part| part.as_os_str().to_str()).collect();
         // The files agents may not read through Koko are not theirs to give away either.
-        if let Some(reason) = crate::files::refusal(&parts) {
-            return Err(anyhow!("{path} cannot be uploaded: {reason}"));
-        }
+        ensure!(crate::files::refusal(&parts).is_none(), "{path} may hold secrets or repository internals, so agents cannot upload it.");
         Ok(file)
     }
 }

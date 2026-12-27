@@ -38,7 +38,7 @@ Koko’s project scopes protect RPC access. Processes still run with the host us
 
 [Browser use](GUIDE.md#let-agents-use-a-browser) is off by default. What a page says reaches the agent marked as untrusted information, and these limits hold in every permission mode, whatever a page or an agent asks for:
 
-- A page from the internet cannot reach this computer, its network, link-local or cloud metadata addresses. Each chat's traffic passes a guard that checks the address it really connects to, so a DNS answer that changes does not get around it.
+- A page from the internet cannot reach this computer, its network, link-local or cloud metadata addresses. Each chat's traffic passes a guard that checks the address it really connects to, so a DNS answer that changes does not get around it. One way back is open: a site may return to a page of this computer that was opened on purpose, as after a sign-in, but never with a form.
 - Koko's own ports and common service ports (databases, SSH and the like) are never opened.
 - Agents cannot type into password, one-time code or card fields, or press a payment, on any site that is not on this computer. Those steps are handed to you in the live view.
 - Each chat has its own cookies, held in memory. Only the addresses of its open tabs are kept on disk, in Koko's data folder, until the browser is closed. Nothing comes from your own browser, and downloads are refused.

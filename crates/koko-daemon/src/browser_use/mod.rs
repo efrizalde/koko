@@ -425,6 +425,14 @@ impl BrowserUse {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
+        // A Koko that was ended outright left its browser's folder behind.
+        let browser = self.clone();
+        tokio::spawn(async move {
+            let engine = browser.inner.engine.lock().await;
+            if engine.is_none() {
+                engine::sweep(&browser.folder()).await;
+            }
+        });
         let weak = Arc::downgrade(&self.inner);
         let mut changes = self.inner.settings.subscribe();
         tokio::spawn(async move {
@@ -490,6 +498,10 @@ impl BrowserUse {
 
     // ---- the browser and its chats ----
 
+    fn folder(&self) -> PathBuf {
+        self.inner.root.join("cache/agent-browser")
+    }
+
     async fn engine(&self) -> Result<Arc<Engine>> {
         let executable = crate::headless_browser::wait(&self.inner.root, USER_WAIT).await?;
         let mut slot = self.inner.engine.lock().await;
@@ -497,7 +509,7 @@ impl BrowserUse {
             return Ok(engine.clone());
         }
         let started = Instant::now();
-        let folder = self.inner.root.join("cache/agent-browser");
+        let folder = self.folder();
         std::fs::create_dir_all(&folder)?;
         let engine = Engine::start(&executable, &folder).await?;
         tracing::info!(target: "koko::browser", elapsed_ms = started.elapsed().as_millis() as u64, "started the agent browser");
@@ -529,7 +541,11 @@ impl BrowserUse {
     /// The chat's browser, opened when it has none. Returns what the agent should know about a browser that had to be
     /// opened again.
     async fn chat(&self, slot: &Arc<Slot>) -> Result<(Arc<Chat>, Option<String>)> {
+        if let Some(chat) = slot.chat() {
+            return Ok((chat, None));
+        }
         let _opening = slot.opening.lock().await;
+        // Someone else may have opened it meanwhile.
         if let Some(chat) = slot.chat() {
             return Ok((chat, None));
         }
@@ -572,6 +588,8 @@ impl BrowserUse {
                 let page = page::Page { tab: &tab, cdp: &chat.engine.cdp };
                 let _ = page.call("Page.navigate", json!({ "url": url })).await;
                 tab.until(Duration::from_secs(8), |state| state.epoch > 0 && !state.loading).await;
+                // The browser tells the title a moment later.
+                tab.until(Duration::from_millis(300), |state| !state.title.is_empty()).await;
             }
             told = Some(if away.idle {
                 "The browser was closed while idle: its tabs were opened again, still signed in, but anything typed is gone.".into()

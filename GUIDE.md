@@ -228,8 +228,8 @@ Turn on **Settings › Browser use**, or run `koko browser on`, and agents get a
 
 | Permission mode | When the agent asks |
 | :--- | :--- |
-| Supervised, Accept edits | The first time a chat opens a site, and before a step that sends, publishes or deletes something |
-| Approve for me | Before such a step, before giving a site a file, and before opening an address on your network |
+| Supervised, Accept edits | The first time a chat opens a site, and whenever Approve for me asks |
+| Approve for me | Before a step that sends, publishes or deletes something, before giving a site a file, and before opening an address on your network |
 | Full access | Never |
 
 Pages on your own computer count as one site. **Always allow** on a card adds the site to the list in Settings, where you can also block sites. The browser has none of your sign-ins, and forgets its own when the chat's browser is closed or Koko restarts. After a restart the chat's tabs open again, signed out. See [what pages can never do](SECURITY.md#pages-in-the-agents-browser).
