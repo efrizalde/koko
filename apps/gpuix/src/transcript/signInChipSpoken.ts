@@ -5,14 +5,20 @@
 // panes speaks once. An owner that leaves before delivery releases the line
 // for the remaining or returning pane; a delivered line is finished, never
 // repeated. Failure stays with its problem toast, the single spoken source.
+// A thread that moves machines remounts its chip under the new machine: the
+// claim and its queued lines follow when no chip is left mounted under the
+// old machine, so the returning chip still shows busy or done and cannot
+// queue the sign-in twice. Identical ids mounted on both machines at once
+// are separate rows and never steal each other's claim.
 export type SignInChipPhase = 'idle' | 'busy' | 'done'
 export type SignInChipLine = { id: number; text: string }
 
 type Identity = { machineId?: string; threadId: string; callId: string }
-type Entry = { phase: Exclude<SignInChipPhase, 'idle'>; attempt: number }
+type Entry = { phase: Exclude<SignInChipPhase, 'idle'>; attempt: number; key: string; threadId: string; callId: string }
 type QueuedLine = SignInChipLine & { key: string; attempt: number; kind: 'busy' | 'done'; owner?: symbol; delivered?: boolean }
 
 const entries = new Map<string, Entry>()
+const mounted = new Map<string, Set<symbol>>()
 let queue: QueuedLine[] = []
 let nextAttempt = 1
 let nextLine = 1
@@ -39,13 +45,66 @@ export function signInChipPhase(identity: Identity): SignInChipPhase {
   return entries.get(keyOf(identity))?.phase ?? 'idle'
 }
 
+/** Follow a claim across a thread move. Only an entry whose machine has no
+ * chip left mounted may move, and only into an identity with no claim of
+ * its own, so a separate identical row still mounted on the other machine
+ * keeps its state. Queued undelivered lines move with it; a line already
+ * delivered under the old machine is finished and leaves the queue. */
+function migrateSignInChip(identity: Identity) {
+  const key = keyOf(identity)
+  if (entries.has(key)) return
+  let candidate: Entry | undefined
+  for (const entry of entries.values()) {
+    if (entry.threadId !== identity.threadId || entry.callId !== identity.callId) continue
+    if (mounted.get(entry.key)?.size) continue
+    if (!candidate || entry.attempt > candidate.attempt) candidate = entry
+  }
+  if (!candidate) return
+  const from = candidate.key
+  entries.delete(from)
+  queue = queue.filter((line) => !(line.key === from && line.delivered))
+  for (const line of queue) {
+    if (line.key !== from) continue
+    line.key = key
+    line.owner = undefined
+  }
+  candidate.key = key
+  entries.set(key, candidate)
+  publish()
+}
+
+/** Register a mounted chip. Mounting under a new machine after a move
+ * migrates the claim before the chip can be pressed or claim its line.
+ * Returns the unmount cleanup. */
+export function mountSignInChip(owner: symbol, identity: Identity): () => void {
+  migrateSignInChip(identity)
+  const key = keyOf(identity)
+  const owners = mounted.get(key) ?? new Set<symbol>()
+  owners.add(owner)
+  mounted.set(key, owners)
+  return () => {
+    owners.delete(owner)
+    if (!owners.size) mounted.delete(key)
+  }
+}
+
+/** The entry for a settle, by identity or by its unique attempt when the
+ * claim migrated to the thread's new machine while the request ran. */
+function entryFor(identity: Identity, attempt: number): Entry | undefined {
+  const entry = entries.get(keyOf(identity))
+  if (entry?.attempt === attempt) return entry
+  for (const other of entries.values()) if (other.attempt === attempt) return other
+  return undefined
+}
+
 /** Claim the press synchronously, so same-tick presses and two panes cannot
  * queue the sign-in request twice. The busy line pins the names at press. */
 export function beginSignInChip(identity: Identity, agent: string, service: string): number | null {
+  migrateSignInChip(identity)
   const key = keyOf(identity)
   if (entries.has(key)) return null
   const attempt = nextAttempt++
-  entries.set(key, { phase: 'busy', attempt })
+  entries.set(key, { phase: 'busy', attempt, key, threadId: identity.threadId, callId: identity.callId })
   queue = [...queue, { id: nextLine++, key, attempt, kind: 'busy', text: `Asking ${agent} to sign in to ${service}.` }]
   publish()
   return attempt
@@ -54,11 +113,10 @@ export function beginSignInChip(identity: Identity, agent: string, service: stri
 /** The request queued. The done line waits for a mounted chip if every pane
  * left while it ran, then speaks once on return. */
 export function succeedSignInChip(identity: Identity, attempt: number, agent: string, service: string): boolean {
-  const key = keyOf(identity)
-  const entry = entries.get(key)
-  if (!entry || entry.phase !== 'busy' || entry.attempt !== attempt) return false
-  entries.set(key, { phase: 'done', attempt })
-  queue = [...queue, { id: nextLine++, key, attempt, kind: 'done', text: `Asked ${agent} to sign in to ${service}.` }]
+  const entry = entryFor(identity, attempt)
+  if (!entry || entry.phase !== 'busy') return false
+  entry.phase = 'done'
+  queue = [...queue, { id: nextLine++, key: entry.key, attempt, kind: 'done', text: `Asked ${agent} to sign in to ${service}.` }]
   publish()
   return true
 }
@@ -67,11 +125,10 @@ export function succeedSignInChip(identity: Identity, attempt: number, agent: st
  * delivered or not, so a stale asking line never lands after the failure and
  * a repeat press can speak the same busy words again. */
 export function failSignInChip(identity: Identity, attempt: number): boolean {
-  const key = keyOf(identity)
-  const entry = entries.get(key)
-  if (!entry || entry.phase !== 'busy' || entry.attempt !== attempt) return false
-  entries.delete(key)
-  queue = queue.filter((line) => !(line.key === key && line.attempt === attempt && line.kind === 'busy'))
+  const entry = entryFor(identity, attempt)
+  if (!entry || entry.phase !== 'busy') return false
+  entries.delete(entry.key)
+  queue = queue.filter((line) => !(line.key === entry.key && line.attempt === attempt && line.kind === 'busy'))
   publish()
   return true
 }

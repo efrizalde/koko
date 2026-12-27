@@ -5,6 +5,7 @@ import {
   failSignInChip,
   finishSignInChipLine,
   markSignInChipDelivered,
+  mountSignInChip,
   releaseSignInChipLine,
   signInChipPhase,
   succeedSignInChip,
@@ -70,11 +71,14 @@ describe('sign-in chip spoken results', () => {
     expect(signInChipPhase(identity)).toBe('busy')
   })
 
-  test('identical thread and call ids on different machines stay independent', () => {
+  test('identical thread and call ids mounted on different machines stay independent', () => {
     const local = at('thread-d')
     const remote = at('thread-d', 'machine-2')
+    const unmountLocal = mountSignInChip(Symbol('local'), local)
+    const unmountRemote = mountSignInChip(Symbol('remote'), remote)
     const localAttempt = beginSignInChip(local, 'Claude', 'GitHub')!
     const remoteAttempt = beginSignInChip(remote, 'Codex', 'GitHub')!
+    expect(remoteAttempt).not.toBe(localAttempt)
     expect(signInChipPhase(local)).toBe('busy')
     expect(signInChipPhase(remote)).toBe('busy')
     expect(failSignInChip(local, localAttempt)).toBe(true)
@@ -82,5 +86,52 @@ describe('sign-in chip spoken results', () => {
     expect(signInChipPhase(remote)).toBe('busy')
     expect(succeedSignInChip(remote, remoteAttempt, 'Codex', 'GitHub')).toBe(true)
     expect(signInChipPhase(remote)).toBe('done')
+    unmountLocal()
+    unmountRemote()
+  })
+
+  test('a thread move after settling away speaks done once and refuses a repeat press', () => {
+    const before = at('thread-e', 'machine-1')
+    const after = at('thread-e', 'machine-2')
+    const paneA = Symbol('a')
+    const unmountA = mountSignInChip(paneA, before)
+    const attempt = beginSignInChip(before, 'Claude', 'GitHub')!
+    const busy = claimSignInChipLine(paneA, before)!
+    expect(markSignInChipDelivered(paneA, busy.id)).toBe(true)
+    finishSignInChipLine(paneA, busy.id)
+    unmountA()
+    expect(succeedSignInChip(before, attempt, 'Claude', 'GitHub')).toBe(true)
+
+    const paneB = Symbol('b')
+    const unmountB = mountSignInChip(paneB, after)
+    expect(signInChipPhase(after)).toBe('done')
+    expect(beginSignInChip(after, 'Claude', 'GitHub')).toBeNull()
+    const done = claimSignInChipLine(paneB, after)!
+    expect(done.text).toBe('Asked Claude to sign in to GitHub.')
+    expect(markSignInChipDelivered(paneB, done.id)).toBe(true)
+    finishSignInChipLine(paneB, done.id)
+    expect(claimSignInChipLine(paneB, after)).toBeNull()
+    unmountB()
+  })
+
+  test('a thread move while busy migrates the queued line and the old settle lands', () => {
+    const before = at('thread-f', 'machine-1')
+    const after = at('thread-f', 'machine-2')
+    const unmountA = mountSignInChip(Symbol('a'), before)
+    const attempt = beginSignInChip(before, 'Codex', 'GitLab')!
+    unmountA()
+
+    const paneB = Symbol('b')
+    const unmountB = mountSignInChip(paneB, after)
+    expect(signInChipPhase(after)).toBe('busy')
+    expect(beginSignInChip(after, 'Codex', 'GitLab')).toBeNull()
+    const busy = claimSignInChipLine(paneB, after)!
+    expect(busy.text).toBe('Asking Codex to sign in to GitLab.')
+    expect(markSignInChipDelivered(paneB, busy.id)).toBe(true)
+    finishSignInChipLine(paneB, busy.id)
+    expect(succeedSignInChip(before, attempt, 'Codex', 'GitLab')).toBe(true)
+    expect(signInChipPhase(after)).toBe('done')
+    expect(claimSignInChipLine(paneB, after)?.text).toBe('Asked Codex to sign in to GitLab.')
+    unmountB()
   })
 })

@@ -20,6 +20,7 @@ import {
   failSignInChip,
   finishSignInChipLine,
   markSignInChipDelivered,
+  mountSignInChip,
   releaseSignInChipLine,
   signInChipPhase,
   signInChipSpokenVersion,
@@ -36,6 +37,8 @@ export function SignInChip({ callId, threadId, recipe }: { callId: string; threa
   const selectedMachineId = useApp((s) => (s.selectedId === threadId ? s.selectedMachineId : undefined))
   // Pin the machine with the row: switching the pane away must not move a
   // busy or done claim to another identity while the chip stays mounted.
+  // After a thread move the chip remounts under the new machine and the
+  // claim migrates to it when no chip is left under the old machine.
   const identity = useMemo(
     () => ({ machineId: machineOfThreadId(threadId, selectedMachineId), threadId, callId }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -50,6 +53,7 @@ export function SignInChip({ callId, threadId, recipe }: { callId: string; threa
   const [spoken, setSpoken] = useState('')
   const current = useRef<SignInChipLine | null>(null)
   current.current = line
+  useEffect(() => mountSignInChip(owner, identity), [owner, identity])
   useEffect(() => {
     const next = claimSignInChipLine(owner, identity)
     setLine((held) => (held?.id === next?.id ? held : next))
