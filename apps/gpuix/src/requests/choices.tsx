@@ -117,7 +117,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
 const parts = (label: string | Part[]): Part[] => (typeof label === 'string' ? [{ text: label }] : label)
 
 /** The rows themselves; the decline row opens its note field in place. */
-export function ChoiceRows({ approval, title, choices, state }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices> }) {
+export function ChoiceRows({ approval, title, choices, state, sendingLive = true }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean }) {
   const { ui } = state
   const sending = ui.sending !== null
   return (
@@ -128,7 +128,7 @@ export function ChoiceRows({ approval, title, choices, state }: { approval: Appr
           <OptionRow
             key={row.testId} n={i + 1} label={parts(row.label)} testId={row.testId}
             highlighted={ui.highlight === i && (!sending || ui.sending === i)} dim={sending && ui.sending !== i}
-            sending={ui.sending === i} disabled={sending}
+            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending}
             onClick={() => { patchCardUi(approval.id, { highlight: i }); if (!open) state.choose(i, false) }}
           >
             {open && <NoteField agent={agentFor(approval)} value={state.note} onChange={state.setNote} onSend={() => void state.sendNote()} onBack={() => patchCardUi(approval.id, { note: false })} />}

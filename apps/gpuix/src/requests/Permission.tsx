@@ -20,7 +20,7 @@ import { paneGlyph } from './glyphs.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
 import { PhaseIn } from './summoned.tsx'
-import { offerPermissionBusy, offerPermissionError, releasePermissionBusy, syncPermissionSpoken, type PermissionAction } from './permissionSpoken.ts'
+import { claimPermissionPress, offerPermissionError, releasePermissionBusy, syncPermissionBusy, syncPermissionSpoken, type PermissionAction } from './permissionSpoken.ts'
 import { usePermissionSpoken } from './usePermissionSpoken.ts'
 
 const ACTIONS: Record<string, PermissionAction> = {
@@ -120,20 +120,22 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
     { label: declineLabel(approval), decline: true, testId: 'permission-row-decline' },
   ]
   const runWaiting = async (action: PermissionAction, run: () => Promise<void>) => {
-    if (!offerPermissionBusy(approval.id, action)) return
-    try { await run() } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, '')) }
-    finally { releasePermissionBusy(approval.id, action.key) }
+    const owner = claimPermissionPress(approval.id, action)
+    if (!owner) return
+    try { await run() } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, ''), owner) }
+    finally { releasePermissionBusy(approval.id, owner) }
   }
   const stop = async (keyboard: boolean) => {
-    if (!offerPermissionBusy(approval.id, ACTIONS.stop)) return
+    const owner = claimPermissionPress(approval.id, ACTIONS.stop)
+    if (!owner) return
     if (keyboard) keyboardAnswer()
-    try { await act('stop') } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, '')) }
-    finally { releasePermissionBusy(approval.id, ACTIONS.stop.key) }
+    try { await act('stop') } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, ''), owner) }
+    finally { releasePermissionBusy(approval.id, owner) }
   }
   const cancel = (keyboard: boolean) => {
-    const claimed = offerPermissionBusy(approval.id, ACTIONS.cancel)
-    cancelTurn(threadId, keyboard)
-    if (claimed) releasePermissionBusy(approval.id, ACTIONS.cancel.key)
+    const owner = claimPermissionPress(approval.id, ACTIONS.cancel)
+    if (!owner) return
+    try { cancelTurn(threadId, keyboard) } finally { releasePermissionBusy(approval.id, owner) }
   }
   const state = useChoices(approval, threadId, choices, {
     active: view === 'ask' || view === 'off',
@@ -153,9 +155,9 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
     : ACTIONS.decline
   const sendingKey = sendingAction?.key ?? null
   useEffect(() => {
-    if (sendingAction) offerPermissionBusy(approval.id, sendingAction)
-    else for (const key of ['open', 'check', 'granted', 'decline']) releasePermissionBusy(approval.id, key)
-    // The action object is rebuilt each render; its key is the press identity.
+    if (sendingAction) syncPermissionBusy(approval.id, sendingAction)
+    else for (const key of ['open', 'check', 'granted', 'decline']) releasePermissionBusy(approval.id, `sync:${key}`)
+    // The action object is rebuilt each render; its key is the sending identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approval.id, sendingKey])
   const off = view === 'off'
@@ -172,11 +174,12 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
   const rowsState = {
     ...state,
     sendNote: async () => {
-      if (!offerPermissionBusy(approval.id, ACTIONS.decline)) {
+      const owner = claimPermissionPress(approval.id, ACTIONS.decline)
+      if (!owner) {
         offerPermissionError(approval.id, 'Wait for the current action to finish.')
         return
       }
-      await state.sendNote()
+      try { await state.sendNote() } finally { releasePermissionBusy(approval.id, owner) }
     },
   }
 
@@ -220,7 +223,7 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
       <RequestHeader glyph={ICONS.window} tileMark={tile} title={off ? permissionStillOffTitle(input) : permissionTitle(input)} chip={chip} badge={badge} meta={input.reason || off ? meta : undefined} error={error} />
       <PhaseIn phase={view}>
         <AppWell input={input} />
-        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} />
+        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} sendingLive={false} />
         <Hints
           left={state.ui.sending !== null ? <Working live={false} size={12} lineHeight={16} label={(sendingAction?.busyLabel ?? 'Opening…').replace(/…$/, '')} /> : state.ui.note
             ? <><Kbd keys={['↵']} /><HintText>to send your note</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>

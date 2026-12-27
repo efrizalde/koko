@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import {
   claimPermissionSpoken,
   deliverPermissionSpoken,
-  offerPermissionBusy,
+  claimPermissionPress,
   offerPermissionError,
   permissionBusyAction,
   permissionError,
@@ -10,6 +10,7 @@ import {
   releasePermissionBusy,
   releasePermissionSpoken,
   resetPermissionSpoken,
+  syncPermissionBusy,
   syncPermissionSpoken,
 } from './permissionSpoken.ts'
 
@@ -58,20 +59,54 @@ test('a leaving owner hands an undelivered line to a remaining pane', () => {
 test('answering before the question fills supersedes it, and a second press is refused', () => {
   syncPermissionSpoken('approval-a', ask, '')
   claimPermissionSpoken('approval-a', 'pane-a')
-  expect(offerPermissionBusy('approval-a', open)).toBe(true)
+  const owner = claimPermissionPress('approval-a', open)!
+  expect(owner).toBeTruthy()
   expect(permissionHead('approval-a')?.text).toBe(open.line)
   expect(permissionBusyAction('approval-a')).toEqual(open)
-  expect(offerPermissionBusy('approval-a', stop)).toBe(false)
+  // Stop then Escape, or the same waiting press in two panes: the same
+  // action claims only once, and a different press is refused too.
+  expect(claimPermissionPress('approval-a', open)).toBeNull()
+  expect(claimPermissionPress('approval-a', stop)).toBeNull()
   expect(permissionBusyAction('approval-a')).toEqual(open)
-  releasePermissionBusy('approval-a', stop.key)
+  releasePermissionBusy('approval-a', 'press-other')
+  releasePermissionBusy('approval-a', `sync:${open.key}`)
   expect(permissionBusyAction('approval-a')).toEqual(open)
-  releasePermissionBusy('approval-a', open.key)
+  releasePermissionBusy('approval-a', owner)
+  expect(permissionBusyAction('approval-a')).toBeNull()
+})
+
+test('sending sync is idempotent across panes and cannot release a direct press', () => {
+  const decline = { key: 'decline', busyLabel: 'Sending…', line: 'Sending your answer.' }
+  expect(syncPermissionBusy('approval-a', open)).toBe(true)
+  const head = permissionHead('approval-a')!
+  expect(syncPermissionBusy('approval-a', open)).toBe(true)
+  expect(permissionHead('approval-a')).toEqual(head)
+  expect(claimPermissionPress('approval-a', decline)).toBeNull()
+  releasePermissionBusy('approval-a', `sync:${open.key}`)
+  expect(permissionBusyAction('approval-a')).toBeNull()
+
+  const owner = claimPermissionPress('approval-a', decline)!
+  expect(syncPermissionBusy('approval-a', decline)).toBe(true)
+  releasePermissionBusy('approval-a', `sync:${decline.key}`)
+  expect(permissionBusyAction('approval-a')).toEqual(decline)
+  releasePermissionBusy('approval-a', owner)
+  expect(permissionBusyAction('approval-a')).toBeNull()
+})
+
+test('a refused decline note or cancel leaves the running press claimed', () => {
+  const owner = claimPermissionPress('approval-a', open)!
+  expect(claimPermissionPress('approval-a', { key: 'decline', busyLabel: 'Sending…', line: 'Sending your answer.' })).toBeNull()
+  offerPermissionError('approval-a', 'Wait for the current action to finish.')
+  expect(permissionBusyAction('approval-a')).toEqual(open)
+  expect(claimPermissionPress('approval-a', { key: 'cancel', busyLabel: 'Canceling…', line: 'Canceling the turn.' })).toBeNull()
+  expect(permissionBusyAction('approval-a')).toEqual(open)
+  releasePermissionBusy('approval-a', owner)
   expect(permissionBusyAction('approval-a')).toBeNull()
 })
 
 test('a phase change supersedes an undelivered busy line but keeps a queued failure', async () => {
-  offerPermissionBusy('approval-a', open)
-  offerPermissionError('approval-a', failure)
+  const owner = claimPermissionPress('approval-a', open)!
+  offerPermissionError('approval-a', failure, owner)
   syncPermissionSpoken('approval-a', waiting, '')
   expect(permissionHead('approval-a')?.text).toBe(failure)
   claimPermissionSpoken('approval-a', 'pane-a')
@@ -82,11 +117,11 @@ test('a phase change supersedes an undelivered busy line but keeps a queued fail
 })
 
 test('a fast failure queues behind the busy line and holds before clearing it', async () => {
-  offerPermissionBusy('approval-a', open)
+  const owner = claimPermissionPress('approval-a', open)!
   claimPermissionSpoken('approval-a', 'pane-a')
   const busy = permissionHead('approval-a')!
   deliverPermissionSpoken('approval-a', busy.id, 'pane-a')
-  offerPermissionError('approval-a', failure)
+  offerPermissionError('approval-a', failure, owner)
   expect(permissionHead('approval-a')).toEqual({ id: busy.id, text: open.line })
   expect(permissionBusyAction('approval-a')).toBeNull()
   expect(permissionError('approval-a')).toBe(failure)
@@ -116,16 +151,17 @@ test('a state failure speaks once until it clears, then a repeat speaks again', 
 })
 
 test('a press failure mirrors, retry supersedes it before delivery, and a repeat is fresh', async () => {
-  offerPermissionBusy('approval-a', stop)
-  offerPermissionError('approval-a', failure)
+  const first = claimPermissionPress('approval-a', stop)!
+  offerPermissionError('approval-a', failure, first)
   expect(permissionError('approval-a')).toBe(failure)
-  expect(offerPermissionBusy('approval-a', open)).toBe(true)
+  const retry = claimPermissionPress('approval-a', open)!
+  expect(retry).toBeTruthy()
   expect(permissionError('approval-a')).toBe('')
   expect(permissionHead('approval-a')?.text).toBe(open.line)
   claimPermissionSpoken('approval-a', 'pane-b')
   const busy = permissionHead('approval-a')!
   deliverPermissionSpoken('approval-a', busy.id, 'pane-b')
-  offerPermissionError('approval-a', failure)
+  offerPermissionError('approval-a', failure, retry)
   await Bun.sleep(650)
   expect(permissionHead('approval-a')?.text).toBe(failure)
   expect(permissionHead('approval-a')?.id).toBeGreaterThan(busy.id)

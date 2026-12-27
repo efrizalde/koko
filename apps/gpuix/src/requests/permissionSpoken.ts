@@ -17,7 +17,7 @@
 // disable instead of silently refusing a second press.
 
 export interface PermissionAction {
-  /** Stable press identity, so only its owner releases the claim. */
+  /** Stable action identity; the claim owner token is separate. */
   key: string
   /** Visible label while this press is in flight. */
   busyLabel: string
@@ -34,7 +34,7 @@ interface PermissionLine {
 }
 
 interface PermissionEntry {
-  busy: PermissionAction | null
+  busy: { action: PermissionAction; owner: string } | null
   error: string
   errorKind: 'press' | 'state' | null
   lastError: string
@@ -78,7 +78,7 @@ const emptyEntry = (): PermissionEntry => ({ busy: null, error: '', errorKind: n
 
 /** The press in flight for this card, in every pane showing it. */
 export function permissionBusyAction(id: string): PermissionAction | null {
-  return entries.get(id)?.busy ?? null
+  return entries.get(id)?.busy?.action ?? null
 }
 
 /** The visible press failure for this card, in every pane showing it. */
@@ -123,31 +123,59 @@ export function syncPermissionSpoken(id: string, phase: string, stateError: stri
   if (changed) setEntry(id, { ...entry, error, errorKind, lastError, lastPhase: phase, queue, nextLine })
 }
 
-/**
- * Claim a press and offer its busy line. False when another press is already
- * in flight for this card, in either pane. The press supersedes undelivered
- * lines, since the person has already acted on them.
- */
-export function offerPermissionBusy(id: string, action: PermissionAction): boolean {
+let nextPress = 1
+
+function offerBusy(id: string, action: PermissionAction, owner: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.busy) return entry.busy.key === action.key
   const queue = entry.queue.filter(line => line.delivered)
   queue.push({ id: entry.nextLine, text: action.line, kind: 'busy', owner: null, delivered: false })
-  setEntry(id, { ...entry, busy: action, error: '', errorKind: null, queue, nextLine: entry.nextLine + 1 })
+  setEntry(id, { ...entry, busy: { action, owner }, error: '', errorKind: null, queue, nextLine: entry.nextLine + 1 })
+}
+
+/**
+ * Claim one actual press and offer its busy line. Null when any press is
+ * already in flight for this card, including the same action from another
+ * pane or Escape beside its button. Only the returned owner token releases
+ * the claim. The press supersedes undelivered lines, since the person has
+ * already acted on them.
+ */
+export function claimPermissionPress(id: string, action: PermissionAction): string | null {
+  if (entries.get(id)?.busy) return null
+  const owner = `press-${nextPress++}`
+  offerBusy(id, action, owner)
+  return owner
+}
+
+/**
+ * Mirror a choice row's shared sending state into the busy claim. Both
+ * panes run this effect for the one press `useChoices` already claimed, so
+ * syncing the same action is idempotent and never counts as another press.
+ * A direct press claim for the same action also satisfies the sync, and the
+ * sync owner cannot release it.
+ */
+export function syncPermissionBusy(id: string, action: PermissionAction): boolean {
+  const busy = entries.get(id)?.busy
+  if (busy) return busy.action.key === action.key
+  offerBusy(id, action, `sync:${action.key}`)
   return true
 }
 
-/** Release only the press that claimed the card. */
-export function releasePermissionBusy(id: string, key: string): void {
+/** Release only the press or sync that owns the claim. */
+export function releasePermissionBusy(id: string, owner: string): void {
   const entry = entries.get(id)
-  if (entry?.busy?.key === key) setEntry(id, { ...entry, busy: null })
+  if (entry?.busy?.owner === owner) setEntry(id, { ...entry, busy: null })
 }
 
-/** Offer the exact visible press failure. A repeat failure is a fresh line. */
-export function offerPermissionError(id: string, error: string): void {
+/**
+ * Offer the exact visible press failure. A repeat failure is a fresh line.
+ * Only the owning press clears its busy claim: a refused press reporting
+ * that another action is running leaves that action claimed.
+ */
+export function offerPermissionError(id: string, error: string, owner?: string): void {
   const entry = entries.get(id) ?? emptyEntry()
   const queue = [...entry.queue, { id: entry.nextLine, text: error, kind: 'error' as const, owner: null, delivered: false }]
-  setEntry(id, { ...entry, busy: null, error, errorKind: 'press', lastError: error, queue, nextLine: entry.nextLine + 1 })
+  const busy = owner && entry.busy?.owner === owner ? null : entry.busy
+  setEntry(id, { ...entry, busy, error, errorKind: 'press', lastError: error, queue, nextLine: entry.nextLine + 1 })
 }
 
 export type PermissionSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'
