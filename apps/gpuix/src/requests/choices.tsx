@@ -12,7 +12,7 @@ import { agentName, forwardsDeclineReason, stepHighlight, type Part } from './mo
 import { getPals } from '../pals/store.ts'
 import { palForThread } from '../../../../packages/koko-client/src/pals.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { forgetCardUi, getCardUi, patchCardUi, registerCardKeys, setCardStart, useCardUi } from './ui.ts'
+import { getCardUi, retainCardUi, patchCardUi, registerCardKeys, setCardStart, useCardUi } from './ui.ts'
 
 export interface Choice {
   label: string | Part[]
@@ -66,7 +66,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
   const [note, setNote] = useState('')
   const latest = useRef({ choices, options })
   latest.current = { choices, options }
-  useEffect(() => () => forgetCardUi(approval.id), [approval.id])
+  useEffect(() => retainCardUi(approval.id), [approval.id])
 
   const choose = (index: number, keyboard: boolean): boolean => {
     const row = latest.current.choices[index]
@@ -120,7 +120,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
 const parts = (label: string | Part[]): Part[] => (typeof label === 'string' ? [{ text: label }] : label)
 
 /** The rows themselves; the decline row opens its note field in place. */
-export function ChoiceRows({ approval, title, choices, state, sendingLabel, disabled = false }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** Null makes the sending spinner decorative, for a card whose announcer owns the busy line. */ sendingLabel?: string | null; /** Another press owns the card, so every row mirrors it instead of silently refusing. */ disabled?: boolean }) {
+export function ChoiceRows({ approval, title, choices, state, sendingLive = true, disabled = false }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean; /** Another press owns the card, so every row mirrors it instead of silently refusing. */ disabled?: boolean }) {
   const { ui } = state
   const sending = ui.sending !== null
   return (
@@ -131,7 +131,7 @@ export function ChoiceRows({ approval, title, choices, state, sendingLabel, disa
           <OptionRow
             key={row.testId} n={i + 1} label={parts(row.label)} testId={row.testId}
             highlighted={ui.highlight === i && (!sending || ui.sending === i)} dim={(sending && ui.sending !== i) || disabled}
-            sending={ui.sending === i} sendingLabel={sendingLabel} disabled={sending || disabled}
+            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending || disabled}
             onClick={() => { patchCardUi(approval.id, { highlight: i }); if (!open) state.choose(i, false) }}
           >
             {open && <NoteField agent={agentFor(approval)} value={state.note} onChange={state.setNote} onSend={() => void state.sendNote()} onBack={() => patchCardUi(approval.id, { note: false })} />}

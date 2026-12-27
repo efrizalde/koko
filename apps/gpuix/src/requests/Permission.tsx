@@ -238,7 +238,7 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
       <RequestHeader glyph={ICONS.window} tileMark={tile} title={off ? permissionStillOffTitle(input) : permissionTitle(input)} chip={chip} badge={badge} meta={input.reason || off ? meta : undefined} error={error} />
       <PhaseIn phase={view}>
         <AppWell input={input} />
-        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} sendingLabel={null} disabled={!!spoken.busyAction && state.ui.sending === null} />
+        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} sendingLive={false} disabled={!!spoken.busyAction && state.ui.sending === null} />
         <Hints
           left={state.ui.sending !== null || spoken.busyAction ? <Working live={false} size={12} lineHeight={16} label={(sendingAction?.busyLabel ?? spoken.busyAction?.busyLabel ?? 'Opening…').replace(/…$/, '')} /> : state.ui.note
             ? <><Kbd keys={['↵']} /><HintText>to send your note</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>
