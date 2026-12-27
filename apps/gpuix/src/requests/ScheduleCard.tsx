@@ -1,5 +1,5 @@
 import { useWindowSize } from '@gpuix/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { findModel } from '../../../../packages/koko-client/src/models.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import type { ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
@@ -36,6 +36,7 @@ import { Label, ProviderMark } from '../ui.tsx'
 import { CardShell, Hints, HintText, Kbd, StatusRow, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { agentLabel, permissionLabels, approvalHint, choices, editOrder, reviewOrder, facts, type InlineEdits, proposalDraft, retainedEdits, reviewedHash, reviewKey, scheduleKey, threadPolicies, validZone } from './scheduleProposal.ts'
 import { focusCard } from './ui.ts'
+import { beginScheduleDecision, endScheduleDecision, offerScheduleAsk, offerScheduleFailure, useScheduleBusy, useScheduleSpoken } from './scheduleProposalSpoken.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 type Mode = 'review' | 'edit' | 'ask' | 'note'
@@ -44,17 +45,23 @@ type Props = { schedule: ListedSchedule; collapsed: boolean; onHide: () => void 
 
 export function ScheduleCard(props: Props) {
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState('')
+  const [mine, setMine] = useState(false)
   const [savedEdits, remember] = useState<{ key: string; edits: InlineEdits }>({ key: '', edits: {} })
-  const lock = useRef(false)
   const s = props.schedule
   const revision = reviewKey(s)
+  const spokenKey = JSON.stringify([s.holder, revision])
+  const busy = useScheduleBusy(spokenKey)
+  const spoken = useScheduleSpoken(spokenKey, !props.collapsed)
+  const home = s.holder ? machineHub().set.displayName(s.holder) : 'This computer'
+  const info = facts(s, undefined, new Date(), home)
+  const hint = approvalHint(s.proposal!)
+  const askLine = ['Schedule proposal', s.proposal!.revision > 1 ? `Revision ${s.proposal!.revision}` : '', s.name, info.when, info.where, info.permission, hint.endsWith('.') ? hint.slice(0, -1) : hint, 'Choices: ' + choices.join(', ')].filter(Boolean).join('. ') + '.'
+  useEffect(() => { if (!props.collapsed) offerScheduleAsk(spokenKey, askLine) }, [spokenKey, askLine, props.collapsed])
   const edits = savedEdits.key === revision ? savedEdits.edits : retainedEdits(savedEdits.edits)
   async function decide(action: 'approve' | 'reject', draft?: ScheduleDraft, note?: string) {
-    if (lock.current) return
-    lock.current = true
+    if (!beginScheduleDecision(spokenKey, action === 'reject' ? 'Rejecting…' : draft ? 'Saving and approving…' : 'Approving…')) return
+    setMine(true)
     setError('')
-    setBusy(action === 'reject' ? 'Rejectingâ€¦' : draft ? 'Saving and approvingâ€¦' : 'Approvingâ€¦')
     try {
       const key = listKey(s.holder, s.id)
       reviewedHash(s, scheduleState().schedules[key])
@@ -69,17 +76,22 @@ export function ScheduleCard(props: Props) {
       }
     } catch (e) {
       const problem = describeProblem(e, { action: action === 'reject' ? 'reject the schedule' : 'approve the schedule' })
-      setError(problem.title + ' Review the latest proposal and try again.')
+      const line = problem.title + ' Review the latest proposal and try again.'
+      setError(line)
+      offerScheduleFailure(spokenKey, line)
       void refreshSchedules(s.holder)
     } finally {
-      lock.current = false
-      setBusy('')
+      endScheduleDecision(spokenKey)
+      setMine(false)
     }
   }
-  return <ScheduleReview key={revision} {...props} edits={edits} setEdits={value => remember({ key: revision, edits: value })} error={error} busy={busy} decide={decide} />
+  return <>
+    <div testId="schedule-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <ScheduleReview key={revision} {...props} edits={edits} setEdits={value => remember({ key: revision, edits: value })} error={error} busy={busy} busySpoken={mine} decide={decide} />
+  </>
 }
 
-export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, decide, preview, edits, setEdits, at }: Props & {
+export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, busySpoken = true, decide, preview, edits, setEdits, at }: Props & { busySpoken?: boolean
   edits: InlineEdits; setEdits: (value: InlineEdits) => void; at?: Date
   error: string; busy: string; preview?: Preview
   decide: (action: 'approve' | 'reject', draft?: ScheduleDraft, note?: string) => void
@@ -169,7 +181,7 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
     : p.approved_hash ? heading : width < 400 ? approvalHint(p) : heading + ' · ' + approvalHint(p)
   const nextRun = info.next || times?.error || (times ? 'No upcoming run' : 'Checking next run…')
   const disabled = editing && (!!dateError || !zoneValid || !draft.prompt.trim() || !times?.times.length || !!times.error)
-  if (busy) return <CardShell testId="schedule-busy" stealFocus={false}><StatusRow label={busy} /></CardShell>
+  if (busy) return <CardShell testId="schedule-busy" stealFocus={false}><StatusRow label={busy} plain={!busySpoken} /></CardShell>
   return <CardShell testId="schedule-card" stealFocus={false} onWidth={setWidth}
     onPointerDown={() => setNavigating(false)} onFocusChange={active => { if (!active) setNavigating(false) }}
     onKey={({ key }) => {
