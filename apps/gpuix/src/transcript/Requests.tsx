@@ -127,11 +127,12 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
   // The turn's own checklist, once it is a list. A plan the running turn has not touched belongs to earlier work, and a
   // request takes the reader's attention until it is answered.
   const readPlan = useMemo(planReader, [])
-  const steps = useApp(s => {
+  const plan = useApp(s => {
     if (!running || s.open.thread?.id !== threadId) return null
     const plan = readPlan(s.open.blocks)
-    return plan && plan.steps.length > 1 && plan.turnId === latestConversationTurnId(s.open.blocks) ? plan.steps : null
+    return plan && plan.steps.length > 1 && plan.turnId === latestConversationTurnId(s.open.blocks) ? plan : null
   })
+  const steps = plan?.steps ?? null
   const showPlan = !!steps && !request && !held && !waiting
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.
   const projectId = useApp((s) => s.open.thread?.id === threadId ? s.open.thread.coordinator_project_id : null)
@@ -184,7 +185,7 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request || showPlan} /></PanelEnter></PanelPresence>
-      <PanelPresence show={showPlan}><PanelEnter>{steps && <PlanStrip threadId={threadId} steps={steps} />}</PanelEnter></PanelPresence>
+      <PanelPresence show={showPlan}><PanelEnter>{plan && steps && <PlanStrip threadId={threadId} turnId={plan.turnId} steps={steps} />}</PanelEnter></PanelPresence>
       <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} machineId={machineId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
       <PanelPresence show={showExpired}><PanelEnter><ExpiredAnswersNotice threadId={threadId} expiredKeys={expiredKeys} /></PanelEnter></PanelPresence>
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
