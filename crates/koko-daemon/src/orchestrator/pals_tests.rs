@@ -31,6 +31,13 @@ async fn a_pals_browser_switch_takes_the_tools_and_the_words_away() {
     let (live, _) = fixture.active_app_tool_session(&thread).await;
     let error = fixture.tool(&thread, &live, "one", "koko_browser_open", json!({ "url": "example.com" })).await.unwrap_err().to_string();
     assert!(error.contains("off for this Pal"), "a session that still has the tools is refused: {error}");
+    // An agent the Pal starts does not bring the browser back.
+    let mut helper = fixture.thread(ThreadStatus::Idle);
+    helper.parent_thread_id = Some(thread.id);
+    fixture.store.thread_upsert(&helper).unwrap();
+    let (live, _) = fixture.active_app_tool_session(&helper).await;
+    let error = fixture.tool(&helper, &live, "two", "koko_browser_open", json!({ "url": "example.com" })).await.unwrap_err().to_string();
+    assert!(error.contains("off for this Pal"), "{error}");
     fixture.orchestrator.shutdown().await;
 }
 

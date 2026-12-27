@@ -115,7 +115,7 @@ export function GroupChatPage({ group }: { group: PalGroup }) {
     <div testId="group-chat" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%', height: '100%' }}>
       <GroupTimeline group={group} pals={pals} gutter={gutter} column={column} />
       <GroupFloatingHeader group={group} pals={pals} />
-      <GroupBrowserCorner threads={group.round?.speaking_threads ?? NO_THREADS} dockKey={groupDockKey(group.id)} onOpen={openThread} />
+      <GroupBrowserCorner key={group.id} threads={group.round?.speaking_threads ?? NO_THREADS} dockKey={groupDockKey(group.id)} onOpen={openThread} />
       <div
         style={{
           position: 'absolute',

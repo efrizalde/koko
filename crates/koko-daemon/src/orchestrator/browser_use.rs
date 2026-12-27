@@ -152,7 +152,7 @@ impl Orchestrator {
         name: &str,
         arguments: Value,
     ) -> Result<Value> {
-        ensure!(self.pals().browser_allowed(thread.id), "The browser is off for this Pal. The user can turn it on in the Pal's settings.");
+        ensure!(self.pal_allows_browser(thread.id), "The browser is off for this Pal. The user can turn it on in the Pal's settings.");
         let consent = BrowserConsent { orchestrator: self, thread_id: thread.id, turn_id, live: live.clone() };
         let ctx = CallContext {
             thread_id: thread.id,
@@ -268,10 +268,11 @@ impl Orchestrator {
         })
     }
 
-    /// Where others can write to the agent, nobody signs in for it: they could then use the user's accounts.
-    fn ensure_sign_in_allowed(&self, thread_id: ThreadId) -> Result<()> {
+    /// Where others can write to the agent, or to the one it works for, nobody signs in: they could then use the user's
+    /// accounts.
+    pub(super) fn ensure_sign_in_allowed(&self, thread_id: ThreadId) -> Result<()> {
         ensure!(
-            !self.pals().others_speak_in(thread_id),
+            !self.above(thread_id, |id| self.pals().others_speak_in(id)),
             "Other people can write in this conversation, so nobody signs in to a site here. Continue without it, or tell the user to ask for this in their own conversation with you."
         );
         Ok(())
@@ -314,7 +315,25 @@ impl Orchestrator {
     /// The browser tools belong in this thread's sessions: this machine's are offerable, or a machine of the network
     /// has them ready and this thread may reach it. A Pal can have them switched off.
     pub(super) fn browser_available(&self, thread: &Thread) -> bool {
-        (self.inner.browser.locally_offerable() || !self.browser_machines(thread).is_empty()) && self.pals().browser_allowed(thread.id)
+        (self.inner.browser.locally_offerable() || !self.browser_machines(thread).is_empty()) && self.pal_allows_browser(thread.id)
+    }
+
+    /// A Pal's switch also holds for the agents it starts.
+    fn pal_allows_browser(&self, thread_id: ThreadId) -> bool {
+        !self.above(thread_id, |id| !self.pals().browser_allowed(id))
+    }
+
+    /// Whether something holds for this conversation or for one that it does work for.
+    fn above(&self, thread_id: ThreadId, holds: impl Fn(ThreadId) -> bool) -> bool {
+        let mut cursor = Some(thread_id);
+        for _ in 0..16 {
+            let Some(id) = cursor else { return false };
+            if holds(id) {
+                return true;
+            }
+            cursor = self.inner.store.thread_get(id).ok().flatten().and_then(|thread| thread.parent_thread_id);
+        }
+        false
     }
 }
 
