@@ -11,6 +11,8 @@
 // repeats. A claimant leaving before delivery hands the line to a remaining
 // stack, and a line that settles while away speaks on return. Dismissing a
 // card forgets its claim, so nothing speaks after the person closed it.
+// Delivery holds the queue briefly: filling and advancing in the same tick
+// would clear the live region before a screen reader can announce it.
 export function asideFootnote(running: boolean): string {
   return running
     ? 'Answered from the transcript so far. The agent kept working and never saw this.'
@@ -30,9 +32,14 @@ interface AsideSpokenEntry {
   line: string
   owner: string | null
   delivered: boolean
+  holdUntil: number
 }
 
+/** How long a filled line stays at the head before the next one clears it. */
+export const ASIDE_SPOKEN_HOLD_MS = 600
+
 let entries: ReadonlyMap<string, AsideSpokenEntry> = new Map()
+const holdTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const listeners = new Set<() => void>()
 const notify = () => { for (const listener of listeners) listener() }
 
@@ -47,9 +54,12 @@ function setEntry(id: string, entry: AsideSpokenEntry): void {
   notify()
 }
 
-/** The oldest answered card whose line has not been delivered yet. */
-export function asideSpokenHead(cards: readonly AsideSpokenCard[]): AsideSpokenCard | null {
-  return cards.find(card => !entries.get(card.id)?.delivered) ?? null
+/** The oldest answered card still waiting, or holding after delivery. */
+export function asideSpokenHead(cards: readonly AsideSpokenCard[], now = Date.now()): AsideSpokenCard | null {
+  return cards.find(card => {
+    const entry = entries.get(card.id)
+    return !entry?.delivered || entry.holdUntil > now
+  }) ?? null
 }
 
 export type AsideSpokenClaim = 'pending' | 'delivered' | 'other'
@@ -58,7 +68,7 @@ export type AsideSpokenClaim = 'pending' | 'delivered' | 'other'
 export function claimAsideSpoken(id: string, line: string, instance: string): AsideSpokenClaim {
   const entry = entries.get(id)
   if (!entry) {
-    setEntry(id, { line, owner: instance, delivered: false })
+    setEntry(id, { line, owner: instance, delivered: false, holdUntil: 0 })
     return 'pending'
   }
   if (entry.owner === instance) return entry.delivered ? 'delivered' : 'pending'
@@ -69,11 +79,18 @@ export function claimAsideSpoken(id: string, line: string, instance: string): As
   return 'other'
 }
 
-/** Mark the line delivered. Only the owner, with the pinned words, can. */
-export function deliverAsideSpoken(id: string, line: string, instance: string): boolean {
+/** Mark the line delivered and hold the queue. Only the owner can. */
+export function deliverAsideSpoken(id: string, line: string, instance: string, now = Date.now()): boolean {
   const entry = entries.get(id)
   if (!entry || entry.owner !== instance || entry.line !== line || entry.delivered) return false
-  setEntry(id, { ...entry, delivered: true })
+  const holdUntil = now + ASIDE_SPOKEN_HOLD_MS
+  setEntry(id, { ...entry, delivered: true, holdUntil })
+  const timer = setTimeout(() => {
+    holdTimers.delete(id)
+    const current = entries.get(id)
+    if (current?.delivered && current.holdUntil === holdUntil) setEntry(id, { ...current, holdUntil: 0 })
+  }, ASIDE_SPOKEN_HOLD_MS)
+  holdTimers.set(id, timer)
   return true
 }
 
@@ -86,6 +103,9 @@ export function releaseAsideSpoken(id: string, instance: string): void {
 
 /** A dismissed or dropped card speaks nothing, delivered or not. */
 export function forgetAsideSpoken(id: string): void {
+  const timer = holdTimers.get(id)
+  if (timer) clearTimeout(timer)
+  holdTimers.delete(id)
   if (!entries.has(id)) return
   const next = new Map(entries)
   next.delete(id)
@@ -95,6 +115,8 @@ export function forgetAsideSpoken(id: string): void {
 
 /** Tests only: start from no claims. */
 export function resetAsideSpoken(): void {
+  for (const timer of holdTimers.values()) clearTimeout(timer)
+  holdTimers.clear()
   entries = new Map()
   notify()
 }

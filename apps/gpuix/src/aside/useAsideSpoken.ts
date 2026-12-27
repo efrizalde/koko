@@ -2,8 +2,9 @@
 // until this stack claims the oldest undelivered answered line and the fill
 // lands, empty in every other pane showing the same thread. The label is
 // keyed to its card and consumed when that card leaves the stack, so
-// switching away and back cannot speak a delivered line again. A next line
-// with the same words clears first, so it still speaks.
+// switching away and back cannot speak a delivered line again. Delivery
+// holds the filled label before the queue advances. A next line with the
+// same words then clears first, so it still speaks.
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { asideAnsweredLine, asideSpokenEntries, asideSpokenHead, claimAsideSpoken, deliverAsideSpoken, releaseAsideSpoken, subscribeAsideSpoken } from './asideSpoken.ts'
 import type { Aside } from './store.ts'
