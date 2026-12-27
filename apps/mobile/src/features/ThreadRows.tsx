@@ -364,7 +364,8 @@ function ThreadListRowView({
     const failed = !stale && (attention.kind === "failed" || damaged);
     const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : damaged ? THREAD_PROBLEM_LABEL : failed ? "Failed" : null;
     // The latest turn's recap (#178) while the thread needs attention for it; it says "Failed" itself.
-    const recapLine = stale || running || damaged ? null : visibleTurnRecap(thread.recap ?? undefined, unread || waiting || failed);
+    // The pending badge and the snooze wake time already name the state, so they win over the recap.
+    const recapLine = stale || running || damaged ? null : visibleTurnRecap(thread.recap ?? undefined, unread || waiting || failed, !!badge || isSnoozed(thread));
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -401,7 +402,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread && !recapLine ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 

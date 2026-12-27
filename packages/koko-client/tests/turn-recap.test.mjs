@@ -22,3 +22,9 @@ test("a recap shows only while the thread needs attention", () => {
   assert.equal(visibleTurnRecap(undefined, true), null)
   assert.equal(visibleTurnRecap(recap("failed"), true), "Failed")
 })
+
+test("a louder label wins over the recap, so a row shows one quiet label", () => {
+  assert.equal(visibleTurnRecap(recap("waiting", { files_changed: 1 }), true, true), null, "pending badge wins")
+  assert.equal(visibleTurnRecap(recap("completed"), true, true), null, "snooze wake time wins")
+  assert.equal(visibleTurnRecap(recap("completed"), true, false), "Done")
+})

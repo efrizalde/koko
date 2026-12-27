@@ -19,7 +19,12 @@ export function turnRecapLine(recap: TurnRecap): string {
   return parts.join(" · ");
 }
 
-/** The recap a row shows: only while the thread needs attention for that turn (finished unseen, failed or waiting). */
-export function visibleTurnRecap(recap: TurnRecap | undefined, needsAttention: boolean): string | null {
-  return recap && needsAttention ? turnRecapLine(recap) : null;
+/**
+ * The recap a row shows: only while the thread needs attention for that turn
+ * (finished unseen, failed or waiting), and only when no louder label already
+ * names the state. A pending badge, a snooze wake time, damage or a running
+ * turn supersedes it, so one quiet label wins and the title keeps its room.
+ */
+export function visibleTurnRecap(recap: TurnRecap | undefined, needsAttention: boolean, superseded = false): string | null {
+  return recap && needsAttention && !superseded ? turnRecapLine(recap) : null;
 }
