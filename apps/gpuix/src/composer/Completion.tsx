@@ -70,6 +70,8 @@ import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { getSkillsView, subscribeSkills, watchSkills } from '../skills/store.ts'
 import { problemLine } from '../problems/describe.ts'
 import { toastProblem } from '../problems/toast.ts'
+import { toast } from '../shell/toasts.tsx'
+import { SKILL_TEXT_MAX_BYTES, skillTextInsertion } from './skillText.ts'
 import { copyKey, copySkillHere, isCopying, useCopies } from './copyHere.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
@@ -237,6 +239,10 @@ export function useCompletion({
   const [catalogEpoch, setCatalogEpoch] = useState(0)
   /** A copied skill to insert once the catalog lists it, if the same `/` or `$` is still being typed. */
   const insertAfterCopy = useRef<{ name: string; menuKey: string } | null>(null)
+  /** The skill whose instructions are being read to insert as text (#857): its row says so, and Send waits for it. */
+  const [skillText, setSkillText] = useState<string | null>(null)
+  const textNow = useRef(text)
+  textNow.current = text
 
   // Where the lists come from: the thread's machine, else the machine the new chat runs on, and that machine's project id.
   const listMachine = currentThreadId ? ownThread?.machineId : machine?.id
@@ -699,6 +705,33 @@ export function useCompletion({
     }
   }
 
+  /**
+   * Shift+Enter on a skill row (#857): the trigger is replaced by the skill's instructions as plain text, front matter left
+   * out, in one undoable edit, so the person edits exactly what the agent gets. The read goes through `skills.read`, which
+   * opens only a skill that machine lists for this chat. If the typed trigger changed while it loaded, nothing is replaced.
+   */
+  const insertSkillText = (item: Extract<Item, { type: 'skill' }>) => {
+    const trigger = skill ?? slash
+    const client = listClient()
+    if (!trigger || !provider || skillText) return
+    if (!client) {
+      toast(`Couldn't insert ${item.skill.name}: its computer is offline.`)
+      return
+    }
+    const start = trigger.start, typed = text.slice(start, caret), name = item.skill.name
+    setSkillText(item.skill.path)
+    void client.call('skills.read', { path: item.skill.path, project_id: skillsProject, provider: provider.kind, instance: provider.instance, max_bytes: SKILL_TEXT_MAX_BYTES })
+      .then(({ read }) => {
+        const now = textNow.current
+        const change = skillTextInsertion(name, read, now, start, typed)
+        if ('refusal' in change) return toast(change.refusal)
+        if (edit) edit(change.start, change.end, change.body)
+        else setText(`${now.slice(0, change.start)}${change.body}${now.slice(change.end)}`)
+      })
+      .catch((error) => toastProblem(error, { action: `insert ${name} as text` }))
+      .finally(() => setSkillText(null))
+  }
+
   const copyElsewhere = (target: ElsewhereSkill) => {
     if (!here || !menuKey) return
     const name = target.entry.name
@@ -761,6 +794,11 @@ export function useCompletion({
     }
     if (key === 'enter' && !shift) {
       pick(index, true)
+      return true
+    }
+    const highlighted = items[index]
+    if (key === 'enter' && shift && !ctrl && !alt && !cmd && highlighted?.type === 'skill') {
+      insertSkillText(highlighted)
       return true
     }
     // Only plain Tab picks: a modified Tab belongs to the system or the app
@@ -875,6 +913,7 @@ export function useCompletion({
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
       onPick={pick}
+      skillText={skillText}
     />}</PopupPresence>
 
   const references = useMemo(() => {
@@ -890,7 +929,7 @@ export function useCompletion({
   const tokens = useMemo(() => references.length ? references.filter(r => text.includes(r.token)) : NO_TOKENS, [references, text])
   // `open` needs rows (the stray-typing and held-card guards); `menuOpen` is the
   // list on screen even empty, which Escape still dismisses first (#735).
-  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertFolderChips, tokens, open: open && items.length > 0, menuOpen: open }
+  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertFolderChips, tokens, open: open && items.length > 0, menuOpen: open, insertingSkillText: skillText !== null }
 }
 
 const EMPTY_THREADS: Thread[] = []
@@ -1009,6 +1048,7 @@ function CompletionList({
   threads,
   onHover,
   onPick,
+  skillText,
 }: PopupExit & {
   width: number | null
   items: Item[]
@@ -1028,6 +1068,8 @@ function CompletionList({
   threads: Thread[]
   onHover: (i: number) => void
   onPick: (i: number) => void
+  /** The path of the skill being read to insert as text, if any. */
+  skillText: string | null
 }) {
   const t = useTheme()
   const controls = useControls()
@@ -1139,6 +1181,11 @@ function CompletionList({
                       </Label>
                     )}
                   </div>
+                  {item.type === 'skill' && (skillText === item.skill.path || (active && !isAttached && !skillText)) && (
+                    <div testId={skillText === item.skill.path ? 'completion-skill-text-loading' : 'completion-insert-text'} style={{ display: 'flex', flexShrink: 0 }}>
+                      <Label color={muted(t, 0.45)} size={13}>{skillText === item.skill.path ? 'Inserting text…' : '⇧↩ Insert as text'}</Label>
+                    </div>
+                  )}
                   <Trailing item={item} projectName={projectName} scopeLabel={item.type === 'note' ? noteScopeLabel(item.note, lookups.projects as never, lookups.threads as never) : ''} />
                   {isAttached && <AttachedMark testId={`completion-attached-${i}`} />}
                 </div>

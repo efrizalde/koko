@@ -15,6 +15,9 @@ const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirn
 const catalogs = new Map<string, SkillInfo[]>()
 const listed: Array<{ machine: string | undefined; project_id: string; instance?: string }> = []
 const cleared: string[] = []
+/** `skills.read` calls, answered when the test calls `landRead` (#857). */
+const reads: any[] = []
+let landRead: (read: { content: string; truncated?: boolean }) => void = () => {}
 const folderListings: Record<string, { name: string; path: string; kind: string }[]> = {
   '': [
     { name: 'docs', path: 'docs', kind: 'directory' },
@@ -34,6 +37,11 @@ function machineClient(machine: string | undefined) {
         const skills = catalogs.get(`${machine ?? 'local'}:${params.project_id}`)
         if (!skills) throw new Error(`Account ${params.instance} is unavailable`)
         return { skills }
+      }
+      if (method === 'skills.read') {
+        reads.push(params)
+        const read = await new Promise<{ content: string; truncated?: boolean }>((resolve) => { landRead = resolve })
+        return { read: { binary: false, truncated: false, size: read.content.length, ...read } }
       }
       if (method === 'files.search') return { files: [], folders: ['docs/My Notes (draft)'] }
       if (method === 'files.list') return { entries: folderListings[params.path] ?? [] }
@@ -105,12 +113,12 @@ function harness() {
 
 const skill = (name: string, description = ''): SkillInfo => ({ name, description, path: `/skills/${name}`, scope: 'user', enabled: true } as SkillInfo)
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
-let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean; buildParts: () => unknown[] } | null = null
+let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean; buildParts: () => unknown[]; inserting: boolean } | null = null
 
 function Probe({ initial, machine, instance = 'default', commands = [], projectId = 'row-1' }: { initial: string; machine?: { id: string; projectId?: string }; instance?: string; commands?: any[]; projectId?: string | null }) {
   const [text, setText] = useState(initial)
   const completion = useCompletion({ draftKey: `skills:${initial}:${machine?.id}:${projectId}`, text, setText, attachments: [], commands, ...(projectId ? { projectId } : {}), ...(machine ? { machine } : {}), provider: { kind: 'claude-code', instance } })
-  api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
+  api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts, inserting: completion.insertingSkillText }
   return <div testId="probe">{completion.menu(600)}</div>
 }
 
@@ -218,7 +226,7 @@ test('an ACP agent\'s $ commands are listed with its skills and picked as a skil
   function AcpProbe() {
     const [text, setText] = useState('$rev')
     const completion = useCompletion({ draftKey: 'acp-skills', text, setText, attachments: [], commands: [], projectId: 'row-1', provider: thread.provider, currentThreadId: thread.id })
-    api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
+    api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts, inserting: completion.insertingSkillText }
     parts = completion.buildParts
     return <div testId="probe">{completion.menu(600)}</div>
   }
@@ -276,5 +284,33 @@ test('escape cancels the folder picker without attaching', async () => {
   h.render(<Probe initial="look in @folder:" />)
   expect(api!.onKey('enter', false)).toBe(false)
   expect(api!.text).toBe('look in @folder:')
+  h.root.unmount()
+})
+
+// #857: Shift+Enter inserts a skill's instructions as text, not as a `$name` chip.
+const SKILL_MD = '---\nname: release-notes\ndescription: Draft release notes\n---\n\n# Release notes\n\nRead the merged pull requests and draft notes.\n'
+
+test('Shift+Enter on a skill inserts its instructions without front matter, and Send waits while they load', async () => {
+  catalogs.set('local:row-1', [skill('release-notes', 'Draft release notes')])
+  const h = harness()
+  h.render(<Probe initial="Please $rel" />)
+  await settle()
+  h.render(<Probe initial="Please $rel" />)
+  expect(h.has('completion-insert-text')).toBe(true)
+  flushSync(() => { expect(api!.onKey('enter', true)).toBe(true) })
+  await settle()
+  h.render(<Probe initial="Please $rel" />)
+  // The read names the listed skill and this chat's project and agent; the draft is untouched until it lands.
+  expect(reads.at(-1)).toEqual({ path: '/skills/release-notes', project_id: 'row-1', provider: 'claude-code', instance: 'default', max_bytes: 64 * 1024 })
+  expect(api!.text).toBe('Please $rel')
+  expect(api!.inserting).toBe(true)
+  expect(h.has('completion-skill-text-loading')).toBe(true)
+  landRead({ content: SKILL_MD })
+  await settle()
+  h.render(<Probe initial="Please $rel" />)
+  expect(api!.text).toBe('Please # Release notes\n\nRead the merged pull requests and draft notes.')
+  expect(api!.inserting).toBe(false)
+  // Plain text, not a skill chip: nothing in the parts invokes the skill.
+  expect((api!.buildParts() as { type: string }[]).some((part) => part.type === 'skill')).toBe(false)
   h.root.unmount()
 })
