@@ -74,6 +74,7 @@ import { isWindowFocused } from './shell/window.ts'
 import { onWindowStateChange } from './native/windowState.ts'
 import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
+import { RecordAnnouncer } from './preview/RecordAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
 import { ConnectionShield, useWelcome, Welcome } from './shell/Connection.tsx'
@@ -367,6 +368,7 @@ function Workspace() {
       <OnboardingLayer show={onboarding} />
       <HandoffController />
       <TurnAnnouncer />
+      <RecordAnnouncer />
       <Palette />
       <ThreadSwitcher />
       <NewChatFromSelectionOverlay />
