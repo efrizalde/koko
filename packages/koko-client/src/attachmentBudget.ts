@@ -1,20 +1,24 @@
 // The per-message attachment budget, shared by every composer: at most
-// twenty attachments and 100 MiB in total. One file is capped at 50 MiB by
-// the daemon's upload route; this budget is what a single message may carry,
-// shown before it is hit and enforced when files are added, so a limit never
-// arrives as a surprise failure at send time.
+// twenty attachments and 100 MiB in total, and 50 MiB for one file, the
+// daemon's upload limit (`POST /assets` buffers a body whole). It is shown
+// before it is hit and enforced when files are added, so a limit never
+// arrives as a surprise failure at send time. These caps hold on every route,
+// local and LAN included (#53): a bigger file is not uploaded, the agent reads
+// it by its path on the computer the chat runs on.
 
 import { problemOf } from "./problem.ts";
 
 export const MAX_ATTACHMENTS_PER_MESSAGE = 20;
 export const MAX_ATTACHMENT_BYTES_PER_MESSAGE = 100 * 1024 * 1024;
+/** One file, as the daemon's upload route takes it. */
+export const MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024;
 
 /**
  * The most attachment bytes a send queued in the outbox for an away machine may carry: the per-file
  * upload limit again, which the daemon enforces when it stores the queued send. A new chat over it
  * is held in the app instead (desktop `composer/heldChat.ts`), never refused outright.
  */
-export const MAX_QUEUED_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const MAX_QUEUED_ATTACHMENT_BYTES = MAX_ATTACHMENT_FILE_BYTES;
 
 /** One attachment part of a message, as the budget counts it. */
 export interface AttachmentPartLike {
@@ -62,8 +66,12 @@ export const budgetUsage = (attachments: readonly { size?: number }[]): BudgetUs
 
 export type BudgetVerdict = { ok: true } | { ok: false; reason: string };
 
-/** Whether `adding` (count and bytes about to join the draft) fits the budget beside what is already attached. */
+/** Whether `adding` (count and bytes about to join the draft) fits the budget beside what is already attached. One file
+ *  (`count` 1, as every composer adds them) over the upload limit is refused here, before it is read or uploaded. */
 export function checkBudget(current: BudgetUsage, adding: BudgetUsage): BudgetVerdict {
+  if (adding.count === 1 && adding.bytes > MAX_ATTACHMENT_FILE_BYTES) {
+    return { ok: false, reason: `One file can be at most ${formatBudgetBytes(MAX_ATTACHMENT_FILE_BYTES)}. For a bigger file, give the agent its path on the computer this chat runs on.` };
+  }
   if (current.count + adding.count > MAX_ATTACHMENTS_PER_MESSAGE) {
     return { ok: false, reason: `A message can carry at most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments. Remove one to add another.` };
   }
