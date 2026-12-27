@@ -134,14 +134,14 @@ export function Scrim({ height }: { height: number }) {
   </div>
 }
 /** While the agent works, the leading verb shimmers; a finished step carries a check (desktop `ActionText`). */
-export function Caption({ action, live }: { action: string; live: boolean }) {
+export function Caption({ action, live, size = 12 }: { action: string; live: boolean; size?: number }) {
   const parts = actionParts(action), lead = Math.max(0, parts.findIndex(part => !part.subject))
-  return <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 16 }}>
+  return <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: size + 4 }}>
     {!live && <Icon source={N.check} size={12} color="#ffffff" />}
     {parts.map((part, index) => part.keys
-      ? <div key={index} style={{ paddingLeft: 4, paddingRight: 4, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.16)' }}><Label color="#ffffff" size={12} lineHeight={16} weight={500}>{part.text}</Label></div>
-      : live && index === lead && !part.subject ? <Shimmer key={index} text={part.text} color="rgba(255,255,255,0.62)" size={12} lineHeight={16} />
-      : <Label key={index} color={part.subject ? '#ffffff' : 'rgba(255,255,255,0.62)'} size={12} lineHeight={16} weight={part.subject ? 500 : undefined} truncate>{part.text}</Label>)}
+      ? <div key={index} style={{ paddingLeft: 4, paddingRight: 4, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.16)' }}><Label color="#ffffff" size={size} lineHeight={size + 4} weight={500}>{part.text}</Label></div>
+      : live && index === lead && !part.subject ? <Shimmer key={index} text={part.text} color="rgba(255,255,255,0.62)" size={size} lineHeight={size + 4} />
+      : <Label key={index} color={part.subject ? '#ffffff' : 'rgba(255,255,255,0.62)'} size={size} lineHeight={size + 4} weight={part.subject ? 500 : undefined} truncate>{part.text}</Label>)}
   </div>
 }
 

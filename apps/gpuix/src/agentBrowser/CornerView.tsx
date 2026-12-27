@@ -54,10 +54,10 @@ function Corner({ threadId, machineId, running }: { threadId: string; machineId?
       onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') openAgentBrowser(threadId) }}
       onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'pointer' }}>
       <BrowserPage threadId={threadId} machineId={machineId} view={view} width={width} height={height} live radius={16} testId="browser-live-page" />
-      <Scrim height={76} />
-      <div style={{ position: 'absolute', left: 12, right: 12, bottom: 10, display: 'flex', flexDirection: 'column', gap: 1, pointerEvents: 'none' }}>
-        <Label color="rgba(255,255,255,0.72)" size={11} lineHeight={14} weight={500} truncate>{tab ? shortAddress(tab.url) || tab.title : ''}</Label>
-        <Caption action={browserStatusLine(view, running)} live={running && !view.stopped && view.driver === 'agent'} />
+      <Scrim height={48} />
+      <div style={{ position: 'absolute', left: 10, right: 10, bottom: 8, display: 'flex', flexDirection: 'column', gap: 0, pointerEvents: 'none' }}>
+        <Label color="rgba(255,255,255,0.72)" size={10} lineHeight={13} weight={500} truncate>{tab ? shortAddress(tab.url) || tab.title : ''}</Label>
+        <Caption size={11} action={browserStatusLine(view, running)} live={running && !view.stopped && view.driver === 'agent'} />
       </div>
       <LiveControls hovered={overBody || overControls} expanded={false} onEnter={() => setOverControls(true)} onLeave={() => setOverControls(false)} onToggle={() => openAgentBrowser(threadId)} onClose={() => setLeaving(true)} />
     </div>

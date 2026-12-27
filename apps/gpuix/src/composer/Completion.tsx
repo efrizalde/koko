@@ -968,7 +968,7 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
             : item.type === 'note' ? G.note
               : item.type === 'command' ? item.command.icon
                 : item.type === 'skill' || item.type === 'elsewhere' ? G.skill
-                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : item.skill.path === BROWSER_MENTION_PATH ? T.globe : G.plugin)
+                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : item.skill.path === BROWSER_MENTION_PATH ? T.agentBrowser : G.plugin)
                     : G.file
   return <Icon source={source} size={16} color={color} style={style} />
 }

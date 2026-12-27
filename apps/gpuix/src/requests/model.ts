@@ -41,7 +41,7 @@ export type WellSpec =
 
 export interface CardModel {
   kind: CardKind
-  glyph: 'terminal' | 'file' | 'pencil' | 'trash' | 'move' | 'plan' | 'plug' | 'laptop' | 'globe' | 'task' | 'note' | 'shield'
+  glyph: 'terminal' | 'file' | 'pencil' | 'trash' | 'move' | 'plan' | 'plug' | 'laptop' | 'globe' | 'browser' | 'task' | 'note' | 'shield'
   title: string
   /** The line under the title, aligned with the title text. */
   meta?: string
@@ -306,7 +306,7 @@ export function approvalCard(approval: ApprovalRequest, provider: string | undef
   if (browser) {
     const copy = browserConsentCopy(browser)
     return {
-      kind: 'browser', glyph: 'globe', agent, well: null, chip: { label: 'Browser' }, title: copy.title, meta: copy.meta,
+      kind: 'browser', glyph: 'browser', agent, well: null, chip: { label: 'Browser' }, title: copy.title, meta: copy.meta,
       rows: copy.choices.map((choice) => choice.id === 'deny' ? { ...deniedRow(agent), ...(browser.ask === 'hand_over' ? { label: [text(choice.label)] } : {}) } : decide(choice.id, [text(choice.label)], choice.decision)),
     }
   }

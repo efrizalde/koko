@@ -938,8 +938,10 @@ for it. The last step is a 14px blue dot with one ring on landing, and
 no ring under Reduce Motion. A page's own question is a card over the
 page. The phone shows the same as a line above the composer that opens
 a screen: picture, one line, two buttons, with a text field and the
-keys a phone lacks once the user drives. The agents' browser is the
-globe everywhere: tool rows, consent cards, the panel, settings.
+keys a phone lacks once the user drives. The agents' browser is a
+browser window everywhere it is a destination: the dock panel, tool rows,
+consent cards, settings. The globe stays for the page itself and for web
+fetch, dev servers and time zones.
 
 ## Do's and Don'ts
 

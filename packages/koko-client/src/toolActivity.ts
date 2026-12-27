@@ -1942,6 +1942,7 @@ export type ToolVisualKind =
   | ToolActivityKind
   | "github"
   | "web"
+  | "browser"
   | "mcp"
   | "skill"
   | "computer"
@@ -1962,6 +1963,7 @@ export function toolVisualKind(
     inputString(call.input, ["command", "cmd"])
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
+  if (toolSurface(call)?.kind === "browser") return "browser"
   if (activity.image) return "image"
   const native = nativeName(name)
   if (native === "html_preview" || native === "html_publish" || native === "preview_open") return "web"

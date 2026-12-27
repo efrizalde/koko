@@ -27,7 +27,8 @@ export function AgentBrowserBar({ thread, blocks }: { thread?: Thread | null; bl
   const tab = view?.tabs.find((item) => item.id === view.active);
   if (!view || !browserOpen(view)) return null;
   const line = working || view.hand_over || view.driver === "user" ? browserStatusLine(view, working) : shortAddress(tab?.url ?? "") || "Browser open";
-  const action = view.hand_over && view.driver === "agent" ? "Take control" : "Open";
+  // Tapping opens the browser screen. Taking control happens there, once.
+  const action = "Open";
   return (
     <Tap
       label={`${action} the agent's browser. ${line}`}
