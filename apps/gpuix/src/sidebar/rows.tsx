@@ -1115,21 +1115,21 @@ export const ThreadRow = memo(function ThreadRow({
             )}
             {!renaming && !tagging && <TagChips thread={thread} />}
             {!renaming && !tagging && snoozed && (
-              <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
                 {`Snoozed ${wakeLabel(thread)}`}
               </Label>
             )}
             {recapLine && !renaming && !tagging && (
-              <Label color={secondary} size={11} truncate style={{ flexShrink: 6, minWidth: 0 }}>
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
                 {recapLine}
               </Label>
             )}
             {compareLabel && !renaming && !tagging && (
               <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
             )}
-            {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
+            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
             {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
+              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
                 {badge}
               </Label>
             )}
@@ -1407,9 +1407,9 @@ export const ChildRow = memo(function ChildRow({
           <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
             {/* A little quieter than its parent, so the parent stays dominant. */}
             <MarqueeLabel hover={hover} text={thread.title || (delegated ? 'Agent' : 'Subagent')} color={dim ? settledInk(t) : selected ? t.text : ink(t, 0.82)} />
-            {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
+            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
             {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
+              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
                 {badge}
               </Label>
             )}
