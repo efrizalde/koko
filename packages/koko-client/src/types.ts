@@ -3857,6 +3857,14 @@ export interface ThreadsInterruptParams {
   thread_id: ThreadId;
 }
 
+/** `threads.interrupt`. `seen_through` is the newest event sequence the sender's view of the thread holds: a stop
+ *  sent from a view older than the thread's latest session clear is refused with a conflict and stops nothing
+ *  (#869). Leave it out when there is no view; the stop then acts as before. */
+export interface ThreadsStopParams {
+  thread_id: ThreadId;
+  seen_through?: EventSeq;
+}
+
 /** `threads.account_wait.continue`: whether the thread was still waiting for its limit to reset. */
 export interface ThreadsAccountWaitContinueResult {
   continued: boolean;
@@ -8243,7 +8251,7 @@ export interface Methods {
   "threads.release": [ThreadsInterruptParams, Empty];
   "threads.answer": [ThreadsAnswerParams, Empty];
   "threads.compact": [ThreadsInterruptParams, ThreadsSendResult];
-  "threads.interrupt": [ThreadsInterruptParams, Empty];
+  "threads.interrupt": [ThreadsStopParams, Empty];
   /** `/clear`: the next turn starts a fresh provider session; refused while a turn runs. Daemons with `session.clear.v1`. */
   "threads.session.clear": [ThreadsInterruptParams, Empty];
   "threads.account_wait.continue": [ThreadsInterruptParams, ThreadsAccountWaitContinueResult];

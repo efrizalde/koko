@@ -1022,6 +1022,10 @@ struct DaemonApproval {
     consumed_by: Option<Uuid>,
 }
 
+/// Meta key prefix holding the sequence of a thread's newest `SessionCleared` event (#869), written
+/// by the store in the same transaction that appends the clear, before it is published.
+const LAST_CLEAR_PREFIX: &str = "last_clear_seq:";
+
 /// How an answer to a request landed. Two surfaces can answer the same
 /// card at nearly the same time: exactly one settles it, and the other is
 /// told it was already settled, with nothing changed by its answer.
@@ -5923,6 +5927,41 @@ impl Orchestrator {
         if turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
             *turn = None;
         }
+    }
+
+    /// Whether a stop sent from a view of the thread that held events up to `seen_through` was meant for
+    /// a round a session clear has since ended (#869): the thread's newest clear came after everything the
+    /// sender saw. A stop sent with no view (`None`) is never stale. A thread cleared before this was
+    /// recorded has no record and reads as never cleared, which keeps today's behavior.
+    pub fn stop_is_stale(&self, thread_id: ThreadId, seen_through: Option<koko_protocol::EventSeq>) -> Result<bool> {
+        let Some(seen) = seen_through else { return Ok(false) };
+        let cleared = self
+            .inner
+            .store
+            .meta_get(&format!("{LAST_CLEAR_PREFIX}{thread_id}"))?
+            .and_then(|value| value.parse::<koko_protocol::EventSeq>().ok())
+            .unwrap_or(0);
+        Ok(cleared > seen)
+    }
+
+    /// A client Stop (`threads.interrupt`): refuse a stale one (see `stop_is_stale`), else stop the
+    /// thread. The thread's admission gate is held across the check and the stop, the same gate a
+    /// clear and a send take, so no clear and no new round can land between the check and the
+    /// interrupt and be stopped by a stop meant for the round before them. Returns false when the
+    /// stop was refused as stale and nothing was stopped.
+    pub async fn stop_thread_if_current(
+        &self,
+        thread_id: ThreadId,
+        seen_through: Option<koko_protocol::EventSeq>,
+        cause: &str,
+    ) -> Result<bool> {
+        let admission = self.session_admission(thread_id).await;
+        let _admission = admission.lock().await;
+        if self.stop_is_stale(thread_id, seen_through)? {
+            return Ok(false);
+        }
+        self.stop_thread(thread_id, cause).await?;
+        Ok(true)
     }
 
     /// Stop a thread's turn and everything it delegated (user Stop, Lineage Stop).
@@ -18750,6 +18789,7 @@ for line in sys.stdin:
     }
 
     include!("orchestrator/antigravity_tests.rs");
+    include!("orchestrator/stale_stop_tests.rs");
     include!("orchestrator/model_catalog_tests.rs");
     include!("orchestrator/acp_agent_tests.rs");
     include!("orchestrator/delegation_tests.rs");

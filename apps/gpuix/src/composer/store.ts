@@ -34,7 +34,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
+import { localClient, seenThrough, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type { QuestionDraftAttachment } from '../../../../packages/koko-client/src/questionDrafts.ts'
 import type {
@@ -1116,7 +1116,7 @@ export async function steerQueued(threadId: ThreadId, item: QueuedMessage, onFee
 }
 
 export async function interruptThread(threadId: ThreadId) {
-  await rpc(threadId).call('threads.interrupt', { thread_id: threadId })
+  await rpc(threadId).call('threads.interrupt', { thread_id: threadId, seen_through: seenThrough(threadId) })
 }
 
 /** A new chat from the home screen, optimistic (`composer/newChats.ts`): the thread gets its id here, its row and page show

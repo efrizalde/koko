@@ -327,6 +327,15 @@ fn append_event_in_transaction(
         EventPayload::ThreadGoalUpdated { goal } => {
             goal::apply_goal_event(c, thread_id, goal.as_ref())?;
         }
+        EventPayload::SessionCleared { .. } => {
+            // The newest clear, for refusing a stop sent from a view older than it (#869). Written in
+            // this transaction, so it commits before the event is published and a failed write fails
+            // the clear instead of leaving a clear no stale stop can see.
+            c.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("last_clear_seq:{thread_id}"), seq.to_string()],
+            )?;
+        }
         _ => {}
     }
     Ok(ThreadEvent { seq, thread_id, turn_id, at, payload })
