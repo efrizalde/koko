@@ -264,7 +264,7 @@ export function UsagePage() {
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Input includes cache writes. Cached shows reads only. ≈ includes estimates at standard API rates; + marks partial costs. Cache writes recorded before the one-hour split price at the 5-minute rate. Fast turns show as (fast) and estimate at standard rates. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })

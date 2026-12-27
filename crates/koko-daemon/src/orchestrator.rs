@@ -1910,6 +1910,8 @@ impl PendingTurnCompletion {
             other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
             other_cache_read_tokens: sub(self.usage.other_cache_read_tokens, self.recorded_usage.other_cache_read_tokens),
             other_cache_write_tokens: sub(self.usage.other_cache_write_tokens, self.recorded_usage.other_cache_write_tokens),
+            // A tier, not a count: the row keeps whatever the turn reported (`fast = MAX(...)`).
+            fast: self.usage.fast,
         };
         let cost = match (self.cost_usd, self.recorded_cost_usd) {
             (Some(now), Some(before)) => Some((now - before).max(0.0)),
