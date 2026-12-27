@@ -48,6 +48,13 @@ fn allocated(meta: &std::fs::Metadata, _seen: &mut HashSet<(u64, u64)>) -> u64 {
 
 /// Folders below `root` named in `names`, outermost only: nothing inside a match is looked at.
 pub fn candidates(root: &Path, names: &[String]) -> Vec<PathBuf> {
+    candidates_excluding(root, names, &[])
+}
+
+/// As `candidates`, never entering `excluded` folders below `root` (relative,
+/// '/'-separated): a group container's nested member worktrees are checked
+/// and cleaned as their own worktrees, never as the container's build output.
+pub fn candidates_excluding(root: &Path, names: &[String], excluded: &[String]) -> Vec<PathBuf> {
     let names: HashSet<&str> = names.iter().map(String::as_str).filter(|name| is_folder_name(name)).collect();
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -61,7 +68,7 @@ pub fn candidates(root: &Path, names: &[String]) -> Vec<PathBuf> {
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name == ".git" {
+            if name == ".git" || excluded.iter().any(|folder| relative(root, &entry.path()) == folder.trim_end_matches('/')) {
                 continue;
             }
             if names.contains(name.as_ref()) {
@@ -296,7 +303,12 @@ pub struct Cleaned {
 
 /// Remove the build output of `root` that passes every guard.
 pub fn clean(root: &Path, names: &[String]) -> Cleaned {
-    let (found, mut skipped) = git_guards(root, candidates(root, names));
+    clean_excluding(root, names, &[])
+}
+
+/// As `clean`, never entering `excluded` folders below `root`.
+pub fn clean_excluding(root: &Path, names: &[String], excluded: &[String]) -> Cleaned {
+    let (found, mut skipped) = git_guards(root, candidates_excluding(root, names, excluded));
     let open = open_paths();
     let (found, in_use) = open_guard(found, root, open.as_deref());
     skipped.extend(in_use);
@@ -353,20 +365,26 @@ fn volume_free(path: &Path) -> Option<u64> {
 /// Whether `root` holds git-ignored files outside the build output cleaning would remove (a local `.env`, a
 /// scratch folder). Those would go with the worktree, so bulk free-up keeps it. When git can't answer, it does.
 pub fn ignored_outside_build_output(root: &Path, names: &[String]) -> bool {
-    let Ok(output) = std::process::Command::new("git")
-        .args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
-        .current_dir(root)
-        .output()
-    else {
+    ignored_outside_build_output_excluding(root, names, &[])
+}
+
+/// As `ignored_outside_build_output`, ignoring `excluded` folders below
+/// `root`: a group container's nested members answer for themselves.
+pub fn ignored_outside_build_output_excluding(root: &Path, names: &[String], excluded: &[String]) -> bool {
+    let mut args: Vec<String> = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--", "."]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    args.extend(koko_git::exclude_pathspecs(excluded));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The scrubbed helper, like every other git call here: an inherited
+    // GIT_DIR or GIT_WORK_TREE must not point this check at another repository.
+    let Some(output) = git(root, &args, None) else {
         return true;
     };
-    if !output.status.success() {
-        return true;
-    }
-    let (removable, _) = git_guards(root, candidates(root, names));
+    let (removable, _) = git_guards(root, candidates_excluding(root, names, excluded));
     let removable: Vec<String> = removable.iter().map(|path| format!("{}/", relative(root, path))).collect();
     output
-        .stdout
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())
         .map(String::from_utf8_lossy)
@@ -394,7 +412,7 @@ mod tests {
         let dir = tempfile_dir::Dir::new();
         let root = dir.path();
         run(root, &["init", "-q"]);
-        std::fs::write(root.join(".gitignore"), "target/\nnode_modules\n.next/\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\nnode_modules\n.next/\n.env\n").unwrap();
         write(&root.join("src/main.rs"), 100);
         write(&root.join("dist/app.js"), 100);
         run(root, &["add", "."]);
@@ -441,6 +459,37 @@ mod tests {
         for kept in ["src/main.rs", "dist/app.js", "build/out.o", "app/node_modules/held.js", ".git/HEAD"] {
             assert!(root.join(kept).exists(), "{kept} is kept");
         }
+    }
+
+    #[test]
+    fn ignored_files_outside_build_output_keep_the_worktree() {
+        let dir = repo();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let names: Vec<String> = ["target", "node_modules"].map(String::from).to_vec();
+        assert!(!ignored_outside_build_output(&root, &names), "only ignored build output");
+        std::fs::write(root.join(".env"), "local").unwrap();
+        assert!(ignored_outside_build_output(&root, &names), "a local settings file is not build output");
+    }
+
+    #[test]
+    fn excluded_folders_are_neither_checked_nor_cleaned() {
+        let dir = tempfile_dir::Dir::new();
+        let root = dir.path();
+        run(root, &["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "api/\nnode_modules/\n").unwrap();
+        write(&root.join("src/main.rs"), 10);
+        run(root, &["add", "."]);
+        run(root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+        write(&root.join("node_modules/pkg/index.js"), 10);
+        write(&root.join("api/node_modules/pkg/index.js"), 10);
+        let root = std::fs::canonicalize(root).unwrap();
+        let names = vec!["node_modules".to_string()];
+        let excluded = vec!["api".to_string()];
+        assert!(ignored_outside_build_output(&root, &names), "the nested folder counts without the exclusion");
+        assert!(!ignored_outside_build_output_excluding(&root, &names, &excluded));
+        let cleaned = clean_excluding(&root, &names, &excluded);
+        assert_eq!(cleaned.removed.iter().map(|folder| folder.path.as_str()).collect::<Vec<_>>(), vec!["node_modules"]);
+        assert!(root.join("api/node_modules/pkg/index.js").exists(), "the excluded folder is untouched");
     }
 
     #[cfg(unix)]

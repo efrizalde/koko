@@ -488,6 +488,180 @@ async fn storage_free_up_removes_only_safe_worktrees_and_reports_the_rest() {
     assert!(host.state.store.thread_get(threads[0].id).unwrap().is_some(), "the conversation is kept");
 }
 
+fn storage_git_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(".gitignore"), "node_modules/\n.env\n").unwrap();
+    std::fs::write(dir.join("file.txt"), "one\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", "."], vec!["commit", "-qm", "initial"]] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+async fn storage_thread(client: &Client, project_id: ProjectId, title: &str, members: Option<Vec<String>>) -> Thread {
+    client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project_id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            title: Some(title.into()),
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn storage_free_up_keeps_an_additional_folder_worktree_with_ignored_files() {
+    let host = Host::start().await;
+    let repo = host.root.join("storage-main-repository");
+    let extra = host.root.join("storage-extra-repository");
+    storage_git_repo(&repo);
+    storage_git_repo(&extra);
+    let project = host.state.orchestrator.add_project(repo.to_string_lossy().into_owned(), Some("Storage roots".into()), None).unwrap();
+    let client = host.client().await;
+    let thread = storage_thread(&client, project.id, "additional folder", None).await;
+    let main_path = thread.worktree.as_ref().unwrap().path.clone();
+    // The additional folder's worktree, beside the main one as Koko makes it.
+    let root_id = Uuid::now_v7();
+    let main_dir = std::path::Path::new(&main_path);
+    let folder_dir =
+        main_dir.with_file_name(format!("{}.folders", main_dir.file_name().unwrap().to_string_lossy())).join(root_id.to_string());
+    std::fs::create_dir_all(folder_dir.parent().unwrap()).unwrap();
+    let branch = format!("koko/{}", thread.id);
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&extra)
+        .args(["worktree", "add", "-q", "-b", &branch])
+        .arg(&folder_dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    host.state.orchestrator.archive_thread(thread.id).await.unwrap();
+    let mut stored = host.state.store.thread_get(thread.id).unwrap().unwrap();
+    stored.roots = vec![ThreadRoot {
+        root_id,
+        alias: "extra".into(),
+        source_path: extra.to_string_lossy().into_owned(),
+        effective_path: folder_dir.to_string_lossy().into_owned(),
+        access: RootAccess::ReadWrite,
+        is_git: true,
+        worktree: Some(WorktreeInfo { path: folder_dir.to_string_lossy().into_owned(), branch }),
+        base_branch: Some("main".into()),
+    }];
+    host.state.store.thread_upsert(&stored).unwrap();
+
+    // A local settings file in the additional folder keeps the whole row.
+    std::fs::write(folder_dir.join(".env"), "local").unwrap();
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    assert_eq!(listed.worktrees.len(), 1);
+    assert_eq!(listed.worktrees[0].health, WorktreeHealth::IgnoredFiles, "{:?}", listed.worktrees[0].reasons);
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams { paths: vec![main_path.clone()], project_id: Some(project.id) })
+        .await
+        .unwrap();
+    assert!(freed.removed.is_empty());
+    assert_eq!(freed.kept[0].health, WorktreeHealth::IgnoredFiles);
+    assert!(folder_dir.join(".env").exists(), "the ignored file stays");
+    assert!(main_dir.exists());
+
+    // Build output there is cleaned, then both worktrees go.
+    std::fs::remove_file(folder_dir.join(".env")).unwrap();
+    std::fs::create_dir_all(folder_dir.join("node_modules/pkg")).unwrap();
+    std::fs::write(folder_dir.join("node_modules/pkg/index.js"), "x").unwrap();
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    assert_eq!(listed.worktrees[0].health, WorktreeHealth::Safe, "{:?}", listed.worktrees[0].reasons);
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams { paths: vec![main_path.clone()], project_id: Some(project.id) })
+        .await
+        .unwrap();
+    assert_eq!(freed.removed.len(), 1, "{:?}", freed.kept);
+    assert!(!main_dir.exists() && !folder_dir.exists(), "both worktrees are removed");
+}
+
+#[tokio::test]
+async fn storage_free_up_checks_group_member_ignored_files() {
+    let host = Host::start().await;
+    let folder = host.root.join("storage-group");
+    storage_git_repo(&folder.join("api"));
+    storage_git_repo(&folder.join("web"));
+    let now = chrono::Utc::now();
+    let project = Project {
+        repo: None,
+        repos: Vec::new(),
+        id: Uuid::now_v7(),
+        name: "storage group".into(),
+        path: folder.to_string_lossy().into_owned(),
+        is_git: false,
+        worktrees_default: None,
+        task_prefix: None,
+        brief_in_all_threads: false,
+        coordinator: None,
+        space_id: None,
+        created_at: now,
+        updated_at: now,
+        kind: ProjectKind::Group,
+        members: ["api", "web"]
+            .iter()
+            .map(|path| ProjectMember { path: (*path).into(), name: String::new(), status: MemberStatus::Ok })
+            .collect(),
+        worktree_copy: Vec::new(),
+        roots: Vec::new(),
+        roots_revision: 0,
+        worktree_seed: true,
+        instructions_offer_dismissed: false,
+    };
+    host.state.store.project_insert(&project).unwrap();
+    let client = host.client().await;
+    let members = Some(vec!["api".to_string(), "web".to_string()]);
+    let build_only = storage_thread(&client, project.id, "member build output", members.clone()).await;
+    let local_file = storage_thread(&client, project.id, "member local file", members).await;
+    let path = |thread: &Thread| thread.worktree.as_ref().unwrap().path.clone();
+    std::fs::create_dir_all(std::path::Path::new(&path(&build_only)).join("api/node_modules/pkg")).unwrap();
+    std::fs::write(std::path::Path::new(&path(&build_only)).join("api/node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::write(std::path::Path::new(&path(&local_file)).join("web/.env"), "local").unwrap();
+    for thread in [&build_only, &local_file] {
+        host.state.orchestrator.archive_thread(thread.id).await.unwrap();
+    }
+
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    let health = |p: &str| listed.worktrees.iter().find(|row| row.path == p).map(|row| row.health);
+    assert_eq!(health(&path(&build_only)), Some(WorktreeHealth::Safe), "{:?}", listed.worktrees);
+    assert_eq!(health(&path(&local_file)), Some(WorktreeHealth::IgnoredFiles), "{:?}", listed.worktrees);
+
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams {
+            paths: vec![path(&build_only), path(&local_file)],
+            project_id: Some(project.id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(freed.removed.iter().map(|row| row.path.clone()).collect::<Vec<_>>(), vec![path(&build_only)]);
+    assert_eq!(freed.kept.iter().map(|kept| kept.health).collect::<Vec<_>>(), vec![WorktreeHealth::IgnoredFiles]);
+    assert!(!std::path::Path::new(&path(&build_only)).exists(), "the container is removed");
+    assert!(std::path::Path::new(&path(&local_file)).join("web/.env").exists(), "the member local file stays");
+}
+
 #[tokio::test]
 async fn git_status_refreshes_a_project_registered_before_git_init() {
     let host = Host::start().await;
