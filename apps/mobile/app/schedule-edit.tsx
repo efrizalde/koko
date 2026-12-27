@@ -715,6 +715,9 @@ function EditorForm({
                     tone={permission === "full-access" ? "negative" : permission === "supervised" ? undefined : "warning"}
                   />
                   <DetailRow label="Each run" value={THREAD_POLICY_LABELS[draft.thread_policy]} />
+                  {draft.thread_policy === "continue" && (
+                    <DetailRow label="If busy" value={(draft.delivery ?? "queue") === "queue" ? "Queue" : "Steer or start"} />
+                  )}
                   <DetailRow label="If it can't run" value={MISSED_LABELS[draft.missed]} />
                   <DetailRow label="Time zone" value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)} />
                 </View>
