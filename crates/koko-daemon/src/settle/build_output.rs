@@ -494,7 +494,20 @@ mod tests {
         let names = vec!["node_modules".to_string()];
         let excluded = vec!["api".to_string()];
         assert!(ignored_outside_build_output(&root, &names, &[]), "the nested folder counts without the exclusion");
-        assert!(!ignored_outside_build_output(&root, &names, &excluded));
+        let listing = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--", ".", ":(exclude,literal)api"])
+            .output()
+            .unwrap();
+        let (removable, skipped) = git_guards(&root, candidates_excluding(&root, &names, &excluded));
+        assert!(
+            !ignored_outside_build_output(&root, &names, &excluded),
+            "listing {:?} status {} stderr {:?}, removable {removable:?}, skipped {skipped:?}",
+            String::from_utf8_lossy(&listing.stdout),
+            listing.status,
+            String::from_utf8_lossy(&listing.stderr)
+        );
         let cleaned = clean_excluding(&root, &names, &excluded);
         assert_eq!(cleaned.removed.iter().map(|folder| folder.path.as_str()).collect::<Vec<_>>(), vec!["node_modules"]);
         assert!(root.join("api/node_modules/pkg/index.js").exists(), "the excluded folder is untouched");
