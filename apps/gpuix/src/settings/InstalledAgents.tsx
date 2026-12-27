@@ -20,7 +20,7 @@ import { AgentTile } from '../kit/AgentTile.tsx'
 import { Row, Section } from './controls.tsx'
 import { CursorSdkAction, type CursorSetup } from './Cursor.tsx'
 import { Switch } from '../kit/Switch.tsx'
-import { setProviderEnabled, useSettings } from './store.tsx'
+import { setProviderEnabled, useSettings } from './store.ts'
 
 /** While an update waits or runs, its status is re-read on this interval; otherwise the list is read once. */
 const BUSY_POLL_MS = 2000
