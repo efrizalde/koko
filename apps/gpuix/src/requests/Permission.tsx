@@ -20,6 +20,18 @@ import { paneGlyph } from './glyphs.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
 import { PhaseIn } from './summoned.tsx'
+import { offerPermissionBusy, offerPermissionError, releasePermissionBusy, syncPermissionSpoken, type PermissionAction } from './permissionSpoken.ts'
+import { usePermissionSpoken } from './usePermissionSpoken.ts'
+
+const ACTIONS: Record<string, PermissionAction> = {
+  check: { key: 'check', busyLabel: 'Checking…', line: 'Checking again.' },
+  granted: { key: 'granted', busyLabel: 'Checking…', line: 'Checking whether it is on.' },
+  decline: { key: 'decline', busyLabel: 'Sending…', line: 'Sending your answer.' },
+  stop: { key: 'stop', busyLabel: 'Stopping…', line: 'Stopping waiting.' },
+  finder: { key: 'finder', busyLabel: 'Showing…', line: 'Showing the app in Finder.' },
+  reopen: { key: 'reopen', busyLabel: 'Opening…', line: 'Opening System Settings.' },
+  cancel: { key: 'cancel', busyLabel: 'Canceling…', line: 'Canceling the turn.' },
+}
 
 export function permissionView(phase: string | undefined): 'ask' | 'wait' | 'off' | 'done' {
   if (phase === 'waiting') return 'wait'
@@ -81,62 +93,120 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
   const progress = useRequestProgress(approval.id)
   const view = permissionView(progress?.phase)
   const agent = agentFor(approval)
-  const [actError, setActError] = useState('')
+  const spoken = usePermissionSpoken(approval.id)
   useEffect(() => { void refreshProgress(approval.thread_id) }, [approval.id, approval.thread_id])
 
-  const act = async (action: string) => { setActError(''); await actOnRequest(approval.id, action) }
+  const openAction: PermissionAction = {
+    key: 'open',
+    busyLabel: 'Opening…',
+    line: input.needs_app_added ? 'Opening System Settings and showing the app in Finder.' : 'Opening System Settings.',
+  }
+  const guard = (key: string) => {
+    if (spoken.busyAction && spoken.busyAction.key !== key) throw new Error('Wait for the current action to finish.')
+  }
+  const act = async (action: string) => { await actOnRequest(approval.id, action) }
   const open = async () => {
+    guard('open')
     await openSystemSettings(progress?.url || input.url).catch(() => { throw new Error(systemSettingsFailure(input.pane_label, ', then choose Check again')) })
     if (input.needs_app_added && input.app_path) await revealInFinder(input.app_path).catch(() => {})
     await act('open')
   }
   const confirm: Choice = input.detects
-    ? { label: 'Check again', testId: 'permission-row-check', run: () => act('check') }
-    : { label: 'I’ve granted it', testId: 'permission-row-granted', run: () => act('granted') }
+    ? { label: 'Check again', testId: 'permission-row-check', run: async () => { guard('check'); await act('check') } }
+    : { label: 'I’ve granted it', testId: 'permission-row-granted', run: async () => { guard('granted'); await act('granted') } }
   const choices: Choice[] = [
     { label: input.needs_app_added ? 'Open System Settings and show the app in Finder' : 'Open System Settings', testId: 'permission-row-open', run: open },
     ...(view === 'off' ? [confirm] : []),
     { label: declineLabel(approval), decline: true, testId: 'permission-row-decline' },
   ]
+  const runWaiting = async (action: PermissionAction, run: () => Promise<void>) => {
+    if (!offerPermissionBusy(approval.id, action)) return
+    try { await run() } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, '')) }
+    finally { releasePermissionBusy(approval.id, action.key) }
+  }
   const stop = async (keyboard: boolean) => {
+    if (!offerPermissionBusy(approval.id, ACTIONS.stop)) return
     if (keyboard) keyboardAnswer()
-    try { await act('stop') } catch (e) { setActError(actionFailed(e)) }
+    try { await act('stop') } catch (e) { offerPermissionError(approval.id, actionFailed(e).replace(/`/g, '')) }
+    finally { releasePermissionBusy(approval.id, ACTIONS.stop.key) }
+  }
+  const cancel = (keyboard: boolean) => {
+    const claimed = offerPermissionBusy(approval.id, ACTIONS.cancel)
+    cancelTurn(threadId, keyboard)
+    if (claimed) releasePermissionBusy(approval.id, ACTIONS.cancel.key)
   }
   const state = useChoices(approval, threadId, choices, {
     active: view === 'ask' || view === 'off',
     // Asking: Esc cancels the turn. Waiting: it stops waiting (the tool returns `declined`).
-    onEscape: () => { if (view === 'wait') void stop(true); else if (view !== 'done') cancelTurn(threadId); return true },
+    onEscape: () => { if (view === 'wait') void stop(true); else if (view !== 'done') cancel(true); return true },
   })
   const stale = usePermissionStale(view === 'wait' && input.detects)
   const chip = { label: 'macOS' }
-  const badge = input.step && input.steps && input.steps > 1 ? `Step ${input.step} of ${input.steps}` : count > 1 ? `1 of ${count}` : undefined
+  const stepBadge = input.step && input.steps && input.steps > 1 ? `Step ${input.step} of ${input.steps}` : undefined
+  const badge = stepBadge ?? (count > 1 ? `1 of ${count}` : undefined)
   const tile = <Icon source={paneGlyph(input.pane)} size={14} color={k.t.text} />
-  const error = actError || state.ui.error || progress?.error || undefined
+  const stateError = (state.ui.error || progress?.error || '').replace(/`/g, '')
+  const error = spoken.error || stateError || undefined
+  const sendingAction = state.ui.sending === null ? null
+    : state.ui.sending === 0 ? openAction
+    : view === 'off' && state.ui.sending === 1 ? (input.detects ? ACTIONS.check : ACTIONS.granted)
+    : ACTIONS.decline
+  const sendingKey = sendingAction?.key ?? null
+  useEffect(() => {
+    if (sendingAction) offerPermissionBusy(approval.id, sendingAction)
+    else for (const key of ['open', 'check', 'granted', 'decline']) releasePermissionBusy(approval.id, key)
+    // The action object is rebuilt each render; its key is the press identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approval.id, sendingKey])
+  const off = view === 'off'
+  const meta = off ? permissionStillOffMeta(input) : `${agent}: “${input.reason}”${input.needs_app_added ? ` ${permissionPane(input.pane).name} lists only apps you add, so add ${permissionAppName(input)} first.` : ''}`
+  const choiceLabels = choices.map(choice => String(choice.label)).join('; ')
+  const waitChoices = ['Stop waiting', ...(permissionShowsFinder(input) ? ['Show in Finder'] : []), input.detects ? 'Open System Settings' : 'I’ve granted it'].join('; ')
+  const phaseText = view === 'done'
+    ? `${permissionGrantedTitle(input)}. ${agent} is continuing.`
+    : view === 'wait'
+      ? `${permissionWaitingLine(input)} ${stale ? permissionRecoveryLine(input) : permissionWaitHint(input)} Choices: ${waitChoices}.`
+      : `${stepBadge ? `${stepBadge}. ` : ''}${off ? permissionStillOffTitle(input) : permissionTitle(input)}.${input.reason || off ? ` ${meta}` : ''} Choices: ${choiceLabels}.`
+  useEffect(() => { syncPermissionSpoken(approval.id, phaseText, stateError) }, [approval.id, phaseText, stateError])
+  const announcer = <div testId="permission-announcer" role="status" aria-live="polite" aria-label={spoken.spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  const rowsState = {
+    ...state,
+    sendNote: async () => {
+      if (!offerPermissionBusy(approval.id, ACTIONS.decline)) {
+        offerPermissionError(approval.id, 'Wait for the current action to finish.')
+        return
+      }
+      await state.sendNote()
+    },
+  }
 
   if (view === 'done') {
     return (
       <CardShell testId="permission-panel" stealFocus={false}>
+        {announcer}
         <RequestHeader glyph={ICONS.window} tone="success" title={permissionGrantedTitle(input)} chip={chip} badge={badge} />
-        <PhaseIn phase="done"><StatusRow tone="done" testId="permission-done" label={`${agent} is continuing.`} /></PhaseIn>
+        <PhaseIn phase="done"><StatusRow tone="done" live={false} testId="permission-done" label={`${agent} is continuing.`} /></PhaseIn>
       </CardShell>
     )
   }
   if (view === 'wait') {
+    const busy = spoken.busyAction
     return (
       <CardShell testId="permission-panel" onKey={(e) => (e.key === 'escape' ? (void stop(true), true) : false)}>
+        {announcer}
         <RequestHeader glyph={ICONS.window} tileMark={tile} title={permissionTitle(input)} chip={chip} badge={badge} error={error} />
         <PhaseIn phase="wait">
           <AppWell input={input} />
-          <StatusRow testId="permission-status" label={permissionWaitingLine(input)} />
+          <StatusRow live={false} testId="permission-status" label={permissionWaitingLine(input)} />
           <Hints
             left={<HintText>{stale ? permissionRecoveryLine(input) : permissionWaitHint(input)}</HintText>}
             right={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                <Button variant="ghost" size="sm" testId="permission-stop" onKeyboard={keyboardAnswer} onClick={() => void stop(false)}>Stop waiting</Button>
-                {permissionShowsFinder(input) && <Button variant="ghost" size="sm" testId="permission-finder" onClick={() => void revealInFinder(input.app_path!).catch(() => setActError('Couldn’t show the app in Finder.'))}>Show in Finder</Button>}
+                <Button variant="ghost" size="sm" testId="permission-stop" disabled={!!busy} swap onKeyboard={keyboardAnswer} onClick={() => void stop(false)}>{busy?.key === 'stop' ? busy.busyLabel : 'Stop waiting'}</Button>
+                {permissionShowsFinder(input) && <Button variant="ghost" size="sm" testId="permission-finder" disabled={!!busy} swap onClick={() => void runWaiting(ACTIONS.finder, async () => { await revealInFinder(input.app_path!).catch(() => { throw new Error('Couldn’t show the app in Finder.') }) })}>{busy?.key === 'finder' ? busy.busyLabel : 'Show in Finder'}</Button>}
                 {input.detects
-                  ? <Button size="sm" testId="permission-reopen" onClick={() => void openSystemSettings(progress?.url || input.url).catch(() => setActError(systemSettingsFailure(input.pane_label, '')))}>Open System Settings</Button>
-                  : <Button size="sm" testId="permission-granted" onClick={() => void act('granted').catch((e) => setActError(actionFailed(e)))}>I’ve granted it</Button>}
+                  ? <Button size="sm" testId="permission-reopen" disabled={!!busy} swap onClick={() => void runWaiting(ACTIONS.reopen, async () => { await openSystemSettings(progress?.url || input.url).catch(() => { throw new Error(systemSettingsFailure(input.pane_label, '')) }) })}>{busy?.key === 'reopen' ? busy.busyLabel : 'Open System Settings'}</Button>
+                  : <Button size="sm" testId="permission-granted" disabled={!!busy} swap onClick={() => void runWaiting(ACTIONS.granted, () => act('granted'))}>{busy?.key === 'granted' ? busy.busyLabel : 'I’ve granted it'}</Button>}
               </div>
             }
           />
@@ -144,19 +214,18 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
       </CardShell>
     )
   }
-  const off = view === 'off'
-  const meta = off ? permissionStillOffMeta(input) : `${agent}: “${input.reason}”${input.needs_app_added ? ` ${permissionPane(input.pane).name} lists only apps you add, so add ${permissionAppName(input)} first.` : ''}`
   return (
     <CardShell testId="permission-panel" onKey={(e) => state.onKey(e.key ?? '')}>
+      {announcer}
       <RequestHeader glyph={ICONS.window} tileMark={tile} title={off ? permissionStillOffTitle(input) : permissionTitle(input)} chip={chip} badge={badge} meta={input.reason || off ? meta : undefined} error={error} />
       <PhaseIn phase={view}>
         <AppWell input={input} />
-        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={state} />
+        <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={rowsState} />
         <Hints
-          left={state.ui.sending !== null ? <Working size={12} lineHeight={16} label="Opening System Settings" /> : state.ui.note
+          left={state.ui.sending !== null ? <Working live={false} size={12} lineHeight={16} label={(sendingAction?.busyLabel ?? 'Opening…').replace(/…$/, '')} /> : state.ui.note
             ? <><Kbd keys={['↵']} /><HintText>to send your note</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>
             : <><Kbd keys={['↑', '↓']} /><HintText>to move</HintText><HintText>·</HintText><Kbd keys={['1']} /><HintText>–</HintText><Kbd keys={[String(choices.length)]} /><HintText>or</HintText><Kbd keys={['↵']} /><HintText>to choose</HintText>{input.needs_app_added && <><HintText>·</HintText><HintText>drag it into the list or use +</HintText></>}</>}
-          right={state.ui.sending !== null || state.ui.note ? undefined : <CancelLink onClick={() => cancelTurn(threadId, false)} />}
+          right={state.ui.sending !== null || state.ui.note ? undefined : <CancelLink onClick={() => cancel(false)} />}
         />
       </PhaseIn>
     </CardShell>
