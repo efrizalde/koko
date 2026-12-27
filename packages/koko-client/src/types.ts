@@ -656,6 +656,8 @@ export interface Thread {
    * `notify` follows the ordinary unread rules. Absent: no policy, ordinary rules apply.
    */
   last_turn_attention?: TurnAttentionPolicy | null;
+  /** The latest turn's recap for the attention list (#178): built from turn facts by the daemon, cleared when a new turn starts. */
+  recap?: TurnRecap;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -8907,3 +8909,16 @@ export interface HookNoVerdictData {
     error?: string
   }
 }
+
+/** How a thread's latest turn ended (#178). Every field is a recorded fact of that turn. */
+export interface TurnRecap {
+  turn_id: string;
+  outcome: TurnRecapOutcome;
+  /** Files the turn changed; absent when unknown (no checkpoint), never a guessed zero. */
+  files_changed?: number;
+  /** How long the turn ran; absent for a failure that reported none. */
+  duration_ms?: number;
+  at: string;
+}
+
+export type TurnRecapOutcome = "completed" | "waiting" | "failed" | "stopped";

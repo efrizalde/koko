@@ -122,6 +122,7 @@ mod tasks;
 mod thread_rename;
 mod titles;
 mod tool_loop;
+mod turn_recap;
 mod turn_watchdog;
 mod visual_answer;
 mod worktree_create;
@@ -2634,6 +2635,9 @@ impl Orchestrator {
     // ---- persistence helpers ----
 
     pub(crate) fn emit(&self, thread_id: ThreadId, turn_id: Option<TurnId>, mut payload: EventPayload) -> Result<ThreadEvent> {
+        // Whether a schedule started this turn, read before anything settles the run (#178 recaps).
+        let schedule_turn = matches!(payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. })
+            && turn_id.is_some_and(|turn_id| self.is_schedule_turn(turn_id));
         // A scheduled check with no reply settles quietly before its completion is stored or
         // broadcast, so the event itself tells clients to leave no done marker (`schedules.rs`).
         self.schedule_quiet_settle(thread_id, turn_id, &mut payload);
@@ -2690,6 +2694,17 @@ impl Orchestrator {
         // A snoozed thread wakes at once for an approval, a question, a failure
         // or a new message: it never silently blocks behind the snooze.
         self.wake_on_event(thread_id, &ev.payload);
+        // A turn that ended gets its recap a few seconds later (#178); a quiet check gets none.
+        let turn_end = match &ev.payload {
+            EventPayload::TurnCompleted { stop_reason, duration_ms, quiet: false, .. } => Some((Some(*stop_reason), Some(*duration_ms))),
+            EventPayload::TurnFailed { .. } => Some((None, None)),
+            _ => None,
+        };
+        if let (Some((stop_reason, duration_ms)), Some(turn_id)) = (turn_end, ev.turn_id) {
+            let automation =
+                schedule_turn || self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| thread.inbound.is_some());
+            self.schedule_turn_recap(thread_id, turn_recap::TurnEnd { turn_id, stop_reason, duration_ms, at: ev.at, automation });
+        }
         if matches!(ev.payload, EventPayload::ApprovalRequested { .. }) {
             // A timer-fired schedule run does not wait forever for permission (#460).
             self.schedule_permission_requested(&ev);
@@ -3114,6 +3129,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -3477,6 +3493,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -12368,6 +12385,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -12850,6 +12868,7 @@ mod tests {
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
                 last_turn_attention: None,
+                recap: None,
                 problem: None,
                 archived_with: None,
                 diff_layout: None,
@@ -18826,6 +18845,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/turn_recap_tests.rs");
     include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
