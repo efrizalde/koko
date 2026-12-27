@@ -77,13 +77,13 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
     // Arrows still move the rows after a failure, so moves speak there; sending, the note, a cancel, and a remount own the line.
     if (first || cancelling || sendingRow !== null || ui.note) syncApprovalHighlight(approval.id, highlight)
     else offerApprovalHighlight(approval.id, highlight, highlightLine)
-    // The well toggle works in every phase except a cancel, so its feedback speaks in every phase but that one.
+    // The browsable well stays expandable while cancelling, silently: the cancel lock silences speech, not reading.
     if (first || cancelling) syncApprovalExpanded(approval.id, ui.expanded)
     else offerApprovalExpanded(approval.id, ui.expanded)
     // The card model is rebuilt each render; its spoken key and lines are the stable inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approval.id, askKey, askLine, floorKey, answerable, sendingRow, cancelling, ui.error, ui.note, ui.expanded, highlight, highlightLine])
-  const toggle = () => { if (!cancelling) patchCardUi(approval.id, { expanded: !ui.expanded }) }
+  const toggle = () => patchCardUi(approval.id, { expanded: !ui.expanded })
   const back = () => { if (!cancelling) patchCardUi(approval.id, { note: false }) }
   return (
     <CardShell testId="approval-panel" onKey={(e) => (isPrimaryNotAltGr(e.modifiers) && e.key === 'e' ? (toggle(), true) : !answerable ? true : handleCardKey(approval, threadId, e.key ?? ''))}>
@@ -97,7 +97,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
           return (
             <OptionRow
               key={row.id} n={i + 1} label={row.label} description={row.description} testId={`approval-row-${i + 1}`}
-              highlighted={highlight === i && (!sending || ui.sending === i)} dim={cancelling || (sending && ui.sending !== i)} enterHint={!cancelling && !sending}
+              highlighted={highlight === i && (!sending || ui.sending === i)} dim={cancelling || (sending && ui.sending !== i)} enterHint={answerable && !cancelling && !sending}
               sending={ui.sending === i} sendingLive={false} disabled={sending || cancelling || !answerable}
               onClick={() => { if (!answerable || cancelling) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
             >
