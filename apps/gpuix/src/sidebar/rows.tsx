@@ -6,6 +6,7 @@ import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
 import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { visibleTurnRecap } from '../../../../packages/koko-client/src/turnRecap.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
@@ -990,6 +991,8 @@ export const ThreadRow = memo(function ThreadRow({
   const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const problem = threadHasProblem(thread)
+  // The latest turn's recap (#178), only while the thread needs attention for it: unseen, failed or waiting.
+  const recapLine = visibleTurnRecap(thread.recap ?? undefined, unread || !!badge || thread.status === 'failed')
   const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
   const hasGlyph = thread.status !== 'idle' || problem || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
@@ -1021,7 +1024,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
           aria-description={statusLabel ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
@@ -1110,6 +1113,11 @@ export const ThreadRow = memo(function ThreadRow({
             {!renaming && !tagging && isSnoozed(thread) && (
               <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
                 {`Snoozed ${wakeLabel(thread)}`}
+              </Label>
+            )}
+            {recapLine && !renaming && !tagging && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 6, minWidth: 0 }}>
+                {recapLine}
               </Label>
             )}
             {compareLabel && !renaming && !tagging && (

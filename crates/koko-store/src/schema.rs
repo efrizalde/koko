@@ -1267,6 +1267,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN problem TEXT;
     COMMIT;
     ",
+    // The latest turn's recap for the attention list (#178), as JSON. Written
+    // only by its own setter, never by a thread upsert.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN recap TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -1342,6 +1349,13 @@ fn apply(conn: &Connection, version: i64, sql: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn migration_count() -> usize {
     MIGRATIONS.len()
+}
+
+/// How many migrations come before the first one containing `needle`, so a test can stop just
+/// short of it however many migrations land after it.
+#[cfg(test)]
+pub(crate) fn migrations_before(needle: &str) -> Option<usize> {
+    MIGRATIONS.iter().position(|sql| sql.contains(needle))
 }
 
 #[cfg(test)]
