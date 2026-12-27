@@ -94,6 +94,7 @@ import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore, sidebarDraftKeys, type StoredDraft } from './composer/drafts.ts'
 import { draftCarryTarget } from '../../../packages/koko-client/src/continueOn.ts'
+import { rekeyMessagePinSpoken } from './transcript/messagePinSpoken.ts'
 import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
@@ -1005,6 +1006,13 @@ subscribe(() => {
     const target = draftCarryTarget(thread)
     if (!target) continue
     const local = machineHub().localMachineId
+    // Pending pin results follow the continued thread too, even when the
+    // departed thread is not open to observe the confirmed move. Pin
+    // identities name this machine `local`, never its machine id.
+    rekeyMessagePinSpoken(
+      { machine: !thread.machineId || thread.machineId === local ? 'local' : thread.machineId, thread: thread.id },
+      { machine: target.machineId === local ? 'local' : target.machineId, thread: target.threadId },
+    )
     drafts.carryThread(thread.id, target.threadId, target.machineId, (attachment) => {
       // The upload lives on the machine the thread left. Naming that machine makes the continued
       // composer's machine-switch effect upload it again there; one that cannot be read back is

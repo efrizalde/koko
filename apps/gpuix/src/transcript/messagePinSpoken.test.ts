@@ -11,6 +11,7 @@ import {
   offerMessagePinBusy,
   offerMessagePinResult,
   registerMessagePinAnnouncer,
+  rekeyMessagePinSpoken,
   releaseMessagePinSpoken,
   resetMessagePinSpoken,
   type MessagePinIdentity,
@@ -104,6 +105,134 @@ test('a pending line follows a thread move once no announcer remains on the old 
   expect(messagePinSpokenEntries().get(messagePinSpokenId(newIdentity))?.line).toBe('Message pinned.')
   expect(claimMessagePinSpoken(messagePinSpokenId(newIdentity), 'new-pane')).toBe('pending')
   unregisterNew()
+})
+
+test('a confirmed move rekeys a pending line to the continued thread id', () => {
+  const departed = identity('machine-1', 'thread-1')
+  const continued = identity('machine-2', 'thread-2')
+  const unregisterOld = registerMessagePinAnnouncer('old-pane', departed)
+  const attempt = offerMessagePinBusy(departed, true)!
+  expect(offerMessagePinResult(departed, attempt)).toBe(true)
+  // The move confirms: the work continues as thread-2 on machine-2.
+  rekeyMessagePinSpoken(
+    { machine: 'machine-1', thread: 'thread-1' },
+    { machine: 'machine-2', thread: 'thread-2' },
+  )
+  expect(messagePinSpokenEntries().has(messagePinSpokenId(departed))).toBe(false)
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(continued))?.line).toBe('Message pinned.')
+  // The departed pane leaves and the continued announcer speaks it once.
+  unregisterOld()
+  const unregisterNew = registerMessagePinAnnouncer('new-pane', continued)
+  expect(claimMessagePinSpoken(messagePinSpokenId(continued), 'new-pane')).toBe('pending')
+  expect(deliverMessagePinSpoken(messagePinSpokenId(continued), attempt, 'new-pane')).toBe(true)
+  expect(claimMessagePinSpoken(messagePinSpokenId(continued), 'another-pane')).toBe('delivered')
+  unregisterNew()
+})
+
+test('replaying the confirmed move keeps the continued claim owner', () => {
+  const departed = identity('machine-1', 'thread-1')
+  const continued = identity('machine-2', 'thread-2')
+  const attempt = offerMessagePinBusy(departed, true)!
+  expect(offerMessagePinResult(departed, attempt)).toBe(true)
+  const move = () => rekeyMessagePinSpoken(
+    { machine: 'machine-1', thread: 'thread-1' },
+    { machine: 'machine-2', thread: 'thread-2' },
+  )
+  move()
+  expect(claimMessagePinSpoken(messagePinSpokenId(continued), 'new-pane')).toBe('pending')
+  // The confirmed-move observer replays on later list changes.
+  move()
+  expect(claimMessagePinSpoken(messagePinSpokenId(continued), 'another-pane')).toBe('other')
+  expect(deliverMessagePinSpoken(messagePinSpokenId(continued), attempt, 'new-pane')).toBe(true)
+})
+
+test('a press settling after the confirmed move lands on the continued thread', () => {
+  const departed = identity('machine-1', 'thread-1')
+  const continued = identity('machine-2', 'thread-2')
+  const attempt = offerMessagePinBusy(departed, false)!
+  rekeyMessagePinSpoken(
+    { machine: 'machine-1', thread: 'thread-1' },
+    { machine: 'machine-2', thread: 'thread-2' },
+  )
+  // The busy entry followed the move, so the settle under the departed
+  // identity resolves through the alias to the continued entry.
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(continued))?.line).toBe('Unpinning message.')
+  expect(offerMessagePinResult(departed, attempt)).toBe(true)
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(continued))?.line).toBe('Message unpinned.')
+  // A second move chains: settling under the first identity still lands.
+  const third = identity('machine-3', 'thread-3')
+  rekeyMessagePinSpoken(
+    { machine: 'machine-2', thread: 'thread-2' },
+    { machine: 'machine-3', thread: 'thread-3' },
+  )
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(third))?.line).toBe('Message unpinned.')
+  expect(claimMessagePinSpoken(messagePinSpokenId(third), 'third-pane')).toBe('pending')
+})
+
+test('a failed press after the move forgets the continued busy entry', () => {
+  const departed = identity('machine-1', 'thread-1')
+  const continued = identity('machine-2', 'thread-2')
+  const attempt = offerMessagePinBusy(departed, true)!
+  rekeyMessagePinSpoken(
+    { machine: 'machine-1', thread: 'thread-1' },
+    { machine: 'machine-2', thread: 'thread-2' },
+  )
+  forgetMessagePinBusy(departed, attempt)
+  expect(messagePinSpokenEntries().has(messagePinSpokenId(continued))).toBe(false)
+})
+
+test('rekeying leaves an identical thread id on the peer machine independent', () => {
+  const here = identity('machine-1', 'thread-1')
+  const identical = identity('machine-2', 'thread-1')
+  const continued = identity('machine-2', 'thread-2')
+  const unregisterHere = registerMessagePinAnnouncer('here', here)
+  const unregisterIdentical = registerMessagePinAnnouncer('identical', identical)
+  const hereAttempt = offerMessagePinBusy(here, true)!
+  const identicalAttempt = offerMessagePinBusy(identical, false)!
+  rekeyMessagePinSpoken(
+    { machine: 'machine-1', thread: 'thread-1' },
+    { machine: 'machine-2', thread: 'thread-2' },
+  )
+  // The identical-id thread on machine-2 keeps its own busy line; only the
+  // departed thread's line moved to the continued identity.
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(identical))?.line).toBe('Unpinning message.')
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(continued))?.line).toBe('Pinning message.')
+  expect(offerMessagePinResult(identical, identicalAttempt)).toBe(true)
+  expect(offerMessagePinResult(here, hereAttempt)).toBe(true)
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(identical))?.line).toBe('Message unpinned.')
+  expect(messagePinSpokenEntries().get(messagePinSpokenId(continued))?.line).toBe('Message pinned.')
+  unregisterHere()
+  unregisterIdentical()
+})
+
+test('a delivered result never repeats on the continued thread', () => {
+  const departed = identity('machine-1', 'thread-1')
+  const continued = identity('machine-2', 'thread-2')
+  const attempt = offerMessagePinBusy(departed, true)!
+  expect(offerMessagePinResult(departed, attempt)).toBe(true)
+  expect(claimMessagePinSpoken(messagePinSpokenId(departed), 'old-pane')).toBe('pending')
+  expect(deliverMessagePinSpoken(messagePinSpokenId(departed), attempt, 'old-pane')).toBe(true)
+  rekeyMessagePinSpoken(
+    { machine: 'machine-1', thread: 'thread-1' },
+    { machine: 'machine-2', thread: 'thread-2' },
+  )
+  expect(messagePinSpokenEntries().has(messagePinSpokenId(continued))).toBe(false)
+})
+
+test('move aliases are bounded, oldest evicted first', () => {
+  for (let i = 0; i < 33; i++) {
+    rekeyMessagePinSpoken(
+      { machine: 'machine-1', thread: `thread-${i}` },
+      { machine: 'machine-2', thread: `continued-${i}` },
+    )
+  }
+  // The newest alias still routes a press to the continued thread.
+  expect(offerMessagePinBusy(identity('machine-1', 'thread-32'), true)).not.toBeNull()
+  expect(messagePinSpokenEntries().has(messagePinSpokenId(identity('machine-2', 'continued-32')))).toBe(true)
+  // The oldest was evicted, so its press stays under the departed identity.
+  expect(offerMessagePinBusy(identity('machine-1', 'thread-0'), true)).not.toBeNull()
+  expect(messagePinSpokenEntries().has(messagePinSpokenId(identity('machine-1', 'thread-0')))).toBe(true)
+  expect(messagePinSpokenEntries().has(messagePinSpokenId(identity('machine-2', 'continued-0')))).toBe(false)
 })
 
 test('a result settling while away waits for a returning announcer', () => {

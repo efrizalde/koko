@@ -11,8 +11,10 @@
 // busy offer also claims the press itself, so a second pane mirrors the
 // busy state instead of sending the same change again. Identical thread
 // and message ids on different machines stay independent while announcers
-// for both are mounted; when a thread moves and no announcer remains
-// under the old machine, a pending line follows it to the new one.
+// for both are mounted. A confirmed move continues the thread under a new
+// id on the peer machine, so `rekeyMessagePinSpoken` moves pending lines
+// to that identity and remembers a bounded alias: a press settling after
+// the move still lands on the continued thread.
 
 export interface MessagePinIdentity {
   machine: string
@@ -44,9 +46,42 @@ export interface MessagePinSpokenEntry {
 /** Abandoned results cannot grow the store without bound. */
 const MAX_ENTRIES = 32
 
+/** The thread half of an identity, for confirmed-move rekeying. */
+export interface MessagePinThreadIdentity {
+  machine: string
+  thread: string
+}
+
 let entries: ReadonlyMap<string, MessagePinSpokenEntry> = new Map()
 let nextAttempt = 1
 const registrations = new Map<string, MessagePinIdentity>()
+/** Confirmed-move aliases, oldest first and capped: a press that settles
+ * after its thread moved offers under the departed identity, and the alias
+ * routes it to the continued thread instead of stranding it. */
+const aliases = new Map<string, MessagePinThreadIdentity>()
+const threadKey = (identity: MessagePinThreadIdentity): string =>
+  JSON.stringify([identity.machine, identity.thread])
+
+function resolveThread(identity: MessagePinThreadIdentity): MessagePinThreadIdentity {
+  let current = identity
+  const seen = new Set<string>()
+  while (aliases.has(threadKey(current)) && !seen.has(threadKey(current))) {
+    seen.add(threadKey(current))
+    current = aliases.get(threadKey(current))!
+  }
+  return current
+}
+
+function resolveIdentity(identity: MessagePinIdentity): MessagePinIdentity {
+  return { ...resolveThread(identity), message: identity.message }
+}
+
+function rememberAlias(from: MessagePinThreadIdentity, to: MessagePinThreadIdentity): void {
+  if (threadKey(from) === threadKey(to)) return
+  aliases.delete(threadKey(from))
+  aliases.set(threadKey(from), to)
+  while (aliases.size > MAX_ENTRIES) aliases.delete(aliases.keys().next().value!)
+}
 const listeners = new Set<() => void>()
 const notify = () => { for (const listener of listeners) listener() }
 
@@ -82,7 +117,8 @@ function deleteEntry(id: string): void {
  * Claim the press and offer its busy line. Returns the attempt, or null
  * when the same change is already in flight in another pane or list.
  */
-export function offerMessagePinBusy(identity: MessagePinIdentity, pinned: boolean): number | null {
+export function offerMessagePinBusy(rawIdentity: MessagePinIdentity, pinned: boolean): number | null {
+  const identity = resolveIdentity(rawIdentity)
   const id = messagePinSpokenId(identity)
   const current = entries.get(id)
   if (current?.phase === 'busy') return null
@@ -100,7 +136,8 @@ export function offerMessagePinBusy(identity: MessagePinIdentity, pinned: boolea
 }
 
 /** Offer the landed result. A stale settle cannot overwrite a newer press. */
-export function offerMessagePinResult(identity: MessagePinIdentity, attempt: number): boolean {
+export function offerMessagePinResult(rawIdentity: MessagePinIdentity, attempt: number): boolean {
+  const identity = resolveIdentity(rawIdentity)
   const id = messagePinSpokenId(identity)
   const current = entries.get(id)
   if (!current || current.phase !== 'busy' || current.attempt !== attempt) return false
@@ -109,7 +146,8 @@ export function offerMessagePinResult(identity: MessagePinIdentity, attempt: num
 }
 
 /** The press failed: its toast speaks, so the busy line goes away. */
-export function forgetMessagePinBusy(identity: MessagePinIdentity, attempt: number): void {
+export function forgetMessagePinBusy(rawIdentity: MessagePinIdentity, attempt: number): void {
+  const identity = resolveIdentity(rawIdentity)
   const id = messagePinSpokenId(identity)
   const current = entries.get(id)
   if (current?.phase === 'busy' && current.attempt === attempt) deleteEntry(id)
@@ -152,7 +190,46 @@ export function forgetDeliveredMessagePinResult(id: string, attempt: number, ins
   if (entry?.phase === 'result' && entry.delivered && entry.attempt === attempt && entry.owner === instance) deleteEntry(id)
 }
 
+/**
+ * A confirmed move: pending lines for the departed thread follow it to the
+ * continued thread on the peer machine, under its new id, for the same
+ * message. The alias is remembered even when nothing is pending, so a press
+ * settling later under the departed identity still lands on the continued
+ * entry. A delivered result already spoke once and never repeats there; a
+ * newer entry already on the continued identity wins over the moved one.
+ */
+export function rekeyMessagePinSpoken(from: MessagePinThreadIdentity, to: MessagePinThreadIdentity): void {
+  const source = resolveThread(from)
+  const target = resolveThread(to)
+  // A replayed confirmed move only refreshes the alias. The entry already
+  // lives on the continued identity, and moving it again would reset its
+  // claim owner mid-delivery.
+  if (threadKey(source) === threadKey(target)) {
+    rememberAlias(from, target)
+    return
+  }
+  rememberAlias(from, target)
+  if (threadKey(source) !== threadKey(from)) rememberAlias(source, target)
+  const sources = new Set([threadKey(from), threadKey(source)])
+  let next: Map<string, MessagePinSpokenEntry> | null = null
+  for (const entry of entries.values()) {
+    if (!sources.has(threadKey(entry.identity))) continue
+    next ??= new Map(entries)
+    next.delete(messagePinSpokenId(entry.identity))
+    const moved: MessagePinIdentity = { ...target, message: entry.identity.message }
+    if (entry.phase === 'result' && entry.delivered) continue
+    if (next.has(messagePinSpokenId(moved))) continue
+    next.set(messagePinSpokenId(moved), { ...entry, identity: moved, owner: null })
+  }
+  if (next) {
+    entries = next
+    notify()
+  }
+}
+
 function migrateTo(identity: MessagePinIdentity): void {
+  // A departed identity never steals its line back from the continued one.
+  if (messagePinSpokenId(resolveIdentity(identity)) !== messagePinSpokenId(identity)) return
   const id = messagePinSpokenId(identity)
   if (entries.has(id)) return
   const old = [...entries.values()].find((entry) =>
@@ -189,5 +266,6 @@ export function resetMessagePinSpoken(): void {
   entries = new Map()
   nextAttempt = 1
   registrations.clear()
+  aliases.clear()
   notify()
 }
