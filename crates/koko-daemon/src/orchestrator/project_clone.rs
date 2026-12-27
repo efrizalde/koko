@@ -1,0 +1,314 @@
+//! Clone a repository by its address into a new project (#461).
+//!
+//! `projects.clone.start` checks the address and folder, answers at once,
+//! and clones in the background with the same helper group repositories use:
+//! live progress, cancel that removes only the folder the clone made, failure
+//! classes with a hint each, no total time limit while git makes progress, and
+//! a clone intent so a shutdown mid-clone is cleaned up at the next start.
+//! The project is added only once the clone finished. Jobs live in memory:
+//! a restart forgets them (and the intent removes any partial folder).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Result, anyhow};
+use koko_protocol::SpaceId;
+use koko_protocol::methods::{CloneProgress, ProjectClone, ProjectCloneStatus, ProjectsCloneStartParams};
+use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
+use uuid::Uuid;
+
+use super::Orchestrator;
+use super::provision::{CloneFailure, CloneFailureKind, CloneOptions, clone_remote_with, resolve_destination, strip_credentials};
+
+/// Finished and failed clones kept for the list; the oldest settled ones go first.
+const KEPT_CLONES: usize = 20;
+
+pub(super) struct CloneJob {
+    view: ProjectClone,
+    /// The address as given, credentials included, for git only.
+    url: String,
+    space_id: Option<SpaceId>,
+    name_given: bool,
+    cancel: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+#[derive(Default)]
+pub(super) struct ProjectClones {
+    jobs: HashMap<String, CloneJob>,
+}
+
+/// An address git may be handed: never a transport helper (`ext::…` runs a command), never an option.
+fn plain_remote(url: &str) -> bool {
+    !url.is_empty() && !url.contains("::") && !url.starts_with('-') && !url.chars().any(char::is_whitespace)
+}
+
+/// The repository's own name in its address: `org/api.git` and `git@host:org/api` both give `api`.
+pub(super) fn repo_name(url: &str) -> Option<String> {
+    let last = url.trim_end_matches('/').rsplit(['/', ':', '\\']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last).trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The first free folder: `wanted`, else `wanted-2`, `wanted-3`… beside it.
+fn free_folder(wanted: &Path) -> Option<PathBuf> {
+    let stem = wanted.file_name()?.to_string_lossy().into_owned();
+    (1..100)
+        .map(|n| if n == 1 { wanted.to_path_buf() } else { wanted.with_file_name(format!("{stem}-{n}")) })
+        .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
+}
+
+/// What a failed clone means for the person, by its class.
+fn clone_problem(clone_id: &str, url: &str, failure: CloneFailure) -> Problem {
+    let host = crate::network::git_transfer::normalize_remote(url)
+        .and_then(|remote| remote.split('/').next().map(str::to_string))
+        .unwrap_or_else(|| "its host".into());
+    let (kind, hint) = match failure.kind {
+        CloneFailureKind::Network => {
+            (ProblemKind::Offline, format!("This machine couldn't reach {host}. Check its connection, then try again."))
+        }
+        CloneFailureKind::Authentication => {
+            (ProblemKind::SignedOut, format!("Sign in to {host} with git on this machine, then try again."))
+        }
+        CloneFailureKind::NotFound => {
+            (ProblemKind::NotFound, format!("{host} says that repository isn't there. Check its address, or your access to it."))
+        }
+        CloneFailureKind::Disk => {
+            (ProblemKind::Internal, "This machine ran out of disk space for the clone. Free some space, then try again.".into())
+        }
+        CloneFailureKind::Cancelled => (ProblemKind::Conflict, "Clone cancelled. Nothing was added.".into()),
+        CloneFailureKind::Other => {
+            (ProblemKind::Internal, "Koko couldn't clone it. Try again, or clone it yourself and add the folder.".into())
+        }
+    };
+    Problem {
+        kind,
+        subject: Some("project_clone".into()),
+        title: Some("Couldn't clone the repository".into()),
+        hint: Some(hint),
+        action: Some(ProblemAction {
+            id: "retry".into(),
+            label: "Try again".into(),
+            params: Some(serde_json::json!({ "clone_id": clone_id })),
+        }),
+        secondary: None,
+        detail: Some(failure.detail).filter(|detail| !detail.is_empty()),
+        retryable: true,
+    }
+}
+
+impl Orchestrator {
+    fn project_clones(&self) -> std::sync::MutexGuard<'_, ProjectClones> {
+        self.inner.project_clones.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn clone_start(&self, params: ProjectsCloneStartParams) -> Result<ProjectClone> {
+        let url = params.url.trim().to_string();
+        if !plain_remote(&url) {
+            return Err(anyhow!("Enter a repository address, like https://github.com/org/repo or git@github.com:org/repo."));
+        }
+        let destination = match params.path.as_deref().map(str::trim).filter(|path| !path.is_empty()) {
+            Some(path) => {
+                let dir = resolve_destination(path, &self.inner.paths.root).map_err(|message| anyhow!(message))?;
+                if std::fs::symlink_metadata(&dir).is_ok() {
+                    return Err(anyhow!("{} already exists. Choose a new folder for the clone.", dir.display()));
+                }
+                dir
+            }
+            None => {
+                let name = repo_name(&url).ok_or_else(|| anyhow!("Koko couldn't tell the repository's name from that address."))?;
+                let parent = self.default_projects_parent()?;
+                let wanted =
+                    resolve_destination(&parent.join(super::provision::folder_name(&name)).to_string_lossy(), &self.inner.paths.root)
+                        .map_err(|message| anyhow!(message))?;
+                free_folder(&wanted).ok_or_else(|| anyhow!("Every folder name for it is taken in {}.", parent.display()))?
+            }
+        };
+        let parent = destination.parent().ok_or_else(|| anyhow!("That folder has no parent."))?;
+        std::fs::create_dir_all(parent).map_err(|error| anyhow!("Koko couldn't create {}: {error}", parent.display()))?;
+        let name_given = params.name.as_deref().is_some_and(|name| !name.trim().is_empty());
+        let name = params
+            .name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| destination.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+        let id = Uuid::now_v7().to_string();
+        let view = ProjectClone {
+            id: id.clone(),
+            url: strip_credentials(&url),
+            path: destination.to_string_lossy().into_owned(),
+            name,
+            shallow: params.shallow,
+            status: ProjectCloneStatus::Cloning,
+            progress: None,
+            problem: None,
+            project_id: None,
+            started_at: chrono::Utc::now(),
+        };
+        {
+            let mut clones = self.project_clones();
+            if clones.jobs.values().any(|job| job.view.path == view.path && job.view.status != ProjectCloneStatus::Done) {
+                return Err(anyhow!("A clone into {} is already listed. Try it again or dismiss it there.", view.path));
+            }
+            clones.jobs.insert(id.clone(), CloneJob { view: view.clone(), url, space_id: params.space_id, name_given, cancel: None });
+            prune(&mut clones);
+        }
+        self.run_clone(id);
+        Ok(view)
+    }
+
+    pub fn clone_list(&self) -> Vec<ProjectClone> {
+        let mut clones: Vec<_> = self.project_clones().jobs.values().map(|job| job.view.clone()).collect();
+        clones.sort_by_key(|clone| std::cmp::Reverse(clone.started_at));
+        clones
+    }
+
+    pub fn clone_cancel(&self, clone_id: &str) -> Result<()> {
+        let clones = self.project_clones();
+        let job = clones.jobs.get(clone_id).ok_or_else(|| anyhow!("That clone is no longer listed."))?;
+        match &job.cancel {
+            Some(cancel) if job.view.status == ProjectCloneStatus::Cloning => {
+                // A clone that finished meanwhile has no receiver left; nothing remains to stop.
+                let _ = cancel.send(true);
+                Ok(())
+            }
+            _ => Err(anyhow!("That clone is not running.")),
+        }
+    }
+
+    pub fn clone_retry(&self, clone_id: &str, shallow: bool) -> Result<ProjectClone> {
+        let view = {
+            let mut clones = self.project_clones();
+            let job = clones.jobs.get_mut(clone_id).ok_or_else(|| anyhow!("That clone is no longer listed."))?;
+            if job.view.status != ProjectCloneStatus::Failed {
+                return Err(anyhow!("Only a failed or cancelled clone can be tried again."));
+            }
+            if std::fs::symlink_metadata(&job.view.path).is_ok() {
+                return Err(anyhow!("{} exists now. Move it away, or start a new clone into another folder.", job.view.path));
+            }
+            job.view.status = ProjectCloneStatus::Cloning;
+            job.view.problem = None;
+            job.view.progress = None;
+            job.view.shallow = shallow;
+            job.view.clone()
+        };
+        self.run_clone(clone_id.to_string());
+        Ok(view)
+    }
+
+    pub fn clone_dismiss(&self, clone_id: &str) -> Result<()> {
+        let mut clones = self.project_clones();
+        match clones.jobs.get(clone_id).map(|job| job.view.status) {
+            None => Ok(()),
+            Some(ProjectCloneStatus::Cloning) => Err(anyhow!("That clone is still running. Cancel it first.")),
+            Some(_) => {
+                clones.jobs.remove(clone_id);
+                Ok(())
+            }
+        }
+    }
+
+    fn default_projects_parent(&self) -> Result<PathBuf> {
+        let projects = self.inner.store.projects_list()?;
+        super::provision::projects_parent(&projects, &self.inner.paths.root)
+            .ok_or_else(|| anyhow!("This machine has no home folder to clone into. Enter a full folder path."))
+    }
+
+    fn run_clone(&self, id: String) {
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let (url, dir, shallow) = {
+            let mut clones = self.project_clones();
+            let Some(job) = clones.jobs.get_mut(&id) else { return };
+            job.cancel = Some(cancel_tx);
+            (job.url.clone(), PathBuf::from(&job.view.path), job.view.shallow)
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            let progress_owner = this.clone();
+            let progress_id = id.clone();
+            let progress: koko_git::CheckoutProgressCallback = Arc::new(move |report| {
+                if let Some(job) = progress_owner.project_clones().jobs.get_mut(&progress_id) {
+                    job.view.progress = Some(CloneProgress {
+                        phase: report.phase.to_string(),
+                        percent: report.percent,
+                        bytes_done: report.bytes_done,
+                        bytes_per_sec: report.bytes_per_sec,
+                    });
+                }
+            });
+            let options = CloneOptions {
+                shallow,
+                progress: Some(progress),
+                cancel: Some(cancel_rx),
+                stall_timeout: None,
+                data_dir: Some(this.inner.paths.root.clone()),
+            };
+            let result = clone_remote_with(&dir, &url, options).await;
+            let added = match result {
+                Ok(()) => this.add_cloned_project(&id, &dir).map_err(|error| CloneFailure {
+                    kind: CloneFailureKind::Other,
+                    detail: format!("The clone finished, but adding it as a project failed: {error:#}"),
+                }),
+                Err(failure) => Err(failure),
+            };
+            let mut clones = this.project_clones();
+            let Some(job) = clones.jobs.get_mut(&id) else { return };
+            job.cancel = None;
+            job.view.progress = None;
+            match added {
+                Ok(project_id) => {
+                    job.view.status = ProjectCloneStatus::Done;
+                    job.view.project_id = Some(project_id);
+                }
+                Err(failure) => {
+                    job.view.status = ProjectCloneStatus::Failed;
+                    job.view.problem = Some(clone_problem(&id, &job.view.url, failure));
+                }
+            }
+        });
+    }
+
+    fn add_cloned_project(&self, id: &str, dir: &Path) -> Result<koko_protocol::ProjectId> {
+        let (name, space_id) = {
+            let clones = self.project_clones();
+            let job = clones.jobs.get(id).ok_or_else(|| anyhow!("the clone was dismissed"))?;
+            (job.name_given.then(|| job.view.name.clone()), job.space_id)
+        };
+        Ok(self.add_project(dir.to_string_lossy().into_owned(), name, space_id)?.id)
+    }
+}
+
+/// Keep at most [`KEPT_CLONES`]: running clones always stay; the oldest settled ones go.
+fn prune(clones: &mut ProjectClones) {
+    let mut settled: Vec<_> = clones
+        .jobs
+        .values()
+        .filter(|job| job.view.status != ProjectCloneStatus::Cloning)
+        .map(|job| (job.view.started_at, job.view.id.clone()))
+        .collect();
+    if clones.jobs.len() <= KEPT_CLONES {
+        return;
+    }
+    settled.sort();
+    for (_, id) in settled.into_iter().take(clones.jobs.len() - KEPT_CLONES) {
+        clones.jobs.remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_come_from_the_address_and_helpers_never_run() {
+        assert_eq!(repo_name("https://github.com/org/api.git").as_deref(), Some("api"));
+        assert_eq!(repo_name("git@github.com:org/web").as_deref(), Some("web"));
+        assert_eq!(repo_name("ssh://host/org/tool/").as_deref(), Some("tool"));
+        assert_eq!(repo_name("file:///srv/repo.git").as_deref(), Some("repo"));
+        assert_eq!(repo_name("https://host/"), Some("host".into()));
+        assert!(!plain_remote("ext::sh -c touch% /tmp/x"));
+        assert!(!plain_remote("--upload-pack=touch /tmp/x"));
+        assert!(!plain_remote("https://host/a b"));
+        assert!(plain_remote("git@github.com:org/web.git"));
+    }
+}

@@ -70,6 +70,11 @@ expression: names
 - projects.members.retry
 - projects.members.cancel
 - projects.members.dismiss
+- projects.clone.start
+- projects.clone.list
+- projects.clone.cancel
+- projects.clone.retry
+- projects.clone.dismiss
 - projects.remove
 - projects.scan_repos
 - projects.members.status

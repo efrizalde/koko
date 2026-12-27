@@ -138,6 +138,16 @@ expression: scopes
   - "orchestration:operate"
 - - projects.members.dismiss
   - "orchestration:operate"
+- - projects.clone.start
+  - "orchestration:operate"
+- - projects.clone.list
+  - "orchestration:read"
+- - projects.clone.cancel
+  - "orchestration:operate"
+- - projects.clone.retry
+  - "orchestration:operate"
+- - projects.clone.dismiss
+  - "orchestration:operate"
 - - projects.remove
   - "orchestration:operate"
 - - projects.scan_repos

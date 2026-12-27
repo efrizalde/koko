@@ -279,7 +279,7 @@ async fn check_path(dest: &Path, repos: &[RepoIdentity], rels: &[String], name: 
 }
 
 /// A folder name for a project: what the user named it, without separators or characters Windows refuses.
-fn folder_name(name: &str) -> String {
+pub(super) fn folder_name(name: &str) -> String {
     let cleaned: String =
         name.trim().chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect::<String>();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c == ' ' || c == '-').to_string();
@@ -287,7 +287,7 @@ fn folder_name(name: &str) -> String {
 }
 
 /// The parent folder most of this machine's projects live in, else `~/projects`.
-fn projects_parent(projects: &[Project], data_dir: &Path) -> Option<PathBuf> {
+pub(super) fn projects_parent(projects: &[Project], data_dir: &Path) -> Option<PathBuf> {
     let mut counts: Vec<(PathBuf, usize, chrono::DateTime<Utc>)> = Vec::new();
     let data = simple_canonical(data_dir);
     for project in projects {

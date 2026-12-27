@@ -2571,6 +2571,35 @@ export interface PendingMember {
 }
 
 /** One git progress report from a background clone. */
+/** `projects.clone.start`: clone a repository by its address into a new project (#461). */
+export interface ProjectsCloneStartParams {
+  url: string;
+  /** The new folder; absent: named after the repository, beside most projects. */
+  path?: string;
+  name?: string;
+  space_id?: SpaceId;
+  /** Only the newest commit, for a fast first look. */
+  shallow?: boolean;
+}
+
+export type ProjectCloneStatus = "cloning" | "failed" | "done";
+
+/** One clone started by `projects.clone.start`, kept until dismissed or the daemon restarts. */
+export interface ProjectClone {
+  id: string;
+  /** The address without credentials. */
+  url: string;
+  path: string;
+  name: string;
+  shallow: boolean;
+  status: ProjectCloneStatus;
+  progress?: CloneProgress;
+  problem?: Problem;
+  /** The project it became, once done. */
+  project_id?: ProjectId;
+  started_at: string;
+}
+
 export interface CloneProgress {
   /** `fetching` while objects transfer, `checking-out` while files are written. */
   phase: string;
@@ -8197,6 +8226,11 @@ export interface Methods {
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
   "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
   "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.clone.start": [ProjectsCloneStartParams, ProjectClone];
+  "projects.clone.list": [Record<string, never>, { clones: ProjectClone[] }];
+  "projects.clone.cancel": [{ clone_id: string }, Empty];
+  "projects.clone.retry": [{ clone_id: string; shallow?: boolean }, ProjectClone];
+  "projects.clone.dismiss": [{ clone_id: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];

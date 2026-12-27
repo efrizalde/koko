@@ -558,6 +558,35 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 }
             }
         }
+        // Clones add new projects, so a principal limited to some projects can neither start nor see them (#461).
+        ProjectsCloneStart::NAME
+        | ProjectsCloneList::NAME
+        | ProjectsCloneCancel::NAME
+        | ProjectsCloneRetry::NAME
+        | ProjectsCloneDismiss::NAME
+            if ctx.principal.allowed_projects.is_some() =>
+        {
+            Err(RpcError::forbidden("project access restricted"))
+        }
+        ProjectsCloneStart::NAME => ok(state.orchestrator.clone_start(parse(params)?).map_err(bad)?),
+        ProjectsCloneList::NAME => {
+            let _: ProjectsCloneListParams = parse(params)?;
+            ok(ProjectsCloneListResult { clones: state.orchestrator.clone_list() })
+        }
+        ProjectsCloneCancel::NAME => {
+            let p: ProjectsCloneRefParams = parse(params)?;
+            state.orchestrator.clone_cancel(&p.clone_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        ProjectsCloneRetry::NAME => {
+            let p: ProjectsCloneRetryParams = parse(params)?;
+            ok(state.orchestrator.clone_retry(&p.clone_id, p.shallow).map_err(bad)?)
+        }
+        ProjectsCloneDismiss::NAME => {
+            let p: ProjectsCloneRefParams = parse(params)?;
+            state.orchestrator.clone_dismiss(&p.clone_id).map_err(bad)?;
+            ok(Empty {})
+        }
         ProjectsScanRepos::NAME => {
             if ctx.principal.allowed_projects.is_some() {
                 return Err(RpcError::forbidden("project access restricted"));

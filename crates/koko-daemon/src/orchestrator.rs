@@ -93,6 +93,7 @@ mod pins;
 mod plan_policy;
 use plan_policy::{PLAN_READ_ONCE, asks_user, plan_app_tool_allowed, plan_read_once_input, plan_read_only};
 mod prewarm;
+mod project_clone;
 mod project_map;
 pub(crate) mod project_roots;
 pub(crate) mod provision;
@@ -790,6 +791,8 @@ struct Inner {
     /// Turns recent rewinds removed, so the event pump can skip assistant
     /// output that was still in flight when a rewind committed (#556).
     recent_removed_turns: std::sync::Mutex<rewind_guard::RecentRemovedTurns>,
+    /// Clones started by `projects.clone.start` (#461).
+    project_clones: std::sync::Mutex<project_clone::ProjectClones>,
     /// Serializes recording a removal against the assistant write path, so
     /// a delta cannot check, pass, and then write after the rewind event.
     rewind_gate: std::sync::Mutex<()>,
@@ -2061,6 +2064,7 @@ impl Orchestrator {
                 checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64::new(CHECKPOINT_BASELINE_BUDGET.as_millis() as u64),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 recent_removed_turns: std::sync::Mutex::new(Default::default()),
+                project_clones: std::sync::Mutex::new(Default::default()),
                 rewind_gate: std::sync::Mutex::new(()),
                 regenerating: Mutex::new(HashMap::new()),
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
@@ -18748,6 +18752,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/project_clone_tests.rs");
     include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
