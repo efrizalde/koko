@@ -7,7 +7,7 @@ import { ICONS } from '../icons.tsx'
 import { cancelTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
-import { forgetCardUi, patchCardUi, useCardUi } from './ui.ts'
+import { patchCardUi, releaseCardUi, retainCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
 
@@ -26,7 +26,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const card = approvalCard(approval, provider, undefined, pal?.profile.name)
   const ui = useCardUi(approval.id)
   const [note, setNote] = useState('')
-  useEffect(() => () => forgetCardUi(approval.id), [approval.id])
+  useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
   // Inside the answer floor clicks and keys do nothing, and the hint says the card is about to take answers.
   const floor = answerFloorMs(approval)
   const [answerable, setAnswerable] = useState(floor === 0)

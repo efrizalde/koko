@@ -1,6 +1,7 @@
-// The interaction state of the one card on screen: the highlighted row, whether the decline note is open, the choice in
+// The interaction state of a card on screen: the highlighted row, whether the decline note is open, the choice in
 // flight and its error. Module state, because digits and arrows also arrive from the composer (`Composer.tsx`), which is
-// not a child of the card. Keyed by approval id; an answered card's entry goes with it (`forgetCardUi`).
+// not a child of the card. Keyed by approval id and held by every pane showing it: one pane leaving never resets the
+// sending row, highlight, or failure the remaining pane still shows. The entry goes when the last pane leaves.
 import { useSyncExternalStore } from 'react'
 
 export interface CardUi {
@@ -33,7 +34,19 @@ export function patchCardUi(id: string, patch: Partial<CardUi>) {
   for (const listener of listeners) listener()
 }
 
+/** Panes showing one card. Its shared state goes only when the last pane leaves. */
+const mounts = new Map<string, number>()
+export function retainCardUi(id: string) {
+  mounts.set(id, (mounts.get(id) ?? 0) + 1)
+}
+export function releaseCardUi(id: string) {
+  const left = (mounts.get(id) ?? 1) - 1
+  if (left > 0) mounts.set(id, left)
+  else forgetCardUi(id)
+}
+
 export function forgetCardUi(id: string) {
+  mounts.delete(id)
   starts.delete(id)
   if (cards.delete(id)) for (const listener of listeners) listener()
 }
@@ -62,11 +75,21 @@ export const registerCardFocus = (focus: () => void) => {
 }
 export const focusCard = () => focusRoot?.()
 
-/** Key handlers of cards that are not built from `approvalCard` rows (sign-in, permission): the empty composer routes digits,
- *  ↑ ↓ and Esc to the card on screen through them, as it does through `handleCardKey`. Keyed by approval id. */
-const cardKeys = new Map<string, (key: string) => boolean>()
+/** Key handlers of cards that are not built from `approvalCard` rows (sign-in, permission, host key): the empty composer
+ *  routes digits, ↑ ↓ and Esc to the card on screen through them, as it does through `handleCardKey`. Keyed by approval
+ *  id, one handler per pane showing the card. The newest pane answers; when it leaves, the remaining pane's handler is
+ *  restored, so its digits and arrows keep working instead of going dead with the pane that left. */
+const cardKeys = new Map<string, Array<(key: string) => boolean>>()
 export function registerCardKeys(approvalId: string, handler: (key: string) => boolean): () => void {
-  cardKeys.set(approvalId, handler)
-  return () => { if (cardKeys.get(approvalId) === handler) cardKeys.delete(approvalId) }
+  const handlers = cardKeys.get(approvalId) ?? []
+  handlers.push(handler)
+  cardKeys.set(approvalId, handlers)
+  return () => {
+    const current = cardKeys.get(approvalId)
+    if (!current) return
+    const at = current.indexOf(handler)
+    if (at >= 0) current.splice(at, 1)
+    if (current.length === 0) cardKeys.delete(approvalId)
+  }
 }
-export const cardKeyHandler = (approvalId: string) => cardKeys.get(approvalId)
+export const cardKeyHandler = (approvalId: string) => cardKeys.get(approvalId)?.at(-1)

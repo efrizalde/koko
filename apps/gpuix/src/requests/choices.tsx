@@ -12,7 +12,7 @@ import { agentName, forwardsDeclineReason, stepHighlight, type Part } from './mo
 import { getPals } from '../pals/store.ts'
 import { palForThread } from '../../../../packages/koko-client/src/pals.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { forgetCardUi, getCardUi, patchCardUi, registerCardKeys, setCardStart, useCardUi } from './ui.ts'
+import { getCardUi, patchCardUi, registerCardKeys, releaseCardUi, retainCardUi, setCardStart, useCardUi } from './ui.ts'
 
 export interface Choice {
   label: string | Part[]
@@ -64,7 +64,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
   const [note, setNote] = useState('')
   const latest = useRef({ choices, options })
   latest.current = { choices, options }
-  useEffect(() => () => forgetCardUi(approval.id), [approval.id])
+  useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
 
   const choose = (index: number, keyboard: boolean): boolean => {
     const row = latest.current.choices[index]
