@@ -129,7 +129,9 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
         onClick={() => void choose()}
         onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void choose() }}
         onFileDrop={(e) => { const path = e.paths?.[0]; if (path) void drop(path) }}
-        style={{ display: 'flex', flexShrink: 0, borderRadius: 30, cursor: locked ? 'default' : 'pointer' }}
+        // Locked reads disabled, like the field and button: dimmed, no hover, default cursor. Focus stays on the
+        // element that locked (tabIndex -1 only leaves the tab order), so unlock returns the keyboard where it was.
+        style={{ display: 'flex', flexShrink: 0, borderRadius: 30, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.5 : 1 }}
       >
         <PalAvatarView avatar={avatar} name={name || 'Pal'} seed={seed} hue={hue} image={image} presetId={presetId} size={56} testId={`${testId}-preview`} />
       </div>
@@ -147,8 +149,8 @@ export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji
               onClick={() => pickEmoji(emoji)}
               onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') pickEmoji(emoji) }}
               style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, cursor: locked ? 'default' : 'pointer',
-                backgroundColor: current === emoji ? ink(t, 0.12) : undefined, hover: { backgroundColor: ink(t, 0.08) },
+                display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.5 : 1,
+                backgroundColor: current === emoji ? ink(t, 0.12) : undefined, ...(locked ? {} : { hover: { backgroundColor: ink(t, 0.08) } }),
               }}
             >
               <Label color={t.text} size={17} lineHeight={20} style={{ pointerEvents: 'none' }}>{emoji}</Label>
