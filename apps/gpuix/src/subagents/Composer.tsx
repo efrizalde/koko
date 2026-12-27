@@ -5,7 +5,7 @@ import { subagentThreadPhase } from '../../../../packages/koko-client/src/subage
 import { ComposerView } from '../Composer.tsx'
 import { useComposer } from '../composer/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
-import { requireThreadClient, threadClientOrNull, useApp, usePaneAccess } from '../state.ts'
+import { requireThreadClient, threadClientOrNull, useApp, usePaneAccess, type StateThread } from '../state.ts'
 import { Para, muted } from '../transcript/kit.tsx'
 import { Button } from '../kit/Button.tsx'
 import { reportError } from '../transcript/store.ts'
@@ -62,7 +62,7 @@ export function NativeSubagentComposer({ thread }: { thread: Thread }) {
     } catch (e) { if (owner === activeEnvironment()) reportError('Unable to send to parent', e) }
     finally { setForwarding(null) }
   }
-  return <ComposerView draftKey={`thread:${thread.id}`} currentThreadId={thread.id} projectId={thread.project_id} provider={thread.provider} providers={providers} accounts={[]} mode={thread.permission_mode} onModeChange={() => {}} lockMode model={thread.model} effort={thread.effort} catalogLoading={false} onReloadModels={async () => {}} sendDisabled={!active} readOnly={!active} onSend={send} placeholder={active ? 'Message this subagent' : 'This subagent has finished'} above={<StackedPanel closed={false}>
+  return <ComposerView draftKey={`thread:${thread.id}`} currentThreadId={thread.id} projectId={thread.project_id} workspaceMachineId={(thread as StateThread).machineId} provider={thread.provider} providers={providers} accounts={[]} mode={thread.permission_mode} onModeChange={() => {}} lockMode model={thread.model} effort={thread.effort} catalogLoading={false} onReloadModels={async () => {}} sendDisabled={!active} readOnly={!active} onSend={send} placeholder={active ? 'Message this subagent' : 'This subagent has finished'} above={<StackedPanel closed={false}>
     <SubagentBar thread={thread} embedded />
     <div testId="subagent-message-status" style={{ display: 'flex', flexDirection: 'column', padding: 12, gap: 6 }}>
       <Para color={muted(t)} size={12}>{active ? 'Messages arrive at this subagent’s next tool call. Attachments are sent as file references.' : 'This subagent has finished. Send an undelivered message to its parent.'}</Para>

@@ -167,6 +167,18 @@ async fn full_access_allows_requests_from_background_work_after_the_turn() {
 }
 
 #[tokio::test]
+async fn work_a_plan_turn_left_behind_is_refused_in_full_access_too() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::Muse, PermissionMode::FullAccess).await;
+    let turn_id = live.turn.lock().await.take().unwrap().id;
+    // Pinned as a send in Plan mode would. The thread itself has left the mode since.
+    fixture.store.meta_set(&format!("turn_interaction:{turn_id}"), InteractionMode::Plan.as_str()).unwrap();
+    *live.last_turn_id.lock().await = Some(turn_id);
+    fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("late", "Bash")).await.unwrap();
+    assert!(matches!(&responses.lock().await[..], [ApprovalDecision::Deny { reason: Some(reason) }] if reason.starts_with("Plan mode")));
+}
+
+#[tokio::test]
 async fn switching_to_full_access_mid_turn_allows_waiting_and_later_permissions() {
     let fixture = Fixture::new();
     let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised).await;

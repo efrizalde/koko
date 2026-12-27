@@ -34,6 +34,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::catastrophic::DeleteScope;
 use crate::ndjson::{NdjsonChild, SessionLifetime};
 use crate::{AgentDriver, AgentSession, DriverError, DriverEvent, NativeToolBridge, ProbeContext, Result, SessionConfig, SpawnedSession};
 pub use state::TASK_PREFIX;
@@ -71,17 +72,12 @@ fn program(bin: &Path) -> PathBuf {
 /// The key Muse uses instead of its login, and bills.
 const API_KEY: &str = "META_API_KEY";
 
-/// A `muse` command with an account's environment. A variable the account blanks (a key it must not borrow) is
-/// removed: Muse reads an empty `META_API_KEY` as a key. One the daemon happened to inherit is dropped too, so
-/// only a key set in Koko is ever billed.
+/// A `muse` command with an account's environment. A key the daemon happened to inherit is dropped, so only one set
+/// in Koko is ever billed.
 pub fn command<'a>(bin: &Path, env: impl IntoIterator<Item = (&'a String, &'a String)>) -> Command {
     let mut command = crate::binary::command(program(bin));
     command.env_remove(API_KEY);
-    let (blank, set): (Vec<_>, Vec<_>) = env.into_iter().partition(|(_, value)| value.is_empty());
-    apply_spawn_env(&mut command, set);
-    for (key, _) in blank {
-        command.env_remove(key);
-    }
+    apply_spawn_env(&mut command, env);
     command.env(DISABLE_AUTOUPDATER.0, DISABLE_AUTOUPDATER.1);
     command
 }
@@ -243,6 +239,7 @@ fn refused(method: &str, error: &Value) -> DriverError {
         Some("sessionNotFound") => {
             DriverError::Unsupported("Muse Code no longer has this conversation. Start a new chat, or continue it on another agent.".into())
         }
+        Some("forkBoundaryInvalid") => DriverError::Unsupported("Muse Code can't go back to this point in the conversation.".into()),
         Some("commandRejected") if error["data"]["reason"] == "missing_goal" => {
             goal_problem("Muse Code has no goal to change", "Set one first: type /goal and what Muse should work toward.")
         }
@@ -350,12 +347,22 @@ pub(crate) fn history_items(item: &Value) -> Option<(String, Value, Value, bool)
 
 /// A folder as `session/start` takes it: resolved, without Windows' `\\?\` prefix.
 pub(crate) fn plain_root(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let shown = resolved.to_string_lossy();
-    match shown.strip_prefix(r"\\?\") {
+    plain(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy())
+}
+
+/// A folder without the `\\?\` prefix of its canonical form.
+pub(crate) fn plain(folder: &str) -> String {
+    match folder.strip_prefix(r"\\?\") {
         Some(rest) => rest.strip_prefix(r"UNC\").map_or_else(|| rest.to_owned(), |share| format!(r"\\{share}")),
-        None => shown.into_owned(),
+        None => folder.to_owned(),
     }
+}
+
+/// Where a session's commands run, for the deletes Koko always asks about.
+fn delete_scope(cwd: &Path) -> DeleteScope {
+    let cwd = plain(&cwd.to_string_lossy());
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|home| !home.is_empty());
+    DeleteScope { workspace: Some(cwd.clone()), cwd, home }
 }
 
 /// A folder as `turn/start` takes it: the canonical form, which on Windows keeps its `\\?\` prefix.
@@ -538,16 +545,17 @@ impl AgentDriver for MuseDriver {
         let session = Arc::new(Session {
             host,
             events,
-            state: Mutex::new(State::new(config.permission_mode, server)),
+            state: Mutex::new(State::new(config.permission_mode, server, delete_scope(&config.cwd))),
             wanted: Mutex::new(Wanted {
                 mode: config.permission_mode,
                 plan: false,
                 model: config.model.clone(),
                 effort: config.effort.clone(),
                 applied_model: None,
-                applied: posture(config.permission_mode, false),
+                applied: Some(posture(config.permission_mode, false)),
             }),
             skills: Mutex::default(),
+            carried: Mutex::default(),
             root: canonical_root(&config.cwd),
         });
         let reader = session.clone();
@@ -593,7 +601,8 @@ struct Wanted {
     model: Option<String>,
     effort: Option<String>,
     applied_model: Option<String>,
-    applied: (&'static str, &'static str),
+    /// The posture Muse has. `None` when it refused part of a change, so the next one sends all of it.
+    applied: Option<(&'static str, &'static str)>,
 }
 
 struct Session {
@@ -603,6 +612,9 @@ struct Session {
     wanted: Mutex<Wanted>,
     /// The skills Muse lists, each a `/name` it can run.
     skills: Mutex<Vec<String>>,
+    /// What Koko tells a session once and put ahead of a `/goal`, which has no place for it. The next message takes it
+    /// along.
+    carried: Mutex<Vec<ContentPart>>,
     root: String,
 }
 
@@ -672,7 +684,9 @@ impl Session {
                 params["modelId"] = json!(model);
                 params["providerId"] = json!("meta");
             }
-            return self.command("session/start", with_extras(params)).await;
+            let opened = self.command("session/start", with_extras(params)).await?;
+            self.state.lock().await.fresh = true;
+            return Ok(opened);
         };
         let params = with_extras(json!({ "sessionId": id, "excludeItems": true, "permissionProfile": profile }));
         let opened = self.resume(params).await?;
@@ -792,6 +806,8 @@ impl Session {
                 None => return,
             }
         }
+        tracing::warn!("a Muse delivery gap was too long to read");
+        self.warn("Some of Muse Code's activity could not be shown.").await;
     }
 
     /// Tell Muse the profile the mode calls for, when it changed.
@@ -801,19 +817,15 @@ impl Session {
             (wanted.mode, wanted.plan, wanted.applied)
         };
         let next = posture(mode, plan);
-        if applied != next {
+        if applied != Some(next) {
+            self.wanted.lock().await.applied = None;
             let session = self.id().await;
             // The approval mode first: commands must already ask when the profile changes under them.
             self.command("session/setApprovalMode", json!({ "sessionId": session, "mode": next.1 })).await?;
             self.command("session/resume", json!({ "sessionId": session, "excludeItems": true, "permissionProfile": next.0 })).await?;
-            self.wanted.lock().await.applied = next;
+            self.wanted.lock().await.applied = Some(next);
         }
-        let mut state = self.state.lock().await;
-        if state.mode != mode {
-            state.remembered.clear();
-        }
-        state.mode = mode;
-        state.plan = plan;
+        self.state.lock().await.set_posture(mode, plan);
         Ok(())
     }
 
@@ -831,7 +843,8 @@ impl Session {
     }
 
     /// `/goal`, Muse's own command, which its protocol has as methods rather than as input.
-    async fn goal(&self, message_id: &str, arguments: &str) -> Result<bool> {
+    /// `alone`: nothing of Koko's comes with the message, which a goal has no place for.
+    async fn goal(&self, message_id: &str, arguments: &str, alone: bool) -> Result<()> {
         let session = self.id().await;
         let (word, rest) = arguments.split_once(char::is_whitespace).unwrap_or((arguments, ""));
         let (method, params, said) = match (word, rest.trim()) {
@@ -844,6 +857,12 @@ impl Session {
             }
             _ => ("goal/set", json!({ "sessionId": session, "objective": arguments }), format!("Goal set: {arguments}")),
         };
+        if !alone && matches!(method, "goal/set" | "goal/edit") {
+            return Err(goal_problem(
+                "Muse Code can't set a goal with this message",
+                "Other text goes ahead of it, which a goal can't carry. Leave Plan or Debug mode, pause this chat's Koko goal, or send another message first.",
+            ));
+        }
         let accepted = self.command(method, params).await?;
         let message =
             DriverEvent::MessageCompleted { message_id: message_id.into(), origin: EventOrigin::Root, text: said, thinking: None };
@@ -854,7 +873,7 @@ impl Session {
             if state.turn.as_ref().is_none_or(|running| running.id != turn) && !state.ended(turn) {
                 state.begin(turn.to_owned());
             }
-            return Ok(true);
+            return Ok(());
         }
         self.emit(DriverEvent::TurnCompleted {
             stop_reason: StopReason::Completed,
@@ -865,7 +884,7 @@ impl Session {
             partial: false,
         })
         .await;
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -911,16 +930,24 @@ impl AgentSession for Handle {
         // Fails closed: a Plan turn never starts in a profile that can write.
         session.apply_posture().await?;
         session.apply_model().await?;
-        let prose = message.parts.iter().filter_map(|part| match part {
-            ContentPart::Text { text } => Some(text.as_str()),
-            _ => None,
-        });
-        if let Some(("goal", arguments)) = items::split_command(&prose.collect::<String>())
-            && session.goal(message_id, arguments).await?
-        {
-            return Ok(());
+        if let Some(at) = items::command_part(message) {
+            let prose = message.parts[at..].iter().filter_map(|part| match part {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            });
+            if let Some(("goal", arguments)) = items::split_command(&prose.collect::<String>()) {
+                let alone = at == 0 && session.carried.lock().await.is_empty();
+                session.goal(message_id, arguments, alone).await?;
+                session.carried.lock().await.extend(message.parts[..at].iter().filter(|part| !items::of_one_turn(part)).cloned());
+                return Ok(());
+            }
         }
-        let input = items::input_parts(message, &session.skills.lock().await);
+        let mut whole = UserMessage { parts: session.carried.lock().await.clone() };
+        if !whole.parts.is_empty() {
+            whole.parts.push(ContentPart::Text { text: "\n\n".into() });
+        }
+        whole.parts.extend_from_slice(&message.parts);
+        let input = items::input_parts(&whole, &session.skills.lock().await);
         if input.is_empty() {
             return Err(DriverError::Unsupported("Muse Code needs text or an image.".into()));
         }
@@ -943,6 +970,7 @@ impl AgentSession for Handle {
             session.state.lock().await.abandon(&id);
             return Err(error);
         }
+        session.carried.lock().await.clear();
         Ok(())
     }
 

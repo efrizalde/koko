@@ -1089,6 +1089,8 @@ export interface Usage {
   other_output_tokens?: number;
   other_cache_read_tokens?: number;
   other_cache_write_tokens?: number;
+  /** Some of this usage ran at the agent's fast speed tier, as the agent reported it. */
+  fast?: boolean;
 }
 
 export type RuntimeTaskKind = "agent" | "process" | "monitor";
@@ -3686,6 +3688,11 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
+  /** When the home daemon removes this finished one-time schedule and its run history (#1523). The date is
+   *  persisted when it first becomes eligible, a full grace period ahead, and cleared by an edit, run or
+   *  pause. Absent while it can still run or needs a person, and from older daemons. Its threads and files
+   *  are kept. */
+  cleanup_at?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
@@ -3850,6 +3857,14 @@ export interface ThreadsSendResult {
 
 export interface ThreadsInterruptParams {
   thread_id: ThreadId;
+}
+
+/** `threads.interrupt`. `seen_through` is the newest event sequence the sender's view of the thread holds: a stop
+ *  sent from a view older than the thread's latest session clear is refused with a conflict and stops nothing
+ *  (#869). Leave it out when there is no view; the stop then acts as before. */
+export interface ThreadsStopParams {
+  thread_id: ThreadId;
+  seen_through?: EventSeq;
 }
 
 /** `threads.account_wait.continue`: whether the thread was still waiting for its limit to reset. */
@@ -8084,6 +8099,8 @@ export interface Methods {
   "daemon.drain": [DaemonDrainParams, DaemonDrainReport];
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
+  /** Pin borrowed draft attachments so reclaim keeps their files (#1877). */
+  "assets.pin": [{ asset_ids: Uuid[] }, Empty];
   "storage.reclaim": [Empty, StorageReclaimStatus];
   "diagnostics.unrecognized": [Empty, UnrecognizedEvents];
   "diagnostics.clear": [Empty, Empty];
@@ -8236,7 +8253,7 @@ export interface Methods {
   "threads.release": [ThreadsInterruptParams, Empty];
   "threads.answer": [ThreadsAnswerParams, Empty];
   "threads.compact": [ThreadsInterruptParams, ThreadsSendResult];
-  "threads.interrupt": [ThreadsInterruptParams, Empty];
+  "threads.interrupt": [ThreadsStopParams, Empty];
   /** `/clear`: the next turn starts a fresh provider session; refused while a turn runs. Daemons with `session.clear.v1`. */
   "threads.session.clear": [ThreadsInterruptParams, Empty];
   "threads.account_wait.continue": [ThreadsInterruptParams, ThreadsAccountWaitContinueResult];

@@ -3,7 +3,8 @@ import { FREE_CHAT_PROJECT_ID, type Project, type Space, type Thread } from '../
 import { currentEntry, goPage } from '../nav/history.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { getState, set } from '../state.ts'
-import { activateSpace, currentSpaceId, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
+import { activateSpace, completeDeletedSpaceNavigation, currentSpaceId, getSpaceNavigationGeneration, getSpaceNavigationSnapshot, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
+import { shouldMoveAfterDeleteSpace } from './deleteSpaceSpoken.ts'
 import { setSpacesState } from './store.ts'
 
 const space = (id: string, position: number): Space => ({
@@ -107,6 +108,80 @@ describe('switchSpace', () => {
     switchSpace('s1', 'pointer')
     expect(getNav().page).toBe('tasks')
     expect(getState().selectedId).toBe('ta')
+  })
+
+  test('a delete completion does not yank a reader who switched during the call', () => {
+    setSpacesState({ supported: true, spaces: [space('s1', 0), space('s2', 1), space('s3', 2)] })
+    // Press Delete on the active s1; its projects would move to s2.
+    const pressGeneration = getSpaceNavigationGeneration()
+    const completion = () => shouldMoveAfterDeleteSpace({
+      wasActive: true,
+      pressGeneration,
+      currentGeneration: getSpaceNavigationGeneration(),
+      currentSpaceId: getNav().spaceId,
+      deliberateSpaceId: getSpaceNavigationSnapshot().spaceId,
+      pinnedId: 's1',
+      movedTo: 's2',
+    })
+    // The stale-saved fallback write is not a switch: generation holds, so
+    // a completion with no switch during the call still moves.
+    setNav({ spaceId: 'gone' })
+    expect(getSpaceNavigationGeneration()).toBe(pressGeneration)
+    expect(completion()).toBe(true)
+    // Switch to s3 while the delete runs: completion must stay on s3.
+    switchSpace('s3', 'pointer')
+    expect(getNav().spaceId).toBe('s3')
+    expect(completion()).toBe(false)
+    // The follow rule counts as a switch too.
+    switchSpace('s1', 'pointer')
+    const beforeFollow = getSpaceNavigationGeneration()
+    set({ selectedId: 'tc' })
+    expect(getNav().spaceId).toBe('s2')
+    expect(getSpaceNavigationGeneration()).toBeGreaterThan(beforeFollow)
+  })
+
+  // Rail order B, A, D, C with D the default move target. Adoption of the
+  // remaining spaces lets reconcile write fallback B over deleted A before
+  // completion runs; the deliberate switch target must still land on D.
+  const rail = () => [
+    { ...space('b', 0), is_default: false },
+    space('a', 1),
+    { ...space('d', 2), is_default: true },
+    space('c', 3),
+  ]
+  const freeChatOnly = () => set({ projects: [], threads: [thread('chat', FREE_CHAT_PROJECT_ID)], selectedId: 'chat', draft: {} })
+  const adoptRemaining = () => setSpacesState({
+    supported: true,
+    spaces: rail().filter((s) => s.id !== 'a').map((s, position) => ({ ...s, position })),
+  })
+
+  test('switching away and back during delete lands on the move target, not the rail fallback', () => {
+    setSpacesState({ supported: true, spaces: rail() })
+    freeChatOnly()
+    setNav({ spaceId: 'a' })
+    const press = getSpaceNavigationSnapshot()
+    switchSpace('c', 'pointer')
+    switchSpace('a', 'pointer')
+    expect(getState().selectedId).toBe('chat')
+    adoptRemaining()
+    // Reconcile has already overwritten the missing saved id with fallback B.
+    expect(getNav().spaceId).toBe('b')
+    expect(getSpaceNavigationSnapshot().spaceId).toBe('a')
+    expect(completeDeletedSpaceNavigation({ pinnedId: 'a', movedTo: 'd', wasActive: true, pressGeneration: press.generation })).toBe(true)
+    expect(getNav().spaceId).toBe('d')
+  })
+
+  test('switching into a non-active deleted space lands on the move target', () => {
+    setSpacesState({ supported: true, spaces: rail() })
+    freeChatOnly()
+    setNav({ spaceId: 'c' })
+    const press = getSpaceNavigationSnapshot()
+    switchSpace('a', 'pointer')
+    adoptRemaining()
+    expect(getNav().spaceId).toBe('b')
+    expect(getSpaceNavigationSnapshot().spaceId).toBe('a')
+    expect(completeDeletedSpaceNavigation({ pinnedId: 'a', movedTo: 'd', wasActive: false, pressGeneration: press.generation })).toBe(true)
+    expect(getNav().spaceId).toBe('d')
   })
 })
 

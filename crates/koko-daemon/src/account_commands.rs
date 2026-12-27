@@ -315,7 +315,11 @@ pub fn shim_contents(command: &Command, source: &Source) -> String {
         match &command.body {
             Body::Direct { program, args, env } => {
                 for (key, value) in env {
-                    out.push_str(&format!("export {key}={}\n", sh_quote(value)));
+                    if value.is_empty() && koko_protocol::process::is_unset_when_blank(key) {
+                        out.push_str(&format!("unset {key}\n"));
+                    } else {
+                        out.push_str(&format!("export {key}={}\n", sh_quote(value)));
+                    }
                 }
                 out.push_str(&format!("exec {}", sh_quote(program)));
                 for arg in args {
@@ -638,6 +642,22 @@ mod tests {
         assert!(shim.contains("account-exec"), "{shim}");
         assert!(!shim.contains("koko-secret"), "{shim}");
         assert!(!shim.contains("MY_SERVICE_TOKEN"), "{shim}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shim_unsets_the_key_muse_would_read_blank() {
+        let env = BTreeMap::from([("META_API_KEY".to_string(), String::new()), ("XDG_CONFIG_HOME".into(), "/a/config".into())]);
+        let command = Command {
+            name: "muse-second".into(),
+            kind: ProviderKind::Muse,
+            instance: "second".into(),
+            account_name: "Second".into(),
+            body: Body::Direct { program: "/bin/muse".into(), args: Vec::new(), env },
+        };
+        let shim =
+            shim_contents(&command, &Source { settings: Settings::default(), daemon_exe: "/bin/kokod".into(), data_dir: "/data".into() });
+        assert!(shim.contains("unset META_API_KEY\nexport XDG_CONFIG_HOME='/a/config'\n"), "{shim}");
     }
 
     #[test]

@@ -56,6 +56,13 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
         y += 260
       }
     })
+    scroll(0)
+    scroll(1200)
+    expect(mounted.has(0)).toBe(true)
+    scroll(1600)
+    expect(mounted.has(0)).toBe(false)
+    scroll(1200)
+    expect(mounted.has(0)).toBe(false)
     scroll(26000)
     expect(mounted.has(1002)).toBe(true)
     expect(mounted.has(0)).toBe(false)
