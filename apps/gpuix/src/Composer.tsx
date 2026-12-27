@@ -1225,7 +1225,7 @@ export function ComposerView(input: ComposerViewProps) {
   const composerInstanceRef = useRef<string | null>(null)
   if (composerInstanceRef.current === null) composerInstanceRef.current = crypto.randomUUID()
   const composerInstanceId = composerInstanceRef.current
-  const secretWorkspace = useMemo<SecretWorkspace | null>(() => {
+  const draftSecretWorkspace = useMemo<SecretWorkspace | null>(() => {
     const machine_id = props.workspaceMachineId && props.workspaceMachineId !== machineHub().localMachineId ? props.workspaceMachineId : undefined
     const workspace = props.currentThreadId
       ? { thread_id: props.currentThreadId }
@@ -1234,17 +1234,37 @@ export function ComposerView(input: ComposerViewProps) {
         : null
     return workspace ? { ...workspace, ...(machine_id ? { machine_id } : {}) } : null
   }, [props.currentThreadId, props.projectId, props.workspaceProjectId, props.workspaceMachineId])
+  // Once Store is pressed the workspace is pinned until that key resolves.
+  // Switching the draft machine mid-store cannot move the form, its mount
+  // registration, or the completion to the new machine: success still
+  // settles this queue and failure retries the workspace it failed on.
+  // Cancelling back to detection releases the pin.
+  const [pinnedSecretWorkspace, setPinnedSecretWorkspace] = useState<SecretWorkspace | null>(null)
+  const secretWorkspace = pinnedSecretWorkspace ?? draftSecretWorkspace
   const secretWorkspaceKey = secretStoreWorkspaceKey(secretWorkspace)
   // A store outlives this composer in the shared registry, keyed by workspace
   // and held-secret token. Switching away and back remounts with an empty
   // queue and ids restarting at 1, but still sees the pending store here.
-  const pendingSecretStore = useSyncExternalStore(secretStoreRegistry.subscribe, () => secretStoreRegistry.current(secretWorkspaceKey))
+  // The snapshot carries the pending-speaker claim too, so the claim moving
+  // between panes re-renders even though the pending entry is unchanged.
+  const pendingSecretSnapshot = useSyncExternalStore(secretStoreRegistry.subscribe, () => {
+    const pending = secretStoreRegistry.current(secretWorkspaceKey)
+    return pending ? `${pending.token}:${secretStoreRegistry.pendingSpeaker(pending, composerInstanceId)}` : ''
+  })
+  const pendingSecretStore = pendingSecretSnapshot ? secretStoreRegistry.current(secretWorkspaceKey) : null
   const externalSecretStore = pendingSecretStore && pendingSecretStore.ownerId !== composerInstanceId ? pendingSecretStore : null
+  const pendingSecretSpeaker = secretStoreRegistry.pendingSpeaker(externalSecretStore, composerInstanceId)
   useEffect(() => secretStoreRegistry.mount(secretWorkspaceKey, composerInstanceId), [secretWorkspaceKey, composerInstanceId])
   const setSecretQueue = (next: HeldSecret[]) => { secretCatchRef.current = next; setSecretQueueState(next) }
   const secretCatch = secretQueue[0] ?? null
+  // Deleting a failed key drops its head: the workspace pin goes with it, so
+  // the next held key targets the draft as it stands now.
+  useEffect(() => {
+    if (pinnedSecretWorkspace && secretCatch?.phase !== 'name') setPinnedSecretWorkspace(null)
+  }, [pinnedSecretWorkspace, secretCatch?.phase])
   const setHeadPhase = (phase: HeldSecret['phase']) => {
     if (secretStoringRef.current !== null) return
+    if (phase === 'detected') setPinnedSecretWorkspace(null)
     const queue = secretCatchRef.current
     if (queue.length) setSecretQueue([{ ...queue[0]!, phase }, ...queue.slice(1)])
   }
@@ -1256,6 +1276,7 @@ export function ComposerView(input: ComposerViewProps) {
       if (!pending) return false
       secretStoringRef.current = begun
       secretStoreTokenRef.current = pending.token
+      setPinnedSecretWorkspace(secretWorkspace)
       return true
     }
     const settled = settleHeldSecretStore(secretCatchRef.current, secretStoringRef.current, secretId, false)
@@ -1421,6 +1442,7 @@ export function ComposerView(input: ComposerViewProps) {
     if (!current) return
     keptSecrets.add(current.match.value)
     const rest = queue.slice(1)
+    setPinnedSecretWorkspace(null)
     setSecretQueue(rest)
     // Keeping one key never releases another: the send waits until the last held key is resolved.
     if (send && !rest.length) setTimeout(() => void submitLatest.current(), 0)
@@ -1439,6 +1461,7 @@ export function ComposerView(input: ComposerViewProps) {
     secretStoreRegistry.settle(pending.token)
     secretStoreTokenRef.current = null
     secretStoringRef.current = settled.storingId
+    setPinnedSecretWorkspace(null)
     // The composer that started the store is gone. The key is stored, so the
     // result lands on a toast instead of feedback nobody can see or hear.
     if (!secretStoreRegistry.ownerMounted(pending)) {
@@ -2857,7 +2880,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
-            : <SecretNameForm key={`${secretCatch.id}:${secretWorkspaceKey ?? ''}`} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
+            : <SecretNameForm key={secretCatch.id} secretId={secretCatch.id} match={secretCatch.match} workspace={secretWorkspace} storeBlocked={externalSecretStore ? `Wait for ${externalSecretStore.name} to finish storing in ${externalSecretStore.file}.` : null} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} onStoreFailed={secretStoreFailed} onStoringChange={setSecretStoring} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
@@ -3133,7 +3156,7 @@ export function ComposerView(input: ComposerViewProps) {
                 <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
               </div>
             )}
-            {externalSecretStore && secretCatch?.phase !== 'name' && <div testId="secret-store-pending" role="status" aria-label={`Storing ${externalSecretStore.name} in ${externalSecretStore.file}`}><Label color={muted(t, 0.6)} size={12}>{`Storing ${externalSecretStore.name} in ${externalSecretStore.file}…`}</Label></div>}
+            {externalSecretStore && secretCatch?.phase !== 'name' && <div testId="secret-store-pending" {...(pendingSecretSpeaker ? { role: 'status', 'aria-label': `Storing ${externalSecretStore.name} in ${externalSecretStore.file}` } : {})}><Label color={muted(t, 0.6)} size={12}>{`Storing ${externalSecretStore.name} in ${externalSecretStore.file}…`}</Label></div>}
             {feedback && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
             {error && (
               <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>

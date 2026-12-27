@@ -102,13 +102,27 @@ export function createSecretStoreRegistry() {
       const owners = mounted.get(workspaceKey) ?? new Set<string>()
       owners.add(ownerId)
       mounted.set(workspaceKey, owners)
+      notify()
       return () => {
         owners.delete(ownerId)
         if (!owners.size) mounted.delete(workspaceKey)
+        notify()
       }
     },
     ownerMounted(entry: PendingSecretStore | null): boolean {
       return !!entry && !!mounted.get(entry.workspaceKey)?.has(entry.ownerId)
+    },
+    /**
+     * The one composer that may speak the pending line. The owner form speaks
+     * while it is mounted. Once it leaves, the first remaining composer for
+     * the workspace claims the line, so two panes never speak it twice and
+     * the claim transfers when that pane leaves too.
+     */
+    pendingSpeaker(entry: PendingSecretStore | null, ownerId: string): boolean {
+      if (!entry) return false
+      const owners = mounted.get(entry.workspaceKey)
+      if (!owners?.size) return false
+      return owners.has(entry.ownerId) ? entry.ownerId === ownerId : owners.values().next().value === ownerId
     },
   }
 }

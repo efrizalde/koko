@@ -99,3 +99,29 @@ test('switching away and back during a store cannot start a second store', () =>
   const retry = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-a-again', name: 'SECOND_KEY', file: '.env' })
   expect(retry?.token).not.toBe(first!.token)
 })
+
+test('two panes claim one pending announcer, transferring when the owner leaves', () => {
+  const registry = createSecretStoreRegistry()
+  const workspaceKey = secretStoreWorkspaceKey({ project_id: 'project-a', machine_id: 'machine-a' })!
+  const unmountOwner = registry.mount(workspaceKey, 'composer-owner')
+  const unmountB = registry.mount(workspaceKey, 'composer-b')
+  const unmountC = registry.mount(workspaceKey, 'composer-c')
+  const pending = registry.begin({ workspaceKey, secretId: 1, ownerId: 'composer-owner', name: 'FIRST_KEY', file: '.env.local' })!
+
+  // The owner form speaks the storing line. The external pending lines in
+  // the other panes stay visible but non-live.
+  expect(registry.pendingSpeaker(pending, 'composer-owner')).toBe(true)
+  expect(registry.pendingSpeaker(pending, 'composer-b')).toBe(false)
+  expect(registry.pendingSpeaker(pending, 'composer-c')).toBe(false)
+
+  // Owner leaves beside two panes: exactly one external line claims speech.
+  unmountOwner()
+  expect(registry.pendingSpeaker(pending, 'composer-b')).toBe(true)
+  expect(registry.pendingSpeaker(pending, 'composer-c')).toBe(false)
+
+  // That pane leaves too: the claim transfers, never duplicates.
+  unmountB()
+  expect(registry.pendingSpeaker(pending, 'composer-c')).toBe(true)
+  unmountC()
+  expect(registry.pendingSpeaker(pending, 'composer-c')).toBe(false)
+})

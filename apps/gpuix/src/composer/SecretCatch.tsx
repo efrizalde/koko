@@ -67,6 +67,8 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
   const [error, setError] = useState('')
   const picked = useRef(false)
   const inFlight = useRef(false)
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
   const checked = useRef(false)
   const valid = NAME_RULE.test(name)
   const threadLive = useThreadLive(workspace.thread_id, workspace.machine_id), projectLive = useProjectLive(workspace.thread_id ? null : workspace.project_id, workspace.machine_id)
@@ -75,12 +77,15 @@ export function SecretNameForm({ secretId, match, workspace, storeBlocked, onCan
   // The first look picks the file: an existing git-ignored env file first, else `.env.local`. After the person chooses, it stays.
   useEffect(() => {
     let alive = true
+    const firstWorkspace = workspace
     const client = workspaceClientOrNull(workspace)
     if (!client || !valid) return
     void (async () => {
       try {
         const results = await Promise.all(CATCH_FILES.map(async f => [f, await client.call('secrets.target', { ...workspaceParams(workspace), env_key: name, file: f }).catch(() => null)] as const))
-        if (!alive) return
+        // A draft machine switch keeps this form and its edited name and
+        // file. A late first look from the old machine must not move them.
+        if (!alive || workspaceRef.current !== firstWorkspace) return
         if (!picked.current && !inFlight.current) {
           const best = results.find(([f, r]) => f === '.env' && r?.exists && r.ignored && !r.tracked) ?? results.find(([f, r]) => f === '.env.local' && r?.exists && r.ignored && !r.tracked)
           if (best) setFile(best[0])
