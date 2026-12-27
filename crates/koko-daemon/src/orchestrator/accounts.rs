@@ -4,6 +4,10 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// The card marker for a recursive delete of a root, system, home or workspace folder (#746): the
+/// card approves once, and only from this computer (`local_confirm_refusal`).
+pub(crate) const LOCAL_CONFIRM: &str = "koko_local_confirm";
+
 /// Held calls remembered at once (`note_catastrophic_call`).
 const CATASTROPHIC_CALLS_KEPT: usize = 64;
 
@@ -151,6 +155,17 @@ impl Orchestrator {
             calls.clear();
         }
         calls.insert(id.to_string(), target.to_string());
+    }
+
+    /// Whether `decision` may settle `approval` from where it comes (#746). A recursive-delete card
+    /// (marked [`LOCAL_CONFIRM`]) approves only from this computer's own desktop app, the holder of
+    /// the bootstrap token: a paired phone, another machine in the network, or an agent answering for
+    /// the person may decline it but never approve it. Every other card answers as before.
+    pub(crate) fn local_confirm_refusal(approval: &ApprovalRequest, decision: &ApprovalDecision, local: bool) -> Option<&'static str> {
+        let marked = approval.input.get(LOCAL_CONFIRM).and_then(serde_json::Value::as_bool) == Some(true);
+        (marked && !local && !matches!(decision, ApprovalDecision::Deny { .. })).then_some(
+            "This command recursively deletes a root, system, home or workspace folder, so it can only be approved on the computer it runs on. You can decline it from here.",
+        )
     }
 
     /// The catastrophic target of a permission request (#746): the one its harness reported for this call, else the
@@ -1559,7 +1574,8 @@ impl Orchestrator {
         let waiting: Vec<ApprovalId> = live.pending.lock().await.keys().copied().collect();
         for approval_id in waiting {
             let Ok(Some((approval, false))) = self.inner.store.approval_get(approval_id) else { continue };
-            if asks_user(&approval.tool_name) {
+            // A recursive-delete card (#746) is the person's to answer: Full access never answers it.
+            if asks_user(&approval.tool_name) || approval.input.get(LOCAL_CONFIRM).and_then(serde_json::Value::as_bool) == Some(true) {
                 continue;
             }
             if let Err(error) = self.respond_approval(approval_id, ApprovalDecision::AllowOnce).await {

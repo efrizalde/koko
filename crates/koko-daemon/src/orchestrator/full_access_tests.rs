@@ -421,3 +421,62 @@ async fn full_access_still_asks_before_a_catastrophic_recursive_delete_and_names
     assert!(summaries.iter().all(|summary| summary.contains("even in Full access")), "{summaries:?}");
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::AwaitingApproval);
 }
+
+fn delete_request(id: &str, command: &str) -> DriverEvent {
+    DriverEvent::PermissionRequest {
+        request_id: id.into(),
+        tool_call_id: Some(format!("call-{id}")),
+        tool_name: "Bash".into(),
+        input: json!({ "command": command }),
+        summary: format!("Bash: {command}"),
+        suggestions: vec![json!({ "type": "addRules", "behavior": "allow", "destination": "session" })],
+    }
+}
+
+#[tokio::test]
+async fn a_catastrophic_delete_card_approves_once_and_only_on_this_computer() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::FullAccess).await;
+    fixture.orchestrator.handle_driver_event(thread.id, &live, delete_request("home", "rm -rf ~")).await.unwrap();
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap().pop().expect("the delete asks");
+    assert_eq!(card.input["koko_local_confirm"], json!(true), "marked for local confirmation");
+    assert_eq!(card.input["koko_plan_read_once"], json!(true), "approves once");
+    assert!(card.suggestions.is_empty(), "no remembered grant is offered");
+
+    // A paired phone or another machine may not approve it, whatever it sends.
+    for decision in [ApprovalDecision::AllowOnce, ApprovalDecision::AllowAlways, ApprovalDecision::Submit { response: json!({}) }] {
+        let error = fixture.orchestrator.respond_approval_from(card.id, decision, false).await.unwrap_err().to_string();
+        assert!(error.contains("only be approved on the computer it runs on"), "{error}");
+    }
+    assert!(responses.lock().await.is_empty(), "nothing reached the harness");
+    assert!(!fixture.store.approval_get(card.id).unwrap().unwrap().1, "the card still waits");
+
+    // This computer's desktop approves it, once, even when it asks to remember.
+    let outcome = fixture.orchestrator.respond_approval_from(card.id, ApprovalDecision::AllowAlways, true).await.unwrap();
+    assert_eq!(outcome, ApprovalOutcome::Settled);
+    assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce]);
+}
+
+#[tokio::test]
+async fn a_catastrophic_delete_card_can_be_declined_from_anywhere() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::FullAccess).await;
+    fixture.orchestrator.handle_driver_event(thread.id, &live, delete_request("root", "rm -rf /")).await.unwrap();
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap().pop().expect("the delete asks");
+    let decline = ApprovalDecision::Deny { reason: None };
+    assert_eq!(fixture.orchestrator.respond_approval_from(card.id, decline.clone(), false).await.unwrap(), ApprovalOutcome::Settled);
+    assert_eq!(*responses.lock().await, vec![decline]);
+}
+
+#[tokio::test]
+async fn switching_to_full_access_leaves_a_waiting_catastrophic_delete_to_the_person() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised).await;
+    fixture.orchestrator.handle_driver_event(thread.id, &live, delete_request("wipe", "rm -rf ~")).await.unwrap();
+    fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("build", "Bash")).await.unwrap();
+    fixture.orchestrator.update_session_fields(set_mode(&thread, PermissionMode::FullAccess)).await.unwrap();
+    assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce], "only the ordinary command is allowed");
+    let waiting = fixture.store.approvals_pending(Some(thread.id)).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].input["koko_local_confirm"], json!(true));
+}

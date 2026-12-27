@@ -232,6 +232,9 @@ fn tokenize(command: &str) -> Vec<Token> {
                 while let Some(next) = chars.next() {
                     match next {
                         '"' => break,
+                        // `"C:\Users\ada\"` ends on a separator, not an escaped quote: in a drive path a
+                        // backslash is a separator, as `cmd` and PowerShell read it.
+                        '\\' if looks_like_drive(&word) => word.push(next),
                         '\\' if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => word.push(chars.next().unwrap_or_default()),
                         _ => word.push(next),
                     }
@@ -305,7 +308,7 @@ fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard,
             "cmd" => {
                 let start = args.iter().position(|arg| arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k"));
                 if let Some(start) = start
-                    && let Some(target) = scan(&args[start + 1..].join(" "), cwd.clone(), scope, guard, depth + 1)
+                    && let Some(target) = scan(&rejoin(&args[start + 1..]), cwd.clone(), scope, guard, depth + 1)
                 {
                     return Some(target);
                 }
@@ -316,13 +319,13 @@ fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard,
                     lower.len() >= 2 && "-command".starts_with(&lower)
                 });
                 if let Some(start) = start
-                    && let Some(target) = scan(&args[start + 1..].join(" "), cwd.clone(), scope, guard, depth + 1)
+                    && let Some(target) = scan(&rejoin(&args[start + 1..]), cwd.clone(), scope, guard, depth + 1)
                 {
                     return Some(target);
                 }
             }
             "eval" | "invoke-expression" | "iex" => {
-                if let Some(target) = scan(&args.join(" "), cwd.clone(), scope, guard, depth + 1) {
+                if let Some(target) = scan(&rejoin(args), cwd.clone(), scope, guard, depth + 1) {
                     return Some(target);
                 }
             }
@@ -338,6 +341,21 @@ fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard,
         }
     }
     None
+}
+
+/// Words already split once, joined back into one command line for a nested shell. A word that
+/// held spaces (`'C:\Program Files'`) is quoted again, so it stays one target instead of
+/// splitting into `C:\Program` and `Files`.
+fn rejoin(words: &[&str]) -> String {
+    // One word is the whole script (`cmd /c "rd /s /q x"`): it is read as written, like `sh -c`.
+    if let [script] = words {
+        return (*script).to_string();
+    }
+    words
+        .iter()
+        .map(|word| if word.contains(char::is_whitespace) { format!("\"{}\"", word.replace('"', "\\\"")) } else { (*word).to_string() })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A program's name without its folder, `.exe` or case.
@@ -514,6 +532,7 @@ fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope) -> Option<Abs> {
     if text.contains('$') || text.contains('%') || text.starts_with('~') || text.contains("://") {
         return None;
     }
+    let text = posix_drive_spelling(&text).unwrap_or(text);
     let bytes = text.as_bytes();
     let (drive, rest, absolute) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         (Some(text[..2].to_lowercase()), &text[2..], true)
@@ -536,6 +555,35 @@ fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope) -> Option<Abs> {
         }
     }
     Some(Abs { drive, parts })
+}
+
+/// A Windows drive written the way POSIX shells on Windows and long-path APIs spell it, as
+/// `X:` plus the rest: `\\?\C:\`, `//?/C:/`, `/cygdrive/c/`, `/mnt/c/` (WSL), and the MSYS and
+/// Git Bash forms `/c/` and `//c/`. `None` for anything else. A one-letter top-level folder is
+/// read as a drive whatever the daemon's OS, so `rm -rf /c` from Git Bash names the drive root.
+fn posix_drive_spelling(text: &str) -> Option<String> {
+    let unified = text.replace('\\', "/");
+    let rest = unified
+        .strip_prefix("//?/")
+        .or_else(|| unified.strip_prefix("//./"))
+        .filter(|rest| looks_like_drive(rest))
+        .map(|rest| rest.to_string());
+    if rest.is_some() {
+        return rest;
+    }
+    let tail = unified
+        .strip_prefix("/cygdrive/")
+        .or_else(|| unified.strip_prefix("/mnt/"))
+        .or_else(|| unified.strip_prefix("//"))
+        .or_else(|| unified.strip_prefix('/'))?;
+    let mut chars = tail.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let after = chars.as_str();
+    if !(after.is_empty() || after.starts_with('/')) {
+        return None;
+    }
+    // `/mnt/c` is WSL's drive mount; a bare `/mnt` stays the POSIX system folder (handled above by the caller).
+    Some(format!("{}:{}", letter.to_ascii_lowercase(), if after.is_empty() { "/" } else { after }))
 }
 
 fn is_glob(piece: &str) -> bool {
@@ -679,5 +727,55 @@ mod tests {
     fn the_reason_names_the_resolved_target() {
         let reason = confirmation_reason("/home/ana");
         assert!(reason.contains("recursively deletes /home/ana") && reason.contains("even in Full access"), "{reason}");
+    }
+
+    #[test]
+    fn a_bare_wildcard_means_the_folder_it_runs_in() {
+        let mut home_scope = unix();
+        home_scope.cwd = "/home/ada".into();
+        assert_eq!(hit("rm -rf *", &home_scope).as_deref(), Some("/home/ada"));
+        assert_eq!(hit("rm -rf ./*", &home_scope).as_deref(), Some("/home/ada"));
+        assert_eq!(hit("rm -rf .*", &home_scope).as_deref(), Some("/home/ada"));
+        let mut root_scope = windows();
+        root_scope.cwd = "C:\\".into();
+        assert_eq!(hit("del /s /q *", &root_scope).as_deref(), Some("C:\\"));
+        // The explicit spelling of the same target classifies the same.
+        assert_eq!(hit("rm -rf /home/ada/*", &home_scope), hit("rm -rf *", &home_scope));
+    }
+
+    #[test]
+    fn posix_shell_spellings_of_windows_drives_are_the_drives() {
+        let scope = windows();
+        for command in ["rm -rf /c/", "rm -rf //c/", "rm -rf /cygdrive/c", "rm -rf /mnt/c/", "rm -rf //?/C:/", "rd /s /q \\\\?\\C:\\"] {
+            assert_eq!(hit(command, &scope).as_deref(), Some("C:\\"), "{command}");
+        }
+        assert!(hit("rm -rf /c/Windows", &scope).is_some_and(|target| target.to_lowercase().contains("windows")));
+        assert!(hit("rm -rf //c/Users/ada", &scope).is_some(), "a user's home from Git Bash");
+        // A deeper ordinary folder stays unprompted, as its explicit form does.
+        assert_eq!(hit("rm -rf /c/Users/ada/project/build", &scope), hit("rm -rf C:\\Users\\ada\\project\\build", &scope));
+        assert_eq!(hit("rm -rf /mnt/data/tmp", &unix()), None, "a multi-letter folder under /mnt is not a drive");
+    }
+
+    #[test]
+    fn nested_quotes_do_not_hide_the_target() {
+        let scope = unix();
+        assert!(hit("bash -c \"rm -rf '/'\"", &scope).is_some());
+        assert!(hit("sh -c 'bash -c \"rm -rf ~\"'", &scope).is_some());
+        assert!(hit("bash -lc \"cd / && rm -rf *\"", &scope).is_some());
+        let windows = windows();
+        assert!(hit("cmd /c \"rd /s /q \\\"C:\\Program Files\\\"\"", &windows).is_some_and(|t| t.to_lowercase().contains("program files")));
+        assert!(
+            hit("powershell -Command \"Remove-Item -Recurse -Force 'C:\\Program Files'\"", &windows)
+                .is_some_and(|t| t.to_lowercase().contains("program files")),
+            "a path with a space stays one target through the nested shell"
+        );
+    }
+
+    #[test]
+    fn backslashes_survive_quotes_and_wildcard_tails() {
+        let scope = windows();
+        assert!(hit("rd /s /q \"C:\\Users\\ada\\\"", &scope).is_some(), "a trailing separator before the closing quote");
+        assert!(hit("Remove-Item -Recurse \"C:\\Users\\ada\\*\"", &scope).is_some());
+        assert_eq!(hit("rm -rf C:\\Users\\ada\\*", &scope), hit("rm -rf C:/Users/ada/*", &scope));
     }
 }

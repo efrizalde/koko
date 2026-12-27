@@ -6427,6 +6427,18 @@ impl Orchestrator {
     }
 
     pub async fn respond_approval(&self, approval_id: ApprovalId, decision: ApprovalDecision) -> Result<ApprovalOutcome> {
+        self.respond_approval_from(approval_id, decision, true).await
+    }
+
+    /// Answer a card from a surface. `local` says the answer comes from this computer's own desktop
+    /// app; a card that must be confirmed locally (#746) refuses an approval from anywhere else.
+    pub async fn respond_approval_from(&self, approval_id: ApprovalId, decision: ApprovalDecision, local: bool) -> Result<ApprovalOutcome> {
+        if !local
+            && let Some((approval, false)) = self.inner.store.approval_get(approval_id)?
+            && let Some(refusal) = Self::local_confirm_refusal(&approval, &decision, false)
+        {
+            return Err(anyhow!(refusal));
+        }
         self.respond_approval_as(approval_id, decision, None).await
     }
 
@@ -6481,6 +6493,12 @@ impl Orchestrator {
             return Ok(ApprovalOutcome::AlreadySettled);
         }
         self.check_answer_floor(&approval)?;
+        // An agent answering for the person is never this computer's person (#746).
+        if answered_by.is_some()
+            && let Some(refusal) = Self::local_confirm_refusal(&approval, &decision, false)
+        {
+            return Err(anyhow!(refusal));
+        }
         let live =
             self.inner.sessions.lock().await.get(&approval.thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
         if self.approval_claimed_elsewhere(&live, approval_id).await {
@@ -10014,7 +10032,20 @@ impl Orchestrator {
                 // permission suggestions are dropped, its allow-always
                 // options are not presented, and the marker tells clients
                 // (and `respond_approval_as`) this card approves once only.
-                let (input, suggestions) = if plan_read { (plan_read_once_input(input), Vec::new()) } else { (input, suggestions) };
+                // A recursive delete of a root, system, home or workspace folder (#746) approves once too, and
+                // only on this computer: the marker drops the remembered grant and tells `respond_approval_from`
+                // to refuse an approval from a phone, another machine or an agent answering for the person.
+                let (input, suggestions) = if plan_read || catastrophic.is_some() {
+                    let mut input = plan_read_once_input(input);
+                    if catastrophic.is_some()
+                        && let Some(object) = input.as_object_mut()
+                    {
+                        object.insert(accounts::LOCAL_CONFIRM.into(), serde_json::Value::Bool(true));
+                    }
+                    (input, Vec::new())
+                } else {
+                    (input, suggestions)
+                };
                 let approval = ApprovalRequest {
                     id: Uuid::now_v7(),
                     thread_id,

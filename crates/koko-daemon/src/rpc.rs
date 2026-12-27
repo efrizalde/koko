@@ -3036,7 +3036,10 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             // are success, and the card's state reaches every surface as
             // the one `ApprovalResolved` event. Only a decision that could
             // not be delivered at all is an error.
-            let _ = state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
+            // Only this computer's own desktop app holds the bootstrap token: a card that must be
+            // confirmed locally (#746) refuses an approval from a phone or another machine.
+            let local = crate::auth::is_bootstrap(state, &ctx.principal);
+            let _ = state.orchestrator.respond_approval_from(p.approval_id, p.decision, local).await.map_err(bad)?;
             ok(Empty {})
         }
         RequestsProgress::NAME => {
