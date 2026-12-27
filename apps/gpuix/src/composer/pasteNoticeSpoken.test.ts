@@ -4,8 +4,11 @@ import {
   deliverPasteSpoken,
   finishPasteSpoken,
   offerPasteSpoken,
+  pasteKeepSpoken,
   pasteNoticeSpoken,
   pasteSpokenHead,
+  pasteSpokenIdentity,
+  pasteUploadSettledSpoken,
   releasePasteSpoken,
 } from './pasteNoticeSpoken.ts'
 
@@ -18,6 +21,54 @@ describe('paste notice spoken lines', () => {
     expect(pasteNoticeSpoken({ kind: 'kept', token: '@pasted1' })).toBe('Kept @pasted1 as a file.')
     expect(pasteNoticeSpoken({ kind: 'removed', token: '@pasted1' })).toBe('Removed @pasted1.')
     expect(pasteNoticeSpoken({ kind: 'restored' })).toBe('Pasted text is back inline.')
+  })
+})
+
+describe('paste spoken identity', () => {
+  test('two panes on the same project draft and free draft stay independent', () => {
+    const a = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'project:p1', projectId: 'p1' })
+    const b = pasteSpokenIdentity({ paneId: 'pane-b', draftKey: 'project:p1', projectId: 'p1' })
+    expect(a).not.toBe(b)
+    offerPasteSpoken(a, { kind: 'kept', token: '@pasted1' })
+    expect(pasteSpokenHead(b)).toBeNull()
+    const head = pasteSpokenHead(a)!
+    claimPasteSpoken(head.id, 'announcer-a'); deliverPasteSpoken(head.id, 'announcer-a'); finishPasteSpoken(head.id, 'announcer-a')
+    expect(pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'project:free' }))
+      .not.toBe(pasteSpokenIdentity({ paneId: 'pane-b', draftKey: 'project:free' }))
+  })
+
+  test('a draft machine switch and a thread move keep the same queue', () => {
+    // Identity carries no machine: the builder result is the same before and after either switch.
+    const draft = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'project:p1', projectId: 'p1' })
+    offerPasteSpoken(draft, { kind: 'restored' })
+    expect(pasteSpokenHead(pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'project:p1', projectId: 'p1' }))?.line)
+      .toBe('Pasted text is back inline.')
+    const head = pasteSpokenHead(draft)!
+    claimPasteSpoken(head.id, 'announcer'); deliverPasteSpoken(head.id, 'announcer'); finishPasteSpoken(head.id, 'announcer')
+    const thread = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t1', threadId: 't1', projectId: 'p1' })
+    offerPasteSpoken(thread, { kind: 'restored' })
+    expect(pasteSpokenHead(pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t1', threadId: 't1', projectId: 'p1' }))).not.toBeNull()
+    const moved = pasteSpokenHead(thread)!
+    claimPasteSpoken(moved.id, 'announcer'); deliverPasteSpoken(moved.id, 'announcer'); finishPasteSpoken(moved.id, 'announcer')
+  })
+})
+
+describe('keep during upload', () => {
+  test('keep then fail speaks restored, never kept; keep then succeed speaks kept', () => {
+    expect(pasteKeepSpoken(true, '@pasted1')).toBeNull()
+    expect(pasteUploadSettledSpoken({ ok: false, cancelled: false, kept: true, token: '@pasted1', bytes: 4096 }))
+      .toEqual({ kind: 'restored' })
+    expect(pasteKeepSpoken(true, '@pasted1')).toBeNull()
+    expect(pasteUploadSettledSpoken({ ok: true, cancelled: false, kept: true, token: '@pasted1', bytes: 4096 }))
+      .toEqual({ kind: 'kept', token: '@pasted1' })
+  })
+
+  test('attached waits for the upload, and a cancelled paste speaks nothing more', () => {
+    expect(pasteUploadSettledSpoken({ ok: true, cancelled: false, kept: false, token: '@pasted1', bytes: 4096 }))
+      .toEqual({ kind: 'attached', token: '@pasted1', bytes: 4096 })
+    expect(pasteUploadSettledSpoken({ ok: true, cancelled: true, kept: false, token: '@pasted1', bytes: 4096 })).toBeNull()
+    expect(pasteUploadSettledSpoken({ ok: false, cancelled: true, kept: false, token: '@pasted1', bytes: 4096 })).toBeNull()
+    expect(pasteKeepSpoken(false, '@pasted1')).toEqual({ kind: 'kept', token: '@pasted1' })
   })
 })
 

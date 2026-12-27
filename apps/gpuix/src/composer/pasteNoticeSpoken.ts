@@ -12,6 +12,28 @@ export type PasteNoticeEvent =
   | { kind: 'inline' | 'kept' | 'removed'; token: string }
   | { kind: 'restored' }
 
+/** One composer's spoken queue: pane plus draft or thread. Machine is left out on
+ * purpose, so a draft machine switch and a thread move keep the same queue and a
+ * line offered before either still lands in that composer, while two panes holding
+ * drafts for the same project, or two free drafts, stay independent. */
+export function pasteSpokenIdentity(input: { paneId: string; draftKey: string; threadId?: string; projectId?: string }): string {
+  return JSON.stringify([input.paneId, input.draftKey, input.threadId ?? '', input.projectId ?? ''])
+}
+
+/** Keep file pressed: while the upload still runs the kept result is held, so a
+ * failure can restore the text inline without a kept line to take back. */
+export function pasteKeepSpoken(pending: boolean, token: string): PasteNoticeEvent | null {
+  return pending ? null : { kind: 'kept', token }
+}
+
+/** The upload settled: the first moment attached or kept is true. A cancelled
+ * paste (inline or removed mid-upload) already spoke its own result. */
+export function pasteUploadSettledSpoken(input: { ok: boolean; cancelled: boolean; kept: boolean; token: string; bytes: number }): PasteNoticeEvent | null {
+  if (input.cancelled) return null
+  if (!input.ok) return { kind: 'restored' }
+  return input.kept ? { kind: 'kept', token: input.token } : { kind: 'attached', token: input.token, bytes: input.bytes }
+}
+
 export function pasteNoticeSpoken(event: PasteNoticeEvent): string {
   switch (event.kind) {
     case 'attached':

@@ -156,7 +156,7 @@ import { uploadMediaType } from '../../../packages/koko-client/src/mediaTypes.ts
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
 import { pastedTextName, restorePastedText, scanLargePaste, withPasteToken, type LargePaste, type PasteTokenEdit } from './composer/largePaste.ts'
 import { PasteNotice, PasteNoticeAnnouncer } from './composer/PasteNotice.tsx'
-import { offerPasteSpoken } from './composer/pasteNoticeSpoken.ts'
+import { offerPasteSpoken, pasteKeepSpoken, pasteSpokenIdentity, pasteUploadSettledSpoken } from './composer/pasteNoticeSpoken.ts'
 import { BranchNotice } from './composer/BranchNotice.tsx'
 import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
@@ -1221,11 +1221,14 @@ export function ComposerView(input: ComposerViewProps) {
   // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
   type Notice = { paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit }
   const [pasteNotices, setPasteNotices] = useState<Notice[]>([])
-  // Spoken paste results wait for this exact composer: pane, thread or project, and the
-  // thread's machine. A draft keeps its identity across a machine switch, so its line follows.
-  const pasteIdentity = JSON.stringify([props.draftKey, props.currentThreadId ?? '', props.projectId ?? '', props.thread?.machineId ?? (props.currentThreadId ? getPane(pane.id)?.machineId ?? '' : '')])
+  // Spoken paste results wait for this exact composer: pane plus draft or thread, with no
+  // machine in the identity, so a draft machine switch and a thread move keep the queue.
+  const pasteIdentity = pasteSpokenIdentity({ paneId: pane.id, draftKey: input.draftKey, threadId: props.currentThreadId, projectId: props.projectId })
   const dismissPaste = (hash: string) => setPasteNotices(list => list.filter(n => n.hash !== hash))
   const cancelledPastes = useRef(new Set<string>())
+  // Keep file pressed while its upload still runs: the kept line waits for the upload,
+  // so a failure restores the text inline with no kept result to reverse.
+  const keptPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   const chatHidden = useChatHidden()
@@ -2288,20 +2291,22 @@ export function ComposerView(input: ComposerViewProps) {
     setUploading((n) => n + 1)
     setError(null)
     setPasteNotices(list => [...list, { paste, name, hash, edit: placed.edit }])
-    offerPasteSpoken(pasteIdentity, { kind: 'attached', token: `@${label}`, bytes: paste.bytes })
     const machine = uploadTo
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
       if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label }])
+      const settled = pasteUploadSettledSpoken({ ok: true, cancelled: cancelledPastes.current.has(hash), kept: keptPastes.current.has(hash), token: `@${label}`, bytes: paste.bytes })
+      if (settled) offerPasteSpoken(pasteIdentity, settled)
     } catch (e) {
       if (!cancelledPastes.current.has(hash)) {
         setError(problemLine(e, { action: 'attach the pasted text' }))
         dismissPaste(hash)
         setText((current) => restorePastedText(current, paste, placed.edit))
-        offerPasteSpoken(pasteIdentity, { kind: 'restored' })
+        const settled = pasteUploadSettledSpoken({ ok: false, cancelled: false, kept: keptPastes.current.has(hash), token: `@${label}`, bytes: paste.bytes })
+        if (settled) offerPasteSpoken(pasteIdentity, settled)
       }
-    } finally { pendingUploads.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
+    } finally { pendingUploads.current.delete(hash); cancelledPastes.current.delete(hash); keptPastes.current.delete(hash); setUploading((n) => n - 1) }
   }
 
   /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
@@ -2863,7 +2868,7 @@ export function ComposerView(input: ComposerViewProps) {
               {notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
                 onPreview={file ? () => setTextPreviewId(file.id) : undefined}
                 onInline={() => finishPaste(notice, true)}
-                onKeep={() => { dismissPaste(notice.hash); offerPasteSpoken(pasteIdentity, { kind: 'kept', token: notice.edit.token }); focusEditor() }}
+                onKeep={() => { dismissPaste(notice.hash); const kept = pasteKeepSpoken(pendingUploads.current.has(notice.hash), notice.edit.token); if (kept) offerPasteSpoken(pasteIdentity, kept); else keptPastes.current.add(notice.hash); focusEditor() }}
                 onRemove={() => finishPaste(notice, false)} />)}
               {attachmentTray}
             </div>
