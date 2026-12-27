@@ -18,6 +18,7 @@ import { canFactoryReset } from '../shell/factoryResetRun.ts'
 import { useResource } from './resource.ts'
 import { InlineSkeleton, SKELETON_FADE, SkeletonBar } from './skeletons.tsx'
 import { commandHistorySpoken } from './commandHistorySpoken.ts'
+import { StorageWorktrees } from './StorageWorktrees.tsx'
 
 /** Below this the daemon reports nothing to reclaim (`NOTHING_TO_RECLAIM_BYTES`). */
 const NOTHING_TO_RECLAIM = 32 * 1024 * 1024
@@ -202,7 +203,7 @@ export function Storage() {
       () => setStats((current) => current && { ...current, reclaim: { state: 'failed', message: '' } }),
     ).finally(() => { setStarting(false); refresh() })
   }
-  return <><StorageView stats={stats} error={!!error} loading={loading} starting={starting} onReclaim={start} /><CommandHistory />{canFactoryReset() && <FactoryReset />}</>
+  return <><StorageView stats={stats} error={!!error} loading={loading} starting={starting} onReclaim={start} /><StorageWorktrees /><CommandHistory />{canFactoryReset() && <FactoryReset />}</>
 }
 
 /** The page for given numbers; `storage.fixture.tsx` renders each state with it. */
