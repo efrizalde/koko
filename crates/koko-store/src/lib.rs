@@ -2428,6 +2428,20 @@ impl Store {
         })
     }
 
+    /// Whether any turn of the thread linked a pull request. Read once per thread: callers cache
+    /// the answer (`pull_linked:` meta), so a long monitor thread's log is scanned at most once.
+    pub fn thread_linked_pull_request(&self, thread_id: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT 1 FROM events WHERE thread_id=?1 AND kind='pull_request_linked' LIMIT 1",
+                [thread_id.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+        })
+    }
+
     /// The thread's latest turn, for an event written between turns.
     pub fn latest_turn_id(&self, thread_id: ThreadId) -> Result<Option<TurnId>> {
         self.with(|c| {

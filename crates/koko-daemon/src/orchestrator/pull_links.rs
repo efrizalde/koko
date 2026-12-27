@@ -415,6 +415,23 @@ impl Orchestrator {
         self.record_pull_link(thread_id, turn_id, created, &mut linked);
     }
 
+    /// A thread that links a pull request now follows one (#492): a scheduled check stops settling it
+    /// quietly, and a check that already did (its own link lands after the turn ended) lifts it back out.
+    pub(super) fn pull_request_linked_to(&self, thread_id: ThreadId) {
+        let store = &self.inner.store;
+        if let Err(error) = store.meta_set(&format!("{}{thread_id}", super::schedules::PULL_LINKED_PREFIX), "1") {
+            tracing::warn!(%thread_id, %error, "could not record the pull request link");
+        }
+        let lifted = match store.meta_get(&format!("quiet_settled:{thread_id}")) {
+            Ok(Some(_)) => self.lift_quiet_settle(thread_id),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = lifted {
+            tracing::warn!(%thread_id, %error, "could not lift a quiet scheduled check");
+        }
+    }
+
     /// One event per pull request per turn: a push after `gh pr create` keeps the "created" link.
     fn record_pull_link(&self, thread_id: ThreadId, turn_id: TurnId, link: PullRequestLink, linked: &mut Vec<PullRequestLink>) {
         let key = |l: &PullRequestLink| (l.owner.to_ascii_lowercase(), l.repo.to_ascii_lowercase(), l.number);
@@ -422,7 +439,10 @@ impl Orchestrator {
             return;
         }
         match self.emit(thread_id, Some(turn_id), EventPayload::PullRequestLinked { link: link.clone() }) {
-            Ok(_) => linked.push(link),
+            Ok(_) => {
+                linked.push(link);
+                self.pull_request_linked_to(thread_id);
+            }
             Err(error) => tracing::warn!(%thread_id, %error, "could not link the pull request"),
         }
     }

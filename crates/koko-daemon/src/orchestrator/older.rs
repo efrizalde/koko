@@ -171,6 +171,11 @@ impl Orchestrator {
         Ok(moves.len())
     }
 
+    /// Take a quietly settled thread back out of Settled, spending that check's quiet settle.
+    pub(super) fn lift_quiet_settle(&self, thread_id: ThreadId) -> Result<()> {
+        self.apply_moves(&[(thread_id, None)]).map(drop)
+    }
+
     /// Change a thread's Older columns with `write` and publish the row. Its place in the list says when it last
     /// changed (`updated_at`), so a move that the person did not ask for keeps that time.
     fn publish_older(&self, thread_id: ThreadId, write: impl FnOnce(&koko_store::Store) -> Result<()>) -> Result<Thread> {

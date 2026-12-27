@@ -2453,9 +2453,11 @@ impl Orchestrator {
             return Ok(false);
         }
         let Some(thread) = store.thread_get(thread_id)? else { return Ok(false) };
-        // Safeguards: a pinned or opted-out thread stays put, as does one that is not a plain
-        // top-level thread or is already archived or failed.
+        // Safeguards: a pinned, snoozed or opted-out thread stays put, as does one that is not a
+        // plain top-level thread or is already archived or failed.
         if thread.pinned
+            || thread.snoozed_until.is_some()
+            || thread.snoozed_indefinitely
             || thread.keep_out_of_older
             || thread.parent_thread_id.is_some()
             || thread.subagent.is_some()
@@ -2482,6 +2484,10 @@ impl Orchestrator {
         if waiting {
             return Ok(false);
         }
+        // A thread that follows a pull request it opened or pushed to stays put (#492).
+        if self.thread_follows_pull_request(thread_id)? {
+            return Ok(false);
+        }
         if turn_has_reply(&store.turn_reply_events(thread_id, turn_id)?) {
             return Ok(false);
         }
@@ -2494,6 +2500,19 @@ impl Orchestrator {
             store.meta_set(&format!("quiet_restore:{thread_id}"), &format!("{before}|{}", now.timestamp_millis()))?;
         }
         Ok(true)
+    }
+
+    /// Whether the thread linked a pull request in any turn (`pull_links.rs`), cached under
+    /// `pull_linked:` so the event log is read at most once per thread; a new link sets it.
+    pub(super) fn thread_follows_pull_request(&self, thread_id: ThreadId) -> Result<bool> {
+        let store = &self.inner.store;
+        let key = format!("{PULL_LINKED_PREFIX}{thread_id}");
+        if let Some(known) = store.meta_get(&key)? {
+            return Ok(known == "1");
+        }
+        let linked = store.thread_linked_pull_request(thread_id)?;
+        store.meta_set(&key, if linked { "1" } else { "0" })?;
+        Ok(linked)
     }
 
     /// Follow the turn `message_id` starts, so the run records how it ended.
@@ -2995,6 +3014,8 @@ const FRESH_SUFFIX: &str = ":fresh";
 /// `meta` keys that follow a run's turn: its message id, then its turn id, to the run id.
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
+/// `pull_linked:<thread>`: "1" once the thread linked a pull request, "0" when a read found none.
+pub(super) const PULL_LINKED_PREFIX: &str = "pull_linked:";
 const RESTART_REASON: &str = "Koko stopped before this run started. It was not rerun, and the next run is on schedule.";
 /// A run whose check or script may already have done work when Koko stopped: never rerun, and say why.
 const COMMAND_RESTART_REASON: &str =
