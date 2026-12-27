@@ -24,10 +24,22 @@ test("a pending next-turn pick shows current and next distinctly (#496)", () => 
   // Older daemons report no flag: only an armed harness switch shows.
   assert.equal(pendingNextTurn(current, { target: pick }), null);
   assert.equal(pendingNextTurn(current, { target }), target);
-  assert.equal(
-    pendingNextTurnLabel(current, pick),
-    "Next message: Claude Code · work (sonnet · low). Current: Claude Code (opus · high).",
-  );
+});
+
+test("the pending line names only what changes, never a raw id", () => {
+  const names = {
+    account: (provider) => ({ default: "CLI account", "acct-1": "Work" })[provider.instance],
+    model: (model) => ({ opus: "Opus 5.5", sonnet: "Sonnet 5.5" })[model],
+    effort: (effort) => ({ low: "Low", high: "High" })[effort],
+  };
+  const current = { ...thread, model: "opus", effort: "high" };
+  const label = (pick) => pendingNextTurnLabel(current, { provider: current.provider, model: "opus", effort: "high", ...pick }, names);
+  const work = { kind: "claude-code", instance: "acct-1" };
+  assert.equal(label({ model: "sonnet" }), "Next message: Opus 5.5 → Sonnet 5.5");
+  assert.equal(label({ effort: "low" }), "Next message: effort High → Low");
+  assert.equal(label({ model: "sonnet", effort: "low" }), "Next message: Opus 5.5 · High → Sonnet 5.5 · Low");
+  assert.equal(label({ provider: work }), "Next message: CLI account → Work");
+  assert.equal(label({ provider: work, model: "sonnet" }), "Next message: Opus 5.5 → Sonnet 5.5, CLI account → Work");
 });
 
 test("the switch record parses only with a summary, and details name its source", () => {

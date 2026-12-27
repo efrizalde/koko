@@ -27,7 +27,7 @@ export function ForkedRow({ block }: { block: Extract<Block, { kind: "forked" }>
   );
 }
 
-const effortName = (effort: string) => (effort === "xhigh" ? "X-High" : effort.charAt(0).toUpperCase() + effort.slice(1));
+export const effortName = (effort: string) => (effort === "xhigh" ? "X-High" : effort.charAt(0).toUpperCase() + effort.slice(1));
 
 export function SettingsChangedRow({ block, threadId }: { block: Extract<Block, { kind: "settings_changed" }>; threadId: string }) {
   const providers = useProviders(threadProviderMachine(useThreadConnection(threadId)));

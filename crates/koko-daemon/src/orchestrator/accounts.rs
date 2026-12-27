@@ -585,6 +585,8 @@ impl Orchestrator {
         // The account the Pal names, when it names one.
         let pal_account = pal.as_ref().map(|pal| pal.provider.instance.clone()).filter(|instance| instance != "default");
         let override_id = self.inner.store.meta_get(&format!("account_override:{}", thread.id))?.filter(|s| !s.is_empty());
+        // Only a person's own pick can be pending or canceled: a Pal's model is its setting.
+        let picked = if pal.is_none() { stored.clone() } else { None };
         let mut target = pal.or(stored).unwrap_or(SessionTarget {
             provider: thread.provider.clone(),
             model: thread.model.clone(),
@@ -597,8 +599,10 @@ impl Orchestrator {
         target.provider.instance = crate::provider_accounts::resolve(&provider, Some(&project.path), chosen.as_deref());
         // A stored pick that differs from what the thread runs is the pending
         // next-turn choice (#496). An account that only follows defaults, or a
-        // pick the thread already runs (aliases included), is not pending.
-        let pending_next_turn = has_stored && self.target_differs(&thread, &target).unwrap_or(false);
+        // pick the thread already runs (aliases included), is not pending: the
+        // pick must differ both as chosen and once its account is resolved.
+        let pending_next_turn =
+            picked.is_some_and(|picked| [&picked, &target].into_iter().all(|pick| self.target_differs(&thread, pick).unwrap_or(false)));
         let armed_switch_id = if has_stored { self.armed_switch_id(&thread, Some(&target)) } else { None };
         // An account that is not on this machine is reported, not an error: the thread offers another.
         let account_unavailable = self.unavailable_reason(&target.provider).is_some();

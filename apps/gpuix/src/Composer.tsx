@@ -435,7 +435,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch threadId={threadId} machineId={thread.machineId} armedSwitchId={target?.armed_switch_id} thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
+      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch threadId={threadId} machineId={thread.machineId} armedSwitchId={target?.armed_switch_id} thread={thread} target={armed} accounts={accounts} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />

@@ -9,7 +9,9 @@
 // slow previous harness reads as work, not a stuck send.
 import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { armedHarnessSwitchLabel, harnessSwitchExecuting, harnessSwitchProgressLabel, pendingNextTurnLabel } from '../../../../packages/koko-client/src/harnessSwitch.ts'
-import type { SessionTarget, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import type { AccountSummary, SessionTarget, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { formatEffort } from '@/lib/format'
+import { accountDisplayName, accountFor } from '@/lib/accounts'
 import { Button } from '../kit/Button.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
@@ -27,15 +29,18 @@ import {
   succeedArmedSwitchCancel,
   unmountArmedSwitch,
 } from './armedSwitchSpoken.ts'
+import { modelNameIn, threadModels } from './modelName.ts'
 import { usePendingSends } from './pending.ts'
+import { useComposer } from './store.ts'
 import { TrayFrame } from './Tray.tsx'
 
-export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target, onCancel }: {
+export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target, accounts, onCancel }: {
   threadId: ThreadId
   machineId?: string
   armedSwitchId?: string | null
   thread: Pick<Thread, 'provider' | 'model' | 'effort'>
   target: SessionTarget
+  accounts: readonly AccountSummary[]
   onCancel: () => Promise<void>
 }) {
   const t = useTheme()
@@ -44,6 +49,7 @@ export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target
   const identity = armedSwitchIdentity(thread, target, armedSwitchId)
   const state = useSyncExternalStore(subscribeArmedSwitch, () => getArmedSwitchState(scope))
   const harnessSwitch = target.provider.kind !== thread.provider.kind
+  const models = useComposer((d) => threadModels(d, threadId, target.provider, machineId))
   const pending = usePendingSends(threadId)
   const executing = harnessSwitch && harnessSwitchExecuting(pending)
   const executingSend = executing ? pending.find((send) => send.state === 'sending')?.id ?? null : null
@@ -70,7 +76,11 @@ export function ArmedSwitch({ threadId, machineId, armedSwitchId, thread, target
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexGrow: 1, paddingLeft: 4, paddingRight: 2, minHeight: 28 }}>
         <ProviderMark kind={target.provider.kind} size={13} />
         <Label color={!executing && error ? t.red : t.textSecondary} size={12.5} lineHeight={17} truncate style={{ flexGrow: 1, minWidth: 0 }}>
-          {executing ? harnessSwitchProgressLabel(target) : error || (harnessSwitch ? armedHarnessSwitchLabel(thread, target) : pendingNextTurnLabel(thread, target))}
+          {executing ? harnessSwitchProgressLabel(target) : error || (harnessSwitch ? armedHarnessSwitchLabel(thread, target) : pendingNextTurnLabel(thread, target, {
+            account: ({ kind, instance }) => accountDisplayName(instance, accountFor(accounts, kind, instance)?.name),
+            model: (model) => modelNameIn(models, model),
+            effort: formatEffort,
+          }))}
         </Label>
         <div testId="armed-switch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {executing ? (
