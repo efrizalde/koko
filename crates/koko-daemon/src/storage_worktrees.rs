@@ -163,7 +163,7 @@ async fn check(state: &AppState, candidate: &Candidate) -> (WorktreeHealth, Vec<
         let names = state.settings.get().cleanup_for(&candidate.project_id.to_string()).folders();
         let parts = components(thread, &candidate.path);
         let outside = tokio::task::spawn_blocking(move || {
-            parts.iter().any(|part| crate::settle::build_output::ignored_outside_build_output_excluding(&part.path, &names, &part.excluded))
+            parts.iter().any(|part| crate::settle::build_output::ignored_outside_build_output(&part.path, &names, &part.excluded))
         })
         .await
         .unwrap_or(true);

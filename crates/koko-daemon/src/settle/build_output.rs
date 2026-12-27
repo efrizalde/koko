@@ -364,13 +364,8 @@ fn volume_free(path: &Path) -> Option<u64> {
 
 /// Whether `root` holds git-ignored files outside the build output cleaning would remove (a local `.env`, a
 /// scratch folder). Those would go with the worktree, so bulk free-up keeps it. When git can't answer, it does.
-pub fn ignored_outside_build_output(root: &Path, names: &[String]) -> bool {
-    ignored_outside_build_output_excluding(root, names, &[])
-}
-
-/// As `ignored_outside_build_output`, ignoring `excluded` folders below
-/// `root`: a group container's nested members answer for themselves.
-pub fn ignored_outside_build_output_excluding(root: &Path, names: &[String], excluded: &[String]) -> bool {
+/// `excluded` folders below `root` are ignored: a group container's nested members answer for themselves.
+pub fn ignored_outside_build_output(root: &Path, names: &[String], excluded: &[String]) -> bool {
     let mut args: Vec<String> = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--", "."]
         .iter()
         .map(|arg| arg.to_string())
@@ -466,9 +461,9 @@ mod tests {
         let dir = repo();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let names: Vec<String> = ["target", "node_modules"].map(String::from).to_vec();
-        assert!(!ignored_outside_build_output(&root, &names), "only ignored build output");
+        assert!(!ignored_outside_build_output(&root, &names, &[]), "only ignored build output");
         std::fs::write(root.join(".env"), "local").unwrap();
-        assert!(ignored_outside_build_output(&root, &names), "a local settings file is not build output");
+        assert!(ignored_outside_build_output(&root, &names, &[]), "a local settings file is not build output");
     }
 
     #[test]
@@ -485,8 +480,8 @@ mod tests {
         let root = std::fs::canonicalize(root).unwrap();
         let names = vec!["node_modules".to_string()];
         let excluded = vec!["api".to_string()];
-        assert!(ignored_outside_build_output(&root, &names), "the nested folder counts without the exclusion");
-        assert!(!ignored_outside_build_output_excluding(&root, &names, &excluded));
+        assert!(ignored_outside_build_output(&root, &names, &[]), "the nested folder counts without the exclusion");
+        assert!(!ignored_outside_build_output(&root, &names, &excluded));
         let cleaned = clean_excluding(&root, &names, &excluded);
         assert_eq!(cleaned.removed.iter().map(|folder| folder.path.as_str()).collect::<Vec<_>>(), vec!["node_modules"]);
         assert!(root.join("api/node_modules/pkg/index.js").exists(), "the excluded folder is untouched");
