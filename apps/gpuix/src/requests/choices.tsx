@@ -12,7 +12,7 @@ import { agentName, forwardsDeclineReason, stepHighlight, type Part } from './mo
 import { getPals } from '../pals/store.ts'
 import { palForThread } from '../../../../packages/koko-client/src/pals.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { getCardUi, patchCardUi, registerCardKeys, releaseCardUi, retainCardUi, setCardStart, useCardUi } from './ui.ts'
+import { getCardUi, patchCardUi, registerCardKeys, releaseCardUi, retainCardUi, setCardStart, settleCardUi, useCardUi } from './ui.ts'
 
 export interface Choice {
   label: string | Part[]
@@ -76,7 +76,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     patchCardUi(approval.id, { sending: index, highlight: index, error: '' })
     void Promise.resolve()
       .then(() => row.run?.())
-      .then(() => patchCardUi(approval.id, { sending: null }), (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
+      .then(() => { patchCardUi(approval.id, { sending: null }); settleCardUi(approval.id) }, (e) => patchCardUi(approval.id, { sending: null, error: actionFailed(e) }))
     return true
   }
 
@@ -108,7 +108,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
   const sendNote = async () => {
     keyboardAnswer()
     patchCardUi(approval.id, { sending: choices.length - 1, error: '', note: false })
-    try { await declineWithNote(approval, note) } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }) }
+    try { await declineWithNote(approval, note); settleCardUi(approval.id) } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }) }
   }
 
   return { ui, note, setNote, choose, onKey, sendNote }

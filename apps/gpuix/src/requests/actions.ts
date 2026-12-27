@@ -14,7 +14,7 @@ import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
 import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { getCardUi, patchCardUi } from './ui.ts'
+import { getCardUi, patchCardUi, settleCardUi } from './ui.ts'
 
 /** The daemon's summoned cards (sign-in, password prompt, macOS permission): each draws and routes its own rows. */
 export const SUMMONED_TOOLS: ReadonlySet<string> = new Set([LOGIN_REQUEST_TOOL, PROMPT_REQUEST_TOOL, PERMISSION_REQUEST_TOOL])
@@ -48,6 +48,7 @@ async function send(approval: ApprovalRequest, decision: ApprovalDecision, row: 
   patchCardUi(approval.id, { sending: row, error: '', note: false })
   try {
     await respondApproval(approval.id, decision)
+    settleCardUi(approval.id)
     then?.()
   } catch (e) {
     patchCardUi(approval.id, { sending: null, error: SEND_ERROR })

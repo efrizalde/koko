@@ -84,7 +84,7 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
     offerPromptRequestNotice(approval.id, `expand:${instance}`, next ? 'Showing all lines.' : 'Showing less.')
   }
   const command = input.command ? <CodeWell command={input.command} expanded={expanded} onToggle={toggleCommand} /> : null
-  if (hostKey) return <HostKeyCard approval={approval} input={input} threadId={threadId} header={header} command={command} announcer={announcer} />
+  if (hostKey) return <HostKeyCard approval={approval} input={input} threadId={threadId} header={header} command={command} announcer={announcer} error={error} />
   return (
     <CardShell testId="prompt-panel" stealFocus={false}>
       {announcer}
@@ -184,41 +184,40 @@ function PromptField({ approval, input, busyAction, error }: { approval: Approva
 }
 
 /** "Trust this server?": the fingerprint in a well and two rows, none highlighted. Trusting a host takes a digit or a click. */
-function HostKeyCard({ approval, input, threadId, header, command, announcer }: { approval: ApprovalRequest; input: PromptRequestInput; threadId: ThreadId; header: React.ReactNode; command: React.ReactNode; announcer: React.ReactNode }) {
-  const answer = (confirmed: boolean) => respondApproval(approval.id, { decision: 'submit', response: { confirmed } })
+function HostKeyCard({ approval, input, threadId, header, command, announcer, error }: { approval: ApprovalRequest; input: PromptRequestInput; threadId: ThreadId; header: React.ReactNode; command: React.ReactNode; announcer: React.ReactNode; error: string }) {
+  // The rows' shared state claims the press across panes and while no
+  // pane shows the card. The answer itself mirrors that claim into the
+  // spoken store, not an effect watching the rows: the sole pane leaving
+  // mid-send unmounts every effect, and the busy line, the failure, and
+  // the landed forget must still land while away. The fingerprint never
+  // enters the model.
+  const answer = async (confirmed: boolean, label: string) => {
+    offerPromptRequestBusy(approval.id, { kind: confirmed ? 'trust' : 'refuse', line: `Sending your choice: ${label}.` })
+    try {
+      await respondApproval(approval.id, { decision: 'submit', response: { confirmed } })
+      forgetPromptRequestSpoken(approval.id)
+    } catch (e) {
+      offerPromptRequestError(approval.id, actionFailed(e))
+      throw e
+    }
+  }
   const choices: Choice[] = [
-    { label: 'Trust and connect', testId: 'hostkey-trust', run: () => answer(true) },
-    { label: 'Don’t connect', testId: 'hostkey-refuse', run: () => answer(false) },
+    { label: 'Trust and connect', testId: 'hostkey-trust', run: () => answer(true, 'Trust and connect') },
+    { label: 'Don’t connect', testId: 'hostkey-refuse', run: () => answer(false, 'Don’t connect') },
   ]
   const state = useChoices(approval, threadId, choices, { initial: null, enterInert: true, onEscape: () => true })
-  const { sending, error, highlight } = state.ui
-  const previous = useRef({ sending, highlight })
-  // The rows' shared state already claims the press across panes. Mirror
-  // it into the spoken store: the busy line names the choice pressed,
-  // the failure speaks word for word, and a landed answer forgets the
-  // entry. The fingerprint never enters the model.
+  const { sending, highlight } = state.ui
+  const previousHighlight = useRef(highlight)
   useEffect(() => {
-    const was = previous.current
-    previous.current = { sending, highlight }
-    if (sending !== null && was.sending !== sending) {
-      const choice = choices[sending]
-      if (choice) offerPromptRequestBusy(approval.id, {
-        kind: sending === 0 ? 'trust' : 'refuse',
-        line: `Sending your choice: ${choice.label}.`,
-      })
-    } else if (sending === null && was.sending !== null && !error) {
-      forgetPromptRequestSpoken(approval.id)
-    }
-    if (highlight >= 0 && highlight !== was.highlight && sending === null) {
+    const was = previousHighlight.current
+    previousHighlight.current = highlight
+    if (highlight >= 0 && highlight !== was && sending === null) {
       const choice = choices[highlight]
       if (choice) offerPromptRequestNotice(approval.id, 'highlight', `${choice.label} highlighted.`)
     }
     // choices is rebuilt each render with the same labels.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [approval.id, sending, error, highlight])
-  useEffect(() => {
-    if (error) offerPromptRequestError(approval.id, error)
-  }, [approval.id, error])
+  }, [approval.id, sending, highlight])
   return (
     <CardShell testId="prompt-panel" onKey={(e) => (/^[1-9]$/.test(e.key ?? '') || e.key === 'enter' ? state.onKey(e.key!) : false)}>
       {announcer}
@@ -231,7 +230,7 @@ function HostKeyCard({ approval, input, threadId, header, command, announcer }: 
       ]} />
       <ChoiceRows approval={approval} title="Trust this server?" choices={choices} state={state} sendingLive={false} />
       <Hints
-        error={state.ui.error}
+        error={state.ui.error || error}
         left={state.ui.sending !== null ? <HintText>Sending your choice…</HintText> : <><Kbd keys={['1']} /><HintText>or</HintText><Kbd keys={['2']} /><HintText>to choose</HintText><HintText>·</HintText><Kbd keys={['↵']} /><HintText>is off for this choice</HintText></>}
       />
     </CardShell>

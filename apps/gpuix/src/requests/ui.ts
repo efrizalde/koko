@@ -1,7 +1,10 @@
 // The interaction state of a card on screen: the highlighted row, whether the decline note is open, the choice in
 // flight and its error. Module state, because digits and arrows also arrive from the composer (`Composer.tsx`), which is
 // not a child of the card. Keyed by approval id and held by every pane showing it: one pane leaving never resets the
-// sending row, highlight, or failure the remaining pane still shows. The entry goes when the last pane leaves.
+// sending row, highlight, or failure the remaining pane still shows. The entry goes when the last pane leaves, unless a
+// press is still in flight: the sole pane leaving mid-send keeps the claim, so returning before the answer lands shows
+// the sending row again instead of live rows that could answer twice. A failure landing while away stays for the return;
+// a landed answer drops the entry when no pane is showing it, or on the last leave when one is (`settleCardUi`).
 import { useSyncExternalStore } from 'react'
 
 export interface CardUi {
@@ -17,6 +20,8 @@ export interface CardUi {
 
 const IDLE: CardUi = { highlight: 0, note: false, sending: null, error: '', expanded: false }
 const cards = new Map<string, CardUi>()
+/** Answers that landed while a pane still shows the sending row: the entry drops on the last leave, not mid-send. */
+const landed = new Set<string>()
 const listeners = new Set<() => void>()
 
 /** A card's starting state when it differs from `IDLE` (a default answer highlighted first, or none at all). Stable objects, so
@@ -30,23 +35,37 @@ export function setCardStart(id: string, start: Partial<CardUi>) {
 export const getCardUi = (id: string): CardUi => cards.get(id) ?? starts.get(id) ?? IDLE
 
 export function patchCardUi(id: string, patch: Partial<CardUi>) {
+  if (patch.sending != null) landed.delete(id)
   cards.set(id, { ...getCardUi(id), ...patch })
   for (const listener of listeners) listener()
 }
 
-/** Panes showing one card. Its shared state goes only when the last pane leaves. */
+/** Panes showing one card. Its shared state goes only when the last pane leaves, and never while a press is in flight. */
 const mounts = new Map<string, number>()
 export function retainCardUi(id: string) {
   mounts.set(id, (mounts.get(id) ?? 0) + 1)
 }
 export function releaseCardUi(id: string) {
   const left = (mounts.get(id) ?? 1) - 1
-  if (left > 0) mounts.set(id, left)
+  if (left > 0) { mounts.set(id, left); return }
+  mounts.delete(id)
+  if (getCardUi(id).sending === null || landed.has(id)) forgetCardUi(id)
+}
+
+/**
+ * The answer landed. No pane showing the card: drop the retained claim
+ * now, since the card will not come back. A pane still showing it keeps
+ * its sending row until the last leave, so the rows never flash live
+ * over a landed answer.
+ */
+export function settleCardUi(id: string) {
+  if (mounts.has(id)) landed.add(id)
   else forgetCardUi(id)
 }
 
 export function forgetCardUi(id: string) {
   mounts.delete(id)
+  landed.delete(id)
   starts.delete(id)
   if (cards.delete(id)) for (const listener of listeners) listener()
 }
