@@ -552,3 +552,28 @@ async fn a_noted_catastrophic_delete_with_a_non_object_input_is_marked_and_left_
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].input["koko_local_confirm"], json!(true));
 }
+
+#[tokio::test]
+async fn an_ambiguous_recursive_delete_is_refused_in_every_mode() {
+    // A cross-platform drive spelling and a bare wildcard in an unknown folder: neither is
+    // resolved onto a guessed target and held, and no mode answers or cards it. The refusal
+    // is recorded with the reason the agent reads.
+    for mode in [PermissionMode::FullAccess, PermissionMode::Supervised] {
+        let fixture = Fixture::new();
+        let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, mode).await;
+        fixture.orchestrator.handle_driver_event(thread.id, &live, delete_request("mnt", "rm -rf /mnt/c/")).await.unwrap();
+        fixture
+            .orchestrator
+            .handle_driver_event(thread.id, &live, delete_request("wild", "cd \"$TARGET\" && rm -rf *"))
+            .await
+            .unwrap();
+        let responses = responses.lock().await.clone();
+        assert_eq!(responses.len(), 2, "{mode:?}: both are refused, none waits");
+        for response in &responses {
+            let ApprovalDecision::Deny { reason: Some(reason) } = response else { panic!("{mode:?}: {response:?}") };
+            assert!(reason.contains("refused") && reason.contains("explicit native path"), "{mode:?}: {reason}");
+        }
+        assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty(), "{mode:?}: no card waits");
+        assert!(live.pending.lock().await.is_empty(), "{mode:?}");
+    }
+}

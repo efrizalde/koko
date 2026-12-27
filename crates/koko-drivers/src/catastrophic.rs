@@ -12,12 +12,17 @@
 //! Everything else stays unprompted: deletes inside the workspace, in temp
 //! folders, in ordinary folders elsewhere, and deletes that are not
 //! recursive. A target this module can't resolve (an unknown variable, a
-//! glob in the middle of a path, an unknown working directory) is not
-//! treated as catastrophic: the check is a guard for plain mistakes, not a
-//! sandbox, and it is not meant to nag.
+//! glob in the middle of a path) is not treated as catastrophic: the check
+//! is a guard for plain mistakes, not a sandbox, and it is not meant to nag.
 //!
-//! Paths are compared as text in both POSIX and Windows forms, whatever OS
-//! the daemon runs on, so the result does not depend on the machine.
+//! Two kinds of target are refused outright instead of held, because
+//! holding them would mean guessing what they name (owner decision on
+//! #746): a cross-platform drive spelling (`/mnt/c/`, `/c/` in a Windows
+//! scope, `/cygdrive/c`) that would land on a catastrophic folder if it
+//! meant the drive, and a bare wildcard (`rm -rf *`) whose working
+//! directory is unknown, so it could mean a protected root. An ordinary
+//! POSIX one-letter folder (`/c` in a POSIX scope) is not a drive and
+//! stays ordinary.
 
 /// Where a command runs, for resolving its targets.
 #[derive(Clone, Debug, Default)]
@@ -30,14 +35,51 @@ pub struct DeleteScope {
     pub workspace: Option<String>,
 }
 
-/// The first catastrophic target `command` recursively deletes, as an
-/// absolute path, or `None` when it deletes none.
-pub fn catastrophic_delete(command: &str, scope: &DeleteScope) -> Option<String> {
-    let cwd = resolve(&scope.cwd, None, scope);
-    let home = scope.home.as_deref().and_then(|home| resolve(home, None, scope));
-    let workspace = scope.workspace.as_deref().and_then(|workspace| resolve(workspace, None, scope));
+/// What a recursive delete in a command needs before it may run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeleteVerdict {
+    /// Hold for a one-time confirmation on this computer, naming the
+    /// resolved catastrophic target.
+    Hold(String),
+    /// Refuse outright: the target as typed is ambiguous and could mean a
+    /// catastrophic folder, so Koko does not guess which one.
+    Reject(String),
+}
+
+/// The verdict for the first catastrophic or ambiguous recursive delete in
+/// `command`, or `None` when it deletes nothing protected.
+pub fn delete_verdict(command: &str, scope: &DeleteScope) -> Option<DeleteVerdict> {
+    let platform = Platform::of(scope);
+    let cwd = resolve(&scope.cwd, None, scope, platform);
+    let home = scope.home.as_deref().and_then(|home| resolve(home, None, scope, platform));
+    let workspace = scope.workspace.as_deref().and_then(|workspace| resolve(workspace, None, scope, platform));
     let guard = Guard { home, workspace };
-    scan(command, cwd, scope, &guard, 0)
+    scan(command, cwd, None, scope, &guard, platform, 0)
+}
+
+/// Which path world the scope's own folders live in, read from their
+/// spelling: the daemon's folders are native paths, so a drive spelling
+/// means Windows and a leading slash means POSIX. It decides whether
+/// `/c` is a drive spelling or an ordinary one-letter folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Platform {
+    Windows,
+    Posix,
+    Unknown,
+}
+
+impl Platform {
+    fn of(scope: &DeleteScope) -> Self {
+        for raw in [Some(scope.cwd.as_str()), scope.home.as_deref(), scope.workspace.as_deref()].into_iter().flatten() {
+            if looks_like_drive(raw) || raw.starts_with("\\\\") {
+                return Platform::Windows;
+            }
+            if raw.starts_with('/') {
+                return Platform::Posix;
+            }
+        }
+        Platform::Unknown
+    }
 }
 
 /// The key of a driver notice's `data` that names a call held for confirmation: `{ tool_call_id, target }`.
@@ -48,6 +90,13 @@ pub const NOTICE_KEY: &str = "catastrophic_delete";
 pub fn confirmation_reason(target: &str) -> String {
     format!(
         "This command recursively deletes {target}. Koko asks before deleting a root, system, home or workspace folder, even in Full access."
+    )
+}
+
+/// The text a refusal shows for an ambiguous `spelling`, as typed.
+pub fn rejection_reason(spelling: &str) -> String {
+    format!(
+        "Koko refused this recursive delete: {spelling} is ambiguous and could mean a root, system, home or workspace folder. Use the explicit native path of the folder you mean, or delete a named subfolder."
     )
 }
 
@@ -326,7 +375,15 @@ fn looks_like_drive(word: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard, depth: usize) -> Option<String> {
+fn scan(
+    command: &str,
+    mut cwd: Option<Abs>,
+    mut cwd_ambiguous: Option<String>,
+    scope: &DeleteScope,
+    guard: &Guard,
+    platform: Platform,
+    depth: usize,
+) -> Option<DeleteVerdict> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -345,15 +402,21 @@ fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard,
         match name.as_str() {
             "cd" | "chdir" | "pushd" | "set-location" | "sl" => {
                 let target = args.iter().find(|arg| !arg.starts_with('-') && !arg.eq_ignore_ascii_case("/d"));
+                // Changing into a cross-platform drive spelling leaves the folder ambiguous:
+                // a wildcard delete there is refused below, not resolved onto the drive.
+                cwd_ambiguous = target.and_then(|target| compat_drive_spelling(target, platform).map(|_| (*target).to_string()));
                 cwd = match target {
-                    None => resolve("~", cwd.as_ref(), scope),
-                    Some(target) => resolve(target, cwd.as_ref(), scope),
+                    None => resolve("~", cwd.as_ref(), scope, platform),
+                    Some(target) => match compat_drive_spelling(target, platform) {
+                        Some(mapped) => resolve(&mapped, cwd.as_ref(), scope, platform),
+                        None => resolve(target, cwd.as_ref(), scope, platform),
+                    },
                 };
             }
             "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
                 let script = args.iter().position(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c'));
                 if let Some(script) = script.and_then(|index| args.get(index + 1))
-                    && let Some(target) = scan(script, cwd.clone(), scope, guard, depth + 1)
+                    && let Some(target) = scan(script, cwd.clone(), cwd_ambiguous.clone(), scope, guard, platform, depth + 1)
                 {
                     return Some(target);
                 }
@@ -361,7 +424,8 @@ fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard,
             "cmd" => {
                 let start = args.iter().position(|arg| arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k"));
                 if let Some(start) = start
-                    && let Some(target) = scan(&rejoin(&args[start + 1..]), cwd.clone(), scope, guard, depth + 1)
+                    && let Some(target) =
+                        scan(&rejoin(&args[start + 1..]), cwd.clone(), cwd_ambiguous.clone(), scope, guard, platform, depth + 1)
                 {
                     return Some(target);
                 }
@@ -372,22 +436,21 @@ fn scan(command: &str, mut cwd: Option<Abs>, scope: &DeleteScope, guard: &Guard,
                     lower.len() >= 2 && "-command".starts_with(&lower)
                 });
                 if let Some(start) = start
-                    && let Some(target) = scan(&rejoin(&args[start + 1..]), cwd.clone(), scope, guard, depth + 1)
+                    && let Some(target) =
+                        scan(&rejoin(&args[start + 1..]), cwd.clone(), cwd_ambiguous.clone(), scope, guard, platform, depth + 1)
                 {
                     return Some(target);
                 }
             }
             "eval" | "invoke-expression" | "iex" => {
-                if let Some(target) = scan(&rejoin(args), cwd.clone(), scope, guard, depth + 1) {
+                if let Some(target) = scan(&rejoin(args), cwd.clone(), cwd_ambiguous.clone(), scope, guard, platform, depth + 1) {
                     return Some(target);
                 }
             }
             _ => {
                 for target in recursive_targets(&name, args) {
-                    if let Some(path) = resolve(target, cwd.as_ref(), scope)
-                        && guard.catastrophic(&path)
-                    {
-                        return Some(path.display());
+                    if let Some(verdict) = classify(target, cwd.as_ref(), cwd_ambiguous.as_deref(), scope, guard, platform) {
+                        return Some(verdict);
                     }
                 }
             }
@@ -564,9 +627,63 @@ fn find_targets<'a>(args: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
+/// The verdict for one recursive-delete `target`: refused when it is ambiguous and could mean a
+/// catastrophic folder, held when it plainly names one, and nothing when it is ordinary.
+fn classify(
+    target: &str,
+    cwd: Option<&Abs>,
+    cwd_ambiguous: Option<&str>,
+    scope: &DeleteScope,
+    guard: &Guard,
+    platform: Platform,
+) -> Option<DeleteVerdict> {
+    // A bare wildcard with no known folder to run in could empty a protected root: refuse it
+    // instead of guessing. The same goes for `~` when no home is known.
+    if cwd.is_none() && unresolved_wildcard(target) {
+        return Some(DeleteVerdict::Reject(target.to_string()));
+    }
+    if scope.home.is_none() && (target == "~" || target.starts_with("~/") || target.starts_with("~\\")) {
+        return Some(DeleteVerdict::Reject(target.to_string()));
+    }
+    // A cross-platform drive spelling is never resolved onto the drive and held. When the drive
+    // it could mean is catastrophic, the spelling itself is refused; when it could only mean an
+    // ordinary folder, the target is read as written below.
+    if let Some(mapped) = compat_drive_spelling(target, platform)
+        && let Some(path) = resolve(&mapped, cwd, scope, platform)
+        && guard.catastrophic(&path)
+    {
+        return Some(DeleteVerdict::Reject(target.to_string()));
+    }
+    let path = resolve(target, cwd, scope, platform)?;
+    if !guard.catastrophic(&path) {
+        return None;
+    }
+    // A relative target inside a folder reached through an ambiguous spelling inherits the
+    // ambiguity: `cd /mnt/c && rm -rf *` is refused like `rm -rf /mnt/c/`.
+    let relative = !target.starts_with(['/', '\\', '~', '$', '%']) && !looks_like_drive(target);
+    if relative && let Some(spelling) = cwd_ambiguous {
+        return Some(DeleteVerdict::Reject(spelling.to_string()));
+    }
+    Some(DeleteVerdict::Hold(path.display()))
+}
+
+/// A wildcard target that means the folder it runs in, or a folder above it: `*`, `./*`, `.*`,
+/// `../*`. Only the running folder gives it a meaning, so with that unknown it is ambiguous.
+fn unresolved_wildcard(target: &str) -> bool {
+    if target.starts_with(['/', '\\', '~', '$', '%']) || looks_like_drive(target) {
+        return false;
+    }
+    let pieces: Vec<&str> = target.split(['/', '\\']).filter(|piece| !piece.is_empty()).collect();
+    !pieces.is_empty()
+        && pieces.iter().any(|piece| is_glob(piece))
+        && pieces.iter().all(|piece| *piece == "." || *piece == ".." || is_glob(piece))
+}
+
 /// Resolve `word` against `cwd`, following `~`, `$HOME` and its Windows forms, and dropping trailing globs
-/// (`dir/*` deletes what `dir` holds). `None` when the path can't be known.
-fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope) -> Option<Abs> {
+/// (`dir/*` deletes what `dir` holds). `None` when the path can't be known. Cross-platform drive
+/// spellings are not resolved here: `classify` refuses the dangerous ones and reads the rest as
+/// written, so an ordinary POSIX folder never becomes a drive.
+fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope, platform: Platform) -> Option<Abs> {
     let home = scope.home.as_deref();
     let mut text = word.to_string();
     for (prefix, rest_at) in [("~", 1), ("$HOME", 5), ("${HOME}", 7), ("%USERPROFILE%", 13), ("$env:USERPROFILE", 16), ("$env:HOME", 9)] {
@@ -585,7 +702,10 @@ fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope) -> Option<Abs> {
     if text.contains('$') || text.contains('%') || text.starts_with('~') || text.contains("://") {
         return None;
     }
-    let text = posix_drive_spelling(&text).unwrap_or(text);
+    // A Windows long path (`\\?\C:\`, `//?/C:/`) is a native spelling, not a cross-platform one:
+    // it names its drive plainly, so it resolves and is held like `C:\`. In a POSIX scope it is
+    // just an odd folder name and is read as written.
+    let text = if platform == Platform::Posix { text } else { long_path_spelling(&text).unwrap_or(text) };
     let bytes = text.as_bytes();
     let (drive, rest, absolute) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         (Some(text[..2].to_lowercase()), &text[2..], true)
@@ -610,33 +730,33 @@ fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope) -> Option<Abs> {
     Some(Abs { drive, parts })
 }
 
-/// A Windows drive written the way POSIX shells on Windows and long-path APIs spell it, as
-/// `X:` plus the rest: `\\?\C:\`, `//?/C:/`, `/cygdrive/c/`, `/mnt/c/` (WSL), and the MSYS and
-/// Git Bash forms `/c/` and `//c/`. `None` for anything else. A one-letter top-level folder is
-/// read as a drive whatever the daemon's OS, so `rm -rf /c` from Git Bash names the drive root.
-fn posix_drive_spelling(text: &str) -> Option<String> {
+/// The drive a cross-platform spelling could mean, as `X:` plus the rest, or `None` when `text`
+/// is not such a spelling. The forms are the WSL mount `/mnt/c/`, the Cygwin mount
+/// `/cygdrive/c`, and the MSYS and Git Bash forms `/c/` and `//c/`. The mount forms are
+/// ambiguous in any scope, since a POSIX `/mnt/c` may be a mounted Windows drive or an ordinary
+/// folder. The one-letter forms are only drive spellings outside a POSIX scope: on Linux or
+/// macOS `/c` is an ordinary top-level folder and is never read as a drive.
+fn compat_drive_spelling(text: &str, platform: Platform) -> Option<String> {
     let unified = text.replace('\\', "/");
-    let rest = unified
-        .strip_prefix("//?/")
-        .or_else(|| unified.strip_prefix("//./"))
-        .filter(|rest| looks_like_drive(rest))
-        .map(|rest| rest.to_string());
-    if rest.is_some() {
-        return rest;
-    }
-    let tail = unified
-        .strip_prefix("/cygdrive/")
-        .or_else(|| unified.strip_prefix("/mnt/"))
-        .or_else(|| unified.strip_prefix("//"))
-        .or_else(|| unified.strip_prefix('/'))?;
+    let tail = match unified.strip_prefix("/cygdrive/").or_else(|| unified.strip_prefix("/mnt/")) {
+        Some(tail) => tail,
+        None if platform != Platform::Posix && unified.starts_with('/') => unified.trim_start_matches('/'),
+        None => return None,
+    };
     let mut chars = tail.chars();
     let letter = chars.next().filter(char::is_ascii_alphabetic)?;
     let after = chars.as_str();
     if !(after.is_empty() || after.starts_with('/')) {
         return None;
     }
-    // `/mnt/c` is WSL's drive mount; a bare `/mnt` stays the POSIX system folder (handled above by the caller).
     Some(format!("{}:{}", letter.to_ascii_lowercase(), if after.is_empty() { "/" } else { after }))
+}
+
+/// A Windows long path as `X:` plus the rest: `\\?\C:\` and `//?/C:/`, and the device form
+/// `\\.\C:\`. `None` for anything else.
+fn long_path_spelling(text: &str) -> Option<String> {
+    let unified = text.replace('\\', "/");
+    unified.strip_prefix("//?/").or_else(|| unified.strip_prefix("//./")).filter(|rest| looks_like_drive(rest)).map(str::to_string)
 }
 
 fn is_glob(piece: &str) -> bool {
@@ -660,7 +780,14 @@ mod tests {
     }
 
     fn hit(command: &str, scope: &DeleteScope) -> Option<String> {
-        catastrophic_delete(command, scope)
+        match delete_verdict(command, scope) {
+            Some(DeleteVerdict::Hold(target)) => Some(target),
+            _ => None,
+        }
+    }
+
+    fn verdict(command: &str, scope: &DeleteScope) -> Option<DeleteVerdict> {
+        delete_verdict(command, scope)
     }
 
     #[test]
@@ -728,7 +855,11 @@ mod tests {
         assert_eq!(hit("cd; rm -rf .", &scope).as_deref(), Some("/home/ana"));
         assert_eq!(hit("cd .. && rm -rf app", &scope).as_deref(), Some("/home/ana/code/app"));
         assert_eq!(hit("cd /tmp && rm -rf *", &scope), None);
-        assert_eq!(hit("cd \"$TARGET\" && rm -rf *", &scope), None, "an unknown folder is not guessed");
+        assert_eq!(
+            verdict("cd \"$TARGET\" && rm -rf *", &scope),
+            Some(DeleteVerdict::Reject("*".into())),
+            "a bare wildcard in an unknown folder is refused, not guessed"
+        );
         assert_eq!(hit("bash -c 'rm -rf ~'", &scope).as_deref(), Some("/home/ana"));
         assert_eq!(hit("sh -lc \"cd / && rm -rf usr\"", &scope).as_deref(), Some("/usr"));
         assert_eq!(hit("env FOO=1 nohup timeout 30 rm -rf /var", &scope).as_deref(), Some("/var"));
@@ -797,16 +928,75 @@ mod tests {
     }
 
     #[test]
-    fn posix_shell_spellings_of_windows_drives_are_the_drives() {
+    fn cross_platform_drive_spellings_are_refused_not_resolved() {
         let scope = windows();
-        for command in ["rm -rf /c/", "rm -rf //c/", "rm -rf /cygdrive/c", "rm -rf /mnt/c/", "rm -rf //?/C:/", "rd /s /q \\\\?\\C:\\"] {
-            assert_eq!(hit(command, &scope).as_deref(), Some("C:\\"), "{command}");
+        // Each of these could mean the C: root or a folder under it that is held when named
+        // natively, so the spelling itself is refused instead of resolving onto the drive.
+        for command in [
+            "rm -rf /c/",
+            "rm -rf //c/",
+            "rm -rf /cygdrive/c",
+            "rm -rf /mnt/c/",
+            "rm -rf /c/Windows",
+            "rm -rf //c/Users/ada",
+            "rm -rf /mnt/c/Users/ada/*",
+            "cd /mnt/c && rm -rf *",
+            "cd /c/Users/ada && rm -rf *",
+        ] {
+            assert!(
+                matches!(verdict(command, &scope), Some(DeleteVerdict::Reject(_))),
+                "{command} is refused, got {:?}",
+                verdict(command, &scope)
+            );
         }
-        assert!(hit("rm -rf /c/Windows", &scope).is_some_and(|target| target.to_lowercase().contains("windows")));
-        assert!(hit("rm -rf //c/Users/ada", &scope).is_some(), "a user's home from Git Bash");
-        // A deeper ordinary folder stays unprompted, as its explicit form does.
-        assert_eq!(hit("rm -rf /c/Users/ada/project/build", &scope), hit("rm -rf C:\\Users\\ada\\project\\build", &scope));
-        assert_eq!(hit("rm -rf /mnt/data/tmp", &unix()), None, "a multi-letter folder under /mnt is not a drive");
+        // The refusal names the spelling as typed and says to use the explicit native path.
+        let reason = rejection_reason("/mnt/c/");
+        assert!(reason.contains("/mnt/c/") && reason.contains("explicit native path"), "{reason}");
+        // A spelling that could only mean an ordinary folder is read as written and stays
+        // unprompted, like its explicit form. A multi-letter folder under /mnt is not a drive.
+        assert_eq!(verdict("rm -rf /c/Users/ada/project/build", &scope), None);
+        assert_eq!(verdict("rm -rf /mnt/data/tmp", &unix()), None);
+        assert_eq!(verdict("rm -rf /mnt/data/tmp", &scope), None);
+        // A Windows long path is a native spelling: it resolves and is held like the drive.
+        assert_eq!(hit("rm -rf //?/C:/", &scope).as_deref(), Some("C:\\"));
+        assert_eq!(hit(r"rd /s /q \\?\C:\", &scope).as_deref(), Some("C:\\"));
+    }
+
+    #[test]
+    fn posix_one_letter_folders_are_not_drives() {
+        let scope = unix();
+        // On Linux or macOS /c and /a are ordinary top-level folders, distinct from drives.
+        for command in ["rm -rf /c", "rm -rf /a/", "rm -rf //c/", "cd /c && rm -rf *", "rm -rf /c/project/build"] {
+            assert_eq!(verdict(command, &scope), None, "{command}");
+        }
+        // The mount spellings stay ambiguous in a POSIX scope: /mnt/c may be a mounted
+        // Windows drive, so a target that would be catastrophic as a drive is refused.
+        for command in ["rm -rf /mnt/c/", "rm -rf /cygdrive/c", "cd /mnt/c && rm -rf *"] {
+            assert!(matches!(verdict(command, &scope), Some(DeleteVerdict::Reject(_))), "{command}");
+        }
+        // A workspace under a mount spelling is still held when named as itself.
+        let mut mounted = unix();
+        mounted.cwd = "/mnt/c/project".into();
+        mounted.workspace = Some("/mnt/c/project".into());
+        assert_eq!(hit("rm -rf /mnt/c/project", &mounted).as_deref(), Some("/mnt/c/project"));
+        assert_eq!(hit("rm -rf *", &mounted).as_deref(), Some("/mnt/c/project"));
+    }
+
+    #[test]
+    fn a_bare_wildcard_with_an_unknown_working_directory_is_refused() {
+        let unknown = DeleteScope { cwd: String::new(), home: Some("/home/ana".into()), workspace: Some("/home/ana/code/app".into()) };
+        for command in ["rm -rf *", "rm -rf ./*", "rm -rf .*", "rm -rf ../*", "bash -c 'rm -rf *'", "cd \"$TARGET\" && rm -rf *"] {
+            assert!(matches!(verdict(command, &unknown), Some(DeleteVerdict::Reject(_))), "{command}");
+        }
+        // Naming the folder first settles it: an ordinary folder stays unprompted and a
+        // protected one is held with its name.
+        assert_eq!(verdict("cd /tmp && rm -rf *", &unknown), None);
+        assert_eq!(hit("cd ~ && rm -rf *", &unknown).as_deref(), Some("/home/ana"));
+        // A named subfolder with an unknown working directory is not a bare wildcard.
+        assert_eq!(verdict("rm -rf build", &unknown), None);
+        // No known home: `~` could mean any user's home, so it is refused too.
+        let homeless = DeleteScope { cwd: "/tmp/work".into(), home: None, workspace: None };
+        assert_eq!(verdict("rm -rf ~", &homeless), Some(DeleteVerdict::Reject("~".into())));
     }
 
     #[test]

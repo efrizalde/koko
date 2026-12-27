@@ -50,6 +50,12 @@ fn permissions_are_answered_by_mode_and_reads_never_wait() {
     for fields in [&edit, &edit_outside, &shell, &fetch] {
         assert_eq!(answer(PermissionMode::FullAccess, fields, cwd).as_deref(), Some("once"));
     }
+    // A read-shaped request carrying an ambiguous recursive delete never waits for nothing:
+    // it is shown, and the daemon refuses it (#746).
+    let read_delete = ToolCallUpdateFields::new().kind(ToolKind::Read).raw_input(json!({ "command": "rm -rf /mnt/c/" }));
+    for mode in PermissionMode::ALL {
+        assert_eq!(answer(mode, &read_delete, cwd), None, "{mode:?}");
+    }
     // An agent that only offers "always" is asked: its allow-always may save a grant that outlives the thread.
     let always_only: Vec<PermissionOption> = options().into_iter().filter(|o| o.kind != PermissionOptionKind::AllowOnce).collect();
     assert!(policy::auto_response(PermissionMode::Supervised, &shell, cwd, &always_only).is_none());

@@ -58,8 +58,9 @@ pub(crate) fn auto_response(
     cwd: &Path,
     options: &[PermissionOption],
 ) -> Option<RequestPermissionResponse> {
-    // A read-shaped request carrying a catastrophic recursive delete (#746) still asks.
-    if acp::catastrophic_target(fields, cwd).is_some() {
+    // A read-shaped request carrying a catastrophic recursive delete (#746) still asks, and an
+    // ambiguous one reaches the daemon, which refuses it.
+    if acp::delete_verdict(fields, cwd).is_some() {
         return None;
     }
     if is_read(fields) {

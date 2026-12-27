@@ -26,9 +26,10 @@ pub(crate) enum Ask {
 /// classifier refusing something, so they always reach the user.
 pub(crate) fn auto_decision(mode: PermissionMode, fields: &ToolCallUpdateFields, cwd: &Path) -> Option<ApprovalDecision> {
     // No mode waives a catastrophic recursive delete (#746): it falls through to a card, where the
-    // daemon marks it for confirmation on this computer only. Full access answering here would run
-    // it unasked, and an allow-always pick would remember it.
-    if catastrophic_target(fields, cwd).is_some() {
+    // daemon marks it for confirmation on this computer only, or refuses an ambiguous spelling
+    // outright. Full access answering here would run it unasked, and an allow-always pick would
+    // remember it.
+    if delete_verdict(fields, cwd).is_some() {
         return None;
     }
     match mode {
@@ -38,16 +39,17 @@ pub(crate) fn auto_decision(mode: PermissionMode, fields: &ToolCallUpdateFields,
     }
 }
 
-/// The catastrophic target this request's command recursively deletes, if any (#746), resolved from
-/// the thread's folder as both the working directory and the workspace, with the user's home.
-pub(crate) fn catastrophic_target(fields: &ToolCallUpdateFields, cwd: &Path) -> Option<String> {
+/// The verdict for this request's command when it recursively deletes a protected folder, or
+/// names one ambiguously (#746), resolved from the thread's folder as both the working
+/// directory and the workspace, with the user's home.
+pub(crate) fn delete_verdict(fields: &ToolCallUpdateFields, cwd: &Path) -> Option<crate::catastrophic::DeleteVerdict> {
     let command = fields.raw_input.as_ref().and_then(crate::catastrophic::command_from_input)?;
     let scope = crate::catastrophic::DeleteScope {
         cwd: cwd.to_string_lossy().into_owned(),
         home: std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|home| !home.is_empty()),
         workspace: Some(cwd.to_string_lossy().into_owned()),
     };
-    crate::catastrophic::catastrophic_delete(&command, &scope)
+    crate::catastrophic::delete_verdict(&command, &scope)
 }
 
 /// An edit, delete or move whose every named path lies inside `cwd`: each of its `locations` and each

@@ -9938,17 +9938,24 @@ impl Orchestrator {
                 // without a card. The refusal is recorded like any resolved
                 // approval, with the reason the agent reads.
                 // A recursive delete of a root, system, home or workspace folder (#746) always asks: the card names
-                // the resolved target, and Full access never answers it for the person.
-                let catastrophic =
-                    (!asks_user(&tool_name)).then(|| self.catastrophic_target(&thread, tool_call_id.as_deref(), &input)).flatten();
-                let summary = match &catastrophic {
-                    Some(target) => koko_drivers::catastrophic::confirmation_reason(target),
-                    None => summary,
+                // the resolved target, and Full access never answers it for the person. An ambiguous
+                // spelling of one is refused outright below, in every mode: there is no resolved
+                // target to confirm, and guessing one is the mistake the guard exists for.
+                let verdict = (!asks_user(&tool_name)).then(|| self.delete_verdict(&thread, tool_call_id.as_deref(), &input)).flatten();
+                let (catastrophic, rejected) = match verdict {
+                    Some(koko_drivers::catastrophic::DeleteVerdict::Hold(target)) => (Some(target), None),
+                    Some(koko_drivers::catastrophic::DeleteVerdict::Reject(spelling)) => (None, Some(spelling)),
+                    None => (None, None),
+                };
+                let summary = match (&catastrophic, &rejected) {
+                    (Some(target), _) => koko_drivers::catastrophic::confirmation_reason(target),
+                    (_, Some(spelling)) => koko_drivers::catastrophic::rejection_reason(spelling),
+                    _ => summary,
                 };
                 let in_plan =
                     !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation());
                 let plan_read = in_plan && plan_read_only(thread.provider.kind, &tool_name, &input);
-                if in_plan && !plan_read {
+                if (rejected.is_some() || (in_plan && !plan_read)) && turn_id.is_some() {
                     let turn_id = turn_id.expect("checked above");
                     let approval = ApprovalRequest {
                         id: Uuid::now_v7(),
@@ -9964,16 +9971,19 @@ impl Orchestrator {
                     }
                     .with_questions();
                     let decision = ApprovalDecision::Deny {
-                        reason: Some(format!(
-                            "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
-                            approval.tool_name
-                        )),
+                        reason: Some(match &rejected {
+                            Some(spelling) => koko_drivers::catastrophic::rejection_reason(spelling),
+                            None => format!(
+                                "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
+                                approval.tool_name
+                            ),
+                        }),
                     };
                     drop(turn_guard);
                     self.inner.store.approval_insert(&approval)?;
                     self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
-                        tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
+                        tracing::warn!(%thread_id, %error, "could not refuse a permission request");
                     }
                     if self.inner.store.approval_resolve(approval.id, &decision)? {
                         self.emit(
@@ -10036,6 +10046,17 @@ impl Orchestrator {
                 // only on this computer: the marker drops the remembered grant and tells `respond_approval_from`
                 // to refuse an approval from a phone, another machine or an agent answering for the person.
                 let (input, suggestions) = if plan_read || catastrophic.is_some() {
+                    // Only a catastrophic card may carry a non-object input (a bare command string,
+                    // an argv array): wrap that one so the markers land. A Plan read's input is
+                    // always an object (`plan_read_only` requires it), so its payload shape is
+                    // unchanged for clients.
+                    let input = if catastrophic.is_some() && !input.is_object() {
+                        let mut object = serde_json::Map::new();
+                        object.insert("input".into(), input);
+                        serde_json::Value::Object(object)
+                    } else {
+                        input
+                    };
                     let mut input = plan_read_once_input(input);
                     if catastrophic.is_some()
                         && let Some(object) = input.as_object_mut()

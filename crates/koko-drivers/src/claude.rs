@@ -1792,6 +1792,16 @@ mod child_message_tests {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(1), child.lines.lock().await.recv()).await.unwrap().unwrap();
         assert_eq!(frame.pointer("/response/response"), Some(&json!({"continue": true})), "{frame}");
         assert!(rx.try_recv().is_err());
+        // An ambiguous cross-platform spelling is denied outright, with the reason the agent
+        // reads and a warning for the person. No card is raised to confirm a guessed target.
+        session.handle_control_request(&hook("rm -rf /mnt/c/", "/home/ana/code/app")).await;
+        let notice = rx.try_recv().expect("the refusal is reported");
+        let DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None } = notice else { panic!("{notice:?}") };
+        assert!(text.contains("refused") && text.contains("/mnt/c/"), "{text}");
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), child.lines.lock().await.recv()).await.unwrap().unwrap();
+        let output = frame.pointer("/response/response/hookSpecificOutput").cloned().unwrap_or_default();
+        assert_eq!(output["permissionDecision"], "deny", "{frame}");
+        assert!(output["permissionDecisionReason"].as_str().is_some_and(|reason| reason.contains("explicit native path")), "{frame}");
     }
 
     #[tokio::test]
@@ -2242,7 +2252,7 @@ impl ClaudeSession {
                 && inbox.active.contains(*id)
         });
         let pending = target.and_then(|id| inbox.pending.get(id)).cloned().unwrap_or_default();
-        let catastrophic = self.catastrophic_delete(req);
+        let verdict = self.delete_verdict(req);
         let mut output = serde_json::Map::new();
         if !pending.is_empty() {
             let text = pending.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
@@ -2251,19 +2261,30 @@ impl ClaudeSession {
                 json!(format!("The user sent this message to you while you were working. Follow it within your task:\n\n{text}")),
             );
         }
-        if let Some(target) = &catastrophic {
-            // Claude Code asks even under bypassPermissions when a hook says "ask"; the notice comes first so the
-            // daemon knows this call's permission request is one Full access must not answer for the person.
-            let reason = crate::catastrophic::confirmation_reason(target);
-            output.insert("permissionDecision".into(), json!("ask"));
-            output.insert("permissionDecisionReason".into(), json!(reason));
-            let tool_call_id = req.pointer("/input/tool_use_id").or_else(|| req.get("tool_use_id")).and_then(Value::as_str);
-            self.emit(DriverEvent::Notice {
-                level: NoticeLevel::Warning,
-                text: format!("Asking before this command runs: it recursively deletes {target}."),
-                data: Some(json!({ crate::catastrophic::NOTICE_KEY: { "tool_call_id": tool_call_id, "target": target } })),
-            })
-            .await;
+        match &verdict {
+            Some(crate::catastrophic::DeleteVerdict::Hold(target)) => {
+                // Claude Code asks even under bypassPermissions when a hook says "ask"; the notice comes first so the
+                // daemon knows this call's permission request is one Full access must not answer for the person.
+                let reason = crate::catastrophic::confirmation_reason(target);
+                output.insert("permissionDecision".into(), json!("ask"));
+                output.insert("permissionDecisionReason".into(), json!(reason));
+                let tool_call_id = req.pointer("/input/tool_use_id").or_else(|| req.get("tool_use_id")).and_then(Value::as_str);
+                self.emit(DriverEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    text: format!("Asking before this command runs: it recursively deletes {target}."),
+                    data: Some(json!({ crate::catastrophic::NOTICE_KEY: { "tool_call_id": tool_call_id, "target": target } })),
+                })
+                .await;
+            }
+            Some(crate::catastrophic::DeleteVerdict::Reject(spelling)) => {
+                // An ambiguous target is refused, not held: there is no resolved folder to
+                // confirm, and guessing one is how a cleanup lands on a drive root (#746).
+                let reason = crate::catastrophic::rejection_reason(spelling);
+                output.insert("permissionDecision".into(), json!("deny"));
+                output.insert("permissionDecisionReason".into(), json!(reason));
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: reason, data: None }).await;
+            }
+            None => {}
         }
         let response = if output.is_empty() {
             json!({"continue": true})
@@ -2287,9 +2308,10 @@ impl ClaudeSession {
         }
     }
 
-    /// The catastrophic target a PreToolUse call to the shell tool recursively deletes, resolved from the shell's
-    /// current folder as Claude Code reports it.
-    fn catastrophic_delete(&self, req: &Value) -> Option<String> {
+    /// The verdict for a PreToolUse call to the shell tool that recursively deletes a protected
+    /// folder, or names one ambiguously, resolved from the shell's current folder as Claude
+    /// Code reports it.
+    fn delete_verdict(&self, req: &Value) -> Option<crate::catastrophic::DeleteVerdict> {
         let input = &req["input"];
         if input.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse")
             || !matches!(input.get("tool_name").and_then(Value::as_str), Some("Bash" | "PowerShell"))
@@ -2301,7 +2323,7 @@ impl ClaudeSession {
         if let Some(cwd) = input.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
             scope.cwd = cwd.to_string();
         }
-        crate::catastrophic::catastrophic_delete(command, &scope)
+        crate::catastrophic::delete_verdict(command, &scope)
     }
 
     async fn respond_control(&self, request_id: &str, result: std::result::Result<Value, String>) -> Result<()> {

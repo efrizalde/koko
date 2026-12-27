@@ -427,4 +427,13 @@ fn full_access_never_auto_answers_a_catastrophic_recursive_delete() {
     // An ordinary delete inside the workspace is still answered in Full access.
     let ordinary = execute(json!({ "command": "rm -rf ./target" }));
     assert_eq!(auto_decision(PermissionMode::FullAccess, &ordinary, cwd), Some(ApprovalDecision::AllowOnce));
+    // An ambiguous cross-platform spelling is never auto-allowed either: it reaches the
+    // daemon, which refuses it instead of resolving it onto a drive.
+    let ambiguous = execute(json!({ "command": "rm -rf /mnt/c/" }));
+    for mode in PermissionMode::ALL {
+        assert_eq!(auto_decision(mode, &ambiguous, cwd), None, "{mode:?}");
+    }
+    // In a POSIX scope /c is an ordinary one-letter folder, not a drive.
+    let posix_folder = execute(json!({ "command": "rm -rf /c" }));
+    assert_eq!(auto_decision(PermissionMode::FullAccess, &posix_folder, cwd), Some(ApprovalDecision::AllowOnce));
 }

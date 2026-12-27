@@ -408,6 +408,10 @@ fn plan_read_only_is_an_explicit_allowlist_per_harness() {
     assert_eq!(presented["koko_plan_read_once"], serde_json::json!(true));
     let kinds: Vec<&str> = presented["options"].as_array().unwrap().iter().map(|option| option["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["allow_once", "reject_once"]);
+    // A non-object input is never a Plan read (the allowlist above requires an object), and
+    // presenting one does not wrap it: only a catastrophic card's input is wrapped, by the
+    // caller, so a Plan read payload keeps its shape for clients.
+    assert_eq!(plan_read_once_input(serde_json::json!("src/lib.rs")), serde_json::json!("src/lib.rs"));
 }
 
 #[test]

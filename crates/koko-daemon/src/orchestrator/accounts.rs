@@ -168,13 +168,19 @@ impl Orchestrator {
         )
     }
 
-    /// The catastrophic target of a permission request (#746): the one its harness reported for this call, else the
-    /// one its shell command resolves to from the thread's folder. `None` for anything else.
-    pub(super) fn catastrophic_target(&self, thread: &Thread, tool_call_id: Option<&str>, input: &serde_json::Value) -> Option<String> {
+    /// The delete verdict for a permission request (#746): the target its harness reported for
+    /// this call, held for confirmation, else the verdict its shell command earns from the
+    /// thread's folder. `None` for anything else.
+    pub(super) fn delete_verdict(
+        &self,
+        thread: &Thread,
+        tool_call_id: Option<&str>,
+        input: &serde_json::Value,
+    ) -> Option<koko_drivers::catastrophic::DeleteVerdict> {
         if let Some(id) = tool_call_id
             && let Some(target) = self.inner.catastrophic_calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id)
         {
-            return Some(target);
+            return Some(koko_drivers::catastrophic::DeleteVerdict::Hold(target));
         }
         // The command may sit at the top level or nested under an ACP card's `raw` wrapper
         // (`{title, raw, locations, options}`): read it the way the drivers do, or the card
@@ -185,7 +191,7 @@ impl Orchestrator {
             home: Some(crate::usage::user_home().to_string_lossy().into_owned()),
             workspace: Some(thread.cwd.clone()),
         };
-        koko_drivers::catastrophic::catastrophic_delete(&command, &scope)
+        koko_drivers::catastrophic::delete_verdict(&command, &scope)
     }
 
     pub(super) fn allows_without_asking(&self, thread: &Thread) -> Result<bool> {
