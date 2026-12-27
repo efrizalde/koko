@@ -396,6 +396,99 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
 }
 
 #[tokio::test]
+async fn storage_free_up_removes_only_safe_worktrees_and_reports_the_rest() {
+    let host = Host::start().await;
+    let repo = host.root.join("storage-repository");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join(".gitignore"), "node_modules/\n.env\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", ".gitignore"], vec!["commit", "-qm", "initial"]] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let project = host.state.orchestrator.add_project(repo.to_string_lossy().into_owned(), Some("Storage fixture".into()), None).unwrap();
+    let client = host.client().await;
+    let mut threads = Vec::new();
+    for title in ["build output only", "local settings", "uncommitted", "brand new"] {
+        let thread = client
+            .call::<ThreadsCreate>(ThreadsCreateParams {
+                roots: None,
+                pin_account: false,
+                project_id: Some(project.id),
+                provider: ProviderInstance::default_for(ProviderKind::Codex),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                use_worktree: Some(true),
+                base_branch: None,
+                title: Some(title.into()),
+                message: None,
+                thread_id: None,
+                message_id: None,
+                members: None,
+                base_branches: None,
+                quoted_from: None,
+                comparison_group_id: None,
+                fresh_base: false,
+                interaction_mode: None,
+            })
+            .await
+            .unwrap();
+        threads.push(thread);
+    }
+    let path = |i: usize| threads[i].worktree.as_ref().unwrap().path.clone();
+    std::fs::create_dir_all(std::path::Path::new(&path(0)).join("node_modules/pkg")).unwrap();
+    std::fs::write(std::path::Path::new(&path(0)).join("node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::write(std::path::Path::new(&path(1)).join(".env"), "TOKEN=1").unwrap();
+    std::fs::write(std::path::Path::new(&path(2)).join("notes.txt"), "draft").unwrap();
+    for thread in &threads[..3] {
+        host.state.orchestrator.archive_thread(thread.id).await.unwrap();
+    }
+
+    let listed = client.call::<StorageWorktrees>(StorageWorktreesParams { project_id: Some(project.id) }).await.unwrap();
+    let health = |p: &str| listed.worktrees.iter().find(|row| row.path == p).map(|row| row.health);
+    assert_eq!(listed.worktrees.len(), 4);
+    assert_eq!(health(&path(0)), Some(WorktreeHealth::Safe));
+    assert_eq!(health(&path(1)), Some(WorktreeHealth::IgnoredFiles));
+    assert_eq!(health(&path(2)), Some(WorktreeHealth::Dirty));
+    assert_eq!(health(&path(3)), Some(WorktreeHealth::New));
+
+    // Free up re-checks each path: the first turns unsafe after the list, and a path outside the list is refused.
+    std::fs::write(std::path::Path::new(&path(0)).join("late.txt"), "changed after the list").unwrap();
+    let outside = host.root.join("not-a-worktree").to_string_lossy().into_owned();
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams {
+            paths: vec![path(0), path(1), outside.clone()],
+            project_id: Some(project.id),
+        })
+        .await
+        .unwrap();
+    assert!(freed.removed.is_empty());
+    assert_eq!(
+        freed.kept.iter().map(|kept| (kept.path.clone(), kept.health)).collect::<Vec<_>>(),
+        vec![(path(0), WorktreeHealth::Dirty), (path(1), WorktreeHealth::IgnoredFiles), (outside, WorktreeHealth::Blocked),]
+    );
+    std::fs::remove_file(std::path::Path::new(&path(0)).join("late.txt")).unwrap();
+    let freed = client
+        .call::<StorageWorktreesFree>(StorageWorktreesFreeParams { paths: vec![path(0)], project_id: Some(project.id) })
+        .await
+        .unwrap();
+    assert_eq!(freed.removed.iter().map(|row| row.path.clone()).collect::<Vec<_>>(), vec![path(0)]);
+    assert!(!std::path::Path::new(&path(0)).exists());
+    for i in 1..4 {
+        assert!(std::path::Path::new(&path(i)).exists(), "worktree {i} stays");
+    }
+    let source = koko_git::Repo::new(&repo);
+    assert!(source.rev_parse(&threads[0].worktree.as_ref().unwrap().branch).await.is_ok(), "the branch is kept");
+    assert!(host.state.store.thread_get(threads[0].id).unwrap().is_some(), "the conversation is kept");
+}
+
+#[tokio::test]
 async fn git_status_refreshes_a_project_registered_before_git_init() {
     let host = Host::start().await;
     let thread = host.thread();

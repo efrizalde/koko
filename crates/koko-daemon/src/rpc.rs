@@ -138,6 +138,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_MAIN_V1.to_string());
+                    features.push(koko_protocol::features::STORAGE_WORKTREES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
@@ -153,6 +154,22 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         DaemonActivityMethod::NAME => ok(crate::maintenance::activity(state).await.map_err(internal)?),
         StorageStatsGet::NAME => ok(crate::storage::stats(state).await.map_err(internal)?),
         StorageReclaim::NAME => ok(crate::storage::reclaim(state).await?),
+        StorageWorktrees::NAME => {
+            let p: StorageWorktreesParams = parse(params)?;
+            if let Some(project_id) = p.project_id {
+                require_project(&ctx.principal, project_id)?;
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            ok(crate::storage_worktrees::list(state, p.project_id, allowed).await.map_err(internal)?)
+        }
+        StorageWorktreesFree::NAME => {
+            let p: StorageWorktreesFreeParams = parse(params)?;
+            if let Some(project_id) = p.project_id {
+                require_project(&ctx.principal, project_id)?;
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            ok(crate::storage_worktrees::free(state, p, allowed).await.map_err(bad)?)
+        }
         DiagnosticsUnrecognized::NAME => ok(UnrecognizedEvents {
             entries: koko_drivers::diagnostics::unrecognized_snapshot()
                 .into_iter()

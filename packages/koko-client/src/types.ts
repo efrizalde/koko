@@ -2324,6 +2324,43 @@ export type StorageReclaimStatus =
 
 export const STORAGE_RECLAIM_PROGRESS_NOTIFICATION = "storage.reclaim.progress";
 
+/** Daemons listing this answer `storage.worktrees` and `storage.worktrees.free` (#1071). */
+export const STORAGE_WORKTREES_FEATURE = "storage.worktrees.v1";
+
+/** Whether bulk free-up may remove a worktree, and if not, why. */
+export type WorktreeHealth = "safe" | "in_use" | "dirty" | "unmerged" | "ignored_files" | "new" | "missing" | "blocked";
+
+export interface WorktreeThreadRef {
+  thread_id: string;
+  title: string;
+  archived?: boolean;
+}
+
+/** A Koko-managed thread worktree, as Storage lists it. */
+export interface StorageWorktree {
+  path: string;
+  project_id: string;
+  project_name: string;
+  branch: string;
+  health: WorktreeHealth;
+  /** What keeps it from being safe. Empty when safe. */
+  reasons?: string[];
+  threads: WorktreeThreadRef[];
+  /** From the last measurement, when there is one. */
+  estimated_bytes?: number | null;
+  build_output_bytes?: number | null;
+  created_at: string;
+}
+
+export interface StorageWorktreesResult {
+  worktrees: StorageWorktree[];
+}
+
+export interface StorageWorktreesFreeResult {
+  removed: { path: string; estimated_bytes?: number | null }[];
+  kept?: { path: string; health: WorktreeHealth; reason: string }[];
+}
+
 /** One provider event type Koko does not map, captured as bounded, redacted diagnostics on the daemon's machine only. */
 export interface UnrecognizedEventEntry {
   /** The harness kind, as `ProviderKind` spells it. */
@@ -8085,6 +8122,8 @@ export interface Methods {
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
   "storage.reclaim": [Empty, StorageReclaimStatus];
+  "storage.worktrees": [{ project_id?: string }, StorageWorktreesResult];
+  "storage.worktrees.free": [{ paths: string[]; project_id?: string }, StorageWorktreesFreeResult];
   "diagnostics.unrecognized": [Empty, UnrecognizedEvents];
   "diagnostics.clear": [Empty, Empty];
   "sessions.list": [{ provider: ProviderKind; query?: string; project_id?: ProjectId | null; cursor?: string | null }, SessionsListResult];

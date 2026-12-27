@@ -124,6 +124,10 @@ expression: scopes
   - "orchestration:operate"
 - - app_updater.report
   - "orchestration:operate"
+- - storage.worktrees
+  - "orchestration:read"
+- - storage.worktrees.free
+  - "orchestration:operate"
 - - projects.list
   - "orchestration:read"
 - - projects.browse

@@ -63,6 +63,8 @@ expression: names
 - daemon_update.run
 - app_updater.attach
 - app_updater.report
+- storage.worktrees
+- storage.worktrees.free
 - projects.list
 - projects.browse
 - projects.add

@@ -350,6 +350,29 @@ fn volume_free(path: &Path) -> Option<u64> {
     }
 }
 
+/// Whether `root` holds git-ignored files outside the build output cleaning would remove (a local `.env`, a
+/// scratch folder). Those would go with the worktree, so bulk free-up keeps it. When git can't answer, it does.
+pub fn ignored_outside_build_output(root: &Path, names: &[String]) -> bool {
+    let Ok(output) = std::process::Command::new("git")
+        .args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
+        .current_dir(root)
+        .output()
+    else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    let (removable, _) = git_guards(root, candidates(root, names));
+    let removable: Vec<String> = removable.iter().map(|path| format!("{}/", relative(root, path))).collect();
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(String::from_utf8_lossy)
+        .any(|entry| !removable.iter().any(|folder| entry.starts_with(folder.as_str())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

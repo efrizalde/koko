@@ -180,6 +180,9 @@ pub mod features {
     /// `projects.locate_main`: a missing main folder can be pointed at its new home, keeping the
     /// project. Clients hide that Locate without it, because an older daemon has no such method.
     pub const PROJECT_ROOTS_LOCATE_MAIN_V1: &str = "projects.roots.locate_main.v1";
+    /// `storage.worktrees` and `storage.worktrees.free`: Storage lists every managed worktree and frees the safe
+    /// ones (#1071). Clients hide the section without it.
+    pub const STORAGE_WORKTREES_V1: &str = "storage.worktrees.v1";
     /// `git.log` and the commit source of `threads.diff` take `root_id`, so commit history
     /// reads one of a thread's additional Git folders (#997). Clients hide the folder picker
     /// without it, because an older daemon ignores `root_id` there and would show the main
