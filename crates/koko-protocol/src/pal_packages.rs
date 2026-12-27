@@ -64,6 +64,8 @@ pub struct PalPackageCapabilities {
     pub automations: bool,
     #[serde(default = "yes")]
     pub own_skills: bool,
+    #[serde(default = "yes")]
+    pub browser: bool,
 }
 
 fn yes() -> bool {
@@ -72,7 +74,7 @@ fn yes() -> bool {
 
 impl Default for PalPackageCapabilities {
     fn default() -> Self {
-        Self { memory: true, tasks: true, automations: true, own_skills: true }
+        Self { memory: true, tasks: true, automations: true, own_skills: true, browser: true }
     }
 }
 

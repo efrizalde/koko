@@ -11,6 +11,8 @@ fn input() -> PromptInput {
         home_dir: "/data/pals/mira".into(),
         roster: Vec::new(),
         skills: Vec::new(),
+        browser: true,
+        guests: false,
         memory: Some("## Pal Memory\n# Memory Index".into()),
         group_instructions: None,
     }
@@ -30,12 +32,24 @@ fn identity_comes_first_and_the_user_profile_last() {
 #[test]
 fn capability_switches_drop_their_guidance() {
     let mut off = input();
-    off.capabilities = PalCapabilities { memory: false, tasks: false, automations: false, own_skills: false, ..PalCapabilities::default() };
+    off.capabilities = PalCapabilities {
+        memory: false,
+        tasks: false,
+        automations: false,
+        own_skills: false,
+        browser: false,
+        ..PalCapabilities::default()
+    };
     let text = build(&off);
     assert!(!text.contains("## You remember things") && !text.contains("## Pal Memory"));
     assert!(!text.contains("koko_agent_delegate") && !text.contains("koko_schedule_propose"));
     assert!(!text.contains("## You can turn methods into skills"));
     let on = build(&input());
+    assert!(!text.contains("koko_browser_"));
+    assert!(on.contains("`ask_password`") && !on.contains("Other people write"));
+    let guests = build(&PromptInput { guests: true, ..input() });
+    assert!(guests.contains("koko_browser_") && guests.contains("nobody signs in") && !guests.contains("ask_password"));
+    assert!(!build(&PromptInput { browser: false, ..input() }).contains("koko_browser_"), "browser use is off");
     assert!(on.contains("koko_agent_delegate") && on.contains("koko_schedule_propose") && on.contains("koko_memory"));
 }
 

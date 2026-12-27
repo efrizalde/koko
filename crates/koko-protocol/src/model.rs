@@ -2455,10 +2455,12 @@ pub struct LoginRequestInput {
 /// The `input` of a [`PROMPT_REQUEST_TOOL`] approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PromptRequestInput {
-    /// `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password`
-    /// or `other`.
+    /// `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password`,
+    /// `web_password`, `web_code` or `other`. The `web_` ones come from browser use:
+    /// Koko types the answer into a page and the agent never sees it.
     pub purpose: String,
-    /// The prompt exactly as the program printed it (credentials in URLs removed).
+    /// The prompt exactly as the program printed it (credentials in URLs removed),
+    /// or what the page calls the field.
     pub prompt: String,
     /// Mask the field.
     pub secret: bool,
@@ -2469,7 +2471,8 @@ pub struct PromptRequestInput {
     pub command: Option<String>,
     /// The harness's display name, e.g. `Claude Code`.
     pub harness: String,
-    /// The host the prompt is about (ssh and git), if the prompt names one.
+    /// The host the prompt is about (ssh and git), if the prompt names one. For a
+    /// page: exactly where the answer goes, with an unusual port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// An SSH host key's type, e.g. `ED25519`.
@@ -2478,7 +2481,16 @@ pub struct PromptRequestInput {
     /// An SSH host key's fingerprint, e.g. `SHA256:...`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    /// 1 for the first ask, 2 when the same command asked again (a wrong password).
+    /// The page around the field, when `host` is a frame of another site in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded_in: Option<String>,
+    /// The connection to `host`, a device on the local network, is not encrypted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unencrypted: bool,
+    /// Koko also presses Enter, so the answer signs in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub submits: bool,
+    /// 1 for the first ask, 2 when the same command or page asked again (a wrong password).
     pub attempt: u32,
     /// Seconds the helper waits before it fails the command.
     pub wait_seconds: u64,

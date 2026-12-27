@@ -9449,6 +9449,7 @@ impl Orchestrator {
                     .or_else(|| crate::visuals::call_budget(&name, &arguments))
                     .or_else(|| crate::pick::call_budget(&name, &arguments))
                     .or_else(|| request_call_budget(&name, &arguments))
+                    .or_else(|| crate::browser_use::BrowserUse::call_budget(&name, &arguments))
                 {
                     budget
                 } else if delegation::BLOCKING_TOOLS.contains(&name.as_str())
@@ -13112,6 +13113,61 @@ mod tests {
         fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::Deny { reason: None }).await.unwrap();
         assert!(matches!(asking.await.unwrap().unwrap(), ConsentAnswer::Denied(_)));
         assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_page_password_is_a_private_card_whose_answer_is_never_stored() {
+        use crate::browser_use::{SecretAnswer, SecretAsk, SecretKind};
+        let fixture = Fixture::on_disk();
+        let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let token = format!("zq{}", Uuid::new_v4().simple());
+        let ask = || {
+            let request = SecretAsk {
+                kind: SecretKind::Password,
+                host: "bank.example".into(),
+                embedded_in: None,
+                field: "Password".into(),
+                unencrypted: false,
+                submits: true,
+                attempt: 1,
+            };
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move { orchestrator.ask_browser_secret(thread_id, turn_id, &live, request).await })
+        };
+        let asking = ask();
+        let card = secret_card(&live).await;
+        let (request, _) = fixture.store.approval_get(card).unwrap().unwrap();
+        assert_eq!((request.tool_name.as_str(), request.summary.as_str()), (PROMPT_REQUEST_TOOL, "Type your password for bank.example"));
+        assert_eq!(
+            (&request.input["purpose"], &request.input["host"], &request.input["submits"]),
+            (&json!("web_password"), &json!("bank.example"), &json!(true))
+        );
+        // Full access does not answer it, and a plain yes is no answer.
+        assert!(!asking.is_finished());
+        assert!(fixture.orchestrator.respond_approval(card, ApprovalDecision::AllowOnce).await.is_err());
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": token }) }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), SecretAnswer::Typed(typed) if *typed == token));
+        assert_eq!(resolved_decisions(&fixture, &thread), [ApprovalDecision::Submit { response: json!({ "secret": REDACTED_SECRET }) }]);
+        assert!(live.daemon_approvals.lock().await.is_empty(), "no copy stays with the turn");
+        assert!(files_containing(&fixture.root, &token).is_empty(), "the password is never written anywhere");
+
+        let asking = ask();
+        let card = secret_card(&live).await;
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), SecretAnswer::Declined(_)));
+        // The user took control: the call is dropped, and its card goes with it.
+        let asking = ask();
+        secret_card(&live).await;
+        asking.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the card goes away");
+        assert!(live.daemon_approvals.lock().await.is_empty());
     }
 
     #[tokio::test]

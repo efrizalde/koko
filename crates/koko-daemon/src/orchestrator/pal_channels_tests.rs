@@ -127,6 +127,7 @@ async fn a_chat_message_opens_its_lane_once_and_answers_the_owner_and_guests_in_
     let lane = fixture.orchestrator.pals().channel_lane_of_thread(owner_lane).unwrap();
     assert!(!lane.shared);
     assert_eq!(lane.kind, "owner_dm");
+    assert!(!fixture.orchestrator.pals().others_speak_in(owner_lane));
     assert!(!lane.lane_key_hash.contains("111"));
     let thread = fixture.store.thread_get(owner_lane).unwrap().unwrap();
     assert_eq!(thread.title, "Mira on Telegram: Ef");
@@ -158,6 +159,8 @@ async fn a_chat_message_opens_its_lane_once_and_answers_the_owner_and_guests_in_
     assert!(lane.shared);
     assert_eq!(lane.kind, "guest_dm");
     assert_eq!(fixture.store.thread_get(guest_lane).unwrap().unwrap().permission_mode, PermissionMode::Supervised);
+    // Nobody signs in to a site where a guest could then use it.
+    assert!(fixture.orchestrator.pals().others_speak_in(guest_lane));
     let instructions =
         fixture.orchestrator.session_instructions(&fixture.store.thread_get(guest_lane).unwrap().unwrap()).unwrap().unwrap();
     assert!(instructions.text.contains("## Talking on Telegram"));

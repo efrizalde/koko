@@ -345,6 +345,7 @@ impl Orchestrator {
             _ => None,
         };
         let self_id = hub.self_id();
+        let limit = forward::call_limit(tool, &args);
         PeerToolCallParams {
             tool: tool.to_string(),
             args,
@@ -360,7 +361,7 @@ impl Orchestrator {
             thread_title: thread.title.clone(),
             repo,
             project,
-            deadline_ms: Some(TOOL_CALL_MAX_MS),
+            deadline_ms: Some(limit.as_millis() as u64),
         }
     }
 
@@ -555,7 +556,8 @@ impl Orchestrator {
         tracing::info!(machine = from, %tool, ?cap, thread_id = %thread.id, "running a tool for another machine");
 
         self.inbound_enter(thread.id);
-        let deadline = Duration::from_millis(params.deadline_ms.unwrap_or(TOOL_CALL_MAX_MS).clamp(1_000, TOOL_CALL_MAX_MS));
+        let longest = forward::call_limit(&tool, &args).as_millis() as u64;
+        let deadline = Duration::from_millis(params.deadline_ms.unwrap_or(longest).clamp(1_000, longest));
         let ran = tokio::time::timeout(
             deadline,
             self.run_inbound(&hub.self_name(), &call_thread, turn_id, &live, class, cap, &from_name, &params, &tool, args),

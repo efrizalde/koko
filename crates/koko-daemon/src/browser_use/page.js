@@ -31,17 +31,40 @@
 
   // ---- secrets ----
   const SECRET_AUTOCOMPLETE = /(^|\s)(current-password|new-password|one-time-code|cc-[a-z-]+)(\s|$)/i;
-  const SECRET_NAME = /pass(word|code|phrase)|\b(otp|pin|cvv|cvc|csc)\b|one.?time|security.?code|card.?(number|num|no)|verification.?code|kata.?sandi/i;
+  const SECRET_NAME = /pass(word|code|phrase)|\b(otp|pin|cvv|cvc|csc)\b|one.?time|security.?code|card.?(number|num|no)|verification.?code|(auth\w*|log.?in|sign.?in).?code|\b(2fa|mfa|two.?factor)\b|\d.?digit.?code|kata.?sandi|kode.?(verifikasi|otp|keamanan|masuk)/i;
+  const CARD_NAME = /\b(cvv|cvc|csc)\d?\b|card.?(number|num|no|security|verification)/i;
+  // Pages of this computer are the user's own work, where "show password" has to work as they wrote it.
+  const outside = !/^(localhost|.+\.localhost|127\.[\d.]+|\[::1\]|0\.0\.0\.0)$/.test(location.hostname);
+  // Boxes that held a password on a site. They stay secret when the page shows the characters.
+  const kept = new WeakMap(), keptRefs = [];
+  const keep = (el, kind) => {
+    if (kept.has(el)) return;
+    kept.set(el, kind);
+    keptRefs.push(new WeakRef(el));
+  };
+  // One of the boxes a code is split over: a single digit each, four to eight in a row.
+  const digit = (el) => el.maxLength === 1 && (el.inputMode === "numeric" || el.type === "tel" || el.type === "number" || /\\d|0-9/.test(attr(el, "pattern") || ""));
+  const siblings = (el) => [...(el.form || el.getRootNode()).querySelectorAll("input")];
+  const codeBox = (el) => {
+    if (!digit(el)) return false;
+    const boxes = siblings(el).filter(digit).length;
+    return boxes >= 4 && boxes <= 8;
+  };
   // A box for a password, a one-time code or a card. A name the page chose can only add to this.
   const secretKind = (el) => {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return null;
+    if (kept.has(el)) return kept.get(el);
     const type = (el.type || "text").toLowerCase(), auto = attr(el, "autocomplete") || "";
-    if (type === "password") return "password";
     if (/(^|\s)cc-/i.test(auto)) return "card";
+    if (type === "password") {
+      const kind = CARD_NAME.test([el.name, el.id, attr(el, "aria-label"), attr(el, "placeholder"), labelText(el)].join(" ").replace(/[_-]+/g, " ")) ? "card" : "password";
+      if (outside) keep(el, kind);
+      return kind;
+    }
     if (SECRET_AUTOCOMPLETE.test(auto)) return "code";
     if (!["text", "tel", "number", "search", "email", ""].includes(type)) return null;
     const words = [el.name, el.id, attr(el, "aria-label"), attr(el, "placeholder"), labelText(el)].join(" ").replace(/[_-]+/g, " ");
-    if (!SECRET_NAME.test(words)) return null;
+    if (!SECRET_NAME.test(words)) return codeBox(el) ? "code" : null;
     return /card|cvv|cvc|csc/i.test(words) ? "card" : "code";
   };
 
@@ -284,6 +307,47 @@
     return (document.body?.innerText || "").replace(/\s+/g, " ").toLowerCase().includes(needle);
   };
 
+  // ---- what the user typed for the page ----
+  // Drawn as dots whatever the page turns the box into, in the agent's screenshots and in the live view.
+  const DOTS = "-webkit-text-security";
+  const masked = new WeakSet();
+  const mask = (el) => {
+    if (el.type !== "password" && el.style.getPropertyValue(DOTS) !== "disc") el.style.setProperty(DOTS, "disc", "important");
+  };
+  const remask = new MutationObserver((changes) => changes.forEach((change) => mask(change.target)));
+  // Called before the value goes in. Answers the boxes of a code that is split over one for each character, from this one on.
+  const hide = (id, kind) => {
+    const el = get(id);
+    if (!el) return null;
+    const split = el.maxLength === 1, boxes = split ? siblings(el).filter((box) => box.maxLength === 1) : [el];
+    for (const box of boxes) {
+      keep(box, kind);
+      masked.add(box);
+      mask(box);
+      remask.observe(box, { attributes: true, attributeFilter: ["type", "style"] });
+    }
+    return split ? boxes.slice(boxes.indexOf(el)).map(idOf) : [];
+  };
+  const filled = (id) => { const el = get(id); return el ? !!el.value : null; };
+  // Before a picture: cover every secret box the page shows in the clear, and say whether a password stands elsewhere on it.
+  let covered = [];
+  const cover = (passwords) => {
+    if (!outside) return false;
+    for (const el of document.querySelectorAll("input,textarea")) if (el.value && (el.type === "password" || passwords.includes(el.value))) keep(el, "password");
+    for (const ref of keptRefs) {
+      const el = ref.deref();
+      if (!el?.isConnected || masked.has(el) || el.type === "password" || !el.value) continue;
+      covered.push([el, el.style.getPropertyValue(DOTS), el.style.getPropertyPriority(DOTS)]);
+      mask(el);
+    }
+    return passwords.length > 0 && repeats(passwords);
+  };
+  const uncover = () => {
+    for (const [el, value, priority] of covered) el.style.setProperty(DOTS, value, priority);
+    covered = [];
+  };
+  const repeats = (values) => { const all = text() || ""; return values.some((value) => all.includes(value)); };
+
   // ---- acting ----
   const describe = (el, extra) => ({ role: roleOf(el) || el.tagName.toLowerCase(), name: nameOf(el, roleOf(el)), ...extra });
   const SHOWN_CARD = "input[autocomplete*='cc-' i]";
@@ -455,5 +519,5 @@
     return { view: [innerWidth, innerHeight], scroll: [scrollX, scrollY, doc?.scrollWidth || 0, doc?.scrollHeight || 0] };
   };
   const active = () => document.hasFocus() && deepActive()?.tagName !== "IFRAME";
-  globalThis.__koko = { snapshot, text, has, facts, aim, focusField, setValue, scrollBy, quiet, state, active, at, frameBox, boxOf, valueNow, reveal, element: get, idOf };
+  globalThis.__koko = { snapshot, text, has, facts, aim, focusField, setValue, scrollBy, quiet, state, active, at, frameBox, boxOf, valueNow, reveal, element: get, idOf, hide, filled, cover, uncover, repeats };
 })();

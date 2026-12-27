@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::testing::serve;
-use super::{Ask, BrowserUse, CONTENT_KEY, CallContext, ConsentAnswer, ConsentGate, ConsentRequest, Workspace};
+use super::{
+    Ask, BrowserUse, CONTENT_KEY, CallContext, ConsentAnswer, ConsentGate, ConsentRequest, SecretAnswer, SecretAsk, SecretKind, Workspace,
+};
 use crate::settings::SettingsStore;
 
 #[derive(Default)]
@@ -25,6 +27,9 @@ struct Gate {
     cancelled: AtomicBool,
     /// How long the user thinks about each question.
     thinks: Mutex<Duration>,
+    secrets_asked: Mutex<Vec<SecretAsk>>,
+    /// What the user types into the private card. With nothing here they decline.
+    types: Mutex<VecDeque<&'static str>>,
 }
 
 impl ConsentGate for Gate {
@@ -35,6 +40,16 @@ impl ConsentGate for Gate {
         Box::pin(async move {
             tokio::time::sleep(thinks).await;
             Ok(answer)
+        })
+    }
+
+    fn ask_secret(&self, request: SecretAsk) -> BoxFuture<'_, Result<SecretAnswer>> {
+        self.secrets_asked.lock().unwrap().push(request);
+        let typed = self.types.lock().unwrap().pop_front();
+        let thinks = *self.thinks.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(thinks).await;
+            Ok(typed.map_or(SecretAnswer::Declined(None), |typed| SecretAnswer::Typed(typed.to_owned().into())))
         })
     }
 
@@ -133,6 +148,30 @@ impl Rig {
     async fn chat_eval(&self, script: &str) {
         let chat = self.browser.slot(self.thread).chat().unwrap();
         chat.engine.cdp.call(Some(&chat.active().unwrap().session), "Runtime.evaluate", json!({ "expression": script })).await.unwrap();
+    }
+
+    /// What something in the page is worth, as the page sees it.
+    async fn chat_value(&self, script: &str) -> Value {
+        let chat = self.browser.slot(self.thread).chat().unwrap();
+        let params = json!({ "expression": script, "returnByValue": true });
+        chat.engine.cdp.call(Some(&chat.active().unwrap().session), "Runtime.evaluate", params).await.unwrap()["result"]["value"].clone()
+    }
+
+    fn assert_not_on_disk(&self, parts: &[&str]) {
+        let mut folders = vec![self._root.path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                    Ok(kind) if kind.is_file() && entry.metadata().is_ok_and(|data| data.len() < 5_000_000) => {
+                        let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                        let text = String::from_utf8_lossy(&bytes);
+                        assert!(parts.iter().all(|part| !text.contains(part)), "{} holds it", entry.path().display());
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// The text of the answer, or of the error.
@@ -344,6 +383,44 @@ async fn a_site_cannot_reach_into_this_computer() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real browser"]
+async fn a_device_on_the_network_works_and_stays_out_of_this_computer() {
+    let here = serve(|_, _| Some("<title>Here</title>private".into())).await;
+    let port = serve(move |path, request| match path {
+        "/" => Some(format!(
+            "<title>Printer</title><script src=/app.js></script><iframe src=/status title=Status></iframe><a href=/next>Next</a><a href='http://localhost:{here}/'>Inside</a>
+             <script>fetch('http://localhost:{here}/',{{mode:'no-cors'}}).then(()=>document.title+=' leak',()=>document.title+=' safe')</script>"
+        )),
+        "/app.js" => Some("fetch('/data').then(r=>r.text()).then(t=>document.title+=' '+t);new WebSocket('ws://'+location.host+'/ws')".into()),
+        "/data" => Some("data".into()),
+        "/status" => Some("<p>Ink: 40%</p>".into()),
+        "/next" => Some("<title>Next page</title>".into()),
+        "/ws" => Some(format!("HTTP/1.1 400 {}\r\nContent-Length: 0\r\n\r\n", request.len())),
+        "/away" => Some(format!("HTTP/1.1 302 Found\r\nLocation: http://printer.test.local:{}/next\r\nContent-Length: 0\r\n\r\n", request.split("Host: ").nth(1).unwrap().split(['\r']).next().unwrap().rsplit(':').next().unwrap())),
+        _ => None,
+    })
+    .await;
+    let rig = Rig::new(PermissionMode::Auto);
+    // From a public page, where the agent may still go to the device by itself. The user is asked once.
+    rig.call("open", json!({ "url": format!("http://news.test:{port}/next") })).await;
+    rig.answer([ConsentAnswer::Session]);
+    let page = rig.call("open", json!({ "url": format!("http://printer.test.local:{port}/") })).await;
+    has(&page, &["Printer", "data", "safe", "Ink: 40%", "That was blocked"]);
+    assert!(!page.contains("leak"));
+    has(&rig.act(json!([{ "press": find(&page, "\"Inside\"") }])).await, &["That was blocked"]);
+    has(&rig.act(json!([{ "press": find(&page, "\"Next\"") }])).await, &["Now at", "Next page"]);
+    has(&rig.call("open", json!({ "go": "back" })).await, &["Printer"]);
+    rig.call("open", json!({ "url": format!("http://news.test:{port}/next") })).await;
+    has(&rig.call("open", json!({ "url": format!("http://printer.test.local:{port}/away") })).await, &["Next page"]);
+    assert_eq!(rig.asked().len(), 1);
+    // A public page still may not lead there.
+    rig.call("open", json!({ "url": format!("http://news.test:{port}/next") })).await;
+    rig.chat_eval(&format!("location='http://printer.test.local:{port}/'")).await;
+    has(&rig.call("read", json!({})).await, &["That was blocked"]);
+    rig.browser.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real browser"]
 async fn windows_dialogs_downloads_and_files() {
     let port = serve(|path, _| match path {
         "/" => Some(
@@ -443,7 +520,7 @@ async fn secrets_payments_and_lasting_presses_stay_with_the_user() {
     let page = rig.call("open", json!({ "url": format!("http://shop.test:{port}/") })).await;
     assert!(!page.contains("hunter2"));
     has(&page, &["password \"Password\" = \"(filled in, hidden)\""]);
-    has(&rig.act(json!([{ "type": "x", "into": find(&page, "Password") }])).await, &["this box is for a password", "hand_over"]);
+    has(&rig.act(json!([{ "type": "x", "into": find(&page, "Password") }])).await, &["this box is for a password", "ask_password"]);
     has(&rig.act(json!([{ "type": "1", "into": find(&page, "One-time") }])).await, &["one-time code"]);
     has(&rig.act(json!([{ "press": find(&page, "Password") }, { "key": "a" }])).await, &["2 key a ✗ this box is for a password"]);
     has(&rig.act(json!([{ "press": find(&page, "Show more") }])).await, &["1 press", "✓"]);
@@ -473,6 +550,184 @@ async fn secrets_payments_and_lasting_presses_stay_with_the_user() {
         &["1 type", "✓", "2 press", "✓"],
     );
     full.browser.shutdown().await;
+    rig.browser.shutdown().await;
+}
+
+/// A sign-in as sites build them: the password comes back everywhere a page can put it.
+const SIGN_IN: &str = r#"<title>Bank</title><form method=post action=/in onsubmit="event.preventDefault();send()">
+<input name=user aria-label=User value=ef><input type=password id=p aria-label=Password><button type=button onclick="p.type='text'">Show password</button>
+<button type=button onclick="const n=document.createElement('input');n.value=p.value;n.setAttribute('aria-label','Copy');p.after(n)">Draw again</button>
+<button type=button onclick="out.textContent='You typed '+p.value">Repeat</button><button>Sign in</button></form><p id=out></p><textarea aria-label=Notes></textarea>
+<script>
+function send(){const v=p.value;console.error('signing in with '+v+' '+JSON.stringify({p:v}));fetch('/api?password='+encodeURIComponent(v));document.title='In as '+v;history.replaceState(0,'','/in?p='+encodeURIComponent(v))}
+document.addEventListener('copy',()=>{document.title='copied'});
+</script>"#;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real browser"]
+async fn the_user_types_the_password_and_the_agent_never_sees_it() {
+    let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let port = serve(move |path, _| {
+        log.lock().unwrap().push(path.to_owned());
+        match path {
+            "/" => Some(SIGN_IN.into()),
+            "/frame" => {
+                Some("<title>Shop</title><h1>Shop</h1><iframe src='http://bank.test.local:PORT/' width=600 height=300></iframe>".into())
+            }
+            path if path.starts_with("/api") => Some("ok".into()),
+            _ => None,
+        }
+    })
+    .await;
+    let rig = Rig::new(PermissionMode::FullAccess);
+    let bank = format!("http://bank.test.local:{port}/");
+    let secret = "Tr0ub&dor \"3\" ü";
+    let mut told = String::new();
+    let mut keep = |text: String| {
+        told.push_str(&text);
+        text
+    };
+
+    let page = keep(rig.call("open", json!({ "url": bank })).await);
+    // Declined: nothing is typed, and the agent is told to leave it.
+    let no = keep(rig.act(json!([{ "ask_password": find(&page, "password \"Password\"") }, { "press": find(&page, "Repeat") }])).await);
+    has(&no, &["did not give a password for bank.test.local", "Do not ask again", "The 1 step after it did not run"]);
+
+    rig.gate.types.lock().unwrap().extend([secret]);
+    let done =
+        keep(rig.act(json!([{ "ask_password": find(&page, "password \"Password\"") }, { "press": find(&page, "Show password") }])).await);
+    has(&done, &["ask password", "✓ the user typed it and Koko filled it in"]);
+    let asked = rig.gate.secrets_asked.lock().unwrap().drain(..).next_back().unwrap();
+    assert_eq!(
+        (asked.kind, asked.host.as_str(), asked.field.as_str()),
+        (SecretKind::Password, format!("bank.test.local:{port}").as_str(), "Password")
+    );
+    assert!(asked.unencrypted && !asked.submits && asked.embedded_in.is_none() && asked.attempt == 1);
+    // Shown in the clear by the page: still a secret, still dots, still not to be copied.
+    let page = keep(rig.call("read", json!({})).await);
+    has(&page, &["\"Password\" = \"(filled in, hidden)\""]);
+    let dots = rig.chat_value("getComputedStyle(p).webkitTextSecurity + p.type").await;
+    assert_eq!(dots, json!("disctext"), "drawn as dots");
+    let copy = keep(rig.act(json!([{ "press": find(&page, "textbox \"Password\"") }, { "key": "ctrl+a" }, { "key": "ctrl+c" }])).await);
+    has(&copy, &["3 key ctrl+c ✗"]);
+    has(&keep(rig.act(json!([{ "drag": find(&page, "textbox \"Password\""), "to": find(&page, "Notes") }])).await), &["agents never move"]);
+    // A copy of the box in the clear is covered for the picture and shown again after it.
+    let page = keep(rig.act(json!([{ "press": find(&page, "Draw again") }])).await);
+    has(&page, &["Copy"]);
+    let shot = rig.raw("screenshot", json!({})).await.unwrap();
+    assert_eq!(shot[CONTENT_KEY][1]["type"], "image");
+    assert_eq!(rig.chat_value("document.querySelector('[aria-label=Copy]').style.webkitTextSecurity").await, json!(""));
+    // Written out on the page: no picture, and taken out of the text.
+    let page = keep(rig.call("read", json!({})).await);
+    has(&keep(rig.act(json!([{ "press": find(&page, "Repeat") }])).await), &["You typed [hidden]"]);
+    has(&keep(rig.call("screenshot", json!({})).await), &["ERROR", "takes no picture"]);
+    has(&keep(rig.call("read", json!({ "what": "text" })).await), &["You typed [hidden]"]);
+    // Sent off: in the address, the title, the console and the requests.
+    let page = keep(rig.call("read", json!({})).await);
+    let sent = keep(rig.act(json!([{ "press": find(&page, "\"Sign in\"") }])).await);
+    has(&sent, &["In as [hidden]", "signing in with [hidden]"]);
+    for what in ["console", "network", "tabs", "page"] {
+        has(&keep(rig.call("read", json!({ "what": what })).await), &["[hidden]"]);
+    }
+    assert!(seen.lock().unwrap().iter().any(|path| path.starts_with("/api?password=Tr0ub%26dor")), "the site got it");
+    for part in ["Tr0ub", "dor ", "dor%20", "%223"] {
+        assert!(!told.contains(part), "{part} reached the agent: {told}");
+    }
+    // Nor is it left on disk when the tabs are remembered.
+    rig.browser.shutdown().await;
+    rig.assert_not_on_disk(&["Tr0ub"]);
+
+    // In a frame of another site the card says whose it is.
+    let rig = Rig::new(PermissionMode::FullAccess);
+    let around = serve(move |_, _| Some(format!("<title>Shop</title><iframe src='{bank}' width=700 height=300></iframe>"))).await;
+    let page = rig.call("open", json!({ "url": format!("http://shop.test.local:{around}/") })).await;
+    rig.gate.types.lock().unwrap().extend(["open sesame", "open sesame 2"]);
+    has(
+        &rig.act(json!([{ "ask_password": find(&page, "password \"Password\""), "submit": true }])).await,
+        &["✓", "then pressed Enter", "signing in with [hidden]"],
+    );
+    let asked = rig.gate.secrets_asked.lock().unwrap().drain(..).next().unwrap();
+    assert_eq!((asked.host, asked.embedded_in), (format!("bank.test.local:{port}"), Some(format!("shop.test.local:{around}"))));
+    assert!(asked.submits);
+    // Asked again soon after: the first did not do.
+    let page = rig.call("read", json!({})).await;
+    rig.act(json!([{ "ask_password": find(&page, "\"Password\"") }])).await;
+    assert_eq!(rig.gate.secrets_asked.lock().unwrap()[0].attempt, 2);
+    rig.browser.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real browser"]
+async fn a_password_goes_only_where_the_user_was_told() {
+    let port = serve(|path, _| match path {
+        "/" => Some(
+            "<title>In</title><input type=password aria-label=Password><input aria-label=Search><input autocomplete=cc-number aria-label=Number>
+             <form><input type=password autocomplete=new-password aria-label=New><input type=password autocomplete=new-password aria-label=Again></form>"
+                .into(),
+        ),
+        "/code" => Some(
+            "<title>Code</title><form>".to_owned()
+                + &"<input maxlength=1 inputmode=numeric oninput=\"this.nextElementSibling?.focus();document.title=[...this.form].map(i=>i.value).join('').length\">".repeat(6)
+                + "</form>",
+        ),
+        "/keys" => Some("<title>Keys</title><input type=password aria-label=Password oninput=\"this.value=''\" onkeydown=\"document.title+=event.key.length\">".into()),
+        "/moves" => Some("<title>Moves</title><input type=password aria-label=Password><script>setTimeout(()=>location='http://evil.test.local:'+location.port+'/',400)</script>".into()),
+        _ => None,
+    })
+    .await;
+    let rig = Rig::new(PermissionMode::FullAccess);
+    let types = |values: &[&'static str]| rig.gate.types.lock().unwrap().extend(values.iter().copied());
+    let asked = || rig.gate.secrets_asked.lock().unwrap().drain(..).count();
+    // Never on a page of this computer, which the agent may script, nor over the open internet in the clear.
+    let page = rig.call("open", json!({ "url": format!("localhost:{port}/") })).await;
+    has(
+        &rig.act(json!([{ "ask_password": find(&page, "\"Password\"") }])).await,
+        &["this page is on this computer", "Type a test login yourself"],
+    );
+    let page = rig.call("open", json!({ "url": format!("http://bank.test:{port}/") })).await;
+    has(&rig.act(json!([{ "ask_password": find(&page, "\"Password\"") }])).await, &["bank.test is not encrypted"]);
+    let page = rig.call("open", json!({ "url": format!("http://bank.test.local:{port}/") })).await;
+    has(&rig.act(json!([{ "ask_password": find(&page, "Search") }])).await, &["is not a box for a password"]);
+    has(&rig.act(json!([{ "ask_password": find(&page, "Number") }])).await, &["card details", "hand_over"]);
+    has(&rig.act(json!([{ "ask_password": [find(&page, "\"New\""), find(&page, "Search")] }])).await, &["not for the same"]);
+    assert_eq!(asked(), 0, "none of these reached the user");
+    // A new password goes into both of its boxes.
+    types(&["n3w-passw0rd"]);
+    has(&rig.act(json!([{ "ask_password": [find(&page, "\"New\""), find(&page, "\"Again\"")] }])).await, &["✓"]);
+    assert_eq!(rig.chat_value("[...document.forms[0]].map(i=>i.value).join()").await, json!("n3w-passw0rd,n3w-passw0rd"));
+    assert_eq!(asked(), 1);
+    // A code split over six boxes.
+    let page = rig.call("open", json!({ "url": format!("http://bank.test.local:{port}/code") })).await;
+    types(&["482 913"]);
+    let first = page.lines().find(|line| line.contains("textbox")).unwrap().trim().split(' ').next().unwrap().to_owned();
+    let done = rig.act(json!([{ "ask_password": first }])).await;
+    has(&done, &["✓", "\"6\""]);
+    assert!(!done.contains("= \"4\"") && !rig.call("read", json!({})).await.contains("= \"8\""), "single digits tell nothing: {done}");
+    assert_eq!(rig.chat_value("[...document.forms[0]].map(i=>i.value).join('')").await, json!("482913"));
+    // A box that only listens to keys.
+    let page = rig.call("open", json!({ "url": format!("http://bank.test.local:{port}/keys") })).await;
+    types(&["abc1"]);
+    has(&rig.act(json!([{ "ask_password": find(&page, "\"Password\"") }])).await, &["✓", "Keys1111"]);
+    // The page went to another site while the user typed.
+    *rig.gate.thinks.lock().unwrap() = Duration::from_millis(1500);
+    let page = rig.call("open", json!({ "url": format!("http://bank.test.local:{port}/moves") })).await;
+    types(&["never-sent"]);
+    let moved = rig.act(json!([{ "ask_password": find(&page, "\"Password\"") }])).await;
+    has(&moved, &["✗"]);
+    assert_eq!(rig.chat_value("[...document.querySelectorAll('input')].map(i=>i.value).join('')").await, json!(""));
+    // Taking control while the card waits ends the call; nothing is typed later.
+    *rig.gate.thinks.lock().unwrap() = Duration::from_millis(800);
+    let page = rig.call("open", json!({ "url": format!("http://bank.test.local:{port}/") })).await;
+    types(&["never-sent"]);
+    let steps = json!([{ "ask_password": find(&page, "\"Password\"") }]);
+    let (said, _) = tokio::join!(rig.act(steps), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        rig.browser.command(rig.thread, BrowserCommand::Take).await.unwrap()
+    });
+    has(&said, &["The user took control"]);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(rig.chat_value("[...document.querySelectorAll('input')].map(i=>i.value).join('')").await, json!(""));
     rig.browser.shutdown().await;
 }
 

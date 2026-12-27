@@ -235,13 +235,18 @@ pub(super) fn agree_stakes(message: &str, local: bool) -> Stakes {
 
 /// Why the agent may not type into this box, or `None`. Test logins on this computer are fine.
 pub(super) fn secret_refusal(kind: Option<&str>, local: bool) -> Option<String> {
-    let what = match kind? {
-        "password" => "a password",
-        "card" => "card details",
-        _ => "a password or one-time code",
-    };
-    (!local).then(|| {
-        format!("this box is for {what}, which agents never type on a site. Let the user do it with koko_browser_open {{\"hand_over\":\"what to do\"}}")
+    let kind = kind?;
+    if local {
+        return None;
+    }
+    Some(if kind == "card" {
+        "this box is for card details, which agents never type. Let the user do it with koko_browser_open {\"hand_over\":\"what to do\"}"
+            .into()
+    } else {
+        let what = if kind == "password" { "a password" } else { "a password or one-time code" };
+        format!(
+            "this box is for {what}, which agents never type on a site. Ask the user for it with {{\"ask_password\":\"@ref\",\"submit\":true}}: they type it into Koko's private card and Koko fills it in"
+        )
     })
 }
 
@@ -437,8 +442,8 @@ mod tests {
 
     #[test]
     fn secrets_are_typed_only_on_this_computer() {
-        assert!(secret_refusal(Some("password"), false).unwrap().contains("a password"));
-        assert!(secret_refusal(Some("card"), false).unwrap().contains("card details"));
+        assert!(secret_refusal(Some("password"), false).unwrap().contains("ask_password"));
+        assert!(secret_refusal(Some("card"), false).unwrap().contains("hand_over"));
         assert!(secret_refusal(Some("code"), true).is_none());
         assert!(secret_refusal(None, false).is_none());
     }

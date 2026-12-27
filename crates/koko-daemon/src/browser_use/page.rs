@@ -141,6 +141,16 @@ impl<'a> Page<'a> {
         Some(FrameKey { id: id.to_owned(), session: frame.session.clone(), world: frame.world? })
     }
 
+    /// Every frame that can be read now.
+    pub(super) fn frames(&self) -> Vec<FrameKey> {
+        let state = self.tab.state();
+        state
+            .frames
+            .iter()
+            .filter_map(|(id, frame)| Some(FrameKey { id: id.clone(), session: frame.session.clone(), world: frame.world? }))
+            .collect()
+    }
+
     /// Whether a frame still shows the document a reference was made in.
     pub(super) fn holds(&self, frame: &FrameKey) -> bool {
         self.key(&frame.id).as_ref() == Some(frame)
@@ -383,15 +393,7 @@ impl<'a> Page<'a> {
 
     /// The frame and facts of what has the keyboard.
     pub(super) async fn focused(&self) -> Result<Option<(FrameKey, Facts)>> {
-        let keys: Vec<FrameKey> = {
-            let state = self.tab.state();
-            state
-                .frames
-                .iter()
-                .filter_map(|(id, frame)| Some(FrameKey { id: id.clone(), session: frame.session.clone(), world: frame.world? }))
-                .collect()
-        };
-        for frame in keys {
+        for frame in self.frames() {
             if self.run::<bool>(&frame, "active", &[]).await.unwrap_or(false) {
                 let facts: Option<Facts> = self.run(&frame, "facts", &[Value::Null]).await?;
                 return Ok(facts.map(|facts| (frame, facts)));

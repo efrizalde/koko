@@ -183,7 +183,7 @@ fn the_round_runtime_tracks_and_cancels_one_round_per_group() {
     });
     runtime.update_round(group, uuid::Uuid::now_v7(), |round| round.posted = 9);
     let wire = runtime.round(group).unwrap().wire();
-    assert_eq!((wire.speaking, wire.posted), (vec![pal], 2));
+    assert_eq!((wire.speaking, wire.speaking_threads, wire.posted), (vec![pal], vec![lane], 2));
     assert_eq!(runtime.cancel_round(group), Some(vec![lane]));
     assert!(token.is_cancelled());
     assert!(runtime.round(group).is_none());

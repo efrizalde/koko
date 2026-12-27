@@ -82,6 +82,7 @@ pub(crate) fn write_profile(home: &Path, profile: &PalProfile) -> Result<(), Pal
         "tasks": caps.tasks,
         "automations": caps.automations,
         "ownSkills": caps.own_skills,
+        "browser": caps.browser,
     });
     write_atomic(&home.join(CONFIG_FILE), format!("{}\n", serde_json::to_string_pretty(&config)?).as_bytes())
 }

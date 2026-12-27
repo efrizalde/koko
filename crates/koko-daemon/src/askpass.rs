@@ -562,6 +562,9 @@ pub fn card_input(class: &Classified, prompt: &str, command: Option<String>, har
         host: class.host.clone(),
         key_type: class.key_type.clone(),
         fingerprint: class.fingerprint.clone(),
+        embedded_in: None,
+        unencrypted: false,
+        submits: false,
         attempt,
         wait_seconds: WAIT_SECONDS,
     }

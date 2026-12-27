@@ -8,6 +8,7 @@
 //! - `guard`: the proxy every request goes through; keeps pages away from metadata services, Koko and
 //!   the local network.
 //! - `page` and `page.js`: reading a page and sending it real input. `digest`: pages as short text.
+//! - `secret`: passwords the user types for a page, and keeping them from the agent.
 //! - `policy`: what a press may set off. `act`: the steps of an agent's call. `live`: the user's side.
 //! - `keep`: the tabs that open again after a restart. Here: the tools, consent, the lifetime of each chat's browser.
 
@@ -22,6 +23,7 @@ mod live;
 mod live_tests;
 mod page;
 mod policy;
+mod secret;
 #[cfg(test)]
 mod testing;
 mod tools;
@@ -45,15 +47,16 @@ use crate::settings::SettingsStore;
 use digest::{Refs, Snapshot};
 use engine::{Chat, Engine, Site, SiteRules, Tab, locked};
 use guard::Place;
+pub(crate) use secret::{SecretAnswer, SecretAsk, SecretKind};
 
 pub(crate) const TOOL_PREFIX: &str = "koko_browser_";
 /// Consent is requested through a normal approval card with this tool name.
 pub(crate) const APPROVAL_TOOL: &str = "koko_browser_use";
 /// `@Browser` in a message: a Koko plugin mention, not a provider one.
 pub(crate) const MENTION_PATH: &str = "koko://browser";
-const MENTION_INSTRUCTION: &str = "[@Browser] For this request, use Koko's browser tools (koko_browser_*), not shell commands, a browser of your own or other browser skills. koko_browser_open {\"url\":\"localhost:3000\"} opens a page and lists its controls as @refs. koko_browser_act {\"steps\":[{\"type\":\"hi\",\"into\":\"@5\"},{\"press\":\"@3\"}]} runs steps and reports what changed. koko_browser_read reads text, the console and requests, koko_browser_screenshot shows the page. Only the user signs in, enters codes or pays: hand over with koko_browser_open {\"hand_over\":\"what to do\"}.";
+const MENTION_INSTRUCTION: &str = "[@Browser] For this request, use Koko's browser tools (koko_browser_*), not shell commands, a browser of your own or other browser skills. koko_browser_open {\"url\":\"localhost:3000\"} opens a page and lists its controls as @refs. koko_browser_act {\"steps\":[{\"type\":\"hi\",\"into\":\"@5\"},{\"press\":\"@3\"}]} runs steps and reports what changed. koko_browser_read reads text, the console and requests, koko_browser_screenshot shows the page. To sign in, {\"ask_password\":\"@6\",\"submit\":true} has the user type the password or code into Koko's private card. Only the user pays: hand over with koko_browser_open {\"hand_over\":\"what to do\"}.";
 const MENTION_REMOTE_ONLY: &str = " Browser use is not set up on this machine, so pass machine (see koko_machines) to every koko_browser_* call to use the browser of a machine where it is.";
-const MENTION_UNAVAILABLE: &str = "[@Browser] The user asked you to use a browser, but Koko's browser tools are not in this session. Do not substitute shell commands or other automation. Tell the user to turn on Koko Settings → Browser use, then send the request again.";
+const MENTION_UNAVAILABLE: &str = "[@Browser] The user asked you to use a browser, but Koko's browser tools are not in this session. Do not substitute shell commands or other automation. Tell the user to turn on Koko Settings → Browser use (if you are a Pal, also Browser in your own settings), then send the request again.";
 
 /// Chats with a live browser context at once. The one used longest ago is put away first.
 const MAX_CHATS: usize = 6;
@@ -61,6 +64,10 @@ const MAX_CHATS: usize = 6;
 const MAX_REMEMBERED: usize = 64;
 const IDLE_CHAT: Duration = Duration::from_secs(10 * 60);
 const TICK: Duration = Duration::from_secs(5);
+/// Password steps of one call: a password and the code after it.
+const MAX_PASSWORDS: usize = 3;
+/// How long the card for a password stays open.
+pub(crate) const PASSWORD_WAIT: Duration = Duration::from_secs(5 * 60);
 /// How long an agent's call waits for the user to hand control back, or for the install.
 const USER_WAIT: Duration = Duration::from_secs(45);
 
@@ -93,6 +100,8 @@ pub(crate) struct ConsentRequest {
 /// The orchestrator's approval card, seen from a tool call.
 pub(crate) trait ConsentGate: Send + Sync {
     fn ask(&self, request: ConsentRequest) -> BoxFuture<'_, Result<ConsentAnswer>>;
+    /// Show the private card for a password or code. Never answered automatically, in any permission mode.
+    fn ask_secret(&self, request: SecretAsk) -> BoxFuture<'_, Result<SecretAnswer>>;
     /// The owning turn was interrupted or finished.
     fn cancelled(&self) -> BoxFuture<'_, bool>;
 }
@@ -154,6 +163,8 @@ struct Slot {
     /// Held while the chat's browser is opened: an agent's call and the user can both want it.
     opening: tokio::sync::Mutex<()>,
     away: Mutex<Option<Away>>,
+    /// What the user typed for its pages, to keep it from the agent.
+    typed: secret::Typed,
     live: Mutex<Live>,
     /// Bumped by anything a live view shows.
     changed: watch::Sender<u64>,
@@ -227,6 +238,8 @@ struct Agent {
     progress: Vec<String>,
     /// The last results were not confirmed: the same step again and again gets an end.
     repeats: Vec<String>,
+    /// Passwords and codes the user typed: where, how often in a row, and when last.
+    typed: HashMap<(String, SecretKind, String), (u32, Instant)>,
 }
 
 impl Slot {
@@ -236,6 +249,7 @@ impl Slot {
             chat: Mutex::default(),
             opening: Default::default(),
             away: Mutex::default(),
+            typed: Default::default(),
             live: Mutex::default(),
             changed: watch::Sender::new(1),
             last_used: Mutex::new(Instant::now()),
@@ -518,6 +532,19 @@ impl BrowserUse {
         Ok(engine)
     }
 
+    /// How long a call may run when it is longer than an ordinary one: the user types a password meanwhile.
+    pub(crate) fn call_budget(name: &str, arguments: &Value) -> Option<Duration> {
+        if name != "koko_browser_act" {
+            return None;
+        }
+        let asks = match arguments.get("steps") {
+            Some(Value::Array(steps)) => steps.iter().filter(|step| step.get("ask_password").is_some()).count(),
+            Some(step) => usize::from(step.get("ask_password").is_some()),
+            None => usize::from(arguments.get("ask_password").is_some()),
+        };
+        (asks > 0).then(|| PASSWORD_WAIT * asks.min(MAX_PASSWORDS) as u32 + CALL_BUDGET + Duration::from_secs(10))
+    }
+
     fn slot(&self, thread_id: ThreadId) -> Arc<Slot> {
         let mut slots = locked(&self.inner.slots);
         if let Some(slot) = slots.get(&thread_id) {
@@ -636,6 +663,7 @@ impl BrowserUse {
             live.closed = true;
         }
         *locked(&slot.away) = None;
+        slot.typed.clear();
         let chat = locked(&slot.chat).take();
         slot.touch();
         self.save_tabs();
@@ -660,6 +688,7 @@ impl BrowserUse {
                     Url::parse(url)
                         .is_ok_and(|url| files.is_none_or(|(port, path)| url.port() != Some(port) || !url.path().starts_with(path)))
                 };
+                let lasts = |url: &String| lasts(url) && !slot.typed.holds(url);
                 let front = urls.iter().take(front).filter(|url| lasts(url)).count();
                 let urls: Vec<String> = urls.into_iter().filter(lasts).collect();
                 (!urls.is_empty()).then_some((thread, keep::Tabs { front: front.min(urls.len().saturating_sub(1)), urls, next_tab }))
@@ -822,6 +851,20 @@ impl BrowserUse {
                 }
             }
         };
+        // Whatever a page or the browser repeats, the agent does not get to read what the user typed.
+        let result = match result {
+            Ok(mut output) => {
+                output.hide(&slot.typed);
+                Ok(output)
+            }
+            Err(error) => Err(match slot.typed.hide(&error.to_string()) {
+                std::borrow::Cow::Borrowed(_) => error,
+                std::borrow::Cow::Owned(hidden) => anyhow!(hidden),
+            }),
+        };
+        for line in &mut agent.progress {
+            *line = slot.typed.hide(line).into_owned();
+        }
         if locked(&slot.live).interrupts != since && !handing_over {
             let done = if agent.progress.is_empty() { String::new() } else { format!(" Before that:\n{}", agent.progress.join("\n")) };
             let (stopped, closed) = {
@@ -974,9 +1017,11 @@ impl Run<'_> {
             engine::Verdict::Ask(site) => self.permit(Ask::Site, &site, format!("Open {}", engine::clip(url.as_str(), 160))).await?,
             engine::Verdict::Refuse(reason) => bail!("{reason}."),
         }
-        if Site::of(url).is_some_and(|site| site.is_local()) {
+        let site = Site::of(url);
+        if site.as_ref().is_some_and(Site::is_local) {
             self.chat.local_opened.store(true, Ordering::Release);
         }
+        *locked(&self.chat.opening) = site;
         Ok(())
     }
 }

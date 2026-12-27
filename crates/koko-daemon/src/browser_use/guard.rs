@@ -28,15 +28,28 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REFUSALS: usize = 32;
 
 /// Where an address leads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(super) enum Place {
     /// This computer: a dev server.
+    #[default]
     Local,
     /// Another device on the local network.
     Private,
     Public,
     /// Never reached: metadata services, link-local, multicast and reserved ranges.
     Never,
+}
+
+impl Place {
+    /// Whether a page from here would reach further in by asking for something there: the open internet for the local
+    /// network or this computer, a device on the network for this computer.
+    pub(super) fn is_outside_of(self, there: Place) -> bool {
+        match self {
+            Self::Local => false,
+            Self::Private => matches!(there, Self::Local | Self::Never),
+            Self::Public | Self::Never => there != Self::Public,
+        }
+    }
 }
 
 pub(super) fn place_of_ip(ip: IpAddr) -> Place {
@@ -154,7 +167,7 @@ pub(super) struct Reach {
 impl Reach {
     /// Why a request for an inside address may not go on, judged by the page that made it. The browser stops most such
     /// requests by itself (`engine.rs`); sockets and workers only pass here.
-    fn intruder(&self, headers: &str, host: &str) -> Option<String> {
+    fn intruder(&self, headers: &str, host: &str, there: Place) -> Option<String> {
         let header = |name: &str| {
             headers
                 .split("\r\n")
@@ -168,7 +181,7 @@ impl Reach {
         let from = header("origin").filter(|origin| *origin != "null").or_else(|| header("referer"));
         let maker = from.and_then(|from| Url::parse(from).ok()).and_then(|url| url.host_str().map(str::to_owned));
         match maker {
-            Some(maker) if matches!(place_of_host(&maker), Place::Local | Place::Private) => None,
+            Some(maker) if !place_of_host(&maker).is_outside_of(there) => None,
             Some(maker) => Some(format!("{maker} asked for {host}, an address on this computer or its network")),
             None if header("sec-fetch-site") == Some("cross-site") => {
                 Some(format!("a page that hides its name asked for {host}, an address on this computer or its network"))
@@ -225,7 +238,7 @@ pub(super) async fn resolve(host: &str, port: u16) -> Result<(Vec<SocketAddr>, P
         return Ok((vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port)), SocketAddr::from((Ipv6Addr::LOCALHOST, port))], Place::Local));
     }
     #[cfg(test)]
-    if host.ends_with(".test") {
+    if host.ends_with(".test") || host.ends_with(".test.local") {
         // Made-up public sites, served by the test.
         return Ok((vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))], Place::Public));
     }
@@ -285,7 +298,7 @@ impl Upstream {
 
     fn skips(&self, host: &str) -> bool {
         #[cfg(test)]
-        if host.ends_with(".test") {
+        if host.ends_with(".test") || host.ends_with(".test.local") {
             return true;
         }
         self.direct.iter().any(|entry| entry == "*" || entry_covers(entry, host, true))
@@ -452,7 +465,7 @@ async fn serve(mut client: TcpStream, reach: &SharedReach, upstream: Option<&Ups
     }
     let inside = matches!(place, Place::Local | Place::Private);
     if inside && !tunnel {
-        let intruder = locked(reach).intruder(headers, &host);
+        let intruder = locked(reach).intruder(headers, &host, place);
         if let Some(reason) = intruder {
             locked(reach).refuse(reason.clone());
             answer(&mut client, "403 Forbidden", &format!("Koko blocked this request: {reason}.")).await;
@@ -501,7 +514,7 @@ async fn serve(mut client: TcpStream, reach: &SharedReach, upstream: Option<&Ups
                     ensure!(tokio::time::timeout(HEAD_TIMEOUT, client.read_buf(&mut rest)).await?? > 0, "the connection closed early");
                 }
                 let head: String = rest.iter().map(|byte| char::from(*byte)).collect();
-                locked(reach).intruder(&head, &host)
+                locked(reach).intruder(&head, &host, place)
             };
             if let Some(reason) = refused {
                 locked(reach).refuse(reason.clone());

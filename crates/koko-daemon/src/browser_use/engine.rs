@@ -214,8 +214,8 @@ pub(super) struct TabState {
     pub crashed: bool,
     pub closed: bool,
     pub device: Device,
-    /// The document is not one of this computer's own, so its requests to local addresses are stopped.
-    outside: bool,
+    /// Where the document came from: one from further out may not reach further in.
+    from: Place,
 }
 
 pub(super) struct Tab {
@@ -263,14 +263,18 @@ impl Tab {
 
     /// The site a frame's document belongs to. A blank or generated frame belongs to the page that made it.
     pub(super) fn site_of(&self, frame: &str) -> Option<Site> {
+        self.address_of(frame).and_then(|url| Site::of(&url))
+    }
+
+    /// The address of the document a frame shows, or of the page that made a blank or generated one.
+    pub(super) fn address_of(&self, frame: &str) -> Option<Url> {
         let state = self.state();
         let mut id = frame.to_owned();
         for _ in 0..MAX_FRAMES {
             let frame = state.frames.get(&id)?;
-            if let Some(site) =
-                Url::parse(&frame.url).ok().filter(|url| matches!(url.scheme(), "http" | "https")).and_then(|url| Site::of(&url))
-            {
-                return Some(site);
+            let url = Url::parse(&frame.url).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some());
+            if url.is_some() {
+                return url;
             }
             id = frame.parent.clone()?;
         }
@@ -338,6 +342,8 @@ pub(super) struct Chat {
     pub user_drives: AtomicBool,
     /// This computer's pages were opened here on purpose, so a site may lead back to them, as after a sign-in.
     pub local_opened: AtomicBool,
+    /// The site the agent is opening now, which is no page's doing.
+    pub opening: Mutex<Option<Site>>,
     picture: Mutex<Option<Picture>>,
     /// The tab and size being streamed to a live view.
     casting: Mutex<Option<(u32, u32)>>,
@@ -801,6 +807,7 @@ impl Engine {
             rules: Mutex::default(),
             user_drives: Default::default(),
             local_opened: Default::default(),
+            opening: Mutex::default(),
             picture: Mutex::default(),
             casting: Mutex::default(),
             unanswered: Mutex::default(),
@@ -861,7 +868,7 @@ impl Engine {
                 if main {
                     let url = format!("{}{}", text(&frame["url"]), text(&frame["urlFragment"]));
                     let failed = frame["unreachableUrl"].as_str().map(str::to_owned);
-                    state.outside = Url::parse(&url).ok().and_then(|url| Site::of(&url)).is_some_and(|site| !site.is_local());
+                    state.from = Url::parse(&url).ok().and_then(|url| Site::of(&url)).map_or(Place::Local, |site| site.place);
                     state.url = failed.unwrap_or(url);
                     state.title.clear();
                     state.epoch += 1;
@@ -869,9 +876,9 @@ impl Engine {
                     state.crashed = false;
                     state.chooser = None;
                     state.requests.retain(|(_, request)| request.kind == "Document" && request.started.elapsed() < Duration::from_secs(30));
-                    let outside = state.outside;
+                    let from = state.from;
                     drop(state);
-                    self.filter_requests(&session, outside);
+                    self.filter_requests(&session, from);
                     let local_open = chat.tabs().iter().any(|tab| tab.site_of(&tab.target).is_some_and(|site| site.is_local()));
                     locked(&chat.reach).local_open = local_open;
                     chat.touch();
@@ -1043,11 +1050,11 @@ impl Engine {
                     Frame { session: session.to_owned(), parent: None, world: None, owner: None, url: String::new() },
                 );
                 if let Some(opener) = &opener {
-                    let from = opener.state();
-                    state.device = from.device;
-                    state.outside = from.outside;
+                    let opener = opener.state();
+                    state.device = opener.device;
+                    state.from = opener.from;
                 }
-                let (device, outside) = (state.device, state.outside);
+                let (device, from) = (state.device, state.from);
                 let tab = Arc::new(Tab {
                     id,
                     target: target.clone(),
@@ -1066,7 +1073,7 @@ impl Engine {
                     return;
                 }
                 locked(&self.sessions).insert(session.to_owned(), Owner { chat: chat.clone(), tab: tab.clone() });
-                self.prepare(session, outside);
+                self.prepare(session, from);
                 self.cdp.send(Some(session), "Page.setInterceptFileChooserDialog", json!({ "enabled": true }));
                 self.cdp.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({ "enabled": true }));
                 self.emulate(session, device);
@@ -1091,9 +1098,9 @@ impl Engine {
                             .insert(id, Frame { session: session.to_owned(), parent, world: None, owner: None, url: String::new() });
                     }
                 }
-                let outside = owner.tab.state().outside;
+                let from = owner.tab.state().from;
                 locked(&self.sessions).insert(session.to_owned(), owner);
-                self.prepare(session, outside);
+                self.prepare(session, from);
                 self.cdp.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({}));
             }
             _ => self.cdp.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})),
@@ -1101,14 +1108,14 @@ impl Engine {
     }
 
     /// What every page and cross-site frame gets before its first script runs.
-    fn prepare(&self, session: &str, outside: bool) {
+    fn prepare(&self, session: &str, from: Place) {
         let send = |method: &str, params: Value| self.cdp.send(Some(session), method, params);
         send("Page.enable", json!({}));
         send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": PAGE_SCRIPT, "worldName": WORLD, "runImmediately": true }));
         send("Runtime.enable", json!({}));
         send("Log.enable", json!({}));
         send("Network.enable", json!({ "maxTotalBufferSize": 0, "maxResourceBufferSize": 0, "maxPostDataSize": 0 }));
-        self.filter_requests(session, outside);
+        self.filter_requests(session, from);
         send(
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{ "type": "iframe" }] }),
@@ -1116,27 +1123,18 @@ impl Engine {
     }
 
     /// Which requests stop at [`Self::paused`] first: always documents; from a page that is not this
-    /// computer's own, also anything addressed inside. A dev server's own files are never held up.
-    fn filter_requests(&self, session: &str, outside: bool) {
-        const INSIDE: [&str; 13] = [
-            "*://localhost*",
-            "*://*.localhost*",
-            "*://127.*",
-            "*://0.0.0.0*",
-            "*://[*",
-            "*://10.*",
-            "*://192.168.*",
-            "*://172.*",
-            "*://100.*",
-            "*://169.254.*",
-            "*://*.local/*",
-            "*://*.local:*",
-            "*://*.internal*",
-        ];
+    /// computer's own, also anything addressed further in. A dev server's own files are never held up.
+    fn filter_requests(&self, session: &str, from: Place) {
+        const HERE: [&str; 5] = ["*://localhost*", "*://*.localhost*", "*://127.*", "*://0.0.0.0*", "*://[*"];
+        const NETWORK: [&str; 8] =
+            ["*://10.*", "*://192.168.*", "*://172.*", "*://100.*", "*://169.254.*", "*://*.local/*", "*://*.local:*", "*://*.internal*"];
         let mut patterns = vec![json!({ "resourceType": "Document" })];
-        if outside {
-            patterns.extend(INSIDE.iter().map(|pattern| json!({ "urlPattern": pattern })));
-        }
+        let further_in = match from {
+            Place::Local => &[][..],
+            Place::Private => &[&HERE[..]][..],
+            _ => &[&HERE[..], &NETWORK[..]][..],
+        };
+        patterns.extend(further_in.iter().copied().flatten().map(|pattern| json!({ "urlPattern": pattern })));
         self.cdp.send(Some(session), "Fetch.enable", json!({ "patterns": patterns }));
     }
 
@@ -1249,7 +1247,7 @@ impl Engine {
         let place = Site::of(&url).map_or(Place::Never, |site| site.place);
         let main = params["resourceType"] == "Document" && params["frameId"] == tab.target.as_str();
         if !main {
-            if tab.state().outside && place != Place::Public {
+            if tab.state().from.is_outside_of(place) {
                 tab.note(format!(
                     "The page asked for {}, an address on this computer or its network. That was blocked.",
                     clip(address, 120)
@@ -1269,9 +1267,10 @@ impl Engine {
         let verdict = chat.verdict(&url);
         // A site out there leading into this computer or its network is an attack more often than an app. The way back
         // from a sign-in is the exception: to a page of this computer that was open already, and never with a form.
-        if !user && !matches!(verdict, Verdict::Refuse(_)) && tab.state().outside && place != Place::Public {
+        if !user && !matches!(verdict, Verdict::Refuse(_)) && tab.state().from.is_outside_of(place) {
             let way_back = place == Place::Local && chat.local_opened.load(Ordering::Acquire) && params["request"]["method"] == "GET";
-            if !way_back {
+            let agent = Site::of(&url).is_some_and(|site| locked(&chat.opening).as_ref() == Some(&site));
+            if !way_back && !agent {
                 tab.note(format!(
                     "The page tried to go to {}, on this computer or its network. That was blocked; open it yourself if you meant to.",
                     clip(address, 120)
@@ -1312,7 +1311,7 @@ impl Engine {
     fn open_document(&self, chat: &Chat, session: &str, place: Place, go: impl FnOnce()) {
         if place != Place::Local {
             locked(&chat.reach).outside = true;
-            self.filter_requests(session, true);
+            self.filter_requests(session, place);
         }
         go();
     }

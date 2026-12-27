@@ -7,11 +7,14 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, ensure};
 use futures::future::BoxFuture;
 use koko_protocol::methods::{BrowserCommand, BrowserFrameResult};
-use koko_protocol::{ApprovalDecision, Thread, ThreadId, TurnId};
+use koko_protocol::{ApprovalDecision, ApprovalId, PROMPT_REQUEST_TOOL, PromptRequestInput, Thread, ThreadId, TurnId};
 use serde_json::{Value, json};
 
 use super::{DaemonAnswer, LiveSession, Orchestrator};
-use crate::browser_use::{APPROVAL_TOOL, Ask, BrowserUse, CallContext, ConsentGate, ConsentRequest, LOCAL_SITE, Workspace};
+use crate::browser_use::{
+    APPROVAL_TOOL, Ask, BrowserUse, CallContext, ConsentGate, ConsentRequest, LOCAL_SITE, PASSWORD_WAIT, SecretAnswer, SecretAsk,
+    SecretKind, Workspace,
+};
 use crate::computer::ConsentAnswer;
 
 /// Browser-use consent for one tool call, bound to its owning turn.
@@ -25,6 +28,10 @@ struct BrowserConsent<'a> {
 impl ConsentGate for BrowserConsent<'_> {
     fn ask(&self, request: ConsentRequest) -> BoxFuture<'_, Result<ConsentAnswer>> {
         Box::pin(self.orchestrator.ask_browser_consent(self.thread_id, self.turn_id, &self.live, request))
+    }
+
+    fn ask_secret(&self, request: SecretAsk) -> BoxFuture<'_, Result<SecretAnswer>> {
+        Box::pin(self.orchestrator.ask_browser_secret(self.thread_id, self.turn_id, &self.live, request))
     }
 
     fn cancelled(&self) -> BoxFuture<'_, bool> {
@@ -94,6 +101,40 @@ fn summary(request: &ConsentRequest) -> String {
     }
 }
 
+/// Takes the card for a password down when its call ends first: the user took control, or stopped the browser.
+struct PasswordCard {
+    orchestrator: Orchestrator,
+    thread_id: ThreadId,
+    turn_id: TurnId,
+    live: Arc<LiveSession>,
+    card: ApprovalId,
+    open: bool,
+}
+
+impl PasswordCard {
+    async fn close(&mut self, reason: Option<&str>) -> Result<bool> {
+        self.open = false;
+        let decision = ApprovalDecision::Deny { reason: reason.map(str::to_owned) };
+        self.orchestrator.finish_daemon_card(self.thread_id, self.turn_id, &self.live, self.card, decision).await
+    }
+}
+
+impl Drop for PasswordCard {
+    fn drop(&mut self) {
+        if !self.open {
+            return;
+        }
+        let (orchestrator, live) = (self.orchestrator.clone(), self.live.clone());
+        let (thread_id, turn_id, card) = (self.thread_id, self.turn_id, self.card);
+        tokio::spawn(async move {
+            let taken = ApprovalDecision::Deny { reason: None };
+            if let Err(error) = orchestrator.finish_daemon_card(thread_id, turn_id, &live, card, taken).await {
+                tracing::debug!(%thread_id, %error, "could not take a password card down");
+            }
+        });
+    }
+}
+
 const HAND_OVER_KEY: &str = "browser-hand-over:";
 
 impl Orchestrator {
@@ -111,6 +152,7 @@ impl Orchestrator {
         name: &str,
         arguments: Value,
     ) -> Result<Value> {
+        ensure!(self.pals().browser_allowed(thread.id), "The browser is off for this Pal. The user can turn it on in the Pal's settings.");
         let consent = BrowserConsent { orchestrator: self, thread_id: thread.id, turn_id, live: live.clone() };
         let ctx = CallContext {
             thread_id: thread.id,
@@ -132,6 +174,9 @@ impl Orchestrator {
         live: &Arc<LiveSession>,
         request: ConsentRequest,
     ) -> Result<ConsentAnswer> {
+        if request.ask == Ask::HandOver {
+            self.ensure_sign_in_allowed(thread_id)?;
+        }
         let ask = match request.ask {
             Ask::Site => "site",
             Ask::Act => "act",
@@ -159,6 +204,77 @@ impl Orchestrator {
             }
             DaemonAnswer::Pending => ConsentAnswer::Pending,
         })
+    }
+
+    /// The private card for a password or a one-time code of a page: the one sudo and git prompts use. It asks in every
+    /// permission mode, nothing answers it but the user, and what they type is stored nowhere.
+    pub(super) async fn ask_browser_secret(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        live: &Arc<LiveSession>,
+        request: SecretAsk,
+    ) -> Result<SecretAnswer> {
+        self.ensure_sign_in_allowed(thread_id)?;
+        let harness = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?.provider.kind.display_name();
+        let (purpose, noun) = match request.kind {
+            SecretKind::Password => ("web_password", "password"),
+            SecretKind::Code => ("web_code", "one-time code"),
+        };
+        let summary = format!("Type your {noun} for {}", request.host);
+        let input = PromptRequestInput {
+            purpose: purpose.into(),
+            prompt: request.field,
+            secret: true,
+            confirm: false,
+            command: None,
+            harness: harness.into(),
+            host: Some(request.host),
+            key_type: None,
+            fingerprint: None,
+            embedded_in: request.embedded_in,
+            unencrypted: request.unencrypted,
+            submits: request.submits,
+            attempt: request.attempt,
+            wait_seconds: PASSWORD_WAIT.as_secs(),
+        };
+        // Each ask is its own card: a value is never used twice.
+        let key = format!("browser-password:{}", uuid::Uuid::now_v7());
+        let (card, mut decision) =
+            self.open_daemon_card(thread_id, turn_id, live, key, PROMPT_REQUEST_TOOL, serde_json::to_value(input)?, summary, None).await?;
+        let mut open = PasswordCard { orchestrator: self.clone(), thread_id, turn_id, live: live.clone(), card, open: true };
+        let answer = match tokio::time::timeout(PASSWORD_WAIT, super::request_tools::wait_decision(&mut decision)).await {
+            Ok(answer) => answer,
+            // An answer given in the same instant stands.
+            Err(_) if open.close(Some("timed out")).await? => return Ok(SecretAnswer::TimedOut),
+            Err(_) => decision.borrow().clone(),
+        };
+        open.open = false;
+        // The answer leaves the turn's list, and with it the last copy but the one returned here.
+        if let Some(entry) = live.daemon_approvals.lock().await.remove(&card) {
+            entry.decision.send_replace(None);
+        }
+        drop(decision);
+        Ok(match answer {
+            Some(ApprovalDecision::Submit { mut response }) => match response.get_mut("secret").map(Value::take) {
+                Some(Value::String(secret)) => SecretAnswer::Typed(secret.into()),
+                _ => SecretAnswer::Ended("The answer held no value.".into()),
+            },
+            Some(ApprovalDecision::Deny { reason }) => match koko_drivers::approval_end_message(reason.as_deref()) {
+                Some(message) => SecretAnswer::Ended(message.into()),
+                None => SecretAnswer::Declined(reason),
+            },
+            _ => SecretAnswer::Ended("The turn ended before the user answered.".into()),
+        })
+    }
+
+    /// Where others can write to the agent, nobody signs in for it: they could then use the user's accounts.
+    fn ensure_sign_in_allowed(&self, thread_id: ThreadId) -> Result<()> {
+        ensure!(
+            !self.pals().others_speak_in(thread_id),
+            "Other people can write in this conversation, so nobody signs in to a site here. Continue without it, or tell the user to ask for this in their own conversation with you."
+        );
+        Ok(())
     }
 
     /// What a person does from the live view. Taking control there answers a card that asks for it, and stopping declines it.
@@ -196,9 +312,9 @@ impl Orchestrator {
     }
 
     /// The browser tools belong in this thread's sessions: this machine's are offerable, or a machine of the network
-    /// has them ready and this thread may reach it.
+    /// has them ready and this thread may reach it. A Pal can have them switched off.
     pub(super) fn browser_available(&self, thread: &Thread) -> bool {
-        self.inner.browser.locally_offerable() || !self.browser_machines(thread).is_empty()
+        (self.inner.browser.locally_offerable() || !self.browser_machines(thread).is_empty()) && self.pals().browser_allowed(thread.id)
     }
 }
 

@@ -14,13 +14,16 @@ use super::engine::{Device, Site, THIS_COMPUTER, Tab, clip, locked};
 use super::guard::{Place, place_of_host};
 use super::page::{Aim, Aimed, DialogOpen};
 use super::policy::{self, Facts, Stakes};
+use super::secret::{SecretAnswer, SecretAsk, SecretKind};
 use super::tools::{
     self, ActArgs, Answer, Go, OpenArgs, Output, ReadArgs, ScriptArgs, Scroll, ShotArgs, Step, TabRef, Theme, What, from_page,
 };
-use super::{Ask, Run, STOPPED};
+use super::{Ask, MAX_PASSWORDS, Run, STOPPED};
 
 const MAX_STEPS: usize = 20;
 const REPEAT_LIMIT: usize = 3;
+/// A page that asks for the same thing again this soon did not take the answer.
+const ASKED_AGAIN: Duration = Duration::from_secs(3 * 60);
 const LOAD_WAIT: Duration = Duration::from_secs(15);
 const SCREENSHOT_EDGE: f64 = 1280.0;
 const FULL_PAGE_EDGE: f64 = 2400.0;
@@ -191,6 +194,12 @@ impl Run<'_> {
 
     /// Start a navigation and answer what comes up before its page arrives: a redirect to a site the user has to allow.
     async fn navigate(&mut self, tab: &Arc<Tab>, method: &str, params: Value) -> Result<()> {
+        let done = self.arrive(tab, method, params).await;
+        *locked(&self.chat.opening) = None;
+        done
+    }
+
+    async fn arrive(&mut self, tab: &Arc<Tab>, method: &str, params: Value) -> Result<()> {
         tab.state().failed = None;
         let engine = self.chat.engine.clone();
         let mut call = Box::pin(engine.cdp.call_within(Some(&tab.session), method, params, Duration::from_secs(120)));
@@ -513,6 +522,8 @@ impl Run<'_> {
         for step in &args.steps {
             validate(step)?;
         }
+        let asks = args.steps.iter().filter(|step| step.ask_password.is_some()).count();
+        ensure!(asks <= MAX_PASSWORDS, "Use at most {MAX_PASSWORDS} ask_password steps per call.");
         let first = self.tab(args.tab.as_ref())?;
         let mut tab = first.clone();
         let needs_read = self.agent.seen.get(&tab.id).is_none_or(|seen| seen.epoch != tab.state().epoch);
@@ -702,6 +713,9 @@ impl Run<'_> {
         }
         if let Some(files) = &step.upload {
             return self.upload(tab, files, step.into.as_deref()).await;
+        }
+        if let Some(boxes) = &step.ask_password {
+            return self.ask_password(tab, boxes.all(), step.submit).await;
         }
         bail!("this step has no action")
     }
@@ -907,6 +921,122 @@ impl Run<'_> {
         Ok(line)
     }
 
+    /// Have the user type a password or a one-time code into Koko's private card, and put it in the page. The agent hears
+    /// that it is there. Two boxes are a new password and its repetition.
+    async fn ask_password(&mut self, tab: &Arc<Tab>, boxes: &[String], submit: bool) -> Result<String> {
+        let mut found = Vec::new();
+        for reference in boxes {
+            let (known, aim) = self.aim(tab, reference).await?;
+            ensure!(!aim.facts.disabled, "{} is disabled", quoted(&known.name));
+            found.push((known.element, aim.facts));
+        }
+        let (first, facts) = found.first().cloned().context("name the box")?;
+        let name = field(&facts);
+        let kind = SecretKind::of(facts.secret.as_deref());
+        ensure!(facts.secret.as_deref() != Some("card"), "{name}: {}", policy::secret_refusal(Some("card"), false).unwrap_or_default());
+        let kind = kind.with_context(|| {
+            format!(
+                "{name} is not a box for a password or a one-time code. Type into it yourself, or let the user do it with koko_browser_open {{\"hand_over\":\"what to do\"}}"
+            )
+        })?;
+        let together =
+            found.iter().all(|(element, facts)| element.frame == first.frame && SecretKind::of(facts.secret.as_deref()) == Some(kind));
+        ensure!(together, "the two boxes are not for the same {}", kind.noun());
+        let address = tab.address_of(&first.frame.id).context("this page has no address, so the user cannot tell where it would go")?;
+        let site = self.site(tab, &first.frame);
+        ensure!(
+            !site.is_local(),
+            "this page is on this computer, where scripts could read it back. Type a test login yourself, or let the user do it with koko_browser_open {{\"hand_over\":\"Sign in\"}}"
+        );
+        let unencrypted = address.scheme() != "https";
+        ensure!(
+            !unencrypted || site.place == Place::Private,
+            "the connection to {} is not encrypted, so Koko does not send a {} there. Open its https address",
+            site.name,
+            kind.noun()
+        );
+        if submit && let Stakes::Refuse(reason) = policy::enter_stakes(&facts, false) {
+            bail!("Koko does not do this: {reason}");
+        }
+        let host = host_of(&address);
+        let around = tab.address_of(&tab.target).map(|url| host_of(&url)).filter(|around| *around != host);
+        let key = (host.clone(), kind, facts.name.clone());
+        let attempt = self.agent.typed.get(&key).filter(|(_, at)| at.elapsed() < ASKED_AGAIN).map_or(1, |(times, _)| times + 1);
+        self.show(tab, format!("Waiting for your {}", kind.noun()), None);
+        let waited = Instant::now();
+        let answer = self
+            .ctx
+            .consent
+            .ask_secret(SecretAsk {
+                kind,
+                host: host.clone(),
+                embedded_in: around,
+                field: clip(&facts.name, 60),
+                unencrypted,
+                submits: submit,
+                attempt,
+            })
+            .await?;
+        // The user's time is not the call's.
+        self.started += waited.elapsed();
+        let secret = match answer {
+            SecretAnswer::Typed(secret) => secret,
+            SecretAnswer::Declined(reason) => bail!(
+                "the user did not give a {} for {host}{}. Do not ask again; continue without it or ask them how to proceed",
+                kind.noun(),
+                reason.map(|reason| format!(" ({reason})")).unwrap_or_default()
+            ),
+            SecretAnswer::TimedOut => bail!("nobody typed the {} in time. Ask again only if the task still needs it", kind.noun()),
+            SecretAnswer::Ended(message) => bail!("{}", message.trim_end_matches('.')),
+        };
+        // A pasted value often brings its line end along.
+        let secret = secret.trim_end_matches(['\r', '\n']);
+        ensure!(!secret.is_empty(), "the answer was empty");
+        self.agent.typed.insert(key, (attempt, Instant::now()));
+        // The page went on while the user typed: the value goes only where they were told it would.
+        let mut targets = Vec::new();
+        for reference in boxes {
+            let (known, aim) = self.aim(tab, reference).await?;
+            let same = tab.address_of(&known.element.frame.id).is_some_and(|now| now.origin() == address.origin())
+                && SecretKind::of(aim.facts.secret.as_deref()) == Some(kind);
+            ensure!(same, "{CHANGED}");
+            targets.push((known.element, aim));
+        }
+        let page = self.page(tab);
+        // A value the page already shows, such as a common word, cannot be told from the page's own text.
+        let common = page.run::<bool>(&first.frame, "repeats", &[json!([secret])]).await.unwrap_or(false);
+        if !common {
+            self.slot.typed.add(kind, secret);
+        }
+        for (element, aim) in &targets {
+            let split: Option<Vec<u64>> = page.run(&element.frame, "hide", &[json!(element.id), json!(kind.noun())]).await?;
+            let split = split.with_context(|| format!("{name} is gone. Read the page again"))?;
+            self.show(tab, format!("Filled in your {}", kind.noun()), Some(aim));
+            if !split.is_empty() {
+                for (c, id) in secret.chars().filter(|c| !c.is_whitespace()).zip(split) {
+                    let _: String = page.run(&element.frame, "focusField", &[json!(id), json!(true)]).await?;
+                    page.type_keys(c.encode_utf8(&mut [0; 4])).await?;
+                }
+                continue;
+            }
+            let focused: String = page.run(&element.frame, "focusField", &[json!(element.id), json!(true)]).await?;
+            ensure!(focused == "ok", "{name} does not take text");
+            page.insert(secret).await?;
+            // A box that only listens to keys. A code can also have sent its form off by now.
+            if page.run::<Option<bool>>(&element.frame, "filled", &[json!(element.id)]).await.ok().flatten() == Some(false) {
+                page.type_keys(secret).await?;
+            }
+        }
+        if submit {
+            page.press_key(0, &policy::Key::enter()).await?;
+        }
+        Ok(format!(
+            "ask password {} {name} ✓ the user typed it and Koko filled it in{}",
+            boxes.join(", "),
+            if submit { ", then pressed Enter" } else { "" }
+        ))
+    }
+
     async fn set(&mut self, tab: &Arc<Tab>, target: &str, step: &Step) -> Result<String> {
         let (known, aim) = self.aim(tab, target).await?;
         let name = quoted(&known.name);
@@ -959,7 +1089,8 @@ impl Run<'_> {
         let types = sends || (key.text.is_some() && modifiers & !policy::SHIFT == 0);
         // Pastes count as typing.
         let pastes = key.key.eq_ignore_ascii_case("v") && modifiers & (policy::CTRL | policy::META) != 0;
-        if (types || pastes)
+        let copies = matches!(key.key.to_lowercase().as_str(), "c" | "x" | "insert") && modifiers & (policy::CTRL | policy::META) != 0;
+        if (types || pastes || copies)
             && let Some((frame, facts)) = self.page(tab).focused().await?
         {
             let site = self.site(tab, &frame);
@@ -1004,7 +1135,9 @@ impl Run<'_> {
     }
 
     async fn drag(&mut self, tab: &Arc<Tab>, from: &str, to: &str) -> Result<String> {
-        let (start, _) = self.aim(tab, from).await?;
+        let (start, held) = self.aim(tab, from).await?;
+        let local = self.site(tab, &start.element.frame).is_local();
+        ensure!(local || held.facts.secret.is_none(), "{} is for a secret, which agents never move", quoted(&start.name));
         let (end, over) = self.aim(tab, to).await?;
         let site = self.site(tab, &end.element.frame);
         let action = format!("Drag {} to {}", quoted(&start.name), quoted(&end.name));
@@ -1185,7 +1318,7 @@ impl Run<'_> {
                 ([screen.scroll[0], screen.scroll[1], screen.view[0], screen.view[1]], SCREENSHOT_EDGE, false)
             }
         };
-        let (data, scale) = self.page(tab).picture(area, edge, beyond).await?;
+        let (data, scale) = self.covered(tab, self.page(tab).picture(area, edge, beyond)).await?;
         let hash: [u8; 32] = Sha256::digest(data.as_bytes()).into();
         let same = self.agent.shots.get(&tab.id).is_some_and(|shot| shot.hash == hash);
         self.agent.shots.insert(tab.id, Shot { left: area[0], top: area[1], scale, epoch, hash });
@@ -1205,6 +1338,24 @@ impl Run<'_> {
         }
         output.push(self.events(tab));
         Ok(output)
+    }
+
+    /// Take a picture with the secrets on the page drawn as dots, or refuse when the page shows a password elsewhere.
+    async fn covered<T>(&self, tab: &Tab, picture: impl Future<Output = Result<T>>) -> Result<T> {
+        let page = self.page(tab);
+        let frames = if tab.site_of(&tab.target).is_some_and(|site| site.is_local()) { Vec::new() } else { page.frames() };
+        let passwords: Vec<String> = self.slot.typed.passwords().iter().map(|password| password.to_string()).collect();
+        let args = [json!(passwords)];
+        let shown = futures::future::join_all(frames.iter().map(|frame| page.run::<bool>(frame, "cover", &args))).await;
+        let result = if shown.iter().any(|shown| matches!(shown, Ok(true))) {
+            Err(anyhow!(
+                "The page shows the password the user typed, so Koko takes no picture of it. Read it with koko_browser_read, which leaves it out."
+            ))
+        } else {
+            picture.await
+        };
+        futures::future::join_all(frames.iter().map(|frame| page.run::<Value>(frame, "uncover", &[]))).await;
+        result
     }
 
     // ---- script ----
@@ -1316,6 +1467,7 @@ fn validate(step: &Step) -> Result<()> {
         step.hover.is_some(),
         step.drag.is_some(),
         step.upload.is_some(),
+        step.ask_password.is_some(),
         step.wait_for.is_some(),
         step.wait_for_url.is_some(),
         step.wait_ms.is_some(),
@@ -1324,6 +1476,10 @@ fn validate(step: &Step) -> Result<()> {
     ensure!(actions.iter().filter(|set| **set).count() == 1, "Each step needs exactly one action.\n\n{}", tools::ACT_USAGE);
     ensure!(step.set.is_none() || !step.value.is_null(), "A set step needs value.");
     ensure!(step.drag.is_none() || step.to.is_some(), "A drag step needs to.");
+    ensure!(
+        step.ask_password.as_ref().is_none_or(|boxes| (1..=2).contains(&boxes.all().len())),
+        "ask_password takes one box, or the two boxes of a new password."
+    );
     Ok(())
 }
 
@@ -1352,10 +1508,17 @@ fn label(step: &Step) -> String {
         .or_else(|| named("hover", &step.hover))
         .or_else(|| named("drag", &step.drag))
         .or_else(|| step.upload.as_ref().map(|_| "upload".into()))
+        .or_else(|| step.ask_password.as_ref().map(|boxes| format!("ask password {}", boxes.all().join(", "))))
         .or_else(|| step.wait_for.as_ref().map(|text| format!("wait for \"{}\"{}", clip(text, 60), if step.gone { " to go" } else { "" })))
         .or_else(|| step.wait_for_url.as_ref().map(|part| format!("wait for the address to have \"{}\"", clip(part, 60))))
         .or_else(|| step.wait_ms.map(|ms| format!("wait {ms} ms")))
         .unwrap_or_else(|| "step".into())
+}
+
+/// Where a password goes, exactly: the host, and the port when it is not the usual one.
+fn host_of(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    url.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
 }
 
 /// An address as people write one.

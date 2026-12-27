@@ -872,6 +872,12 @@ impl PalService {
     pub(crate) fn channel_turn_access(&self, thread_id: ThreadId) -> TurnAccess {
         self.inner.channels.turn(thread_id).unwrap_or(TurnAccess { guest: false, user_scope: true })
     }
+
+    /// Whether someone other than the owner writes in this conversation: a chat app's group, or a guest's own chat.
+    pub(crate) fn others_speak_in(&self, thread_id: ThreadId) -> bool {
+        self.link_of(thread_id).is_some_and(|(_, role)| role == super::LinkRole::Channel)
+            && (self.channel_turn_access(thread_id).guest || self.channel_lane_of_thread(thread_id).is_none_or(|lane| lane.shared))
+    }
 }
 
 #[cfg(test)]

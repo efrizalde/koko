@@ -117,7 +117,7 @@ fn hand_edits_to_the_folder_become_a_new_version_at_session_start() {
     let home = s.service.home(pal.id);
     std::fs::write(home.join("SOUL.md"), "You are Mira, edited by hand.").unwrap();
     std::fs::write(home.join("memories/USER.md"), "Lives in BSD City.").unwrap();
-    let prompt = s.service.session_prompt(thread).unwrap();
+    let prompt = s.service.session_prompt(thread, true).unwrap();
     assert!(prompt.text.starts_with("You are Mira, edited by hand."));
     assert!(prompt.text.contains("## User Profile\nLives in BSD City."));
     let pal = s.service.get(pal.id).unwrap();
@@ -129,14 +129,14 @@ fn hand_edits_to_the_folder_become_a_new_version_at_session_start() {
     assert_eq!(snapshots[0].0, 2);
     // An over-limit hand edit keeps the stored profile.
     std::fs::write(home.join("SOUL.md"), "b".repeat(koko_protocol::PAL_SOUL_MAX_CHARS + 5)).unwrap();
-    let kept = s.service.session_prompt(thread).unwrap();
+    let kept = s.service.session_prompt(thread, true).unwrap();
     assert!(kept.text.starts_with("You are Mira, edited by hand."));
 }
 
 #[test]
 fn only_linked_threads_get_a_pal_prompt() {
     let s = setup();
-    assert!(s.service.session_prompt(uuid::Uuid::now_v7()).is_none());
+    assert!(s.service.session_prompt(uuid::Uuid::now_v7(), true).is_none());
     let pal = create(&s.service, "Mira");
     let canonical = uuid::Uuid::now_v7();
     s.service.link(pal.id, canonical, LinkRole::Canonical).unwrap();
@@ -165,7 +165,7 @@ fn the_memory_tool_works_only_in_pal_threads_with_memory_on() {
         .unwrap();
     assert_eq!(saved["title"], "Short answers");
     assert_eq!(s.service.memory().list(MemoryScope::Pal { pal_id: pal.id }).unwrap().len(), 1);
-    let prompt = s.service.session_prompt(thread).unwrap();
+    let prompt = s.service.session_prompt(thread, true).unwrap();
     assert!(prompt.text.contains("Short answers"), "the index reaches the next session");
     let mut caps = pal.profile.capabilities.clone();
     caps.memory = false;
@@ -175,7 +175,7 @@ fn the_memory_tool_works_only_in_pal_threads_with_memory_on() {
         .unwrap();
     assert!(!s.service.memory_enabled(off.id));
     assert!(s.service.memory_tool(thread, serde_json::json!({"action": "list"})).is_err());
-    assert!(!s.service.session_prompt(thread).unwrap().text.contains("Short answers"));
+    assert!(!s.service.session_prompt(thread, true).unwrap().text.contains("Short answers"));
 }
 
 #[test]

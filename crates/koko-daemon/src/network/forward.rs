@@ -49,6 +49,11 @@ pub fn ready_machines(targets: &[RemoteTarget], feature: &str, may_forward: bool
 /// The tool that lists the members of the network.
 pub const MACHINES_TOOL: &str = "koko_machines";
 
+/// How long a forwarded call may take. Only a step that waits for the user to type a password gets longer than most.
+pub fn call_limit(tool: &str, args: &serde_json::Value) -> std::time::Duration {
+    crate::browser_use::BrowserUse::call_budget(tool, args).unwrap_or(std::time::Duration::from_millis(koko_protocol::TOOL_CALL_MAX_MS))
+}
+
 /// The argument that names the machine to run a tool on.
 pub const MACHINE_ARG: &str = "machine";
 /// The argument that names one of that machine's projects.
