@@ -4,10 +4,11 @@
 // marked ready (#438); before that a tap opens it on GitHub. A long-press offers Copy link and Open in browser, known from the
 // thread before the pull request loads. The pull request is read with `github.pr.detail`
 // from the best checkout of its repository (#241): the thread's own project first, then its machine, then reachable machines,
-// then cached ones, each on its own machine until one answers. A read is kept per pull request for the app session; a failed
-// read retries once when a machine reconnects. Until a checkout answers, the card names the repository.
+// then cached ones, each on its own machine until one answers. A read is kept per pull request for the app session, until a
+// merge or ready-for-review on the page invalidates it and the card re-reads; a failed read retries once when a machine
+// reconnects. Until a checkout answers, the card names the repository.
 import * as Clipboard from "expo-clipboard";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useSyncExternalStore } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { OfflineError } from "../../../../packages/koko-client/src/machines";
 import { problemOf } from "../../../../packages/koko-client/src/problem";
@@ -19,7 +20,16 @@ import {
   type PrStateKind,
 } from "../../../../packages/koko-client/src/pullRequests";
 import { connectivitySignature, prCandidates, readFromCandidates, repoSlug, type PrCheckout } from "../state/prCandidatesModel";
-import { PR_REVIEW_WORDS, prCardDestination, prCardLabel } from "../state/prLinkCardModel";
+import {
+  PR_REVIEW_WORDS,
+  getPrCardRead,
+  prCardDestination,
+  prCardKey,
+  prCardLabel,
+  prCardReadGeneration,
+  setPrCardRead,
+  subscribePrCardReads,
+} from "../state/prLinkCardModel";
 import type { PrChecksSummary, PullRequest, PullRequestLink } from "../state/protocol";
 import { getState, rpc, useApp, useMachineView } from "../state/runtime";
 import { useLists } from "../state/useLists";
@@ -30,7 +40,6 @@ import { radius, space, useTheme } from "../ui/theme";
 import { openPullPage } from "./openPull";
 import { prStateColor } from "./PullRequests";
 
-const read = new Map<string, PullRequest>();
 const failedAt = new Map<string, string>();
 const offlineLike = (error: unknown) => error instanceof OfflineError || problemOf(error)?.kind === "offline";
 
@@ -42,8 +51,9 @@ function usePull(link: PullRequestLink, threadId: string): { pr: PullRequest | n
   const view = useMachineView();
   const lists = useLists(null);
   const slug = `${link.owner}/${link.repo}`.toLowerCase();
-  const key = `${slug}#${link.number}`;
-  const [pr, setPr] = useState(() => read.get(key) ?? null);
+  const key = prCardKey(slug, link.number);
+  const pr = useSyncExternalStore(subscribePrCardReads, () => getPrCardRead<PullRequest>(key) ?? null);
+  const generation = useSyncExternalStore(subscribePrCardReads, () => prCardReadGeneration(key));
   const candidates = useMemo<PrCheckout[]>(() => {
     const owner = lists.ownerOf(threadId);
     const ranked = prCandidates({
@@ -64,8 +74,7 @@ function usePull(link: PullRequestLink, threadId: string): { pr: PullRequest | n
   }, [view, slug, threadId, app.status]);
   const signature = connectivitySignature(view.version, app.status, candidates);
   useEffect(() => {
-    if (read.has(key) || !candidates.length || failedAt.get(key) === signature) return;
-    let live = true;
+    if (getPrCardRead(key) || !candidates.length || failedAt.get(key) === `${signature}:${generation}`) return;
     const attemptOne = async (candidate: PrCheckout) => {
       let repo = candidate.repo;
       if (candidate.group && !repo) {
@@ -79,17 +88,16 @@ function usePull(link: PullRequestLink, threadId: string): { pr: PullRequest | n
     };
     void readFromCandidates(candidates, attemptOne, offlineLike).then(
       ({ value }) => {
-        read.set(key, value);
-        failedAt.delete(key);
-        if (live) setPr(value);
+        // A merge or ready-for-review during this read makes its snapshot stale; the
+        // invalidation already woke the card, and the newer read settles it.
+        if (setPrCardRead(key, value, generation)) failedAt.delete(key);
       },
-      () => failedAt.set(key, signature),
+      () => failedAt.set(key, `${signature}:${generation}`),
     );
-    return () => {
-      live = false;
-    };
-  }, [key, slug, link.number, candidates, signature]);
-  return { pr, checkout: pr ? via.get(key) ?? null : null };
+  }, [key, slug, link.number, candidates, signature, generation]);
+  // The answering checkout stays known across an invalidation, so a tap still opens
+  // the page here while the card re-reads the settled state.
+  return { pr, checkout: via.get(key) ?? null };
 }
 
 /** The state's glyph on its own tint, like the desktop card's tile. */

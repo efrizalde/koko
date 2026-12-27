@@ -2,7 +2,17 @@
 // word included while the pull request is open and not a draft.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { prCardDestination, prCardLabel, prReviewWord } from "../src/state/prLinkCardModel.ts";
+import {
+  getPrCardRead,
+  invalidatePrCardRead,
+  prCardDestination,
+  prCardKey,
+  prCardLabel,
+  prCardReadGeneration,
+  prReviewWord,
+  setPrCardRead,
+  subscribePrCardReads,
+} from "../src/state/prLinkCardModel.ts";
 
 const base = { number: 42, title: "Fix the thing", stateWord: "Open", checksLabel: "Checks passing", open: true };
 
@@ -52,7 +62,7 @@ test("the glyph, label, and hint name where a tap lands in both states", () => {
   assert.deepEqual(prCardDestination(false), {
     icon: "arrow.up.right",
     label: "Open on GitHub",
-    hint: "Opens on GitHub in your browser. Long-press for Copy link",
+    hint: "Opens on GitHub in your browser. Long-press for Copy link and Open in browser",
   });
   assert.equal(
     prCardLabel({ ...base, reviewDecision: "APPROVED", opensHere: true }),
@@ -62,4 +72,30 @@ test("the glyph, label, and hint name where a tap lands in both states", () => {
     prCardLabel({ ...base, reviewDecision: "APPROVED", opensHere: false }),
     "#42, Fix the thing, Open, Checks passing, Approved, Open on GitHub",
   );
+});
+
+test("invalidating a card read drops it, wakes subscribers, and leaves other cards alone", () => {
+  const key = prCardKey("Acme/App", 7);
+  const other = prCardKey("acme/app", 8);
+  assert.equal(key, "acme/app#7");
+  assert.equal(setPrCardRead(key, { state: "OPEN", is_draft: true }, prCardReadGeneration(key)), true);
+  assert.equal(setPrCardRead(other, { state: "OPEN" }, prCardReadGeneration(other)), true);
+  let wakes = 0;
+  const unsubscribe = subscribePrCardReads(() => wakes++);
+  invalidatePrCardRead(key);
+  unsubscribe();
+  assert.equal(wakes, 1);
+  assert.equal(getPrCardRead(key), undefined);
+  assert.deepEqual(getPrCardRead(other), { state: "OPEN" });
+  // The re-read after a merge or ready-for-review settles the card.
+  assert.equal(setPrCardRead(key, { state: "MERGED" }, prCardReadGeneration(key)), true);
+  assert.deepEqual(getPrCardRead(key), { state: "MERGED" });
+});
+
+test("a read in flight during a merge cannot restore the pre-merge snapshot", () => {
+  const key = prCardKey("acme/app", 9);
+  const startedAt = prCardReadGeneration(key);
+  invalidatePrCardRead(key);
+  assert.equal(setPrCardRead(key, { state: "OPEN" }, startedAt), false);
+  assert.equal(getPrCardRead(key), undefined);
 });
