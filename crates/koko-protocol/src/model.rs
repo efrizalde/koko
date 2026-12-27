@@ -2088,6 +2088,10 @@ pub struct Usage {
     pub other_cache_read_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub other_cache_write_tokens: u64,
+    /// Some of this usage ran at the agent's fast speed tier, as the agent
+    /// reported it (Claude's `usage.speed`). Absent when nothing said so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 impl Usage {
@@ -2107,6 +2111,7 @@ impl Usage {
         self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
         self.other_cache_read_tokens = self.other_cache_read_tokens.saturating_add(other.other_cache_read_tokens);
         self.other_cache_write_tokens = self.other_cache_write_tokens.saturating_add(other.other_cache_write_tokens);
+        self.fast |= other.fast;
     }
 
     /// Tokens spent beyond the main agent loop, all kinds together.

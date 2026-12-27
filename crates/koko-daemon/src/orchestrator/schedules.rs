@@ -146,6 +146,31 @@ pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
 /// The loop looks at the clock at least this often.
 const LOOP_TICK: Duration = Duration::from_secs(30);
+/// How long a finished one-time schedule stays once it first becomes eligible for cleanup (#1523). The date is
+/// persisted then, so a backlog from before this feature gets the full visible grace instead of going at once.
+pub(crate) const CLEANUP_GRACE: chrono::Duration = chrono::Duration::days(7);
+/// How often the scheduler loop looks for finished schedules to remove.
+const CLEANUP_EVERY: Duration = Duration::from_secs(10 * 60);
+/// The most finished schedules one loop pass removes, so a backlog never holds up firing.
+const CLEANUP_BATCH: usize = 20;
+
+/// Whether a finished one-time schedule may start its cleanup grace (#1523): nothing about it still needs a
+/// person or may run. That means no recurring timing, no run still due, no pause (by the person or the
+/// daemon), no unseen failed run, no latest run still going, no proposal waiting for approval, and no
+/// repository schedule (the file owns those). The store repeats this check over every run when it persists
+/// the date and again when it deletes, so an older run still going keeps the schedule too.
+pub(crate) fn cleanup_eligible(schedule: &Schedule) -> bool {
+    let finished_once = matches!(schedule.timing, ScheduleTiming::Once { .. }) && schedule.next_run_at.is_none();
+    let needs_a_person = !schedule.enabled
+        || schedule.unseen_failed_runs > 0
+        || schedule.repo.is_some()
+        || schedule.proposal.as_ref().is_some_and(|proposal| !proposal.approved());
+    let latest_still_going = schedule
+        .last_run
+        .as_ref()
+        .is_some_and(|run| run.ended_at.is_none() && !matches!(run.outcome, ScheduleRunOutcome::Skipped | ScheduleRunOutcome::Failed));
+    finished_once && !needs_a_person && !latest_still_going
+}
 /// Missed due times are counted up to this many.
 const CATCH_UP_CAP: u32 = 10_000;
 /// The most schedule runs executing at once on this machine (#299); due runs past it wait for a slot.
@@ -448,7 +473,56 @@ impl Orchestrator {
         } else {
             None
         };
+        schedule.cleanup_at = cleanup_eligible(&schedule).then_some(schedule.cleanup_at).flatten();
         schedule
+    }
+
+    /// Persist the cleanup date for one eligible schedule that has none yet. Returns whether this call set it.
+    pub(crate) fn schedule_cleanup_anchor(&self, schedule: &Schedule, now: DateTime<Utc>) -> Result<bool> {
+        if schedule.cleanup_at.is_some() || !cleanup_eligible(schedule) {
+            return Ok(false);
+        }
+        self.inner.store.schedule_cleanup_anchor(schedule.id, schedule.updated_at, now + CLEANUP_GRACE)
+    }
+
+    /// Anchor newly eligible finished one-time schedules and remove the ones whose persisted grace date has
+    /// passed (#1523), at most [`CLEANUP_BATCH`] removals a pass. Anchoring comes first and gives every
+    /// schedule, including an upgrade backlog, the full grace with the date visible before removal. Removal
+    /// is one conditional store transaction over the selected `updated_at` and cleanup date, so an edit, run
+    /// or pause since selection aborts it cleanly. Threads and files are kept; only the schedule row and its
+    /// run history go.
+    pub(crate) async fn schedules_clean_up(&self, now: DateTime<Utc>) -> Result<usize> {
+        let schedules = self.inner.store.schedules_list(None)?;
+        let mut due = Vec::new();
+        for schedule in &schedules {
+            if !cleanup_eligible(schedule) {
+                continue;
+            }
+            match schedule.cleanup_at {
+                Some(at) if at <= now && due.len() < CLEANUP_BATCH => due.push((schedule.id, schedule.updated_at, at)),
+                Some(_) => {}
+                None => {
+                    if self.schedule_cleanup_anchor(schedule, now)? {
+                        self.publish_schedule(schedule.id);
+                    }
+                }
+            }
+        }
+        let mut removed = 0;
+        for (id, updated_at, cleanup_at) in due {
+            match self.inner.store.schedule_cleanup_delete(id, updated_at, cleanup_at, now) {
+                Ok(true) => {
+                    removed += 1;
+                    self.publish_schedule(id);
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%id, error = format!("{error:#}"), "could not remove a finished schedule"),
+            }
+        }
+        if removed > 0 {
+            tracing::info!(removed, "removed finished one-time schedules after their grace period");
+        }
+        Ok(removed)
     }
 
     /// Feed one clock/session sample to the confirmed-wake gate (#419) and log its changes.
@@ -752,6 +826,7 @@ impl Orchestrator {
         schedule.last_run = None;
         schedule.home_machine_id.clear();
         schedule.waiting_reason = None;
+        schedule.cleanup_at = None;
         let follows_keeper = schedule.time_zone.trim().is_empty();
         let mut draft = schedule.draft();
         let zone = self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
@@ -837,6 +912,7 @@ impl Orchestrator {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -1277,12 +1353,20 @@ impl Orchestrator {
     /// The scheduler loop. Finishes the runs a restart cut off, then fires due runs until `shutdown`.
     pub async fn schedules_run(self, shutdown: CancellationToken) {
         self.schedules_recover().await;
+        // Cleanup works in days, so it reads the list once every few minutes, not every tick.
+        let mut cleaned_at: Option<std::time::Instant> = None;
         loop {
             self.schedules_sync_repos();
             self.schedules_observe_wake(wake::sample_now());
             let now = Utc::now();
             if let Err(error) = self.schedules_fire_due(now).await {
                 tracing::warn!(error = format!("{error:#}"), "could not run due schedules");
+            }
+            if cleaned_at.is_none_or(|at| at.elapsed() >= CLEANUP_EVERY) {
+                cleaned_at = Some(std::time::Instant::now());
+                if let Err(error) = self.schedules_clean_up(now).await {
+                    tracing::warn!(error = format!("{error:#}"), "could not clean up finished schedules");
+                }
             }
             let wait = self
                 .inner
@@ -2979,7 +3063,7 @@ impl Orchestrator {
             && schedule.next_run_at.is_none()
             && run.started_at >= at
             && schedule.last_run.as_ref().is_some_and(|last| last.id == run.id)
-            && store.schedule_delete(schedule.id).unwrap_or(false)
+            && store.schedule_delete_if_unchanged(schedule.id, schedule.updated_at, schedule.cleanup_at).unwrap_or(false)
         {
             self.publish_schedule(schedule.id);
         }

@@ -320,6 +320,11 @@ pub(super) fn resolve_child_permission(
     let allowed = parent_mode == PermissionMode::FullAccess
         || requested == PermissionMode::Supervised
         || (!crosses_provider && requested == parent_mode);
+    if child_kind == ProviderKind::Muse && (!allowed || requested == PermissionMode::Supervised) {
+        return Err(anyhow!(
+            "Muse Code never asks before it edits files, so it has no supervised mode. Delegate to it from a thread in Full access, or from another Muse Code thread in that thread's own mode."
+        ));
+    }
     if !allowed {
         return Err(anyhow!(
             "child permission mode has no conservative subset mapping for the parent harness; use supervised or delegate from a full-access parent"
