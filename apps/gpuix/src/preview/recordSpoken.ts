@@ -42,7 +42,7 @@ export interface RecordAnnouncement {
   line: string
 }
 
-const claimed = new Map<string, string>()
+const claimed = new Map<string, Set<string>>()
 const queue: RecordAnnouncement[] = []
 const listeners = new Set<() => void>()
 let nextAnnouncement = 1
@@ -54,10 +54,17 @@ function notify() {
 /** Offer one recording transition to the shell announcer. The queue lives
  * outside the strip, so two panes cannot speak the same transition twice
  * and the pane that offered it can unmount before delivery without losing
- * the line. A transition that settled away is offered on return. */
+ * the line. A transition that settled away is offered on return. Claimed
+ * signatures stay claimed for the thread, so a strip returning after a
+ * saved copy, without the acting pane's local saved state, cannot speak
+ * the ready line again. A later explicit save carries a fresh attempt
+ * epoch, so it still speaks. */
 export function offerRecordSpoken(threadId: string, signature: string, line: string): boolean {
-  if (!line || claimed.get(threadId) === signature) return false
-  claimed.set(threadId, signature)
+  if (!line) return false
+  let signatures = claimed.get(threadId)
+  if (!signatures) claimed.set(threadId, signatures = new Set())
+  if (signatures.has(signature)) return false
+  signatures.add(signature)
   queue.push({ id: nextAnnouncement++, threadId, signature, line })
   notify()
   return true

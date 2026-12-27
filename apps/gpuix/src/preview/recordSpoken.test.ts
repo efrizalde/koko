@@ -44,6 +44,24 @@ describe('recordSpoken', () => {
     drainRecordAnnouncements()
   })
 
+  test('returning after a saved copy does not speak the ready line again', () => {
+    const thread = 'thread-return-after-save'
+    const ready = 'Recording attached to your draft. 0:12, 2 KB.'
+    expect(offerRecordSpoken(thread, '5:', ready)).toBe(true)
+    drainRecordAnnouncements()
+    const saved = savedCopySignature(5, '/tmp/copy.mp4', nextSavedCopyAttempt())
+    expect(offerRecordSpoken(thread, saved, 'Saved to /tmp/copy.mp4.')).toBe(true)
+    drainRecordAnnouncements()
+    // The returning strip has no local saved-copy state, so it offers the
+    // ready signature again. It stays claimed and silent.
+    expect(offerRecordSpoken(thread, '5:', ready)).toBe(false)
+    expect(currentRecordAnnouncement()).toBeNull()
+    // A later explicit save to the same target still speaks.
+    const repeat = savedCopySignature(5, '/tmp/copy.mp4', nextSavedCopyAttempt())
+    expect(offerRecordSpoken(thread, repeat, 'Saved to /tmp/copy.mp4.')).toBe(true)
+    drainRecordAnnouncements()
+  })
+
   test('undelivered line survives the offering pane unmounting beside another pane', () => {
     const thread = 'thread-owner-unmount'
     const signature = savedCopySignature(9, '/tmp/copy.mp4', nextSavedCopyAttempt())
