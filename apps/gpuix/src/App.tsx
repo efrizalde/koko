@@ -74,6 +74,7 @@ import { isWindowFocused } from './shell/window.ts'
 import { onWindowStateChange } from './native/windowState.ts'
 import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
+import { RecordAnnouncer } from './preview/RecordAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
 import { ConnectionShield, useWelcome, Welcome } from './shell/Connection.tsx'
@@ -95,7 +96,7 @@ import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
 import { AppUpdateSurface } from './platform/UpdateSurface.tsx'
 import { WhatsNewSurface } from './platform/WhatsNew.tsx'
-import { HarnessUpdatesFollower } from './harnessUpdates/store.ts'
+import { HarnessUpdatesFollower } from './harnessUpdates/store.tsx'
 import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
 import { installWindowSurface } from './platform/surface.ts'
@@ -367,6 +368,7 @@ function Workspace() {
       <OnboardingLayer show={onboarding} />
       <HandoffController />
       <TurnAnnouncer />
+      <RecordAnnouncer />
       <Palette />
       <ThreadSwitcher />
       <NewChatFromSelectionOverlay />

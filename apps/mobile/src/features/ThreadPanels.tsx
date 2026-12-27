@@ -291,7 +291,7 @@ function LimitRecovery({ thread, target }: { thread: Thread; target: ThreadTarge
             onPress={() => {
               setBusy(true);
               setError("");
-              rpc("threads.interrupt", { thread_id: thread.id })
+              rpc("threads.interrupt", { thread_id: thread.id, seen_through: thread.last_seq })
                 .then(() => loadThread(thread.id))
                 .catch((e) => setError(errorText(e, "cancel the wait")))
                 .finally(() => setBusy(false));

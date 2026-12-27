@@ -44,11 +44,27 @@ export function contributorRows(memory: MachineMemory, limit: number): Contribut
   })
 }
 
+export const MEMORY_WARNING_TITLE = 'Memory pressure is high'
+const MEMORY_WARNING_ACTION = 'Open the largest thread to stop it. Nothing stops on its own.'
+
 /** The banner's summary line, or null when there is nothing to warn about. */
 export function warningSummary(memory: MachineMemory | null | undefined): string | null {
   if (!memory?.warning || memory.total_bytes == null) return null
   const agents = memory.agents_bytes == null ? '' : `, about ${formatBytes(memory.agents_bytes)} of it agents`
-  return `Koko and its agents are using an estimated ${formatBytes(memory.total_bytes)}${agents}. Open the largest thread to stop it. Nothing stops on its own.`
+  return `Koko and its agents are using an estimated ${formatBytes(memory.total_bytes)}${agents}. ${MEMORY_WARNING_ACTION}`
+}
+
+/**
+ * The spoken warning: the title and action only. The estimate and contributor
+ * rows stay browsable in the card, so a poll that only moves those numbers
+ * cannot re-announce the same warning. An unknown poll holds the line from a
+ * warning already spoken, so a lost connection cannot make the same warning
+ * speak again on return. Dismissing or a measured clear empties the line, so
+ * a later warning speaks the same words again.
+ */
+export function memoryBannerSpoken(memory: MachineMemory | null | undefined, dismissed: boolean, hadWarning: boolean): string {
+  if (dismissed) return ''
+  return warningSummary(memory) || (hadWarning && (!memory || memory.warning)) ? `${MEMORY_WARNING_TITLE}. ${MEMORY_WARNING_ACTION}` : ''
 }
 
 /** The diagnostics breakdown line under Machine load, when it was measured. */

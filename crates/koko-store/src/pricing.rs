@@ -2,6 +2,11 @@
 //! Usage is pooled across requests, so its token count cannot select a per-request context tier.
 //! Use standard short-context text rates without discounts. Cache writes price
 //! at the short-term rate, except a recorded one-hour part at its own rate.
+//! Basis for old rows (#1442): a turn recorded before its agent's split was kept
+//! has no one-hour part, so all of its writes stay at the short-term rate. That
+//! is not inferred from how an agent usually caches, and the Usage page says so.
+//! A turn the agent reported at its fast speed tier (`Usage::fast`) shows as
+//! "(fast)"; it prices at the standard rate, since no fast rate is listed here.
 
 use koko_protocol::Usage;
 
@@ -418,6 +423,34 @@ mod summary_tests {
         assert_eq!((row.usage.cache_write_tokens, row.usage.cache_write_1h_tokens), (2_000_000, 800_000));
         let detail = store.usage_detail(None).unwrap();
         assert_eq!(detail.iter().map(|r| r.usage.cache_write_1h_tokens).sum::<u64>(), 800_000);
+    }
+
+    #[test]
+    fn fast_turns_group_apart_at_the_standard_rate_and_old_rows_stay_short_term() {
+        let store = Store::open_in_memory().unwrap();
+        let million = Usage { input_tokens: 1_000_000, ..Usage::default() };
+        turn(&store, ProviderKind::ClaudeCode, "claude-opus-4-6", million.clone(), None);
+        turn(&store, ProviderKind::ClaudeCode, "claude-opus-4-6", Usage { fast: true, ..million.clone() }, None);
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let plain = rows.iter().find(|r| r.key == "claude-opus-4-6").unwrap();
+        let fast = rows.iter().find(|r| r.key == "claude-opus-4-6 (fast)").unwrap();
+        assert_eq!((plain.turns, fast.turns), (1, 1));
+        assert!(fast.usage.fast && !plain.usage.fast);
+        // No fast rate is listed, so the fast turn estimates at the standard rate, marked estimated.
+        assert_eq!(fast.cost_usd, plain.cost_usd);
+        assert!(fast.cost_estimated && !fast.unpriced);
+        // Other groupings keep one row per key, and the pooled detail carries the tier.
+        let by_provider = store.usage_summary(None, UsageGroup::Provider).unwrap();
+        assert_eq!(by_provider.len(), 1);
+        assert_eq!(by_provider[0].turns, 2);
+        let detail = store.usage_detail(None).unwrap();
+        assert_eq!(detail.iter().filter(|r| r.usage.fast).count(), 1);
+        // A row recorded before the split has no one-hour part: all writes at the short-term rate.
+        let old = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
+        assert!(
+            super::estimate_cost(Some("claude-opus-4-6"), &Usage { cache_write_1h_tokens: 1_000_000, ..old.clone() }).cost_usd
+                > super::estimate_cost(Some("claude-opus-4-6"), &old).cost_usd
+        );
     }
 
     #[test]
