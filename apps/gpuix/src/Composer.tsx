@@ -2061,6 +2061,11 @@ export function ComposerView(input: ComposerViewProps) {
 
   const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current.length || tokenEditor.current?.selection().composing) return
+    // A skill's instructions still on their way into the draft (#857): sending now would leave them out.
+    if (completion.insertingSkillText) {
+      setFeedback('The skill text is still loading. Send once it is in the draft.')
+      return
+    }
     // A typed /fork is the local command, never a message to the agent: it
     // runs (or refuses, draft intact) instead of sending.
     if (props.thread && text.trim() === '/fork' && !attachments.length && !quotes.length) {
