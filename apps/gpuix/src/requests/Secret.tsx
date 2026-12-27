@@ -11,6 +11,8 @@ import { respondApproval } from '../transcript/store.ts'
 import { Label } from '../ui.tsx'
 import { CardShell, HintText, Hints, RequestBody, RequestHeader, useCardTokens } from './Card.tsx'
 import { keyboardAnswer } from './Panel.tsx'
+import { SECRET_REQUEST_ERROR, forgetSecretRequestSpoken, offerSecretRequestBusy, offerSecretRequestError } from './secretRequestSpoken.ts'
+import { useSecretRequestSpoken } from './useSecretRequestSpoken.ts'
 
 /** A blocking form: the field, where the value goes and the two buttons. Esc is ignored so a stray key never drops a typed value. */
 export function SecretRequestPanel({ approval, input, count }: { approval: ApprovalRequest; input: SecretRequestInput; count: number }) {
@@ -25,16 +27,22 @@ export function SecretRequestPanel({ approval, input, count }: { approval: Appro
   const { renderer } = useGpuix()
   const valueInput = useRef<PublicInstance | null>(null)
   const editMenu = useEditMenu({ value: () => value.current, disabled: busy, secure: !revealed, testId: 'secret-input', elementId: () => valueInput.current?.id ?? null, focus: () => { if (valueInput.current) renderer?.focusElement?.(valueInput.current.id) } })
+  const spoken = useSecretRequestSpoken(approval.id)
   const respond = async (save: boolean) => {
     if (busy || (save && !value.current)) return
+    // The busy offer claims the answer across panes, so a second press
+    // cannot submit or decline over this one.
+    if (!offerSecretRequestBusy(approval.id, save ? 'save' : 'decline')) return
     setBusy(true); setError('')
     try {
       await respondApproval(approval.id, save ? { decision: 'submit', response: { secret: value.current } } : { decision: 'deny' })
       value.current = ''; setHasValue(false)
-    } catch { setError('Unable to send your answer. Check the connection and try again.'); setBusy(false) }
+      forgetSecretRequestSpoken(approval.id)
+    } catch { setError(SECRET_REQUEST_ERROR); offerSecretRequestError(approval.id); setBusy(false) }
   }
   return (
     <CardShell testId="secret-request-panel" stealFocus={false}>
+      <div testId="secret-request-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <RequestHeader glyph={T.key} title={input.label} chip={{ label: input.file, mono: true }} badge={count > 1 ? `1 of ${count}` : undefined} meta={input.reason || undefined} />
       <RequestBody>
       <FieldShell size="lg" focused={focused} style={{ marginTop: 12, paddingRight: 4 }} trailing={
