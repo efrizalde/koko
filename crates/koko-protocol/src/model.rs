@@ -1009,6 +1009,12 @@ pub struct Thread {
     /// stale copy cannot resurrect a silent turn as needing attention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_attention: Option<TurnAttentionPolicy>,
+    /// A one-line account of the latest turn for the attention list (#178): how it ended, how many
+    /// files it changed and how long it ran. Built from turn facts by the daemon a few seconds after
+    /// the turn ends, never by a model; a new turn clears it and its own end replaces it. Stored with
+    /// the row, but only the store's `thread_set_recap` writes it, so a stale upsert cannot bring an old one back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<TurnRecap>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread
@@ -2088,6 +2094,10 @@ pub struct Usage {
     pub other_cache_read_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub other_cache_write_tokens: u64,
+    /// Some of this usage ran at the agent's fast speed tier, as the agent
+    /// reported it (Claude's `usage.speed`). Absent when nothing said so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 impl Usage {
@@ -2107,6 +2117,7 @@ impl Usage {
         self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
         self.other_cache_read_tokens = self.other_cache_read_tokens.saturating_add(other.other_cache_read_tokens);
         self.other_cache_write_tokens = self.other_cache_write_tokens.saturating_add(other.other_cache_write_tokens);
+        self.fast |= other.fast;
     }
 
     /// Tokens spent beyond the main agent loop, all kinds together.
@@ -5627,6 +5638,36 @@ pub enum PullRequestLinkReason {
     Created,
     /// The turn pushed to a branch that has an open pull request.
     Pushed,
+}
+
+/// How a thread's latest turn ended, for the attention list (#178). Deterministic: every field is a
+/// recorded fact of that turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnRecap {
+    pub turn_id: TurnId,
+    pub outcome: TurnRecapOutcome,
+    /// Files the turn changed, from its checkpoint. Absent when the thread has no checkpoint for the
+    /// turn (no git repository, a group thread, or snapshots off): unknown, never a measured zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_changed: Option<u32>,
+    /// How long the turn ran. Absent for a failure that reported no duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// When the turn ended.
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnRecapOutcome {
+    /// Finished, nothing waiting.
+    Completed,
+    /// Finished, and the thread waits on the person: an approval or a question.
+    Waiting,
+    /// Ended in an error, with or without a reply.
+    Failed,
+    /// Stopped before it finished.
+    Stopped,
 }
 
 /// Last daemon-owned harness update attempt, and what the daily version check

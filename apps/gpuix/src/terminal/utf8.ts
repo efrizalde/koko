@@ -1,3 +1,5 @@
+import { isUtf8 } from 'node:buffer'
+
 /**
  * xterm.js 6.0.0's `Utf8ToUtf32` (`common/input/TextDecoder.ts`), which decodes the pty bytes the desktop writes:
  * invalid sequences, overlong forms, surrogates and U+FEFF are dropped (a `TextDecoder` would print U+FFFD for each),
@@ -9,6 +11,11 @@ export class Utf8ToUtf32 {
 
   /** The chunk as a string; partial trailing sequences wait for the next chunk. */
   public decodeString(input: Uint8Array): string {
+    // Only complete chunks can bypass the stateful decoder. xterm drops
+    // U+FEFF anywhere in the stream, including inside a valid chunk.
+    if (!this.interim[0] && isUtf8(input)) {
+      return Buffer.from(input.buffer, input.byteOffset, input.byteLength).toString('utf8').replaceAll('\uFEFF', '')
+    }
     if (this.target.length < input.length) this.target = new Uint32Array(Math.max(input.length, 1024))
     const size = this.decode(input, this.target)
     let out = ''
