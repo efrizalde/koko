@@ -84,6 +84,24 @@ impl Repo {
         Ok(buf)
     }
 
+    /// The signed-in account's uuid, cached per credential (`forge::cached_viewer`).
+    /// Without a credential, or when the lookup fails, it is unknown.
+    async fn viewer(&self) -> Option<String> {
+        let credential = std::env::var("BITBUCKET_API_TOKEN").or_else(|_| std::env::var("BITBUCKET_ACCESS_TOKEN")).ok()?;
+        let key = crate::forge::viewer_key("bitbucket.org", &credential);
+        let now = std::time::Instant::now();
+        if let Some(id) = crate::forge::cached_viewer(&key, now) {
+            return Some(id);
+        }
+        let url = Url::parse("https://api.bitbucket.org/2.0/user").expect("fixed Bitbucket API URL");
+        let id = text(&self.get(url).await.ok()?, "/uuid");
+        if id.is_empty() {
+            return None;
+        }
+        crate::forge::remember_viewer(key, id.clone(), now);
+        Some(id)
+    }
+
     async fn get(&self, url: Url) -> Result<Value> {
         serde_json::from_slice(&self.request(Method::GET, url, None).await?).context("Bitbucket returned invalid JSON")
     }
@@ -150,10 +168,11 @@ impl Repo {
     }
 
     pub async fn detail(&self, n: u64) -> Result<PrDetailResult> {
-        let (pr, statuses, stats) = tokio::join!(
+        let (pr, statuses, stats, viewer) = tokio::join!(
             self.get(self.endpoint(&format!("/{n}"))),
             self.get(self.endpoint(&format!("/{n}/statuses?pagelen=100"))),
-            self.get(self.endpoint(&format!("/{n}/diffstat?pagelen=100")))
+            self.get(self.endpoint(&format!("/{n}/diffstat?pagelen=100"))),
+            self.viewer()
         );
         let v = pr?;
         let mut pull_request = self.parse_pr(&v)?;
@@ -171,6 +190,7 @@ impl Repo {
         let checks_truncated = !statuses.as_ref().is_ok_and(|s| s["next"].is_null());
         let checks = statuses.iter().flat_map(|s| values(s).unwrap_or_default()).map(check).collect();
         let merged = pull_request.state == "MERGED";
+        let can_rename = can_rename(&v, viewer.as_deref());
         Ok(PrDetailResult {
             pull_request,
             body: text(&v, "/description"),
@@ -192,8 +212,7 @@ impl Repo {
                 can_enable_auto_merge: false,
                 can_disable_auto_merge: false,
                 can_mark_ready: false,
-                // No permission signal is read for Bitbucket yet: no pencil.
-                can_rename: false,
+                can_rename,
                 merge_methods: vec![],
                 login: None,
                 is_author: false,
@@ -223,6 +242,15 @@ impl Repo {
         let (suffix, body) = match p.action {
             PrActionKind::Comment => ("comments", Some(json!({"content":{"raw":p.body}}))),
             PrActionKind::Close => ("decline", None),
+            PrActionKind::Rename => {
+                // Bitbucket's title limit is 255 characters. The title rides
+                // only in the request body, and a refusal never quotes it.
+                let title = crate::forge::rename_title(p.title.as_deref(), 255, "pull request")?;
+                self.request(Method::PUT, self.endpoint(&format!("/{}", p.number)), Some(json!({ "title": title })))
+                    .await
+                    .map_err(|error| anyhow::anyhow!(crate::forge::without_title(&error.to_string(), &title)))?;
+                return Ok(());
+            }
             PrActionKind::Approve if p.body.trim().is_empty() => ("approve", None),
             PrActionKind::RequestChanges if p.body.trim().is_empty() => ("request-changes", None),
             _ => bail!("Bitbucket requires this action in the browser. Your draft is kept."),
@@ -655,9 +683,27 @@ fn rerun_target(pipeline: &Value) -> Option<Value> {
     (!out.is_empty()).then(|| Value::Object(out))
 }
 
+/// Who gets the rename pencil: the pull request's author, whom Bitbucket lets
+/// edit their own pull request. Write access would also allow it, but the only
+/// permission listing Bitbucket offers needs repository admin, so other writers
+/// rename in the browser rather than be offered a save that may always fail.
+fn can_rename(pr: &Value, viewer: Option<&str>) -> bool {
+    let author = text(pr, "/author/uuid");
+    !author.is_empty() && viewer == Some(author.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_author_gets_the_rename_pencil() {
+        let pr = json!({ "author": { "uuid": "{a1}", "display_name": "Ada" } });
+        assert!(can_rename(&pr, Some("{a1}")));
+        assert!(!can_rename(&pr, Some("{b2}")));
+        assert!(!can_rename(&pr, None), "unknown viewer: no pencil");
+        assert!(!can_rename(&json!({}), Some("")), "no author recorded never matches an empty id");
+    }
 
     #[test]
     fn cloud_repository_and_state() {
