@@ -23,6 +23,7 @@ const fakeClient = (machineId?: string) => ({
 })
 
 const realState = { ...await import('../state.ts') }
+const emptyOpen = realState.getState().open
 mock.module('../state.ts', () => ({
   ...realState,
   requireThreadClient: (_threadId: string, machineId?: string) => fakeClient(machineId),
@@ -39,7 +40,7 @@ mock.module('../nav/live.ts', () => ({
 const realDockActivity = { ...await import('../dock/Activity.tsx') }
 mock.module('../dock/Activity.tsx', () => ({ ...realDockActivity, useRuntimeTasks: () => ({ tasks: [] }), isActiveTask: () => false }))
 const realComposer = { ...await import('../composer/store.ts') }
-mock.module('../composer/store.ts', () => ({ ...realComposer, useComposer: (select: (d: never) => unknown) => select({ target: null } as never) }))
+mock.module('../composer/store.ts', () => ({ ...realComposer, useComposer: (select: (d: never) => unknown) => select({ target: null, queued: {}, queuedHolds: {}, queuedEditing: {} } as never) }))
 const realAccounts = { ...await import('../accounts/store.ts') }
 mock.module('../accounts/store.ts', () => ({ ...realAccounts, useAccountsView: () => ({ primaryId: 'desk', machines: [], groups: [] }) }))
 const realNav = { ...await import('../nav/store.ts') }
@@ -76,7 +77,7 @@ beforeEach(() => {
   rpcImpl = async () => ({})
   resetHeldMessageSpoken()
   liveListener = null
-  realState.set({ threads: [], selectedId: null, selectedMachineId: undefined, open: { thread: null } } as never)
+  realState.set({ threads: [], selectedId: null, selectedMachineId: undefined, open: emptyOpen } as never)
 })
 
 function harness() {
@@ -392,7 +393,7 @@ test('held arrival from empty speaks, arrival after the last row leaves speaks, 
   realState.set({
     threads: [makeThread({ id: 'sender', title: 'Local helper' }), makeThread({ id: 'sender-2', title: 'Second helper' })],
     selectedId: 'thread-1', selectedMachineId: undefined,
-    open: { thread: makeThread() },
+    open: { ...emptyOpen, thread: makeThread() },
   } as never)
   try {
     renderProbe(h)
@@ -452,7 +453,7 @@ test('identical held ids do not leak across a machine switch in the same pane', 
       makeThread({ id: 'sender', title: 'Local helper' }),
     ],
     selectedId: 'thread-1', selectedMachineId: undefined,
-    open: { thread: makeThread() },
+    open: { ...emptyOpen, thread: makeThread() },
   } as never)
   try {
     renderProbe(h)
