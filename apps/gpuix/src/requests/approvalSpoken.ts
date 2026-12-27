@@ -1,0 +1,234 @@
+// What a screen reader hears while a tool approval or consent card waits
+// (`ApprovalCard.tsx`): the ask with its exact choices, the highlighted
+// row as arrows move, the decline note opening, the choice being sent,
+// and the exact visible failure. The well itself (a command, a diff, a
+// plan, a note preview, raw request text) stays browsable in the card and
+// never enters this model, so a long command or plan is not read out
+// unasked. A file path and grant targets do speak: they name the object
+// being approved, exactly as shown. The decline note text never speaks.
+//
+// Lines queue in this shared store, keyed by the approval id, not in a
+// card. The same thread can show in two panes, and local state would
+// speak in both or repeat on return. One mounted card claims each line,
+// a claimant leaving before delivery hands it to a remaining card, and a
+// delivered line holds for a beat before the next line can clear it, so a
+// fast failure cannot cut the sending line off. Sending supersedes an
+// undelivered ask: the person has already answered it.
+import type { CardModel } from './model.ts'
+
+const rowWords = (card: CardModel, index: number): string => {
+  const row = card.rows[index]
+  if (!row) return ''
+  const label = row.label.map(part => part.text).join('')
+  return row.description ? `${label}. ${row.description}` : label
+}
+
+function wellWords(card: CardModel): string {
+  const well = card.well
+  if (!well) return ''
+  switch (well.kind) {
+    case 'command': return 'The command is in the card above the choices.'
+    case 'diff': return `File: ${well.diff.path}. ${well.diff.added} added, ${well.diff.removed} removed. The change is in the card above the choices.`
+    case 'file': return `File: ${well.path}.`
+    case 'plan': return 'The plan is in the card above the choices.'
+    case 'notes': return well.consent.preview ? 'The change is in the card above the choices.' : ''
+    case 'grants': return well.lines.map(line => line.target ? `${line.name}: ${line.target}.` : `${line.name}.`).join(' ')
+    case 'text': return 'The request is in the card above the choices.'
+  }
+}
+
+/** The ask, word for word where the card has words: title, meta, chip, choices in row order. */
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`)
+
+export function approvalAskSpoken(card: CardModel, count: number, answerable: boolean, chipLabel?: string): string {
+  const chip = chipLabel ?? card.chip?.label
+  const parts = [
+    count > 1 ? `1 of ${count}.` : '',
+    sentence(card.title),
+    card.meta ? sentence(card.meta) : '',
+    chip && chip !== card.agent ? `${chip}.` : '',
+    wellWords(card),
+    answerable ? '' : 'You can answer in a moment.',
+    `Choices: ${card.rows.map((_, i) => `${i + 1}. ${rowWords(card, i)}`).join(' ')}`,
+    'Press a number, or use the arrow keys and Return. Escape cancels the turn.',
+  ]
+  return parts.filter(Boolean).join(' ')
+}
+
+/** What identifies one ask, so an updated card speaks again and a returning pane does not repeat it. */
+export function approvalAskKey(card: CardModel, count: number, answerable: boolean, chipLabel?: string): string {
+  return JSON.stringify([count, answerable, card.title, card.meta ?? '', chipLabel ?? card.chip?.label ?? '', wellWords(card), card.rows.map((_, i) => rowWords(card, i))])
+}
+
+export const approvalHighlightSpoken = (card: CardModel, index: number): string => `${index + 1}. ${rowWords(card, index)}`
+
+export const approvalBusySpoken = (card: CardModel, index: number): string => `Sending your choice: ${rowWords(card, index).replace(/\.$/, '')}.`
+
+type LineKind = 'ask' | 'note' | 'highlight' | 'expanded' | 'busy' | 'error'
+
+interface ApprovalLine {
+  id: number
+  text: string
+  kind: LineKind
+  owner: string | null
+  delivered: boolean
+}
+
+interface ApprovalEntry {
+  askKey: string
+  noteOpen: boolean
+  highlight: number | null
+  expanded: boolean | null
+  busyRow: number | null
+  error: string
+  queue: ApprovalLine[]
+  nextLine: number
+}
+
+/** Abandoned cards cannot grow the store without bound. */
+const MAX_ENTRIES = 32
+/** A filled line stays long enough to be announced before the next clears it. */
+export const APPROVAL_HOLD_MS = 600
+
+let entries: ReadonlyMap<string, ApprovalEntry> = new Map()
+const listeners = new Set<() => void>()
+const holdTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const notify = () => { for (const listener of listeners) listener() }
+
+export const approvalSpokenEntries = (): ReadonlyMap<string, ApprovalEntry> => entries
+export function subscribeApprovalSpoken(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function setEntry(id: string, entry: ApprovalEntry): void {
+  const next = new Map(entries)
+  next.delete(id)
+  next.set(id, entry)
+  while (next.size > MAX_ENTRIES) {
+    const oldest = next.keys().next().value as string
+    const timer = holdTimers.get(oldest)
+    if (timer) clearTimeout(timer)
+    holdTimers.delete(oldest)
+    next.delete(oldest)
+  }
+  entries = next
+  notify()
+}
+
+const emptyEntry = (): ApprovalEntry => ({ askKey: '', noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', queue: [], nextLine: 1 })
+
+function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: LineKind[] = []): ApprovalEntry {
+  const queue = entry.queue.filter(line => line.delivered || !supersede.includes(line.kind))
+  queue.push({ id: entry.nextLine, text, kind, owner: null, delivered: false })
+  return { ...entry, queue, nextLine: entry.nextLine + 1 }
+}
+
+/** Offer the ask once per card shape. `force` re-offers it, as when the decline note closes back to the choices. */
+export function offerApprovalAsk(id: string, key: string, text: string, force = false): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (!force && entry.askKey === key) return
+  setEntry(id, push({ ...entry, askKey: key }, 'ask', text, ['ask']))
+}
+
+/**
+ * The decline note opened or closed. Opening supersedes an undelivered
+ * ask, since the choices are no longer the current state. True only on
+ * the close transition, so the caller re-offers the ask once.
+ */
+export function offerApprovalNote(id: string, open: boolean, text: string): boolean {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.noteOpen === open) return false
+  if (open) setEntry(id, push({ ...entry, noteOpen: true }, 'note', text, ['ask', 'highlight']))
+  else setEntry(id, { ...entry, noteOpen: false })
+  return !open
+}
+
+/** The highlighted row moved. The first sighting is the ask's own state and stays silent. */
+export function offerApprovalHighlight(id: string, index: number, text: string): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.highlight === index) return
+  if (entry.highlight === null) { setEntry(id, { ...entry, highlight: index }); return }
+  setEntry(id, push({ ...entry, highlight: index }, 'highlight', text, ['highlight']))
+}
+
+/** Track the highlight without speaking it, while another phase owns the line. */
+export function syncApprovalHighlight(id: string, index: number): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.highlight !== index) setEntry(id, { ...entry, highlight: index })
+}
+
+/** The clamped well opened or closed. The first sighting stays silent, as with the highlight. */
+export function offerApprovalExpanded(id: string, expanded: boolean): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.expanded === expanded) return
+  if (entry.expanded === null) { setEntry(id, { ...entry, expanded }); return }
+  setEntry(id, push({ ...entry, expanded }, 'expanded', expanded ? 'Showing all lines.' : 'Showing less.', ['expanded']))
+}
+
+/** A choice is being sent. Supersedes every undelivered line except a delivered one still holding. */
+export function offerApprovalBusy(id: string, row: number, text: string): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.busyRow === row) return
+  setEntry(id, push({ ...entry, busyRow: row, error: '', noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'error']))
+}
+
+/** The exact visible failure. The next press may retry, so the busy row is released. */
+export function offerApprovalError(id: string, text: string): void {
+  const entry = entries.get(id) ?? emptyEntry()
+  if (entry.error === text && entry.busyRow === null) return
+  setEntry(id, push({ ...entry, busyRow: null, error: text }, 'error', text))
+}
+
+export type ApprovalSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'
+
+/** The line at the head of the queue, for the hook's label key. */
+export function approvalHead(id: string): { id: number; text: string } | null {
+  const head = entries.get(id)?.queue[0]
+  return head ? { id: head.id, text: head.text } : null
+}
+
+/** Claim the head line for a mounted card. Idempotent for the owner. */
+export function claimApprovalSpoken(id: string, instance: string): ApprovalSpokenClaim {
+  const entry = entries.get(id)
+  const head = entry?.queue[0]
+  if (!entry || !head) return 'none'
+  if (head.delivered) return 'delivered'
+  if (head.owner === instance) return 'pending'
+  if (head.owner) return 'other'
+  setEntry(id, { ...entry, queue: [{ ...head, owner: instance }, ...entry.queue.slice(1)] })
+  return 'pending'
+}
+
+/** Mark the head line delivered and hold it before the next line clears it. */
+export function deliverApprovalSpoken(id: string, lineId: number, instance: string): boolean {
+  const entry = entries.get(id)
+  const head = entry?.queue[0]
+  if (!entry || !head || head.id !== lineId || head.owner !== instance || head.delivered) return false
+  setEntry(id, { ...entry, queue: [{ ...head, delivered: true }, ...entry.queue.slice(1)] })
+  const timer = setTimeout(() => {
+    holdTimers.delete(id)
+    const current = entries.get(id)
+    if (current?.queue[0]?.id === lineId && current.queue[0].delivered) {
+      setEntry(id, { ...current, queue: current.queue.slice(1) })
+    }
+  }, APPROVAL_HOLD_MS)
+  holdTimers.set(id, timer)
+  return true
+}
+
+/** The claiming card left: a remaining card may take an undelivered line. */
+export function releaseApprovalSpoken(id: string, instance: string): void {
+  const entry = entries.get(id)
+  const head = entry?.queue[0]
+  if (entry && head && !head.delivered && head.owner === instance) {
+    setEntry(id, { ...entry, queue: [{ ...head, owner: null }, ...entry.queue.slice(1)] })
+  }
+}
+
+export function resetApprovalSpoken(): void {
+  for (const timer of holdTimers.values()) clearTimeout(timer)
+  holdTimers.clear()
+  entries = new Map()
+  notify()
+}

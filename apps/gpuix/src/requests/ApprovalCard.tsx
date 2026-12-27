@@ -1,6 +1,6 @@
 // Every tool approval and consent request (command, file edit, plan, connector, computer use, note or task change,
 // permissions) as Direction B's option list: header, what is asked, numbered rows, hint line.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../state.ts'
 import { ICONS } from '../icons.tsx'
@@ -10,6 +10,8 @@ import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
 import { forgetCardUi, patchCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
+import { approvalAskKey, approvalAskSpoken, approvalBusySpoken, approvalHighlightSpoken, offerApprovalAsk, offerApprovalBusy, offerApprovalError, offerApprovalExpanded, offerApprovalHighlight, offerApprovalNote, syncApprovalHighlight } from './approvalSpoken.ts'
+import { useApprovalSpoken } from './useApprovalSpoken.ts'
 
 /** The thread's folder as the chip shows it: relative to the home folder, tail only when long. */
 export function folderLabel(cwd: string | undefined): string | undefined {
@@ -43,10 +45,40 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const highlight = Math.min(ui.highlight, last)
   // The file or diff well already shows the path; a folder chip beside it only repeats it.
   const chip = card.chip ?? (card.well?.kind !== 'file' && card.well?.kind !== 'diff' && folderLabel(cwd) ? { label: folderLabel(cwd)! } : undefined)
+  const spoken = useApprovalSpoken(approval.id)
+  const askKey = approvalAskKey(card, count, answerable, chip?.label)
+  const askLine = approvalAskSpoken(card, count, answerable, chip?.label)
+  const wasAnswerable = useRef(answerable)
+  const sendingRow = ui.sending
+  const highlightLine = approvalHighlightSpoken(card, highlight)
+  useEffect(() => {
+    if (sendingRow !== null) {
+      offerApprovalBusy(approval.id, sendingRow, approvalBusySpoken(card, sendingRow))
+    } else if (ui.error) {
+      offerApprovalError(approval.id, ui.error)
+    } else if (ui.note) {
+      offerApprovalNote(approval.id, true, `Tell ${card.agent} what to do instead. Return ${forwardsDeclineReason(approval, provider) ? 'to send your note' : 'to send it as your next message'}. Escape to go back.`)
+    } else {
+      const closed = offerApprovalNote(approval.id, false, '')
+      // The answer floor lifting is one short line, not the whole ask again.
+      const ready = !wasAnswerable.current && answerable
+      offerApprovalAsk(approval.id, askKey, ready && !closed ? 'You can answer now.' : askLine, closed)
+    }
+    wasAnswerable.current = answerable
+    if (sendingRow === null && !ui.error && !ui.note) {
+      offerApprovalHighlight(approval.id, highlight, highlightLine)
+      offerApprovalExpanded(approval.id, ui.expanded)
+    } else {
+      syncApprovalHighlight(approval.id, highlight)
+    }
+    // The card model is rebuilt each render; its spoken key and lines are the stable inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approval.id, askKey, askLine, answerable, sendingRow, ui.error, ui.note, ui.expanded, highlight, highlightLine])
   const toggle = () => patchCardUi(approval.id, { expanded: !ui.expanded })
   const back = () => patchCardUi(approval.id, { note: false })
   return (
     <CardShell testId="approval-panel" onKey={(e) => (isPrimaryNotAltGr(e.modifiers) && e.key === 'e' ? (toggle(), true) : !answerable ? true : handleCardKey(approval, threadId, e.key ?? ''))}>
+      <div testId="approval-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <RequestHeader glyph={GLYPHS[card.glyph]} title={card.title} chip={chip} chipGlyph={card.chip ? undefined : ICONS.folder} badge={count > 1 ? `1 of ${count}` : undefined} meta={card.meta} />
       <WellFor well={card.well} expanded={ui.expanded} onToggle={toggle} />
       <OptionList label={card.title}>
@@ -57,7 +89,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
             <OptionRow
               key={row.id} n={i + 1} label={row.label} description={row.description} testId={`approval-row-${i + 1}`}
               highlighted={highlight === i && (!sending || ui.sending === i)} dim={sending && ui.sending !== i}
-              sending={ui.sending === i} disabled={sending || !answerable}
+              sending={ui.sending === i} sendingLabel={null} disabled={sending || !answerable}
               onClick={() => { if (!answerable) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
             >
               {open && <NoteField agent={card.agent} value={note} onChange={setNote} onSend={() => sendDecline(approval, threadId, note, true)} onBack={back} />}

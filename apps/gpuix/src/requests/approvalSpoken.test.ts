@@ -1,0 +1,122 @@
+import { afterEach, expect, test } from 'bun:test'
+import type { CardModel } from './model.ts'
+import {
+  approvalAskKey,
+  approvalAskSpoken,
+  approvalHead,
+  claimApprovalSpoken,
+  deliverApprovalSpoken,
+  offerApprovalAsk,
+  offerApprovalBusy,
+  offerApprovalError,
+  offerApprovalExpanded,
+  offerApprovalHighlight,
+  offerApprovalNote,
+  releaseApprovalSpoken,
+  resetApprovalSpoken,
+} from './approvalSpoken.ts'
+
+afterEach(resetApprovalSpoken)
+
+const commandCard: CardModel = {
+  kind: 'command', glyph: 'terminal', agent: 'Claude', title: 'Run this command?',
+  well: { kind: 'command', command: 'TOKEN=secret-value bun test' },
+  rows: [
+    { id: 'once', label: [{ text: 'Run once' }], action: { kind: 'decide', decision: { decision: 'allow_once' } } },
+    { id: 'session', label: [{ text: 'Allow ' }, { text: 'bun test', code: true }, { text: ' commands for this session' }], description: 'Until the permission mode changes', action: { kind: 'decide', decision: { decision: 'allow_always' } } },
+    { id: 'decline', label: [{ text: 'Decline and tell Claude what to do instead' }], action: { kind: 'decline' } },
+  ],
+}
+
+test('the ask speaks title, queue, and exact choices, never the command', () => {
+  const line = approvalAskSpoken(commandCard, 3, true)
+  expect(line).toContain('1 of 3. Run this command?')
+  expect(line).toContain('The command is in the card above the choices.')
+  expect(line).toContain('1. Run once 2. Allow bun test commands for this session. Until the permission mode changes 3. Decline and tell Claude what to do instead')
+  expect(line).not.toContain('secret-value')
+  expect(approvalAskSpoken(commandCard, 1, false)).toContain('You can answer in a moment.')
+})
+
+test('a file and grant targets speak, since they name the object approved', () => {
+  const file: CardModel = { ...commandCard, kind: 'edit', title: 'Apply this edit?', well: { kind: 'diff', diff: { path: 'src/app.ts', added: 4, removed: 2, lines: [] } } }
+  expect(approvalAskSpoken(file, 1, true)).toContain('File: src/app.ts. 4 added, 2 removed.')
+  const grant: CardModel = { ...commandCard, kind: 'grant', title: 'Grant these permissions?', well: { kind: 'grants', lines: [{ name: 'Network access', target: 'example.com', glyph: 'network' }] } }
+  expect(approvalAskSpoken(grant, 1, true)).toContain('Network access: example.com.')
+})
+
+test('one pane claims the ask, a leaving owner hands it over, delivered never repeats', () => {
+  const key = approvalAskKey(commandCard, 1, true)
+  offerApprovalAsk('approval-a', key, approvalAskSpoken(commandCard, 1, true))
+  offerApprovalAsk('approval-a', key, approvalAskSpoken(commandCard, 1, true))
+  expect(claimApprovalSpoken('approval-a', 'pane-a')).toBe('pending')
+  expect(claimApprovalSpoken('approval-a', 'pane-b')).toBe('other')
+  releaseApprovalSpoken('approval-a', 'pane-a')
+  expect(claimApprovalSpoken('approval-a', 'pane-b')).toBe('pending')
+  const head = approvalHead('approval-a')!
+  expect(deliverApprovalSpoken('approval-a', head.id, 'pane-a')).toBe(false)
+  expect(deliverApprovalSpoken('approval-a', head.id, 'pane-b')).toBe(true)
+  releaseApprovalSpoken('approval-a', 'pane-b')
+  expect(claimApprovalSpoken('approval-a', 'pane-a')).toBe('delivered')
+  // The same card returning offers nothing new; an updated queue count does.
+  offerApprovalAsk('approval-a', key, approvalAskSpoken(commandCard, 1, true))
+  expect(approvalHead('approval-a')?.id).toBe(head.id)
+})
+
+test('sending supersedes an undelivered ask, a fast failure holds behind it, repeat failure is fresh', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  expect(approvalHead('approval-a')?.text).toBe('Sending your choice: Run once.')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  const busy = approvalHead('approval-a')!
+  deliverApprovalSpoken('approval-a', busy.id, 'pane-a')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  expect(approvalHead('approval-a')?.id).toBe(busy.id)
+  await Bun.sleep(650)
+  const failure = approvalHead('approval-a')!
+  expect(failure.text).toContain('Unable to send your choice.')
+  claimApprovalSpoken('approval-a', 'pane-b')
+  deliverApprovalSpoken('approval-a', failure.id, 'pane-b')
+  // Retry the same row: a fresh busy line, then the same failure words as a fresh line.
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  await Bun.sleep(650)
+  const retry = approvalHead('approval-a')!
+  expect(retry.text).toBe('Sending your choice: Run once.')
+  expect(retry.id).toBeGreaterThan(failure.id)
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', retry.id, 'pane-a')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.id).toBeGreaterThan(retry.id)
+})
+
+test('the decline note supersedes the ask, closing re-offers it, reopening speaks again', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  expect(offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')).toBe(false)
+  expect(approvalHead('approval-a')?.text).toBe('Tell Claude what to do instead.')
+  expect(offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')).toBe(false)
+  claimApprovalSpoken('approval-a', 'pane-a')
+  const note = approvalHead('approval-a')!
+  deliverApprovalSpoken('approval-a', note.id, 'pane-a')
+  expect(offerApprovalNote('approval-a', false, '')).toBe(true)
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?', true)
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('Run this command?')
+})
+
+test('highlight and expanded first sightings stay silent, moves speak the latest only', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  offerApprovalHighlight('approval-a', 0, '1. Run once')
+  offerApprovalExpanded('approval-a', false)
+  expect(approvalHead('approval-a')?.text).toBe('Run this command?')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  offerApprovalHighlight('approval-a', 1, '2. Allow for this session')
+  offerApprovalHighlight('approval-a', 2, '3. Decline')
+  offerApprovalExpanded('approval-a', true)
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('3. Decline')
+  claimApprovalSpoken('approval-a', 'pane-b')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-b')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('Showing all lines.')
+})
