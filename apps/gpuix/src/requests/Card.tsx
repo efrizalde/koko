@@ -185,13 +185,13 @@ export function RequestBody({ children, style }: { children: ReactNode; style?: 
 }
 
 /** The line that replaces the rows while Koko waits (spinner, what it waits for, the time left), or the green "continuing" line. */
-export function StatusRow({ tone = 'wait', label, trailing, testId, plain }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; plain?: boolean }) {
+export function StatusRow({ tone = 'wait', label, trailing, testId, live = true }: { tone?: 'wait' | 'done'; label: string; trailing?: ReactNode; testId?: string; /** False when another surface already speaks this status. */ live?: boolean }) {
   const k = useCardTokens()
   const done = tone === 'done'
   return (
-    <div testId={testId} role={plain ? undefined : 'status'} aria-label={plain ? undefined : label} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
+    <div testId={testId} role={live ? 'status' : undefined} aria-label={live ? label : undefined} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} />}
+        {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} label={null} />}
       </div>
       <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1 }}>{label}</Label>
       {trailing}

@@ -1,9 +1,11 @@
 // Spoken results for the schedule proposal card. The card arrived in silence, a failed
 // decision left only a plain error line, and the same proposal in two panes could be
-// decided twice. One shared store per proposal revision claims each line for exactly
-// one mounted announcer and claims the decision itself, so the second pane mirrors
-// the busy label instead of sending the same change again. The prompt never speaks.
-// Busy keeps the card's status row as its single spoken source, in the pressing pane.
+// decided twice. One shared store per proposal claims each line for exactly one
+// mounted announcer and claims the decision itself across revisions, so a revision
+// arriving mid-decision cannot unlock the card or strand the failure line. The second
+// pane mirrors the busy label instead of sending the same change again. The prompt
+// never speaks. Busy keeps one card status row live, handing that ownership to a
+// remaining pane when the pressing pane leaves.
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 
@@ -13,7 +15,7 @@ const MAX_SLOTS = 32
 const MAX_QUEUE = 8
 
 type Entry = { id: number; line: string; ask: boolean; owner: string | null; delivered: boolean }
-type Slot = { queue: Entry[]; busy: string | null; askLine: string }
+type Slot = { queue: Entry[]; busy: string | null; busyToken: number; busyOwner: string | null; panes: Set<string>; askId: string; askLine: string }
 
 const slots = new Map<string, Slot>()
 const listeners = new Set<() => void>()
@@ -30,10 +32,10 @@ function slot(key: string): Slot {
   if (!found) {
     if (slots.size >= MAX_SLOTS) {
       for (const [old, value] of slots) {
-        if (!value.busy && !value.queue.length) { slots.delete(old); break }
+        if (!value.busy && !value.queue.length && !value.panes.size) { slots.delete(old); break }
       }
     }
-    found = { queue: [], busy: null, askLine: '' }
+    found = { queue: [], busy: null, busyToken: 0, busyOwner: null, panes: new Set(), askId: '', askLine: '' }
     slots.set(key, found)
   }
   return found
@@ -44,9 +46,13 @@ function dropAsk(value: Slot) {
 }
 
 /** The proposal line, offered once per revision. Updated words supersede an undelivered line. */
-export function offerScheduleAsk(key: string, line: string) {
+export function offerScheduleAsk(key: string, askId: string, line: string) {
   const value = slot(key)
-  if (value.askLine === line) return
+  // A revision arriving mid-decision waits. The card offers it again once busy clears,
+  // so the failure line is never queued behind a proposal nobody can answer yet.
+  if (value.busy) return
+  if (value.askId === askId && value.askLine === line) return
+  value.askId = askId
   value.askLine = line
   dropAsk(value)
   value.queue = [...value.queue.slice(-(MAX_QUEUE - 1)), { id: nextId++, line, ask: true, owner: null, delivered: false }]
@@ -61,21 +67,48 @@ export function offerScheduleFailure(key: string, line: string) {
   notify()
 }
 
-/** Claim the decision. False means another pane is already deciding this revision. */
-export function beginScheduleDecision(key: string, busy: string): boolean {
+/** Claim the decision for the whole proposal, across revisions. The token identifies
+ *  this press at release, so a stale finally cannot clear a newer decision. Zero means
+ *  another pane is already deciding. */
+export function beginScheduleDecision(key: string, busy: string, owner: string): number {
   const value = slot(key)
-  if (value.busy) return false
+  if (value.busy) return 0
   value.busy = busy
+  value.busyToken = nextId++
+  value.busyOwner = owner
   dropAsk(value)
   notify()
-  return true
+  return value.busyToken
 }
 
-export function endScheduleDecision(key: string) {
+export function endScheduleDecision(key: string, token: number) {
   const value = slots.get(key)
-  if (!value?.busy) return
+  if (!value?.busy || value.busyToken !== token) return
   value.busy = null
+  value.busyToken = 0
+  value.busyOwner = null
   notify()
+}
+
+/** Track mounted panes so exactly one busy row stays live. The pressing pane owns it
+ *  first; when it leaves, the next mounted pane takes the live row over. */
+export function registerSchedulePane(key: string, owner: string) {
+  const value = slot(key)
+  if (value.panes.has(owner)) return
+  value.panes.add(owner)
+  if (value.busy && (!value.busyOwner || !value.panes.has(value.busyOwner))) value.busyOwner = owner
+  notify()
+}
+
+export function unregisterSchedulePane(key: string, owner: string) {
+  const value = slots.get(key)
+  if (!value?.panes.delete(owner)) return
+  if (value.busyOwner === owner) value.busyOwner = value.panes.values().next().value ?? null
+  notify()
+}
+
+export function scheduleBusyOwner(key: string): string | null {
+  return slots.get(key)?.busyOwner ?? null
 }
 
 export function scheduleBusy(key: string): string {
@@ -120,8 +153,9 @@ function subscribe(listener: () => void) {
 
 /** The label one announcer shows. Fills after a beat so the live region transitions,
  *  clears when its line leaves, and hands an undelivered line over on hide or unmount. */
-export function useScheduleSpoken(key: string, visible: boolean): string {
-  const owner = useId()
+export function useScheduleSpoken(key: string, visible: boolean, paneOwner?: string): string {
+  const ownId = useId()
+  const owner = paneOwner ?? ownId
   const [label, setLabel] = useState<{ id: number; line: string; until: number } | null>(null)
   const labelRef = useRef(label)
   labelRef.current = label
@@ -156,7 +190,12 @@ export function useScheduleSpoken(key: string, visible: boolean): string {
   return label && (label.id === headId || Date.now() < label.until) ? label.line : ''
 }
 
-export function useScheduleBusy(key: string): string {
+export function useScheduleBusy(key: string, owner: string): { busy: string; spoken: boolean } {
   useSyncExternalStore(subscribe, () => version, () => version)
-  return scheduleBusy(key)
+  useEffect(() => {
+    registerSchedulePane(key, owner)
+    return () => unregisterSchedulePane(key, owner)
+  }, [key, owner])
+  const busy = scheduleBusy(key)
+  return { busy, spoken: !!busy && scheduleBusyOwner(key) === owner }
 }
