@@ -7747,6 +7747,8 @@ impl Orchestrator {
         let driver_supports_fork = self.inner.drivers.get(t.provider.kind).is_some_and(|d| d.supports_fork());
         let anchors = |c: &Checkpoint| TurnAnchors { turn_id: c.provider_turn_id.clone(), previous_end: c.provider_turn_end.clone() };
         let fork_point = match (&target, &previous) {
+            // Muse cuts after a turn it can name. A failed turn or a `/compact` has no name, so the handoff below carries on.
+            (Some(_), Some(p)) if t.provider.kind == ProviderKind::Muse && p.provider_turn_id.is_none() => None,
             (Some(c), Some(p)) if driver_supports_fork && (c.provider_turn_id.is_some() || p.provider_turn_end.is_some()) => {
                 Some(RewindPoint { drop_from: anchors(c), keep_through: Some(anchors(p)) })
             }
@@ -8082,7 +8084,8 @@ impl Orchestrator {
             tokio::spawn(async move { this.discard_prewarm(thread_id, "the thread already has a session").await });
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
-        let native_fork = rewind.is_some()
+        let rewinding = rewind.is_some();
+        let native_fork = rewinding
             && thread.forked_from.as_ref().is_some_and(|lineage| lineage.conversation == ForkConversation::Native)
             && self.inner.store.meta_get(&format!("fork_native:{}", thread.id)).ok().flatten().as_deref() == Some("1");
         match self.spawn_session_retrying(thread, rewind).await {
@@ -8112,6 +8115,37 @@ impl Orchestrator {
                     None,
                     EventPayload::ProviderNotice {
                         text: "The provider couldn't fork its session, so this thread continues from the copied transcript.".into(),
+                        level: NoticeLevel::Info,
+                        data: None,
+                        problem: None,
+                    },
+                )?;
+                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false, prewarm_outcome)).map_err(|_| error)
+            }
+            // Muse can't cut a conversation after it was compacted. A fresh session takes the kept turns instead.
+            Err(error)
+                if rewinding
+                    && thread.provider.kind == ProviderKind::Muse
+                    && matches!(error.downcast_ref(), Some(koko_drivers::DriverError::Unsupported(_))) =>
+            {
+                let events = self.inner.store.events_for_thread(thread.id)?;
+                let Some(to_turn_id) = events.iter().rev().find_map(|event| match &event.payload {
+                    EventPayload::WorkspaceReverted { to_turn_id, .. } => Some(*to_turn_id),
+                    _ => None,
+                }) else {
+                    return Err(error);
+                };
+                let mut fallback = thread.clone();
+                fallback.provider_session_id = None;
+                self.set_rewind_handoff(thread.id, to_turn_id)?;
+                let fallback = self.update_thread(fallback)?;
+                self.save_account_binding(&fallback)?;
+                self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice {
+                        text: "Muse Code couldn't go back in its own conversation, so it continues from a copy of the messages before this point."
+                            .into(),
                         level: NoticeLevel::Info,
                         data: None,
                         problem: None,
@@ -9927,11 +9961,14 @@ impl Orchestrator {
                     Some(target) => koko_drivers::catastrophic::confirmation_reason(target),
                     None => summary,
                 };
-                let in_plan =
-                    !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation());
-                let plan_read = in_plan && plan_read_only(thread.provider.kind, &tool_name, &input);
-                if in_plan && !plan_read {
-                    let turn_id = turn_id.expect("checked above");
+                // Work a Plan turn left behind is still that turn's.
+                let plan_turn = turn_id
+                    .or(last_turn_id)
+                    .filter(|turn| !asks_user(&tool_name) && !self.turn_interaction_mode(*turn, &thread).allows_mutation());
+                let plan_read = plan_turn.is_some() && plan_read_only(thread.provider.kind, &tool_name, &input);
+                if let Some(turn_id) = plan_turn
+                    && !plan_read
+                {
                     let approval = ApprovalRequest {
                         id: Uuid::now_v7(),
                         thread_id,
