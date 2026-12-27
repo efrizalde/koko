@@ -664,9 +664,12 @@ threads keep Queue and Steer, and so does a Pal chat on a daemon without
 
 A Pal composer is a chat box: attach, text, send. It shows no model,
 effort, permission, context, project, branch or delivery control, on
-desktop or phone; the Pal's settings hold its model. While a Pal works and
-text is typed, Stop sits beside Send. The phone's Pal chat also drops the
-thread menu, the inspector and the workspace entries of the add menu.
+desktop or phone; the Pal's settings hold its model. While a Pal works,
+the single action button stays Stop when the draft is empty and animates
+into Send as soon as text or attachments are ready, while Escape on
+desktop and the phone's add menu keep Stop reachable mid-draft. The
+phone's Pal chat also drops the thread menu, the inspector and the
+workspace entries of the add menu.
 
 A Pal runs only on a model the person picked. Nothing preselects one and no
 Pal screen offers a default. Until then its chat asks for a model and takes
