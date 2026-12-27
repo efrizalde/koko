@@ -91,6 +91,7 @@ import { useAccessibilityDisplay } from './platform/material.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { getResolvedBackground, useThemeStudio } from './theme/store.ts'
 import { toast, Toaster } from './shell/toasts.tsx'
+import { MoveBarAnnouncer } from './fork/MoveBar.tsx'
 import { offerCrashReport } from './shell/crash.ts'
 import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
@@ -389,6 +390,7 @@ function Workspace() {
       <WebPageUi />
       <GhSetupSheet />
       <Toaster />
+      <MoveBarAnnouncer />
       <ZoomPill />
       {/* While the daemon connection is lost, nothing in the window takes a click (`shell/Connection.tsx`). */}
       <ConnectionShield paused={onboarding && !releasing} />
