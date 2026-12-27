@@ -76,11 +76,16 @@ export function basenameOf(path: string): string {
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, or a `.generated.` infix. */
+/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, a `.generated.` infix, or sqlx offline query metadata (`.sqlx/query-<hash>.json`, written by the sqlx CLI). */
 export function isGeneratedPath(path: string | null | undefined): boolean {
   if (!path) return false;
   const name = basenameOf(path);
-  return GENERATED_FILE_NAMES.has(name) || GENERATED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name.includes(".generated.");
+  if (GENERATED_FILE_NAMES.has(name) || GENERATED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name.includes(".generated.")) {
+    return true;
+  }
+  // Whole-segment match, so lookalike folders stay normal.
+  const segments = path.split(/[\\/]/);
+  return name.startsWith("query-") && name.endsWith(".json") && segments[segments.length - 2] === ".sqlx";
 }
 
 /** Whether one of the file's first lines carries a generated-code marker. */
