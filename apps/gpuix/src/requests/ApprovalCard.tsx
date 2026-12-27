@@ -7,7 +7,7 @@ import { ICONS } from '../icons.tsx'
 import { cancelTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
-import { patchCardUi, releaseCardUi, retainCardUi, useCardUi } from './ui.ts'
+import { claimCardAnswerFloor, patchCardUi, releaseCardUi, retainCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
 
@@ -25,15 +25,21 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   const pal = usePalForThread(threadId)
   const card = approvalCard(approval, provider, undefined, pal?.profile.name)
   const ui = useCardUi(approval.id)
-  const [note, setNote] = useState('')
+  // Typed decline words are shared phase: returning keeps them, and a
+  // second pane shows the same field instead of an empty one.
+  const note = ui.noteText
+  const setNote = (noteText: string) => patchCardUi(approval.id, { noteText })
   useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
   // Inside the answer floor clicks and keys do nothing, and the hint says the card is about to take answers.
   const floor = answerFloorMs(approval)
-  const [answerable, setAnswerable] = useState(floor === 0)
+  const [answerable, setAnswerable] = useState(floor === 0 || (ui.answerableAt !== null && ui.answerableAt <= Date.now()))
   useEffect(() => {
-    if (floor === 0) return setAnswerable(true)
+    // The deadline is claimed once in shared phase, so a second pane
+    // and a sole pane returning keep the elapsed floor time.
+    const remaining = claimCardAnswerFloor(approval.id, floor)
+    if (remaining === 0) return setAnswerable(true)
     setAnswerable(false)
-    const timer = setTimeout(() => setAnswerable(true), floor)
+    const timer = setTimeout(() => setAnswerable(true), remaining)
     return () => clearTimeout(timer)
   }, [approval.id, floor])
   if (!card) return null
@@ -57,7 +63,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
             <OptionRow
               key={row.id} n={i + 1} label={row.label} description={row.description} testId={`approval-row-${i + 1}`}
               highlighted={highlight === i && (!sending || ui.sending === i)} dim={sending && ui.sending !== i}
-              sending={ui.sending === i} disabled={sending || !answerable}
+              sending={ui.sending === i} disabled={sending || !answerable} enterHint={answerable && !sending}
               onClick={() => { if (!answerable) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
             >
               {open && <NoteField agent={card.agent} value={note} onChange={setNote} onSend={() => sendDecline(approval, threadId, note, true)} onBack={back} />}

@@ -24,7 +24,7 @@ import { keyboardAnswer } from './Panel.tsx'
 import { patchCardUi, releaseCardUi, retainCardUi, someoneIsTyping, useCardUi } from './ui.ts'
 import {
   clearPromptRequestError,
-  forgetPromptRequestSpoken,
+  settlePromptRequestSpoken,
   offerPromptRequestAsk,
   offerPromptRequestBusy,
   offerPromptRequestError,
@@ -51,7 +51,7 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
   const expanded = useCardUi(approval.id).expanded
   useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
   const instance = useId()
-  const { spoken, busyAction, error } = usePromptRequestSpoken(approval.id)
+  const { spoken, busyAction, error, landed } = usePromptRequestSpoken(approval.id)
   const meta = passwordMeta(input, title ?? null)
   const wrong = wrongAnswerError(input)
   // The ask in the card's own words. The command, the prompt text, and
@@ -99,12 +99,12 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
           <text style={{ color: k.t.textSecondary, fontFamily: FONT_MONO, fontSize: 11.5, lineHeight: 17, minWidth: 0, userSelect: 'text' }}>{input.prompt.trim()}</text>
         </div>
       )}
-      <PromptField approval={approval} input={input} busyAction={busyAction} error={error} />
+      <PromptField approval={approval} input={input} busyAction={busyAction} error={error} landed={landed} />
     </CardShell>
   )
 }
 
-function PromptField({ approval, input, busyAction, error }: { approval: ApprovalRequest; input: PromptRequestInput; busyAction: PromptRequestAction | null; error: string }) {
+function PromptField({ approval, input, busyAction, error, landed }: { approval: ApprovalRequest; input: PromptRequestInput; busyAction: PromptRequestAction | null; error: string; landed: boolean }) {
   const k = useCardTokens()
   const copy = passwordCopy(input)
   const value = useRef('')
@@ -116,7 +116,9 @@ function PromptField({ approval, input, busyAction, error }: { approval: Approva
   const ownerRef = useKeyboardOwnerRef()
   const [focused, setFocused] = useState(false)
   const [hasValue, setHasValue] = useState(false)
-  const busy = busyAction !== null
+  // A landed answer locks the form on return: field, Show, Cancel, and
+  // Send stay disabled and a second press is refused by the tombstone.
+  const busy = busyAction !== null || landed
   const instance = useId()
   const wrong = wrongAnswerError(input)
   const { renderer } = useGpuix()
@@ -134,7 +136,7 @@ function PromptField({ approval, input, busyAction, error }: { approval: Approva
     try {
       await respondApproval(approval.id, send ? { decision: 'submit', response: input.secret ? { secret: value.current } : { value: value.current } } : { decision: 'deny' })
       value.current = ''; setHasValue(false)
-      forgetPromptRequestSpoken(approval.id)
+      settlePromptRequestSpoken(approval.id)
     } catch (e) { offerPromptRequestError(approval.id, `${actionFailed(e).replace(/\.$/, '')}. Check the connection and try again.`) }
   }
   const toggleReveal = () => {
@@ -192,13 +194,13 @@ function HostKeyCard({ approval, input, threadId, header, command, announcer, er
   // pane shows the card. The answer itself mirrors that claim into the
   // spoken store, not an effect watching the rows: the sole pane leaving
   // mid-send unmounts every effect, and the busy line, the failure, and
-  // the landed forget must still land while away. The fingerprint never
+  // the landed settle must still land while away. The fingerprint never
   // enters the model.
   const answer = async (confirmed: boolean, label: string) => {
     offerPromptRequestBusy(approval.id, { kind: confirmed ? 'trust' : 'refuse', line: `Sending your choice: ${label}.` })
     try {
       await respondApproval(approval.id, { decision: 'submit', response: { confirmed } })
-      forgetPromptRequestSpoken(approval.id)
+      settlePromptRequestSpoken(approval.id)
     } catch (e) {
       offerPromptRequestError(approval.id, actionFailed(e))
       throw e
@@ -231,7 +233,7 @@ function HostKeyCard({ approval, input, threadId, header, command, announcer, er
         ...(input.key_type ? [{ key: 'Key', value: input.key_type, mono: true }] : []),
         ...(input.fingerprint ? [{ key: 'Fingerprint', value: input.fingerprint, mono: true }] : []),
       ]} />
-      <ChoiceRows approval={approval} title="Trust this server?" choices={choices} state={state} sendingLive={false} />
+      <ChoiceRows approval={approval} title="Trust this server?" choices={choices} state={state} sendingLive={false} enterHint={false} />
       <Hints
         error={state.ui.error || error}
         left={state.ui.sending !== null ? <HintText>Sending your choice…</HintText> : <><Kbd keys={['1']} /><HintText>or</HintText><Kbd keys={['2']} /><HintText>to choose</HintText><HintText>·</HintText><Kbd keys={['↵']} /><HintText>is off for this choice</HintText></>}

@@ -12,6 +12,8 @@ export interface CardUi {
   highlight: number
   /** The decline note field is open. */
   note: boolean
+  /** The typed decline note words, shared by every pane and kept on return. */
+  noteText: string
   /** The row number being sent, or null. */
   sending: number | null
   error: string
@@ -19,9 +21,11 @@ export interface CardUi {
   expanded: boolean
   /** A terminal answer landed. The sending row stays and no second press runs. */
   landed: boolean
+  /** When the computer-use answer floor lifts, claimed once across panes and returns. */
+  answerableAt: number | null
 }
 
-const IDLE: CardUi = { highlight: 0, note: false, sending: null, error: '', expanded: false, landed: false }
+const IDLE: CardUi = { highlight: 0, note: false, noteText: '', sending: null, error: '', expanded: false, landed: false, answerableAt: null }
 const cards = new Map<string, CardUi>()
 const listeners = new Set<() => void>()
 const mounts = new Map<string, number>()
@@ -36,6 +40,20 @@ export function setCardStart(id: string, start: Partial<CardUi>) {
 }
 
 export const getCardUi = (id: string): CardUi => cards.get(id) ?? starts.get(id) ?? IDLE
+
+/**
+ * Claim the answer-floor deadline once for this card and return the
+ * milliseconds left. A second pane and a sole pane returning keep the
+ * elapsed time instead of restarting the floor; returning after it
+ * lifts is answerable at once.
+ */
+export function claimCardAnswerFloor(id: string, floorMs: number, now = Date.now()): number {
+  if (floorMs <= 0) return 0
+  const current = getCardUi(id).answerableAt
+  if (current !== null) return Math.max(0, current - now)
+  patchCardUi(id, { answerableAt: now + floorMs })
+  return floorMs
+}
 
 export function patchCardUi(id: string, patch: Partial<CardUi>) {
   const current = getCardUi(id)

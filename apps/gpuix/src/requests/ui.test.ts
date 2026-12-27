@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
-import { cardKeyHandler, forgetCardUi, getCardUi, patchCardUi, registerCardKeys, releaseCardUi, retainCardUi, setCardStart, settleCardUi } from './ui.ts'
+import { cardKeyHandler, claimCardAnswerFloor, forgetCardUi, getCardUi, patchCardUi, registerCardKeys, releaseCardUi, retainCardUi, setCardStart, settleCardUi } from './ui.ts'
 
 afterEach(() => {
   forgetCardUi('approval-a')
+  forgetCardUi('approval-floor')
+  forgetCardUi('approval-no-floor')
   for (let i = 0; i < 40; i++) forgetCardUi(`approval-${i}`)
 })
 
@@ -117,4 +119,25 @@ test('bounded cleanup evicts settled unmounted phase, never a press in flight or
   expect(getCardUi('approval-a')).toMatchObject({ sending: 0, landed: false })
   expect(getCardUi('approval-0')).toMatchObject({ highlight: 0, expanded: false })
   expect(getCardUi('approval-39')).toMatchObject({ highlight: 1, expanded: true })
+})
+
+test('typed decline note words survive the sole pane leaving and returning', () => {
+  retainCardUi('approval-a')
+  patchCardUi('approval-a', { note: true, noteText: 'use the smaller change', highlight: 2 })
+  releaseCardUi('approval-a')
+  retainCardUi('approval-a')
+  expect(getCardUi('approval-a')).toMatchObject({ note: true, noteText: 'use the smaller change', highlight: 2 })
+})
+
+test('the answer floor deadline is claimed once across panes and returns', () => {
+  retainCardUi('approval-floor')
+  expect(claimCardAnswerFloor('approval-floor', 750, 1_000)).toBe(750)
+  releaseCardUi('approval-floor')
+  retainCardUi('approval-floor')
+  expect(claimCardAnswerFloor('approval-floor', 750, 1_500)).toBe(250)
+  expect(claimCardAnswerFloor('approval-floor', 750, 1_750)).toBe(0)
+  expect(claimCardAnswerFloor('approval-floor', 750, 9_000)).toBe(0)
+  expect(getCardUi('approval-floor').answerableAt).toBe(1_750)
+  expect(claimCardAnswerFloor('approval-no-floor', 0, 1_000)).toBe(0)
+  expect(getCardUi('approval-no-floor').answerableAt).toBeNull()
 })

@@ -2,7 +2,7 @@
 // approval's, but each row runs its own action (`requests.act`, an answer, opening System Settings) instead of an `approvalCard`
 // decision. The highlight lives in `ui.ts`, so ↑ ↓ from the empty composer move it too (`registerCardKeys`).
 import { problemSentence } from '../problems/sentence.ts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { sendToThread } from '../composer/store.ts'
 import { reportError, respondApproval } from '../transcript/store.ts'
@@ -63,7 +63,11 @@ export interface ChoiceOptions {
 export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choices: Choice[], options: ChoiceOptions = {}) {
   if (options.initial !== undefined && options.initial !== 0) setCardStart(approval.id, { highlight: options.initial ?? -1 })
   const ui = useCardUi(approval.id)
-  const [note, setNote] = useState('')
+  // The decline note words live in shared card phase, not pane state:
+  // the sole pane leaving and returning keeps the typed words, and a
+  // second pane shows the same field instead of an empty one.
+  const note = ui.noteText
+  const setNote = (noteText: string) => patchCardUi(approval.id, { noteText })
   const latest = useRef({ choices, options })
   latest.current = { choices, options }
   useEffect(() => { retainCardUi(approval.id); return () => releaseCardUi(approval.id) }, [approval.id])
@@ -119,7 +123,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
     if (current.sending !== null || current.landed) return
     keyboardAnswer()
     patchCardUi(approval.id, { sending: choices.length - 1, error: '', note: false })
-    try { await declineWithNote(approval, note); settleCardUi(approval.id) } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }) }
+    try { await declineWithNote(approval, getCardUi(approval.id).noteText); settleCardUi(approval.id) } catch (e) { patchCardUi(approval.id, { sending: null, error: actionFailed(e) }) }
   }
 
   return { ui, note, setNote, choose, onKey, sendNote }
@@ -128,7 +132,7 @@ export function useChoices(approval: ApprovalRequest, threadId: ThreadId, choice
 const parts = (label: string | Part[]): Part[] => (typeof label === 'string' ? [{ text: label }] : label)
 
 /** The rows themselves; the decline row opens its note field in place. */
-export function ChoiceRows({ approval, title, choices, state, sendingLive = true }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean }) {
+export function ChoiceRows({ approval, title, choices, state, sendingLive = true, enterHint = true }: { approval: ApprovalRequest; title: string; choices: Choice[]; state: ReturnType<typeof useChoices>; /** False when a card announcer already speaks the sending state. */ sendingLive?: boolean; /** False when Return is inert for these rows, so no Enter glyph contradicts the hint. */ enterHint?: boolean }) {
   const { ui } = state
   const sending = ui.sending !== null || ui.landed
   return (
@@ -139,7 +143,7 @@ export function ChoiceRows({ approval, title, choices, state, sendingLive = true
           <OptionRow
             key={row.testId} n={i + 1} label={parts(row.label)} testId={row.testId}
             highlighted={ui.highlight === i && (!sending || ui.sending === i)} dim={sending && ui.sending !== i}
-            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending}
+            sending={ui.sending === i} sendingLive={sendingLive} disabled={sending} enterHint={enterHint && !sending}
             onClick={() => { patchCardUi(approval.id, { highlight: i }); if (!open) state.choose(i, false) }}
           >
             {open && <NoteField agent={agentFor(approval)} value={state.note} onChange={state.setNote} onSend={() => void state.sendNote()} onBack={() => patchCardUi(approval.id, { note: false })} />}

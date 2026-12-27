@@ -3,7 +3,6 @@ import {
   claimPromptRequestSpoken,
   clearPromptRequestError,
   deliverPromptRequestSpoken,
-  forgetPromptRequestSpoken,
   offerPromptRequestAsk,
   offerPromptRequestBusy,
   offerPromptRequestError,
@@ -11,8 +10,12 @@ import {
   promptRequestBusyAction,
   promptRequestError,
   promptRequestHead,
+  promptRequestLanded,
+  promptRequestSpokenEntries,
   releasePromptRequestSpoken,
+  retainPromptRequestSpoken,
   resetPromptRequestSpoken,
+  settlePromptRequestSpoken,
 } from './promptRequestSpoken.ts'
 
 afterEach(resetPromptRequestSpoken)
@@ -54,7 +57,9 @@ test('a press mirrors its busy action and refuses a second press in either pane'
   expect(promptRequestBusyAction('approval-b')).toEqual(cancel)
 })
 
-test('one pane claims the line, a leaving owner hands it over, delivered never repeats', () => {
+test('one pane claims the line, a leaving owner hands it over, delivered transfers inside the hold', async () => {
+  retainPromptRequestSpoken('approval-a', 'pane-a')
+  retainPromptRequestSpoken('approval-a', 'pane-b')
   offerPromptRequestAsk('approval-a', ask)
   expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('pending')
   expect(claimPromptRequestSpoken('approval-a', 'pane-b')).toBe('other')
@@ -63,9 +68,20 @@ test('one pane claims the line, a leaving owner hands it over, delivered never r
   const head = promptRequestHead('approval-a')!
   expect(deliverPromptRequestSpoken('approval-a', head.id, 'pane-a')).toBe(false)
   expect(deliverPromptRequestSpoken('approval-a', head.id, 'pane-b')).toBe(true)
+  // While the delivered owner stays, the other pane keeps an empty
+  // label: exactly one filled region. A notice queues behind the hold.
+  retainPromptRequestSpoken('approval-a', 'pane-a')
+  expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('other')
+  offerPromptRequestNotice('approval-a', 'expand:pane-b', 'Showing all lines.')
+  // The owner leaves right after delivery: the remaining pane claims
+  // the delivered line for the rest of the hold, then the next line
+  // still clears after it.
   releasePromptRequestSpoken('approval-a', 'pane-b')
   expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('delivered')
-  expect(claimPromptRequestSpoken('approval-a', 'pane-b')).toBe('delivered')
+  expect(promptRequestHead('approval-a')).toEqual({ id: head.id, text: ask })
+  await Bun.sleep(650)
+  expect(promptRequestHead('approval-a')?.text).toBe('Showing all lines.')
+  expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('pending')
 })
 
 test('a fast failure queues behind the busy line and holds before clearing it', async () => {
@@ -174,12 +190,36 @@ test('typing clears the visible failure in every pane, the spoken line still lan
   expect(promptRequestHead('approval-a')?.text).toBe(send.line)
 })
 
-test('a landed answer forgets the entry, so nothing speaks after', () => {
+test('a landed answer settles into a tombstone, so return speaks nothing and a second press is refused', async () => {
   offerPromptRequestBusy('approval-a', cancel)
-  forgetPromptRequestSpoken('approval-a')
+  settlePromptRequestSpoken('approval-a')
+  // The undelivered busy line clears; the landed press stays named so
+  // the password form mirrors it locked instead of going live.
+  expect(promptRequestLanded('approval-a')).toBe(true)
+  expect(promptRequestBusyAction('approval-a')).toEqual(cancel)
   expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('none')
-  expect(promptRequestBusyAction('approval-a')).toBeNull()
   expect(promptRequestHead('approval-a')).toBeNull()
+  // A return mount offers the ask again, expanding the well offers a
+  // notice, and a second press tries to answer: all refused.
+  offerPromptRequestAsk('approval-a', ask)
+  offerPromptRequestNotice('approval-a', 'expand:pane-a', 'Showing all lines.')
+  offerPromptRequestError('approval-a', failure)
+  expect(offerPromptRequestBusy('approval-a', send)).toBe(false)
+  expect(promptRequestHead('approval-a')).toBeNull()
+  expect(promptRequestError('approval-a')).toBe('')
+  // A delivered busy line keeps its hold through settle, then clears
+  // without reviving the ask.
+  offerPromptRequestBusy('approval-b', send)
+  claimPromptRequestSpoken('approval-b', 'pane-a')
+  const busy = promptRequestHead('approval-b')!
+  deliverPromptRequestSpoken('approval-b', busy.id, 'pane-a')
+  settlePromptRequestSpoken('approval-b')
+  expect(promptRequestHead('approval-b')).toEqual({ id: busy.id, text: send.line })
+  await Bun.sleep(650)
+  expect(promptRequestHead('approval-b')).toBeNull()
+  offerPromptRequestAsk('approval-b', ask)
+  expect(promptRequestHead('approval-b')).toBeNull()
+  expect(promptRequestLanded('approval-b')).toBe(true)
 })
 
 test('a pane mounting during sending syncs busy, then failure or landed cleanup', () => {
@@ -194,10 +234,34 @@ test('a pane mounting during sending syncs busy, then failure or landed cleanup'
   offerPromptRequestError('approval-a', failure)
   expect(promptRequestBusyAction('approval-a')).toBeNull()
   expect(promptRequestError('approval-a')).toBe(failure)
-  // Retry from the mounted pane, then a landed answer forgets speech.
+  // Retry from the mounted pane, then a landed answer settles speech.
   expect(offerPromptRequestBusy('approval-a', trust)).toBe(true)
-  forgetPromptRequestSpoken('approval-a')
-  expect(promptRequestBusyAction('approval-a')).toBeNull()
+  settlePromptRequestSpoken('approval-a')
+  expect(promptRequestLanded('approval-a')).toBe(true)
+  expect(promptRequestBusyAction('approval-a')).toEqual(trust)
   expect(promptRequestError('approval-a')).toBe('')
   expect(promptRequestHead('approval-a')).toBeNull()
+})
+
+test('abandoned undelivered lines stay bounded, mounted and in-flight entries are protected', () => {
+  // Forty asks abandoned before their fill: the store holds the cap,
+  // oldest evicted first even with a queued line.
+  for (let i = 0; i < 40; i++) offerPromptRequestAsk(`approval-${i}`, ask)
+  expect(promptRequestSpokenEntries().size).toBe(32)
+  expect(promptRequestHead('approval-0')).toBeNull()
+  expect(promptRequestHead('approval-39')?.text).toBe(ask)
+  resetPromptRequestSpoken()
+  // A mounted card and a press in flight survive the same churn, and a
+  // failure landing while away survives until return within the cap.
+  retainPromptRequestSpoken('approval-mounted', 'pane-a')
+  offerPromptRequestAsk('approval-mounted', ask)
+  offerPromptRequestBusy('approval-press', send)
+  offerPromptRequestBusy('approval-failed', send)
+  offerPromptRequestError('approval-failed', failure)
+  for (let i = 0; i < 20; i++) offerPromptRequestAsk(`approval-${i}`, ask)
+  expect(promptRequestError('approval-failed')).toBe(failure)
+  expect(promptRequestHead('approval-failed')?.text).toBe(send.line)
+  for (let i = 20; i < 40; i++) offerPromptRequestAsk(`approval-${i}`, ask)
+  expect(promptRequestHead('approval-mounted')?.text).toBe(ask)
+  expect(promptRequestBusyAction('approval-press')).toEqual(send)
 })
