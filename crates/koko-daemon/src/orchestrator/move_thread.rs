@@ -329,12 +329,33 @@ impl Orchestrator {
     /// `threads.move_abandon`: give up a move whose outcome is unknown. The target is asked first: a thread it
     /// already created makes the move done.
     pub async fn move_abandon(&self, params: ThreadsMoveAbandonParams) -> Result<ThreadsMoveAbandonResult, RpcError> {
+        // A pinned operation only ever abandons itself. The check runs before
+        // the attempt mark and again under it, so a newer move that started
+        // without any client watching is answered `stale`, never abandoned.
+        let pinned_outcome = |thread: &Thread| match (&params.operation_id, &thread.moved) {
+            (Some(operation_id), Some(info)) if info.operation_id != *operation_id => Some(MoveAbandonOutcome::Stale),
+            (Some(operation_id), Some(info)) if info.state == MoveState::Departed && info.operation_id == *operation_id => {
+                Some(MoveAbandonOutcome::Completed)
+            }
+            _ => None,
+        };
         let thread = self.inner.store.thread_get(params.thread_id).map_err(internal)?.ok_or_else(|| not_found("no such thread"))?;
+        if let Some(outcome) = pinned_outcome(&thread) {
+            return Ok(ThreadsMoveAbandonResult { outcome });
+        }
+        let Some(_attempt) = Attempt::start(self, thread.id) else {
+            let current = self.inner.store.thread_get(params.thread_id).map_err(internal)?.ok_or_else(|| not_found("no such thread"))?;
+            if let Some(outcome) = pinned_outcome(&current) {
+                return Ok(ThreadsMoveAbandonResult { outcome });
+            }
+            return Err(conflict("The move is being sent right now. Try again in a moment."));
+        };
+        let thread = self.inner.store.thread_get(params.thread_id).map_err(internal)?.ok_or_else(|| not_found("no such thread"))?;
+        if let Some(outcome) = pinned_outcome(&thread) {
+            return Ok(ThreadsMoveAbandonResult { outcome });
+        }
         let Some(info) = thread.moved.clone().filter(|info| info.state == MoveState::Departing) else {
             return Ok(ThreadsMoveAbandonResult { outcome: MoveAbandonOutcome::Nothing });
-        };
-        let Some(_attempt) = Attempt::start(self, thread.id) else {
-            return Err(conflict("The move is being sent right now. Try again in a moment."));
         };
         let from_thread = thread.id;
         if info.uncertain {
@@ -1131,6 +1152,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,

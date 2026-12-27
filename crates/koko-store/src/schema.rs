@@ -1287,6 +1287,20 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE schedules ADD COLUMN cleanup_after TEXT;
     COMMIT;
     ",
+    // Whether a turn ran at the agent's fast speed tier (#1442). Rows recorded
+    // before it read as standard, which is what they were priced at.
+    "
+    BEGIN;
+    ALTER TABLE turn_usage ADD COLUMN fast INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
+    // The latest turn's recap for the attention list (#178), as JSON. Written
+    // only by its own setter, never by a thread upsert.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN recap TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -1362,6 +1376,13 @@ fn apply(conn: &Connection, version: i64, sql: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn migration_count() -> usize {
     MIGRATIONS.len()
+}
+
+/// How many migrations come before the first one containing `needle`, so a test can stop just
+/// short of it however many migrations land after it.
+#[cfg(test)]
+pub(crate) fn migrations_before(needle: &str) -> Option<usize> {
+    MIGRATIONS.iter().position(|sql| sql.contains(needle))
 }
 
 #[cfg(test)]

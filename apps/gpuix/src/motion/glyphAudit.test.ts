@@ -136,6 +136,8 @@ const ALLOWED: Record<string, string[]> = {
   'git-branch-plus': ['forkThread', 'Fork thread…'],
   'arrow-data-transfer-horizontal': ['handoff', 'Continue on another machine…'],
   'folder-01': ['addRepository', 'Workspace folder'],
+  // Clone from an address: the add-project menu item and its palette command.
+  'globe': ['cloneRepository', 'Clone a repository from its address'],
   'git-compare': ['openDiff', 'Changes', 'All changes'],
   'archive-02': ['archive', 'Open'],
   'git-branch': ['branchInfo', 'Open'],

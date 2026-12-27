@@ -72,7 +72,7 @@ import { supportsProjectRoots } from '../../../../packages/koko-client/src/proje
 import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
-import { addGroup, addRepository } from '../groups/add.ts'
+import { addGroup, addRepository, cloneProject, cloneSupported } from '../groups/add.ts'
 import { useGroupsSupported } from '../groups/store.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { PROJECT_RENAME_COPY } from '../../../../packages/koko-client/src/projectName.ts'
@@ -373,6 +373,9 @@ function PaletteDialog() {
       { id: 'project-add', label: GROUP_COPY.paletteAddProject, keywords: 'add project folder repository open', group: 'Suggested', icon: <Icon source={N.folder} size={15} color={muted(t, 1)} />, run: () => void addRepository(renderer) },
       ...(groupsOn
         ? [{ id: 'project-add-group', label: GROUP_COPY.paletteAddGroup, keywords: 'add group repositories multi repo monorepo folder', group: 'Suggested' as const, icon: <Icon source={N.folders} size={15} color={muted(t, 1)} />, run: () => void addGroup(renderer) }]
+        : []),
+      ...(cloneSupported()
+        ? [{ id: 'project-clone', label: 'Clone a repository from its address', keywords: 'clone git url address repository download new project', group: 'Suggested' as const, icon: <Icon source={A.cloneRepository} size={15} color={muted(t, 1)} />, run: cloneProject }]
         : []),
       ...(renamable && supportsProjectRoots(projectClientOrNull(renamable.id)?.info?.features)
         ? [{ id: 'project-folders', label: 'Add projects or folders to this project', keywords: `folders roots multi repo add directory ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.folderAdd} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'folders', projectId: renamable.id }) }]

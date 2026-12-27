@@ -94,6 +94,7 @@ mod pins;
 mod plan_policy;
 use plan_policy::{PLAN_READ_ONCE, asks_user, plan_app_tool_allowed, plan_read_once_input, plan_read_only};
 mod prewarm;
+mod project_clone;
 mod project_map;
 pub(crate) mod project_roots;
 pub(crate) mod provision;
@@ -123,6 +124,7 @@ mod tasks;
 mod thread_rename;
 mod titles;
 mod tool_loop;
+mod turn_recap;
 mod turn_watchdog;
 mod visual_answer;
 mod worktree_create;
@@ -795,6 +797,8 @@ struct Inner {
     /// Turns recent rewinds removed, so the event pump can skip assistant
     /// output that was still in flight when a rewind committed (#556).
     recent_removed_turns: std::sync::Mutex<rewind_guard::RecentRemovedTurns>,
+    /// Clones started by `projects.clone.start` (#461).
+    project_clones: std::sync::Mutex<project_clone::ProjectClones>,
     /// Serializes recording a removal against the assistant write path, so
     /// a delta cannot check, pass, and then write after the rewind event.
     rewind_gate: std::sync::Mutex<()>,
@@ -1028,6 +1032,10 @@ struct DaemonApproval {
     /// operation may reuse the card; any other call with the same key opens a new one.
     consumed_by: Option<Uuid>,
 }
+
+/// Meta key prefix holding the sequence of a thread's newest `SessionCleared` event (#869), written
+/// by the store in the same transaction that appends the clear, before it is published.
+const LAST_CLEAR_PREFIX: &str = "last_clear_seq:";
 
 /// How an answer to a request landed. Two surfaces can answer the same
 /// card at nearly the same time: exactly one settles it, and the other is
@@ -1927,6 +1935,8 @@ impl PendingTurnCompletion {
             other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
             other_cache_read_tokens: sub(self.usage.other_cache_read_tokens, self.recorded_usage.other_cache_read_tokens),
             other_cache_write_tokens: sub(self.usage.other_cache_write_tokens, self.recorded_usage.other_cache_write_tokens),
+            // A tier, not a count: the row keeps whatever the turn reported (`fast = MAX(...)`).
+            fast: self.usage.fast,
         };
         let cost = match (self.cost_usd, self.recorded_cost_usd) {
             (Some(now), Some(before)) => Some((now - before).max(0.0)),
@@ -2080,6 +2090,7 @@ impl Orchestrator {
                 checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64::new(CHECKPOINT_BASELINE_BUDGET.as_millis() as u64),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 recent_removed_turns: std::sync::Mutex::new(Default::default()),
+                project_clones: std::sync::Mutex::new(Default::default()),
                 rewind_gate: std::sync::Mutex::new(()),
                 regenerating: Mutex::new(HashMap::new()),
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
@@ -2513,6 +2524,7 @@ impl Orchestrator {
     /// The stored events stay untouched.
     pub async fn recover_after_restart(&self) -> Result<()> {
         self.forget_retired_resend_markers();
+        self.sweep_interrupted_clones();
         self.fail_all_subagent_messages("Not delivered — native session ended before delivery could be confirmed.")?;
         let mut damaged = HashSet::new();
         self.reconcile_open_work_after_restart(&mut damaged).await?;
@@ -2648,6 +2660,9 @@ impl Orchestrator {
     // ---- persistence helpers ----
 
     pub(crate) fn emit(&self, thread_id: ThreadId, turn_id: Option<TurnId>, mut payload: EventPayload) -> Result<ThreadEvent> {
+        // Whether a schedule started this turn, read before anything settles the run (#178 recaps).
+        let schedule_turn = matches!(payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. })
+            && turn_id.is_some_and(|turn_id| self.is_schedule_turn(turn_id));
         // A scheduled check with no reply settles quietly before its completion is stored or
         // broadcast, so the event itself tells clients to leave no done marker (`schedules.rs`).
         self.schedule_quiet_settle(thread_id, turn_id, &mut payload);
@@ -2704,6 +2719,17 @@ impl Orchestrator {
         // A snoozed thread wakes at once for an approval, a question, a failure
         // or a new message: it never silently blocks behind the snooze.
         self.wake_on_event(thread_id, &ev.payload);
+        // A turn that ended gets its recap a few seconds later (#178); a quiet check gets none.
+        let turn_end = match &ev.payload {
+            EventPayload::TurnCompleted { stop_reason, duration_ms, quiet: false, .. } => Some((Some(*stop_reason), Some(*duration_ms))),
+            EventPayload::TurnFailed { .. } => Some((None, None)),
+            _ => None,
+        };
+        if let (Some((stop_reason, duration_ms)), Some(turn_id)) = (turn_end, ev.turn_id) {
+            let automation =
+                schedule_turn || self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| thread.inbound.is_some());
+            self.schedule_turn_recap(thread_id, turn_recap::TurnEnd { turn_id, stop_reason, duration_ms, at: ev.at, automation });
+        }
         if matches!(ev.payload, EventPayload::ApprovalRequested { .. }) {
             // A timer-fired schedule run does not wait forever for permission (#460).
             self.schedule_permission_requested(&ev);
@@ -3128,6 +3154,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -3491,6 +3518,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -5946,6 +5974,41 @@ impl Orchestrator {
         if turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
             *turn = None;
         }
+    }
+
+    /// Whether a stop sent from a view of the thread that held events up to `seen_through` was meant for
+    /// a round a session clear has since ended (#869): the thread's newest clear came after everything the
+    /// sender saw. A stop sent with no view (`None`) is never stale. A thread cleared before this was
+    /// recorded has no record and reads as never cleared, which keeps today's behavior.
+    pub fn stop_is_stale(&self, thread_id: ThreadId, seen_through: Option<koko_protocol::EventSeq>) -> Result<bool> {
+        let Some(seen) = seen_through else { return Ok(false) };
+        let cleared = self
+            .inner
+            .store
+            .meta_get(&format!("{LAST_CLEAR_PREFIX}{thread_id}"))?
+            .and_then(|value| value.parse::<koko_protocol::EventSeq>().ok())
+            .unwrap_or(0);
+        Ok(cleared > seen)
+    }
+
+    /// A client Stop (`threads.interrupt`): refuse a stale one (see `stop_is_stale`), else stop the
+    /// thread. The thread's admission gate is held across the check and the stop, the same gate a
+    /// clear and a send take, so no clear and no new round can land between the check and the
+    /// interrupt and be stopped by a stop meant for the round before them. Returns false when the
+    /// stop was refused as stale and nothing was stopped.
+    pub async fn stop_thread_if_current(
+        &self,
+        thread_id: ThreadId,
+        seen_through: Option<koko_protocol::EventSeq>,
+        cause: &str,
+    ) -> Result<bool> {
+        let admission = self.session_admission(thread_id).await;
+        let _admission = admission.lock().await;
+        if self.stop_is_stale(thread_id, seen_through)? {
+            return Ok(false);
+        }
+        self.stop_thread(thread_id, cause).await?;
+        Ok(true)
     }
 
     /// Stop a thread's turn and everything it delegated (user Stop, Lineage Stop).
@@ -12369,6 +12432,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,
@@ -12852,6 +12916,7 @@ mod tests {
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
                 last_turn_attention: None,
+                recap: None,
                 problem: None,
                 archived_with: None,
                 diff_layout: None,
@@ -18919,6 +18984,7 @@ for line in sys.stdin:
     }
 
     include!("orchestrator/antigravity_tests.rs");
+    include!("orchestrator/stale_stop_tests.rs");
     include!("orchestrator/model_catalog_tests.rs");
     include!("orchestrator/acp_agent_tests.rs");
     include!("orchestrator/delegation_tests.rs");
@@ -18953,6 +19019,8 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/project_clone_tests.rs");
+    include!("orchestrator/turn_recap_tests.rs");
     include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");

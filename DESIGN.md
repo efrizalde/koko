@@ -625,13 +625,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. Steering is the one action that does
-not wait for hover when more than one follow-up is queued: while the running
-turn can take a steer, each queued row keeps its Steer control showing at
-rest, and edit, merge, remove, move and pause still reveal around it without
-moving it. A lone queued row with no images stays pinned and shows all its
-actions at rest, as before. A paused row, or a row on a turn
-that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+they will send before anything merges. Queued row actions stay hidden at rest across single and multi-row queues,
+matching Background tasks and Subagents so resting rows show metadata only.
+On hover or keyboard focus, edit, merge, move, pause and remove reveal as
+icon buttons beside a labelled Steer pill on the right while the running
+turn can take a steer. A paused row, or a row on a turn that cannot steer,
+omits Steer and keeps the same hover reveal for its remaining actions. When the latest turn stops, fails, or
 hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
@@ -665,9 +664,12 @@ threads keep Queue and Steer, and so does a Pal chat on a daemon without
 
 A Pal composer is a chat box: attach, text, send. It shows no model,
 effort, permission, context, project, branch or delivery control, on
-desktop or phone; the Pal's settings hold its model. While a Pal works and
-text is typed, Stop sits beside Send. The phone's Pal chat also drops the
-thread menu, the inspector and the workspace entries of the add menu.
+desktop or phone; the Pal's settings hold its model. While a Pal works,
+the single action button stays Stop when the draft is empty and animates
+into Send as soon as text or attachments are ready, while Escape on
+desktop and the phone's add menu keep Stop reachable mid-draft. The
+phone's Pal chat also drops the thread menu, the inspector and the
+workspace entries of the add menu.
 
 A Pal runs only on a model the person picked. Nothing preselects one and no
 Pal screen offers a default. Until then its chat asks for a model and takes

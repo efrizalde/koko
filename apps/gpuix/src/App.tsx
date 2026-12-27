@@ -75,6 +75,7 @@ import { isWindowFocused } from './shell/window.ts'
 import { onWindowStateChange } from './native/windowState.ts'
 import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
+import { DeadlineAnnouncer } from './requests/DeadlineAnnouncer.tsx'
 import { RecordAnnouncer } from './preview/RecordAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
@@ -91,6 +92,7 @@ import { useAccessibilityDisplay } from './platform/material.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { getResolvedBackground, useThemeStudio } from './theme/store.ts'
 import { toast, Toaster } from './shell/toasts.tsx'
+import { MoveBarAnnouncer } from './fork/MoveBar.tsx'
 import { offerCrashReport } from './shell/crash.ts'
 import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
@@ -370,6 +372,7 @@ function Workspace() {
       <OnboardingLayer show={onboarding} />
       <HandoffController />
       <TurnAnnouncer />
+      <DeadlineAnnouncer />
       <RecordAnnouncer />
       <Palette />
       <ThreadSwitcher />
@@ -389,6 +392,7 @@ function Workspace() {
       <WebPageUi />
       <GhSetupSheet />
       <Toaster />
+      <MoveBarAnnouncer />
       <ZoomPill />
       {/* While the daemon connection is lost, nothing in the window takes a click (`shell/Connection.tsx`). */}
       <ConnectionShield paused={onboarding && !releasing} />

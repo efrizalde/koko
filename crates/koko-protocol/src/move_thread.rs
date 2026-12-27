@@ -98,6 +98,10 @@ pub struct ThreadsMoveToMachineResult {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsMoveAbandonParams {
     pub thread_id: ThreadId,
+    /// The move this request means. When present, a different current move is left alone and answered
+    /// `stale`. Absent from older clients, which mean whichever move is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<Uuid>,
     /// Give up even when the target cannot be asked. If it had already created the thread, there are then two.
     #[serde(default)]
     pub force: bool,
@@ -112,6 +116,8 @@ pub enum MoveAbandonOutcome {
     Completed,
     /// There was no move to abandon.
     Nothing,
+    /// The named move is no longer the thread's current move. Nothing was abandoned.
+    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

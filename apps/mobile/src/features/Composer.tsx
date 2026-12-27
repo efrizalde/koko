@@ -2124,6 +2124,8 @@ export const Composer = memo(function Composer({
       pathname: "/workspace",
       params: thread ? { threadId: thread.id, tab: "Files" } : { projectId: draft.projectId, tab: "Files" },
     });
+  const empty =
+    !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
   const addItems: MenuItem[] = [
     {
       title: "Attach",
@@ -2190,6 +2192,15 @@ export const Composer = memo(function Composer({
         },
       ],
     }] satisfies MenuItem[]),
+    ...(chatOnly && running && onStop && !empty
+      ? [{
+          title: stopping ? "Stopping…" : "Stop agent",
+          icon: "stop.fill" as const,
+          destructive: !stopping,
+          disabled: !!stopping,
+          onPress: onStop,
+        }]
+      : []),
   ];
   const modeItems: MenuItem[] = [
     ...(onSteer
@@ -2212,8 +2223,6 @@ export const Composer = memo(function Composer({
     },
     ...(onStop ? [{ title: stopping ? "Stopping…" : "Stop agent", icon: "stop.fill" as const, destructive: !stopping, disabled: !!stopping, onPress: onStop }] : []),
   ];
-  const empty =
-    !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
   const pasteNotice = foldedPastes.find((paste) => paste.id === pasteNoticeId) ?? null;
   // The inline undo: the chip goes away and the text returns to where it
   // was pasted, anchored pastes after it shifting with the restored text.
@@ -3143,34 +3152,40 @@ export const Composer = memo(function Composer({
                   </Tap>
                 </View>
               )}
-              {chatOnly && running && onStop && !empty && (
-                <SendButton
-                  state={stopping ? "stopping" : "stop"}
-                  icon="stop.fill"
-                  label={stopping ? "Stopping…" : "Stop agent"}
-                  onPress={onStop}
-                  disabled={stopping}
-                />
-              )}
               <SendButton
-                state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
+                state={
+                  stopping && (empty || chatOnly)
+                    ? "stopping"
+                    : running && onStop && empty
+                      ? "stop"
+                      : empty
+                        ? "empty"
+                        : "ready"
+                }
                 icon={running && !steering && !chatOnly ? "arrow.turn.down.right" : "arrow.up"}
                 label={
-                  stopping && empty
+                  stopping && (empty || chatOnly)
                     ? "Stopping…"
                     : running && onStop && empty
-                    ? "Stop agent"
-                    : steering
-                      ? "Steer now"
-                      : running && !chatOnly
-                        ? "Queue follow-up"
-                        : "Send message"
+                      ? "Stop agent"
+                      : steering
+                        ? "Steer now"
+                        : running && !chatOnly
+                          ? "Queue follow-up"
+                          : "Send message"
                 }
                 onPress={() => {
+                  if (stopping && (empty || chatOnly)) return;
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || stashBusy || (stopping && empty) || (empty && !(running && onStop))}
+                disabled={
+                  disabled ||
+                  busy ||
+                  stashBusy ||
+                  (stopping && (empty || chatOnly)) ||
+                  (empty && !(running && onStop))
+                }
               />
             </View>
           }

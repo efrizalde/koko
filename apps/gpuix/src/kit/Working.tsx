@@ -42,11 +42,11 @@ export function Stars() {
 }
 
 /** A named wait. The label takes no trailing dots: the sparkles say that it goes on. A long job passes its own `mark` instead. */
-export function Working({ label, mark, color, size = 13, lineHeight = Math.round(size * 1.4), testId, style }: { label: string; mark?: PixelMarkKind; color?: string; size?: number; lineHeight?: number; testId?: string; style?: StyleDesc }) {
+export function Working({ label, mark, color, size = 13, lineHeight = Math.round(size * 1.4), testId, style, live = true }: { label: string; mark?: PixelMarkKind; color?: string; size?: number; lineHeight?: number; testId?: string; style?: StyleDesc; /** False when a surface announcer already speaks this wait. */ live?: boolean }) {
   const t = useTheme()
   const loop = useLoopRunning(!REDUCED_MOTION)
   return (
-    <div ref={loop.ref} role="status" aria-label={label} testId={testId} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, ...style }}>
+    <div ref={loop.ref} role={live ? 'status' : undefined} aria-label={live ? label : undefined} testId={testId} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, ...style }}>
       {mark ? <PixelMark kind={mark} /> : <Sparkles running={loop.running} />}
       <Label color={color ?? t.textSecondary} size={size} lineHeight={lineHeight} truncate paintAnimation={NATIVE_TEXT_PAINT && loop.running ? { kind: 'shimmer', cycleMs: 2000, highlight: t.text } : undefined}>{label}</Label>
     </div>

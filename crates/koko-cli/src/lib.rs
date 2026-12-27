@@ -2834,7 +2834,7 @@ pub async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Cmd::Interrupt { thread } => {
-            client.call::<ThreadsInterrupt>(ThreadsInterruptParams { thread_id: thread.parse()? }).await?;
+            client.call::<ThreadsInterrupt>(ThreadsStopParams { thread_id: thread.parse()?, seen_through: None }).await?;
             println!("interrupt sent");
         }
         Cmd::ContinueNow { thread } => {

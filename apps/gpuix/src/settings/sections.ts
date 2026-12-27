@@ -114,6 +114,7 @@ export const SETTINGS_SECTIONS = [
   section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
   // Storage
   section('storage', 'storage', 'Storage', 'disk space database size vacuum compact images files reclaim'),
+  section('storage-worktrees', 'storage', 'Worktrees', 'worktrees checkouts disk space free up remove clean branches'),
   section('terminal-history', 'storage', 'Terminal command history', 'recorded commands terminal history clear'),
   // About
   section('about-app', 'about', 'About', 'app version update track daemon protocol host data folder'),

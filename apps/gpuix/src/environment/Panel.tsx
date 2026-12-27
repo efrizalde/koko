@@ -208,14 +208,15 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   }, [threadId, machineId, reload, live, needsGit, folder?.root_id])
   useEffect(() => onOpenEvent((e) => { if (e.thread_id === threadId && (e.kind === 'turn_completed' || e.kind === 'turn_failed')) refresh() }), [threadId])
   useEffect(() => {
-    if (!needsGit || !git?.is_git || git.repos?.length || !folderGitActions) { setStashes([]); return }
+    // Stashes only show inside the Git actions row, so a hidden row runs no `git stash list`.
+    if (hidden.gitActions || !needsGit || !git?.is_git || git.repos?.length || !folderGitActions) { setStashes([]); return }
     let cancelled = false
     try {
       void requireThreadClient(threadId, machineId).call('git.stash_list', { thread_id: threadId, ...scoped })
         .then(result => { if (!cancelled) setStashes(result.stashes) }, () => { if (!cancelled) setStashes([]) })
     } catch { setStashes([]) }
     return () => { cancelled = true }
-  }, [threadId, machineId, reload, needsGit, git?.is_git, git?.repos?.length, git?.dirty_files, folder?.root_id, folderGitActions])
+  }, [threadId, machineId, reload, needsGit, hidden.gitActions, git?.is_git, git?.repos?.length, git?.dirty_files, folder?.root_id, folderGitActions])
   const dock = (tab: DockTab) => { chooseTab(threadId, tab); setDock(threadId, { open: true }) }
   const running = useRef(false)
   const run = async (kind: 'commit' | 'commitPush' | 'push' | 'forcePush' | 'pr' | 'terminal', command?: string[], draft = false) => {

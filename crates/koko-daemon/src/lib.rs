@@ -99,6 +99,7 @@ mod skill_read;
 mod skills;
 mod state;
 mod storage;
+mod storage_worktrees;
 mod terminal;
 mod text_attachments;
 mod thread_export;

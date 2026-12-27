@@ -24,6 +24,7 @@ import { openSettingsTab } from '../settings/SettingsScreen.tsx'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from '../settings/store.ts'
 import { getClient, useApp, usePaneId } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
+import { MessagePinAnnouncer } from '../transcript/MessagePinAnnouncer.tsx'
 import { requestPinJump } from '../transcript/pinJump.ts'
 import { useThreadPins, useUnpin } from '../transcript/pins.ts'
 import { useChildThreads } from '../transcript/store.ts'
@@ -623,10 +624,20 @@ export function PinnedSection({ pal, threadId }: { pal: Pal; threadId: string })
   const { pins, reverted } = useThreadPins()
   const [collapsed, setCollapsed] = useState(false)
   const [all, setAll] = useState(false)
+  // Announcers outlive their row: unpinning the last message empties the
+  // section, and the result still has to speak.
+  const [retained, setRetained] = useState<{ threadId: string; messageId: string }[]>([])
+  const retain = (messageId: string) => setRetained((current) =>
+    [...current.filter((item) => item.threadId !== threadId || item.messageId !== messageId), { threadId, messageId }].slice(-8))
+  const announcing = [...new Set([
+    ...pins.map((pin) => pin.message_id),
+    ...retained.filter((item) => item.threadId === threadId).map((item) => item.messageId),
+  ])]
   const newest = useMemo(() => [...pins].reverse(), [pins])
   const extra = newest.length - PINS_SHOWN
   return (
     <div testId="pal-detail-pins" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>
+      {announcing.map((messageId) => <MessagePinAnnouncer key={messageId} threadId={threadId} messageId={messageId} />)}
       <SectionRowHeader
         title="Pinned"
         count={pins.length}
@@ -651,6 +662,7 @@ export function PinnedSection({ pal, threadId }: { pal: Pal; threadId: string })
               author={pin.role === 'user' ? 'You' : pal.profile.name || 'Untitled Pal'}
               reverted={reverted(pin)}
               first={idx === 0}
+              onUnpinStart={() => retain(pin.message_id)}
               onJump={() => requestPinJump(paneId, threadId, pin)}
             />
           ))}
@@ -660,13 +672,14 @@ export function PinnedSection({ pal, threadId }: { pal: Pal; threadId: string })
   )
 }
 
-function PinnedRow({ threadId, pin, author, reverted, first, onJump }: {
+function PinnedRow({ threadId, pin, author, reverted, first, onJump, onUnpinStart }: {
   threadId: string
   pin: MessagePin
   author: string
   reverted: boolean
   first: boolean
   onJump: () => void
+  onUnpinStart: () => void
 }) {
   const t = useTheme()
   const { busy, unpin } = useUnpin(threadId, pin.message_id)
@@ -727,7 +740,7 @@ function PinnedRow({ threadId, pin, author, reverted, first, onJump }: {
             size="sm"
             glyph={13}
             disabled={busy}
-            onClick={() => void unpin()}
+            onClick={() => { onUnpinStart(); void unpin() }}
           />
         </Tip>
       </div>

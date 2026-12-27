@@ -131,6 +131,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
                     features.push(koko_protocol::features::FILES_SEARCH_CONTENT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECTS_CLONE_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
@@ -138,6 +139,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_MAIN_V1.to_string());
+                    features.push(koko_protocol::features::STORAGE_WORKTREES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_HISTORY_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
@@ -163,6 +165,22 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(Empty {})
         }
         StorageReclaim::NAME => ok(crate::storage::reclaim(state).await?),
+        StorageWorktrees::NAME => {
+            let p: StorageWorktreesParams = parse(params)?;
+            if let Some(project_id) = p.project_id {
+                require_project(&ctx.principal, project_id)?;
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            ok(crate::storage_worktrees::list(state, p.project_id, allowed).await.map_err(internal)?)
+        }
+        StorageWorktreesFree::NAME => {
+            let p: StorageWorktreesFreeParams = parse(params)?;
+            if let Some(project_id) = p.project_id {
+                require_project(&ctx.principal, project_id)?;
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            ok(crate::storage_worktrees::free(state, p, allowed).await.map_err(bad)?)
+        }
         DiagnosticsUnrecognized::NAME => ok(UnrecognizedEvents {
             entries: koko_drivers::diagnostics::unrecognized_snapshot()
                 .into_iter()
@@ -567,6 +585,35 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     ok(state.orchestrator.add_project(p.path, p.name, p.space_id).map_err(bad)?)
                 }
             }
+        }
+        // Clones add new projects, so a principal limited to some projects can neither start nor see them (#461).
+        ProjectsCloneStart::NAME
+        | ProjectsCloneList::NAME
+        | ProjectsCloneCancel::NAME
+        | ProjectsCloneRetry::NAME
+        | ProjectsCloneDismiss::NAME
+            if ctx.principal.allowed_projects.is_some() =>
+        {
+            Err(RpcError::forbidden("project access restricted"))
+        }
+        ProjectsCloneStart::NAME => ok(state.orchestrator.clone_start(parse(params)?).map_err(bad)?),
+        ProjectsCloneList::NAME => {
+            let _: ProjectsCloneListParams = parse(params)?;
+            ok(ProjectsCloneListResult { clones: state.orchestrator.clone_list() })
+        }
+        ProjectsCloneCancel::NAME => {
+            let p: ProjectsCloneRefParams = parse(params)?;
+            state.orchestrator.clone_cancel(&p.clone_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        ProjectsCloneRetry::NAME => {
+            let p: ProjectsCloneRetryParams = parse(params)?;
+            ok(state.orchestrator.clone_retry(&p.clone_id, p.shallow).map_err(bad)?)
+        }
+        ProjectsCloneDismiss::NAME => {
+            let p: ProjectsCloneRefParams = parse(params)?;
+            state.orchestrator.clone_dismiss(&p.clone_id).map_err(bad)?;
+            ok(Empty {})
         }
         ProjectsScanRepos::NAME => {
             if ctx.principal.allowed_projects.is_some() {
@@ -1490,10 +1537,18 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(ThreadsSendResult { turn_id, message_id, queued: false })
         }
         ThreadsInterrupt::NAME => {
-            let p: ThreadsInterruptParams = parse(params)?;
+            let p: ThreadsStopParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A stop from a view older than the latest clear was for a round that is gone (#869): refused
+            // before anything is interrupted or the queue is touched. The check and the stop share the
+            // thread's admission gate with clears and sends, so neither can land between them.
             let cause = format!("threads.interrupt from client {:?} (connection {})", ctx.principal.label, ctx.id);
-            state.orchestrator.stop_thread(p.thread_id, &cause).await.map_err(bad)?;
+            if !state.orchestrator.stop_thread_if_current(p.thread_id, p.seen_through, &cause).await.map_err(bad)? {
+                return Err(RpcError::new(
+                    codes::CONFLICT,
+                    "Nothing was stopped: this conversation was cleared after that stop was sent, and the new round keeps running. Stop it again if you meant the new round.",
+                ));
+            }
             ok(Empty {})
         }
         ThreadsSessionClear::NAME => {

@@ -2580,6 +2580,11 @@ impl Orchestrator {
         Ok(true)
     }
 
+    /// Whether a schedule run started `turn_id` and is still followed under it.
+    pub(super) fn is_schedule_turn(&self, turn_id: TurnId) -> bool {
+        matches!(self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{turn_id}")), Ok(Some(value)) if !value.is_empty())
+    }
+
     /// Follow the turn `message_id` starts, so the run records how it ended.
     fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId, unattended: bool) {
         self.follow_run_message(message_id, &run_id.to_string(), unattended);

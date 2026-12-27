@@ -2973,13 +2973,19 @@ fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
 }
 
 /// Basis: `input_tokens` is fresh input; cache reads and writes are apart.
+/// The one-hour part of the writes and the fast speed tier are kept when the
+/// usage block reports them (`cache_creation`, `speed`), for pricing.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    let cache_write_tokens = g("cache_creation_input_tokens");
+    let one_hour = u.pointer("/cache_creation/ephemeral_1h_input_tokens").and_then(Value::as_u64).unwrap_or(0);
     Usage {
         input_tokens: g("input_tokens"),
         output_tokens: g("output_tokens"),
         cache_read_tokens: g("cache_read_input_tokens"),
-        cache_write_tokens: g("cache_creation_input_tokens"),
+        cache_write_tokens,
+        cache_write_1h_tokens: one_hour.min(cache_write_tokens),
+        fast: u.get("speed").and_then(Value::as_str) == Some("fast"),
         // Reasoning reported apart stays a subset of output, never added.
         reasoning_tokens: g("thinking_tokens").max(g("reasoning_tokens")).min(g("output_tokens")),
         ..Usage::default()
@@ -5393,6 +5399,22 @@ mod compaction_tests {
         assert_eq!(cache_ttl_seconds(&usage(10, 1200)), Some(3600), "a request that wrote 1 h entries keeps them for 1 h");
         assert_eq!(cache_ttl_seconds(&usage(0, 0)), None, "a fully cached request says nothing");
         assert_eq!(cache_ttl_seconds(&json!({ "cache_creation_input_tokens": 50 })), None, "no breakdown, no TTL");
+    }
+
+    #[test]
+    fn usage_keeps_the_one_hour_write_part_and_the_fast_tier() {
+        let usage = super::parse_usage(&json!({
+            "input_tokens": 3, "output_tokens": 20, "cache_creation_input_tokens": 1_500,
+            "cache_creation": { "ephemeral_1h_input_tokens": 1_000, "ephemeral_5m_input_tokens": 500 },
+            "speed": "fast",
+        }));
+        assert_eq!((usage.cache_write_tokens, usage.cache_write_1h_tokens, usage.fast), (1_500, 1_000, true));
+        // No breakdown and standard speed: no one-hour part, not fast.
+        let plain = super::parse_usage(&json!({ "cache_creation_input_tokens": 50, "speed": "standard" }));
+        assert_eq!((plain.cache_write_1h_tokens, plain.fast), (0, false));
+        // A part larger than the total it belongs to is capped, never added.
+        let odd = super::parse_usage(&json!({ "cache_creation_input_tokens": 10, "cache_creation": { "ephemeral_1h_input_tokens": 99 } }));
+        assert_eq!(odd.cache_write_1h_tokens, 10);
     }
 
     #[tokio::test]

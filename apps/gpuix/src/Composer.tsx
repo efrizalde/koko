@@ -1,6 +1,7 @@
 import { Working } from './kit/Working.tsx'
 import { FooterActivity } from './composer/ActivitySlot.tsx'
 import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type ClipboardImage } from './composer/clipboard.ts'
+import { onComposerImage } from './composer/imageTarget.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isPdfAttachment, isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
@@ -95,6 +96,7 @@ import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore, sidebarDraftKeys, type StoredDraft } from './composer/drafts.ts'
 import { draftCarryTarget } from '../../../packages/koko-client/src/continueOn.ts'
+import { rekeyMessagePinSpoken } from './transcript/messagePinSpoken.ts'
 import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
@@ -178,7 +180,7 @@ import { draftProvider, draftSendAccount } from './composer/draftAccount.ts'
 import { infoOf, primaryId } from './accounts/store.ts'
 import { groupPathsKey } from './composer/groupPaths.ts'
 import { Leave, Pop, SwapOnChange, useLeavingList } from './composer/motion.tsx'
-import { Rise } from './motion/kit.tsx'
+import { DURATION, EASE, Rise } from './motion/kit.tsx'
 import { useNativeWindowSize } from './native/layout-hooks.ts'
 import { Presence } from './motion/Presence.tsx'
 import { DropHighlight } from './motion/DropHighlight.tsx'
@@ -756,7 +758,10 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             return
           }
           // The create runs behind the page switch and can wait on uploads: retain the
-          // draft, persisted and listed, until it answers. A reload in that window
+          // draft, persisted and listed, until it answers. A remote machine that goes away
+          // mid-create gets the chat through this machine's outbox (`createOnMachine`), and the
+          // page already open turns to waiting; a failed queue write shows "This chat could not
+          // start" there with the message kept and Retry, rather than moving the person back. A reload in that window
           // restores it whole; a dispatched turn drops it, flushed, with no duplicate.
           clearQuotedFrom()
           drafts.retain(draftKey, sentToken)
@@ -1012,6 +1017,13 @@ subscribe(() => {
     const target = draftCarryTarget(thread)
     if (!target) continue
     const local = machineHub().localMachineId
+    // Pending pin results follow the continued thread too, even when the
+    // departed thread is not open to observe the confirmed move. Pin
+    // identities name this machine `local`, never its machine id.
+    rekeyMessagePinSpoken(
+      { machine: !thread.machineId || thread.machineId === local ? 'local' : thread.machineId, thread: thread.id },
+      { machine: target.machineId === local ? 'local' : target.machineId, thread: target.threadId },
+    )
     // Queued paste results follow the continued thread too, even when the
     // departed composer is not open to observe the confirmed move.
     rekeyPasteSpoken(
@@ -2377,6 +2389,14 @@ export function ComposerView(input: ComposerViewProps) {
     } finally { pendingUploads.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
 
+  // The image preview's Attach region (#1662) lands here as a paste would, at the cursor, for this pane's chat.
+  const addImageNow = useRef(addClipboardImage)
+  addImageNow.current = addClipboardImage
+  useEffect(() => props.readOnly ? undefined : onComposerImage(pane.id, props.draftKey, {
+    add: (image) => void addImageNow.current(image, true),
+    focus: () => focusEditorRef.current(),
+  }), [pane.id, props.draftKey, props.readOnly])
+
   /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
   const reattach = useCallback(async (a: Attachment) => {
     const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Re-attach' })
@@ -3357,7 +3377,7 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   )
 })
 
-const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+export const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
   chatOnly?: boolean
   running: boolean
   starting: boolean
@@ -3375,7 +3395,7 @@ const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLa
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
-  const showPalDualSend = !!chatOnly && running && !starting && canSend
+  const palSend = !!chatOnly && running && !starting && !stopping && (canSend || sending)
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
     {!chatOnly && running && canSteer !== undefined && (
       <RunningControls
@@ -3396,33 +3416,17 @@ const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLa
         </div>
       </Tip>
     )}
-    {showPalDualSend ? (
-      <>
-        <SendButton
-          running={false}
-          stopping={false}
-          sending={sending}
-          canSend={canSend}
-          steering={false}
-          disabledReason={disabledReason}
-          onSubmit={() => actionsRef.current.submit('queue')}
-        />
-        {hasStop && (
-          <SendButton
-            running
-            stopping={stopping}
-            sending={false}
-            canSend={false}
-            steering={false}
-            disabledReason={null}
-            onSubmit={() => {}}
-            onStop={() => actionsRef.current.stop()}
-          />
-        )}
-      </>
-    ) : (
-      <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
-    )}
+    <SendButton
+      running={running && !starting && !palSend}
+      stopping={stopping}
+      sending={sending || starting}
+      canSend={canSend}
+      steering={palSend ? false : steering}
+      disabledReason={disabledReason}
+      advanceHint={palSend ? undefined : advanceHint}
+      onSubmit={() => actionsRef.current.submit(palSend ? 'queue' : undefined)}
+      onStop={hasStop ? () => actionsRef.current.stop() : undefined}
+    />
   </div>
 })
 
@@ -3610,12 +3614,13 @@ const ComposerFooter = memo(function ComposerFooter({
 export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
-  const colors = running ? c.destructive : inactive ? c.disabled : c.send
+  const tone = running ? 'destructive' : inactive ? 'disabled' : 'send'
+  const colors = c[tone]
   const glyph = colors.fg
   const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
     <Tip label={label}>
-      <RoundButton fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
+      <RoundButton tone={tone} fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
         {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the busy ring. */}
         <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
           {stopping || sending ? <Spinner size={16} color={glyph} label={stopping ? 'Stopping' : 'Sending'} /> : running ? <Icon set="current" source={G.stopOutline} size={16} color={glyph} /> : <Icon set="current" name="send" size={20} color={glyph} />}
@@ -3625,8 +3630,9 @@ export function SendButton({ running, stopping, sending, canSend, steering, disa
   )
 }
 
-function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
+function RoundButton({ children, tone, fill, motion, disabled, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
+  tone: 'destructive' | 'disabled' | 'send'
   motion: IconMotion
   disabled?: boolean
   fill: string
@@ -3647,6 +3653,14 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
   const [focused, setFocused] = useState(false)
   // `surfaceMode === "split" && "!size-7"`: 28px in a split pane.
   const size = usePaneCompact() ? 28 : 30
+  const fillTransition = { duration: DURATION.quick, ease: [...EASE.out] as [number, number, number, number] }
+  const fillLayer = (key: 'disabled' | 'destructive' | 'send') => (
+    <div
+      key={key}
+      paintTransform={{ initial: false, animate: { opacity: tone === key ? 1 : 0 }, transition: fillTransition, retain: true }}
+      style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: size / 2, backgroundColor: c[key].bg, pointerEvents: 'none' }}
+    />
+  )
   return (
     <div
       testId={testId}
@@ -3662,6 +3676,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
       onKeyDown={onKeyDown}
       paintTransform={iconMotionTransform && hoverPressTransform(hover && !disabled, !disabled)}
       style={{
+        position: 'relative',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -3669,11 +3684,14 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
         height: size,
         borderRadius: size / 2,
         flexShrink: 0,
-        backgroundColor: fill,
+        backgroundColor: PATCHED_NATIVE ? undefined : fill,
         cursor: disabled ? 'default' : 'pointer',
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}
     >
+      {PATCHED_NATIVE && fillLayer('disabled')}
+      {PATCHED_NATIVE && fillLayer('destructive')}
+      {PATCHED_NATIVE && fillLayer('send')}
       <div paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
     </div>
   )
