@@ -3974,7 +3974,7 @@ pub(crate) async fn thread_find(state: &AppState, p: ThreadsFindParams) -> Resul
     let (from_at, to_at) = (p.from_at, p.to_at);
     let started = std::time::Instant::now();
     let found = tokio::task::spawn_blocking(move || {
-        store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, query.as_ref(), from_at, to_at, offset, limit)
+        store.find_in_transcript(thread.id, &projection.transcript, through_seq, query.as_ref(), from_at, to_at, offset, limit)
     })
     .await
     .map_err(internal)?
