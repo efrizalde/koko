@@ -8,9 +8,7 @@
 export type PortForwardResult =
   | { state: 'invalid'; error: string }
   | { state: 'failed'; error: string }
-  | { state: 'ready'; machine: string; port: number }
-  | { state: 'blocked'; machine: string; port: number }
-  | { state: 'waiting'; machine: string; port: number; error: 'connection_refused' | 'timed_out' }
+  | { state: 'forwarded'; machine: string; port: number }
 
 export function portForwardSpoken(result: PortForwardResult): string {
   if (result.state === 'invalid') return result.error
@@ -18,11 +16,7 @@ export function portForwardSpoken(result: PortForwardResult): string {
     const error = result.error.trim()
     return /[.!?]$/.test(error) ? error : `${error}.`
   }
-  if (result.state === 'ready') return `Port ${result.port} on ${result.machine} is ready.`
-  if (result.state === 'blocked') return `Port ${result.port} on ${result.machine} is forwarded, but the page can't be shown in a panel.`
-  return result.error === 'timed_out'
-    ? `Port ${result.port} on ${result.machine} is forwarded. The server didn't answer.`
-    : `Port ${result.port} on ${result.machine} is forwarded. Nothing is answering there yet.`
+  return `Port ${result.port} on ${result.machine} is forwarded.`
 }
 
 export interface PortForwardLine { id: number; text: string; claimedBy?: string }
@@ -81,4 +75,16 @@ export function finishPortForwardSpoken(session: string, id: number, announcer: 
   queue.shift()
   if (!queue.length) queues.delete(session)
   notify()
+}
+
+/**
+ * The line for a settled forward attempt. A landed forward only proves the
+ * local listener bound: the forwarded path never probes the remote port, so
+ * its load phase reads ready even when nothing answers there. Speak the
+ * neutral forwarded result, never ready, waiting, or blocked.
+ */
+export function portForwardSettledSpoken(opened: boolean, machine: string, port: number, error?: string): string {
+  return opened
+    ? portForwardSpoken({ state: 'forwarded', machine, port })
+    : portForwardSpoken({ state: 'failed', error: error ?? `Could not forward port ${port} from ${machine}.` })
 }

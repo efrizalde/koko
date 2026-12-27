@@ -17,6 +17,7 @@ import {
   nextPortForwardAnnouncer,
   offerPortForwardSpoken,
   portForwardHead,
+  portForwardSettledSpoken,
   portForwardSpoken,
   releasePortForwardSpoken,
   subscribePortForwardSpoken,
@@ -74,10 +75,9 @@ export function PortForwardBar({ threadId }: { threadId: string }) {
       const settled = previewState(threadId)
       // A newer open replaced this attempt while it ran; its result is not this bar's to speak.
       if (settled.attemptedMachine !== machine && settled.entries[settled.index]?.machine !== machine) return
-      if (settled.load.phase === 'waiting') offerPortForwardSpoken(threadId, portForwardSpoken({ state: 'waiting', machine: machine.name, port: machine.port, error: settled.load.error }))
-      else if (settled.load.phase === 'blocked') offerPortForwardSpoken(threadId, portForwardSpoken({ state: 'blocked', machine: machine.name, port: machine.port }))
-      else if (opened) offerPortForwardSpoken(threadId, portForwardSpoken({ state: 'ready', machine: machine.name, port: machine.port }))
-      else offerPortForwardSpoken(threadId, portForwardSpoken({ state: 'failed', error: settled.error ?? (settled.load.phase === 'error' ? settled.load.message : undefined) ?? `Could not forward port ${machine.port} from ${machine.name}.` }))
+      // A landed forward proves only the local listener bound. The remote
+      // port is never probed on this path, so never claim it is ready.
+      offerPortForwardSpoken(threadId, portForwardSettledSpoken(opened, machine.name, machine.port, settled.error ?? (settled.load.phase === 'error' ? settled.load.message : undefined)))
     })
   }
   return <div testId="preview-forward-bar" style={{ display: 'flex', alignItems: 'center', height: 36, gap: 6, paddingLeft: 8, paddingRight: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
