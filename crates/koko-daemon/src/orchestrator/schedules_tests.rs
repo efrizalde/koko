@@ -654,26 +654,13 @@ mod schedule_tests {
     }
 
     #[tokio::test]
-    async fn a_snoozed_thread_or_one_following_a_pull_request_stays_put() {
+    async fn a_snoozed_thread_stays_put_even_when_the_run_wakes_it_at_its_start() {
         let t = Scheduled::new();
         let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
-        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce)).unwrap();
         let settled = |thread: ThreadId| t.fixture.store.thread_get(thread).unwrap().unwrap().older_at.is_some();
-        let link = |number: u64| PullRequestLink {
-            owner: "acme".into(),
-            repo: "app".into(),
-            number,
-            url: format!("https://github.com/acme/app/pull/{number}"),
-            reason: PullRequestLinkReason::Created,
-        };
-
-        // Snoozed while the check runs: it stays put, and the snooze ending later settles nothing.
-        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
-        let snoozed = run.thread_id.unwrap();
-        let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
-        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
-        let snooze = |until: Option<DateTime<Utc>>| methods::ThreadsUpdateParams {
-            thread_id: snoozed,
+        let snooze = |thread_id: ThreadId, until: Option<DateTime<Utc>>| methods::ThreadsUpdateParams {
+            thread_id,
             title: None,
             pinned: None,
             permission_mode: None,
@@ -689,31 +676,116 @@ mod schedule_tests {
             snooze_indefinitely: None,
             promote_side_chat: false,
         };
-        t.fixture.orchestrator.update_thread_fields(snooze(Some(Utc::now() + chrono::Duration::hours(2)))).unwrap();
+
+        // First run makes the kept thread. It replies, so nothing settles.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread = run.thread_id.unwrap();
+        t.finish_agent(Some(0), "Build is green").await;
+        assert!(!settled(thread));
+
+        // Snoozed before the next run: the run's turn starting wakes it, clearing the
+        // snooze fields, and its quiet check still stays put for that check.
+        t.fixture.orchestrator.update_thread_fields(snooze(thread, Some(Utc::now() + chrono::Duration::hours(2)))).unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(run.thread_id, Some(thread), "the kept thread runs again");
+        let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
+        eventually(|| async { (t.turns_started(thread) == 2).then_some(()) }).await;
+        let woke = t.fixture.store.thread_get(thread).unwrap().unwrap();
+        assert!(woke.snoozed_until.is_none() && !woke.snoozed_indefinitely, "the run woke the snooze at its start");
         agent.finish("").await;
         eventually(|| async { t.threads().iter().all(|thread| thread.status == ThreadStatus::Idle).then_some(()) }).await;
-        assert!(!settled(snoozed), "a snoozed thread stays put");
-        t.fixture.orchestrator.update_thread_fields(snooze(None)).unwrap();
+        assert!(!settled(thread), "a thread snoozed at run start stays put");
         t.fixture.orchestrator.apply_older(Some(chrono::Duration::days(7)), Utc::now()).unwrap();
-        assert!(!settled(snoozed), "the snooze ending settles nothing for that check");
+        assert!(!settled(thread), "and the sweep settles nothing for that check");
 
-        // A thread that linked a pull request in an earlier turn follows it: its quiet check stays put.
+        // Snoozed while a check runs: it stays put, and the snooze ending later settles nothing.
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
-        let following = run.thread_id.unwrap();
-        t.fixture.orchestrator.emit(following, None, EventPayload::PullRequestLinked { link: link(7) }).unwrap();
-        t.finish_agent(Some(1), "").await;
-        assert!(!settled(following), "a thread that follows a pull request stays put");
-        assert_eq!(t.fixture.store.meta_get(&format!("pull_linked:{following}")).unwrap().as_deref(), Some("1"));
+        assert_eq!(run.thread_id, Some(thread));
+        let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
+        eventually(|| async { (t.turns_started(thread) == 3).then_some(()) }).await;
+        t.fixture.orchestrator.update_thread_fields(snooze(thread, Some(Utc::now() + chrono::Duration::hours(2)))).unwrap();
+        agent.finish("").await;
+        eventually(|| async { t.threads().iter().all(|thread| thread.status == ThreadStatus::Idle).then_some(()) }).await;
+        assert!(!settled(thread), "a snoozed thread stays put");
+        t.fixture.orchestrator.update_thread_fields(snooze(thread, None)).unwrap();
+        t.fixture.orchestrator.apply_older(Some(chrono::Duration::days(7)), Utc::now()).unwrap();
+        assert!(!settled(thread), "the snooze ending settles nothing for that check");
+    }
 
-        // A check settled quietly, then its own turn's link lands (links are read after the turn
-        // ends): the thread comes back out, and stays out.
+    #[tokio::test]
+    async fn an_active_pull_request_watch_stays_put_and_an_ended_watch_settles() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let settled = |thread: ThreadId| t.fixture.store.thread_get(thread).unwrap().unwrap().older_at.is_some();
+        let link = |number: u64| PullRequestLink {
+            owner: "acme".into(),
+            repo: "app".into(),
+            number,
+            url: format!("https://github.com/acme/app/pull/{number}"),
+            reason: PullRequestLinkReason::Created,
+        };
+        let observed = |number: u64, state: &str| -> methods::PullRequest {
+            serde_json::from_value(json!({
+                "number": number,
+                "title": "Watch me",
+                "url": format!("https://github.com/acme/app/pull/{number}"),
+                "state": state,
+                "head": "feat",
+                "base": "main",
+                "is_draft": false,
+                "author": "ada",
+                "updated_at": Utc::now(),
+                "labels": [],
+            }))
+            .unwrap()
+        };
+
+        // Active watch: the thread created the pull request, so its quiet check stays put.
+        // Seeing it still open changes nothing.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let watching = run.thread_id.unwrap();
+        t.fixture.orchestrator.pull_request_linked_to(watching, &link(7));
+        t.fixture.orchestrator.observe_pull_request(&observed(7, "OPEN"));
+        t.finish_agent(Some(0), "").await;
+        assert!(!settled(watching), "an actively watched pull request stays put");
+        assert!(t.fixture.orchestrator.thread_watches_pull_request(watching).unwrap());
+
+        // Ended watch, merged: the daemon sees it merged, the watch ends, and the next
+        // quiet check settles as usual.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let merged = run.thread_id.unwrap();
+        t.fixture.orchestrator.pull_request_linked_to(merged, &link(8));
+        t.fixture.orchestrator.observe_pull_request(&observed(8, "MERGED"));
+        assert!(!t.fixture.orchestrator.thread_watches_pull_request(merged).unwrap(), "a merged pull request ends the watch");
+        t.finish_agent(Some(1), "").await;
+        assert!(settled(merged), "an ended watch settles quietly");
+
+        // Ended watch, closed: same for a pull request closed without merging.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let closed = run.thread_id.unwrap();
+        t.fixture.orchestrator.pull_request_linked_to(closed, &link(9));
+        t.fixture.orchestrator.observe_pull_request(&observed(9, "CLOSED"));
+        assert!(!t.fixture.orchestrator.thread_watches_pull_request(closed).unwrap(), "a closed pull request ends the watch");
+        t.finish_agent(Some(2), "").await;
+        assert!(settled(closed), "a closed pull request does not exempt the thread");
+
+        // Historical link only: a link event in the history starts no watch, so the
+        // quiet check settles. The link never exempts the thread for good.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let historical = run.thread_id.unwrap();
+        t.fixture.orchestrator.emit(historical, None, EventPayload::PullRequestLinked { link: link(10) }).unwrap();
+        t.finish_agent(Some(3), "").await;
+        assert!(settled(historical), "a historical link alone settles quietly");
+
+        // A check settled quietly, then its own turn's link lands (links are read after
+        // the turn ends): the watch starts, the thread comes back out, and stays out.
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let late = run.thread_id.unwrap();
-        t.finish_agent(Some(2), "").await;
-        assert!(settled(late), "no link yet: a quiet check settles");
-        assert_eq!(t.fixture.store.meta_get(&format!("pull_linked:{late}")).unwrap().as_deref(), Some("0"), "the read is cached");
-        t.fixture.orchestrator.emit(late, None, EventPayload::PullRequestLinked { link: link(8) }).unwrap();
-        t.fixture.orchestrator.pull_request_linked_to(late);
+        t.finish_agent(Some(4), "").await;
+        assert!(settled(late), "no watch yet: a quiet check settles");
+        t.fixture.orchestrator.emit(late, None, EventPayload::PullRequestLinked { link: link(11) }).unwrap();
+        t.fixture.orchestrator.pull_request_linked_to(late, &link(11));
         assert!(!settled(late), "the late link lifts it out");
         t.fixture.orchestrator.apply_older(Some(chrono::Duration::days(7)), Utc::now()).unwrap();
         assert!(!settled(late), "and the sweep does not settle it again for that check");

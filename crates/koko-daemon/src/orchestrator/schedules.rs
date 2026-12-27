@@ -2510,8 +2510,32 @@ impl Orchestrator {
         let store = &self.inner.store;
         if store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}"))?.is_some_and(|value| !value.is_empty()) {
             store.meta_set(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"), &thread.updated_at.to_rfc3339())?;
+            // The run's own turn starting wakes a snoozed thread (`wake_on_event`), which clears
+            // the snooze fields before the check ends. Record the snooze now, from the thread
+            // fields, so this check still stays put instead of settling quietly (#492).
+            // A run queued behind a busy turn woke the snooze when it queued, before
+            // this turn started; that record counts the same.
+            if thread_snoozed(thread)
+                || store.meta_get(&format!("{RUN_SNOOZED_MESSAGE_PREFIX}{message_id}"))?.is_some_and(|value| !value.is_empty())
+            {
+                store.meta_set(&format!("{RUN_SNOOZED_PREFIX}{turn_id}"), "1")?;
+            }
         }
         Ok(())
+    }
+
+    /// A message is queueing (`enqueue`): queueing wakes a snoozed thread, so a schedule
+    /// run that queues behind a busy turn records the snooze here, before the wake.
+    pub(super) fn schedule_message_queued(&self, thread: &Thread, message_id: MessageId) {
+        let store = &self.inner.store;
+        let is_schedule =
+            store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}")).ok().flatten().is_some_and(|value| !value.is_empty());
+        if is_schedule
+            && thread_snoozed(thread)
+            && let Err(error) = store.meta_set(&format!("{RUN_SNOOZED_MESSAGE_PREFIX}{message_id}"), "1")
+        {
+            tracing::warn!(thread_id = %thread.id, %error, "could not record a snoozed schedule run");
+        }
     }
 
     /// From `emit`, before a `TurnCompleted` is stored or broadcast: a scheduled check that
@@ -2538,10 +2562,11 @@ impl Orchestrator {
         }
         let Some(thread) = store.thread_get(thread_id)? else { return Ok(false) };
         // Safeguards: a pinned, snoozed or opted-out thread stays put, as does one that is not a
-        // plain top-level thread or is already archived or failed.
+        // plain top-level thread or is already archived or failed. A snooze the run itself woke
+        // at its start counts too: lifting it settles nothing for that check.
         if thread.pinned
-            || thread.snoozed_until.is_some()
-            || thread.snoozed_indefinitely
+            || thread_snoozed(&thread)
+            || store.meta_get(&format!("{RUN_SNOOZED_PREFIX}{turn_id}"))?.is_some_and(|value| !value.is_empty())
             || thread.keep_out_of_older
             || thread.parent_thread_id.is_some()
             || thread.subagent.is_some()
@@ -2568,8 +2593,9 @@ impl Orchestrator {
         if waiting {
             return Ok(false);
         }
-        // A thread that follows a pull request it opened or pushed to stays put (#492).
-        if self.thread_follows_pull_request(thread_id)? {
+        // A thread with an active pull request watch stays put (#492). A historical link
+        // alone is not a watch and never exempts the thread.
+        if self.thread_watches_pull_request(thread_id)? {
             return Ok(false);
         }
         if turn_has_reply(&store.turn_reply_events(thread_id, turn_id)?) {
@@ -2584,19 +2610,6 @@ impl Orchestrator {
             store.meta_set(&format!("quiet_restore:{thread_id}"), &format!("{before}|{}", now.timestamp_millis()))?;
         }
         Ok(true)
-    }
-
-    /// Whether the thread linked a pull request in any turn (`pull_links.rs`), cached under
-    /// `pull_linked:` so the event log is read at most once per thread; a new link sets it.
-    pub(super) fn thread_follows_pull_request(&self, thread_id: ThreadId) -> Result<bool> {
-        let store = &self.inner.store;
-        let key = format!("{PULL_LINKED_PREFIX}{thread_id}");
-        if let Some(known) = store.meta_get(&key)? {
-            return Ok(known == "1");
-        }
-        let linked = store.thread_linked_pull_request(thread_id)?;
-        store.meta_set(&key, if linked { "1" } else { "0" })?;
-        Ok(linked)
     }
 
     /// Whether a schedule run started `turn_id` and is still followed under it.
@@ -3103,8 +3116,17 @@ const FRESH_SUFFIX: &str = ":fresh";
 /// `meta` keys that follow a run's turn: its message id, then its turn id, to the run id.
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
-/// `pull_linked:<thread>`: "1" once the thread linked a pull request, "0" when a read found none.
-pub(super) const PULL_LINKED_PREFIX: &str = "pull_linked:";
+/// `schedule_run_snoozed:<turn>`: "1" when the thread was snoozed as this run's turn started,
+/// before that turn woke it. The check it belongs to never settles quietly.
+const RUN_SNOOZED_PREFIX: &str = "schedule_run_snoozed:";
+/// `schedule_run_snoozed_message:<message>`: the same record while the run waits in the queue.
+const RUN_SNOOZED_MESSAGE_PREFIX: &str = "schedule_run_snoozed_message:";
+
+/// Whether the thread's snooze fields say it is snoozed now. A deadline that has passed is
+/// due to wake, not a snooze still in force.
+fn thread_snoozed(thread: &Thread) -> bool {
+    thread.snoozed_indefinitely || thread.snoozed_until.is_some_and(|until| until > Utc::now())
+}
 const RESTART_REASON: &str = "Koko stopped before this run started. It was not rerun, and the next run is on schedule.";
 /// A run whose check or script may already have done work when Koko stopped: never rerun, and say why.
 const COMMAND_RESTART_REASON: &str =
