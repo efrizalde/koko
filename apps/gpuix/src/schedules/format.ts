@@ -158,7 +158,7 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   if (schedule.last_run?.queued) return { text: 'Queued behind the running turn', tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
   if (!schedule.enabled) return { text: 'Paused', tone: 'muted' }
-  if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }
+  if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: schedule.cleanup_at ? `Done · removed ${shortDateFormat.format(new Date(schedule.cleanup_at))}` : 'Done', tone: 'muted' }
   const where = schedule.machine.kind === 'fixed' ? (names.machine ?? schedule.machine.name) : schedule.machine.kind === 'any' ? 'any computer' : ''
   const line = (project?: string) => [timingShort(schedule.timing), project, where].filter(Boolean).join(' · ')
   const full = line(names.project)
@@ -173,6 +173,15 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
  * The short name of a daemon pause, from its reason: repeated permission blocks, or the kept thread moving.
  * The full reason, with the way out, is on the schedule's page.
  */
+/** What a finished one-time schedule's page says about its automatic removal (#1523). */
+export function cleanupNote(schedule: Pick<Schedule, 'cleanup_at'>): { title: string; body: string } | null {
+  if (!schedule.cleanup_at) return null
+  return {
+    title: `Removed on ${longDateFormat.format(new Date(schedule.cleanup_at))}`,
+    body: 'This schedule is done. It and its run history are removed then unless you edit or run it. Its threads and files are kept.',
+  }
+}
+
 export function pausedTitle(reason: string): string {
   return reason.startsWith('Paused after') ? 'Paused · needs permission' : 'Paused · its thread moved'
 }

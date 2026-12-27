@@ -1992,6 +1992,106 @@ mod schedule_tests {
         assert_eq!(next.timestamp_millis(), (runs[0].ended_at.unwrap() + chrono::Duration::minutes(30)).timestamp_millis());
     }
 
+    /// A finished run of `schedule` that ended at `ended`.
+    fn ended_run(schedule: &Schedule, outcome: ScheduleRunOutcome, ended: Option<DateTime<Utc>>) -> ScheduleRun {
+        ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: None,
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: utc("2026-11-01T09:00:00Z"),
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: Some(Uuid::now_v7()),
+            outcome,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: ended,
+            check_output: None,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn a_finished_one_time_schedule_gets_a_cleanup_date_only_when_nothing_needs_a_person() {
+        let t = Scheduled::new();
+        let at = utc("2026-11-01T09:00:00Z");
+        // Created for a time still ahead (a past one is refused), then read as the run it became.
+        let ahead = ScheduleTiming::Once { at: Utc::now() + chrono::Duration::days(1) };
+        let mut done = t.fixture.orchestrator.schedule_create(t.draft(ahead, ScheduleThreadPolicy::NewEach, ScheduleMissed::Skip)).unwrap();
+        done.timing = ScheduleTiming::Once { at };
+        done.next_run_at = None;
+        done.updated_at = utc("2026-11-01T08:00:00Z");
+        let ended = utc("2026-11-01T09:30:00Z");
+        done.last_run = Some(ended_run(&done, ScheduleRunOutcome::Succeeded, Some(ended)));
+        // The grace counts from the later of its last edit and its last run's end.
+        assert_eq!(crate::orchestrator::schedules::cleanup_at(&done), Some(ended + chrono::Duration::days(7)));
+        let edited = Schedule { updated_at: utc("2026-11-03T10:00:00Z"), ..done.clone() };
+        assert_eq!(crate::orchestrator::schedules::cleanup_at(&edited), Some(utc("2026-11-10T10:00:00Z")), "an edit restarts the grace");
+
+        // Anything that may still run or needs a person keeps it.
+        let keeps = [
+            ("still due", Schedule { next_run_at: Some(at), ..done.clone() }),
+            ("recurring", Schedule { timing: ScheduleTiming::Daily { time: "09:00".into() }, ..done.clone() }),
+            ("paused", Schedule { enabled: false, ..done.clone() }),
+            ("unseen failure", Schedule { unseen_failed_runs: 1, ..done.clone() }),
+            ("run still going", Schedule { last_run: Some(ended_run(&done, ScheduleRunOutcome::Started, None)), ..done.clone() }),
+            ("run still starting", Schedule { last_run: Some(ended_run(&done, ScheduleRunOutcome::Starting, None)), ..done.clone() }),
+        ];
+        for (why, schedule) in keeps {
+            assert_eq!(crate::orchestrator::schedules::cleanup_at(&schedule), None, "{why}");
+        }
+        // A run that failed or was skipped is over; one missed with no run at all is over too.
+        let skipped = Schedule { last_run: Some(ended_run(&done, ScheduleRunOutcome::Skipped, None)), ..done.clone() };
+        assert_eq!(crate::orchestrator::schedules::cleanup_at(&skipped), Some(utc("2026-11-08T09:00:00Z")));
+        let missed = Schedule { last_run: None, ..done.clone() };
+        assert_eq!(crate::orchestrator::schedules::cleanup_at(&missed), Some(utc("2026-11-08T08:00:00Z")));
+    }
+
+    #[tokio::test]
+    async fn the_sweep_removes_only_finished_schedules_past_their_grace_and_keeps_their_threads() {
+        let t = Scheduled::new();
+        let at = utc("2026-11-01T09:00:00Z");
+        // Created for a time still ahead (a past one is refused), then stored as the finished one-time schedule it became.
+        let once = |t: &Scheduled| {
+            let ahead = ScheduleTiming::Once { at: Utc::now() + chrono::Duration::days(1) };
+            let mut schedule = t.fixture.orchestrator.schedule_create(t.draft(ahead, ScheduleThreadPolicy::NewEach, ScheduleMissed::Skip)).unwrap();
+            schedule.timing = ScheduleTiming::Once { at };
+            schedule
+        };
+        let old = utc("2026-11-01T08:00:00Z");
+        let mut expired = once(&t);
+        expired.next_run_at = None;
+        expired.updated_at = old;
+        t.fixture.store.schedule_save(&expired).unwrap();
+        let mut paused = once(&t);
+        paused.next_run_at = None;
+        paused.enabled = false;
+        paused.updated_at = old;
+        t.fixture.store.schedule_save(&paused).unwrap();
+        let mut recent = once(&t);
+        recent.next_run_at = None;
+        recent.updated_at = utc("2026-11-07T08:00:00Z");
+        t.fixture.store.schedule_save(&recent).unwrap();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+
+        // Clients see the date.
+        let listed = t.fixture.orchestrator.stamp(t.fixture.store.schedule_get(expired.id).unwrap().unwrap());
+        assert_eq!(listed.cleanup_at, Some(utc("2026-11-08T08:00:00Z")));
+
+        let now = utc("2026-11-09T00:00:00Z");
+        assert_eq!(t.fixture.orchestrator.schedules_clean_up(now).await.unwrap(), 1);
+        assert!(t.fixture.store.schedule_get(expired.id).unwrap().is_none());
+        assert!(t.fixture.store.schedule_get(paused.id).unwrap().is_some(), "a paused one waits for the person");
+        assert!(t.fixture.store.schedule_get(recent.id).unwrap().is_some(), "its grace is not over");
+        assert!(t.fixture.store.thread_get(thread.id).unwrap().is_some(), "threads are kept");
+        // A second pass at the same moment has nothing left to do.
+        assert_eq!(t.fixture.orchestrator.schedules_clean_up(now).await.unwrap(), 0);
+    }
+
     /// `koko_schedule_propose` (#106) by the agent of `thread`.
     fn propose(t: &Scheduled, thread: &Thread, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
         t.fixture.orchestrator.execute_schedule_propose(thread, args)

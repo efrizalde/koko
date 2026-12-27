@@ -3686,6 +3686,10 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
+  /** When the home daemon removes this finished one-time schedule and its run history (#1523), a grace period
+   *  after its last edit or run. Absent while it can still run or needs a person, and from older daemons. Its
+   *  threads and files are kept. */
+  cleanup_at?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs

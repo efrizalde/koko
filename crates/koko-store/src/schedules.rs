@@ -123,6 +123,7 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         home_machine_id: String::new(),
         paused_reason: r.get(8)?,
         waiting_reason: None,
+        cleanup_at: None,
         moved_thread: r
             .get::<_, Option<String>>(9)?
             .map(|json| serde_json::from_str::<MovedThreadTarget>(&json).map_err(other))
@@ -617,6 +618,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -715,6 +717,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -811,6 +814,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: Some(ScheduleProposal { thread_id, proposed_at: due, revision: 1, content_hash: "aa".into(), approved_hash: None }),
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -899,6 +903,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,
@@ -992,6 +997,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,

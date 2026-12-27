@@ -126,6 +126,12 @@ export function runHistoryLine(run: Pick<ScheduleRun, "started_at" | "late_note"
 }
 
 /** An agent's proposal (#770) whose current content nobody approved yet. */
+/** What a finished one-time schedule's page says about its automatic removal (#1523), as the desktop words it. */
+export function cleanupNote(schedule: Pick<Schedule, "cleanup_at">): string | null {
+  if (!schedule.cleanup_at) return null;
+  return `Done. Removed with its run history on ${shortDateFormat.format(new Date(schedule.cleanup_at))} unless you edit or run it. Its threads and files are kept.`;
+}
+
 export function waitingProposal(schedule: Pick<Schedule, "proposal">): boolean {
   return !!schedule.proposal && !proposalApproved(schedule.proposal);
 }
@@ -205,7 +211,8 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
       return { text: reason ? `${what}: ${reason}` : `${what} · ${timing}`, tone: "danger" };
     }
     if (!schedule.enabled) return { text: `Paused · ${timing}`, tone: "muted" };
-    if (schedule.timing.kind === "once" && !schedule.next_run_at) return { text: "Done", tone: "muted" };
+    if (schedule.timing.kind === "once" && !schedule.next_run_at)
+      return { text: schedule.cleanup_at ? `Done · removed ${shortDateFormat.format(new Date(schedule.cleanup_at))}` : "Done", tone: "muted" };
     return { text: timing, tone: "normal" };
   })();
   return { line, detail, ...base };
@@ -215,7 +222,10 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
 export function groupByMachine<M extends { machineId: MachineId }>(schedules: readonly ListedSchedule[], machines: readonly M[]): { machine: M; schedules: ListedSchedule[]; offline: boolean }[] {
   const groups: { machine: M; schedules: ListedSchedule[]; offline: boolean }[] = [];
   for (const machine of machines) {
-    const mine = schedules.filter((s) => s.holder === machine.machineId).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    // Newest first, with finished one-time schedules due for cleanup after the rest (#1523), as on the desktop.
+    const mine = schedules
+      .filter((s) => s.holder === machine.machineId)
+      .sort((a, b) => Number(!!a.cleanup_at) - Number(!!b.cleanup_at) || b.created_at.localeCompare(a.created_at));
     if (mine.length) groups.push({ machine, schedules: mine, offline: mine.every((s) => s.unavailable) });
   }
   return groups;

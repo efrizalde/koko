@@ -232,6 +232,7 @@ impl Orchestrator {
             next_run_at: Self::first_due(&draft, &zone, now)?,
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: Some(proposal),
             updated_at: now,
             ..schedule
