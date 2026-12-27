@@ -76,8 +76,8 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     }
     scroll(1550)
     expect(mounted.has(0)).toBe(true)
-    // Page 12 enters below. Pages 0 through 2 have left the trailing
-    // buffer. Page 3 is 660 px away, inside the 615 + 96 px guard.
+    // Page 12 enters below. Page 3 is 660 px away, still inside
+    // the short reversal buffer of 615 + 96 px.
     scroll(1700)
     expect(mounted.has(120)).toBe(true)
     expect(mounted.has(0)).toBe(false)
@@ -90,6 +90,18 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     scroll(0)
     expect(mounted.has(140)).toBe(true)
     scroll(3000)
+    scroll(0)
+    expect(mounted.has(140)).toBe(false)
+    scroll(1700)
+    scroll(3000)
+    // Page 0 travelled farther than three screens after release. Its
+    // return now waits for the 328 px lead, instead of the initial 615.
+    scroll(590)
+    expect(mounted.has(0)).toBe(false)
+    scroll(589)
+    expect(mounted.has(0)).toBe(false)
+    scroll(588)
+    expect(mounted.has(0)).toBe(true)
     scroll(0)
     expect(mounted.has(140)).toBe(false)
     scroll(26000)
@@ -115,12 +127,14 @@ test('Blood and the fallback agree at both viewport edges and every retention bo
     const top = 60
     const bottom = top + viewport
     const size = Math.max(viewport, 480)
-    for (const state of [0, 1, 2, 3, 4]) {
-      for (const boundary of [0, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
+    for (const state of [-2, -1, 0, 1, 2, 3, 4]) {
+      for (const boundary of [0, 0.4 * size, 0.4 * size + 96, 0.75 * size, 0.75 * size + 96, 3 * size, 3.75 * size]) {
         for (const offset of [-0.25, 0, 0.25]) {
           const gap = boundary + offset
           for (const y of [top - gap - 260, bottom + gap]) {
-            expect(page(y, 260, top, bottom, state)).toBe(pageStateFallback(y, 260, top, bottom, state))
+            for (const compact of [0, 1]) {
+              expect(page(y, 260, top, bottom, state, compact)).toBe(pageStateFallback(y, 260, top, bottom, state, compact))
+            }
           }
         }
       }

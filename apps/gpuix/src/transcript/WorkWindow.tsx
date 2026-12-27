@@ -17,8 +17,8 @@ type PageProps = {
 
 /** A page stays in normal flow. Only its children leave the tree, so the
  * transcript still owns scrolling, tail following and keyboard navigation. */
-function WorkPage({ start, count, gap, estimate, render, initial, finding, renderer, distant }: PageProps & {
-  distant: Map<() => void, number>
+function WorkPage({ start, count, gap, estimate, render, initial, finding, renderer, buffer }: PageProps & {
+  buffer: { distant: Map<() => void, number>; compact: boolean }
   initial: boolean
   finding: boolean
   renderer: object
@@ -39,32 +39,35 @@ function WorkPage({ start, count, gap, estimate, render, initial, finding, rende
   live.current = mounted
   useEffect(() => {
     if (!node.current) return
+    const { distant } = buffer
     const selected = () => hasWindowSelection() !== false && (renderer as { getSelectedText?(): string }).getSelectedText?.()
     const release = () => {
       distant.delete(release)
-      state.current = 0
+      state.current = -1
       setVisible(false)
     }
     const stop = observeElementBounds(renderer, node.current.id, ({ rect, clippedRect }) => {
       if (!rect) return
       if (live.current && rect.height > 0) height.current = rect.height
-      const next = clippedRect?.height ? 2 : workPageState(rect.y, rect.height, viewport.top, viewport.bottom, state.current)
+      const next = clippedRect?.height ? 2 : workPageState(rect.y, rect.height, viewport.top, viewport.bottom, state.current, Number(buffer.compact))
       if (next >= 3) distant.set(release, next)
       else if (state.current >= 3) distant.delete(release)
       if (next === state.current) return
-      if (!next && selected()) return
+      if (next <= 0 && state.current > 0 && selected()) return
+      // Only shrink the return buffer once a trailing page travels three
+      // screens. Pages mounted at startup can start far outside the viewport.
+      if (next === -2 && (state.current === -1 || state.current >= 3)) buffer.compact = true
       // Retire trailing pages on a prefetch that already changes layout.
-      // A short reversal inside the buffer keeps the mounted tree intact.
-      if (next === 1 && !state.current && distant.size && !selected()) {
+      if (next === 1 && distant.size && !selected()) {
         const trailing = rect.y > viewport.bottom ? 3 : 4
         for (const [drop, side] of distant) if (side === trailing) drop()
       }
-      const changed = !!next !== !!state.current
+      const changed = (next > 0) !== (state.current > 0)
       state.current = next
-      if (changed) setVisible(!!next)
+      if (changed) setVisible(next > 0)
     })
     return () => { stop(); distant.delete(release) }
-  }, [renderer, viewport, distant])
+  }, [renderer, viewport, buffer])
   // Keep paint bounds available for focus reveal and jumping to a find match.
   const clipWorkPage = mounted && !finding && !focused
   return (
@@ -87,8 +90,8 @@ export function WorkWindow({ count, estimate, gap = 0, pageSize, rowKey, matches
   const renderer = useGpuix()?.renderer
   const target = useFind(session => session?.target?.seq)
   const windowed = count >= 32 && typeof (renderer as { addLayoutObserver?: unknown } | undefined)?.addLayoutObserver === 'function'
-  const distant = useMemo(() => windowed ? new Map<() => void, number>() : null, [windowed])
-  if (!renderer || !distant) {
+  const buffer = useMemo(() => windowed ? { distant: new Map<() => void, number>(), compact: false } : null, [windowed])
+  if (!renderer || !buffer) {
     return <>{Array.from({ length: count }, (_, index) => children(index))}</>
   }
   const pages = []
@@ -100,7 +103,7 @@ export function WorkWindow({ count, estimate, gap = 0, pageSize, rowKey, matches
       }
     }
     pages.push(<WorkPage key={rowKey(start)} start={start} count={Math.min(pageSize, count - start)}
-      renderer={renderer} distant={distant} estimate={estimate} gap={gap} initial={start < pageSize * 2} finding={finding} render={children} />)
+      renderer={renderer} buffer={buffer} estimate={estimate} gap={gap} initial={start < pageSize * 2} finding={finding} render={children} />)
   }
   return <>{pages}</>
 }
