@@ -10,11 +10,13 @@
 // message, not in a row. The same thread can show in two panes, and
 // local state would speak in both, refuse a press silently in one, or
 // lose the result when the row leaves. One mounted announcer claims
-// each line for the thread, a claimant leaving before delivery hands it
-// to a remaining pane, and a delivered line holds for a beat before the
-// next line can clear it, so a fast result cannot cut the busy line
-// off. A busy offer also claims the decision itself and mirrors the
-// pressed action and the failure to every pane, so a second pane shows
+// each line for the thread, and a claimant leaving hands it to a
+// remaining pane, even after its label filled: leaving during the hold
+// can cut the announcement off, so the line is offered again there. A
+// delivered line otherwise holds for a beat before the next line can
+// clear it, so a fast result cannot cut the busy line off. A busy
+// offer also claims the decision itself and mirrors the pressed action
+// and the failure to every pane, so a second pane shows
 // the same disabled row instead of live-looking controls that silently
 // refuse. Identical message ids on different machines stay independent.
 
@@ -45,6 +47,8 @@ let entries: ReadonlyMap<string, HeldMessageEntry> = new Map()
 let nextSeq = 1
 const listeners = new Set<() => void>()
 const holdTimers = new Map<string, ReturnType<typeof setTimeout>>()
+/** Mounted announcers per scope, so a leaving owner knows if a pane remains. */
+const announcers = new Map<string, Set<string>>()
 const notify = () => { for (const listener of listeners) listener() }
 
 export const heldMessageKey = (machineId: string | undefined, threadId: string, messageId: string): string =>
@@ -130,19 +134,58 @@ export function heldMessageHead(scope: string): HeldMessageHead | null {
   return head
 }
 
-export type HeldMessageClaim = 'pending' | 'delivered' | 'other' | 'none'
+export type HeldMessageClaim = 'pending' | 'owned' | 'delivered' | 'other' | 'none'
 
-/** Claim the thread's head line for a mounted announcer. Idempotent for the owner. */
+/** A mounted announcer for this scope. Pair with `leaveHeldMessageSpoken`. */
+export function joinHeldMessageSpoken(scope: string, instance: string): void {
+  const mounted = announcers.get(scope) ?? new Set()
+  mounted.add(instance)
+  announcers.set(scope, mounted)
+}
+
+/**
+ * Claim the thread's head line for a mounted announcer. Idempotent for
+ * the owner: `owned` once its label filled, so the pane does not fill
+ * it again. A delivered line with no owner was handed over by a pane
+ * that left during its hold, so it claims again in a remaining pane,
+ * whose label has not filled yet.
+ */
 export function claimHeldMessageSpoken(scope: string, instance: string): HeldMessageClaim {
   const head = heldMessageHead(scope)
   if (!head) return 'none'
   const entry = entries.get(head.key)!
   const first = entry.queue[0]
-  if (first.delivered) return 'delivered'
-  if (first.owner === instance) return 'pending'
-  if (first.owner) return 'other'
+  if (first.owner === instance) return first.delivered ? 'owned' : 'pending'
+  if (first.owner) return first.delivered ? 'delivered' : 'other'
   setEntry(head.key, { ...entry, queue: [{ ...first, owner: instance }, ...entry.queue.slice(1)] })
   return 'pending'
+}
+
+function startHold(key: string, seq: number): void {
+  const timerKey = `${key}\0${seq}`
+  const old = holdTimers.get(timerKey)
+  if (old) clearTimeout(old)
+  const timer = setTimeout(() => {
+    holdTimers.delete(timerKey)
+    const current = entries.get(key)
+    if (!current || current.queue[0]?.seq !== seq || !current.queue[0].delivered) return
+    const queue = current.queue.slice(1)
+    if (current.done && queue.length === 0) {
+      const next = new Map(entries)
+      next.delete(key)
+      entries = next
+      notify()
+    } else {
+      setEntry(key, { ...current, queue })
+    }
+  }, HELD_MESSAGE_HOLD_MS)
+  holdTimers.set(timerKey, timer)
+}
+
+function cancelHold(key: string, seq: number): void {
+  const timerKey = `${key}\0${seq}`
+  const timer = holdTimers.get(timerKey)
+  if (timer) { clearTimeout(timer); holdTimers.delete(timerKey) }
 }
 
 /** Mark the head line delivered and hold it before the next line clears it. */
@@ -151,41 +194,58 @@ export function deliverHeldMessageSpoken(scope: string, seq: number, instance: s
   if (!head || head.seq !== seq) return false
   const entry = entries.get(head.key)!
   const first = entry.queue[0]
-  if (first.owner !== instance || first.delivered) return false
-  setEntry(head.key, { ...entry, queue: [{ ...first, delivered: true }, ...entry.queue.slice(1)] })
-  const timerKey = `${head.key}\0${seq}`
-  const timer = setTimeout(() => {
-    holdTimers.delete(timerKey)
-    const current = entries.get(head.key)
-    if (!current || current.queue[0]?.seq !== seq || !current.queue[0].delivered) return
-    const queue = current.queue.slice(1)
-    if (current.done && queue.length === 0) {
-      const next = new Map(entries)
-      next.delete(head.key)
-      entries = next
-      notify()
-    } else {
-      setEntry(head.key, { ...current, queue })
-    }
-  }, HELD_MESSAGE_HOLD_MS)
-  holdTimers.set(timerKey, timer)
+  if (first.owner !== instance) return false
+  // A handed over line is already marked delivered. Filling its label
+  // in the new pane starts a fresh hold there.
+  if (!first.delivered) setEntry(head.key, { ...entry, queue: [{ ...first, delivered: true }, ...entry.queue.slice(1)] })
+  startHold(head.key, seq)
   return true
 }
 
-/** The claiming announcer left: a remaining pane may take an undelivered line. */
-export function releaseHeldMessageSpoken(scope: string, instance: string): void {
-  for (const [key, entry] of entries) {
-    if (!key.startsWith(`${scope}\0`)) continue
-    const first = entry.queue[0]
-    if (first && !first.delivered && first.owner === instance) {
-      setEntry(key, { ...entry, queue: [{ ...first, owner: null }, ...entry.queue.slice(1)] })
+/**
+ * An announcer left this scope. Its line hands over to a remaining
+ * pane, delivered or not: the label filled in the leaving pane, but
+ * the pane can go during the hold, before a screen reader speaks it,
+ * and the hold timer would then clear a line nobody heard. Handing it
+ * over can repeat a line that did speak, which beats losing it in
+ * silence. With no pane remaining there is no handover: an undelivered
+ * line speaks on return, and a delivered line holds, then clears, so
+ * switching away and back does not repeat it.
+ */
+export function leaveHeldMessageSpoken(scope: string, instance: string): void {
+  const mounted = announcers.get(scope)
+  mounted?.delete(instance)
+  if (mounted && mounted.size === 0) announcers.delete(scope)
+  const head = heldMessageHead(scope)
+  if (!head) return
+  const entry = entries.get(head.key)!
+  const first = entry.queue[0]
+  const handedOver = first.delivered && !first.owner
+  if (first.owner !== instance && !handedOver) return
+  if (announcers.has(scope)) {
+    if (first.owner === instance) {
+      // Cancel the old hold, or it would clear the line early in its
+      // new pane, whose own delivery starts a fresh hold.
+      cancelHold(head.key, first.seq)
+      setEntry(head.key, { ...entry, queue: [{ ...first, owner: null }, ...entry.queue.slice(1)] })
     }
+    return
+  }
+  if (first.delivered) {
+    // Nobody remains to take it. Keep an owner on the line so a return
+    // during the hold stays silent, and make sure the hold runs: a
+    // handed over line has no timer until its new pane delivers it.
+    if (handedOver) setEntry(head.key, { ...entry, queue: [{ ...first, owner: instance }, ...entry.queue.slice(1)] })
+    startHold(head.key, first.seq)
+  } else if (first.owner === instance) {
+    setEntry(head.key, { ...entry, queue: [{ ...first, owner: null }, ...entry.queue.slice(1)] })
   }
 }
 
 export function resetHeldMessageSpoken(): void {
   for (const timer of holdTimers.values()) clearTimeout(timer)
   holdTimers.clear()
+  announcers.clear()
   entries = new Map()
   nextSeq = 1
   notify()

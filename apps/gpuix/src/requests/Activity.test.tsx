@@ -54,7 +54,7 @@ mock.module('../machines/index.ts', () => ({
 }))
 
 const { ActivityPanels, HeldMessageAnnouncer, pendingPermissionMode, useRequestActivity } = await import('./Activity.tsx')
-const { resetHeldMessageSpoken } = await import('./heldMessageSpoken.ts')
+const { heldMessageKey, offerHeldMessageAsk, resetHeldMessageSpoken } = await import('./heldMessageSpoken.ts')
 const { PATCHED_NATIVE } = await import('../native/local-build.ts')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -140,10 +140,12 @@ function harness() {
   }
   const parent = (id: number) => [...children.entries()].find(([, list]) => list.includes(id))?.[0]
   const find = (testId: string) => walk(rootId).find(id => custom.get(id)?.testId === testId)
+  const findAll = (testId: string) => walk(rootId).filter(id => custom.get(id)?.testId === testId)
   return {
     close: () => { flushSync(() => root.render(null)) },
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find,
+    findAll,
     parent,
     props: (id: number) => custom.get(id) ?? {},
     textUnder: (id: number) => walk(id).filter(n => types.get(n) === 'text').map(n => words.get(n) ?? '').filter(Boolean).join(' '),
@@ -485,6 +487,30 @@ test('identical held ids do not leak across a machine switch in the same pane', 
     expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Local helper')
     expect(h.props(h.find('held-expand-msg-1')!)['aria-expanded']).toBe(false)
     expect(announcerLabel(h)).toBe('')
+  } finally {
+    h.close()
+  }
+})
+
+test('a delivered held line speaks in the remaining pane when its pane leaves', async () => {
+  const h = harness()
+  const thread = makeThread()
+  const data = activityData(thread, null, [])
+  const ask = 'Local helper wants to send a task. Task. Dismiss or Deliver.'
+  offerHeldMessageAsk(heldMessageKey('desk', thread.id, 'msg-1'), ask)
+  const pane = (name: string) => <HeldMessageAnnouncer key={name} threadId={thread.id} data={data} />
+  try {
+    h.render(<ThemeProvider><div testId="root">{pane('pane-a')}{pane('pane-b')}</div></ThemeProvider>)
+    await sleep(150)
+    const labels = h.findAll('held-message-announcer').map(id => h.props(id)['aria-label'] as string)
+    expect(labels.filter(Boolean)).toEqual([ask])
+    // Remove whichever pane filled its label, inside the hold. The
+    // remaining pane takes the same line and speaks it there.
+    const owner = labels.findIndex(Boolean)
+    h.render(<ThemeProvider><div testId="root">{pane(owner === 0 ? 'pane-b' : 'pane-a')}</div></ThemeProvider>)
+    await sleep(200)
+    expect(announcerLabel(h)).toBe(ask)
+    expect(announcerLabel(h)).not.toContain('Private')
   } finally {
     h.close()
   }
