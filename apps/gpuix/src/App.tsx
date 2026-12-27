@@ -39,6 +39,7 @@ import { startPreview } from './shell/preview.ts'
 import { useTasksFeed } from './tasks/store.ts'
 import { SubagentPageMotion } from './subagents/Page.tsx'
 import { PreviewIntegration } from './preview/Preview.tsx'
+import { BrowserCornerView } from './agentBrowser/CornerView.tsx'
 import { ComputerLiveView } from './live/ComputerLiveView.tsx'
 import { Dock, DockResizeCapture } from './dock/Dock.tsx'
 import { Draft } from './Draft.tsx'
@@ -345,6 +346,7 @@ function Workspace() {
             {/* Settings covers the workspace, dock included, as on the desktop. */}
             {showPage && <Dock sidebarOpen={panelOpen} />}
             {showPage && page === 'home' && <ComputerLiveView />}
+            {showPage && page === 'home' && <BrowserCornerView />}
             <PreviewIntegration />
             </div>
           </div>

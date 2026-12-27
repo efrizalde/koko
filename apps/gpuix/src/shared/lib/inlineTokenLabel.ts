@@ -2,10 +2,10 @@
 
 import { parseComposerChip, parseKokoMention } from "./userInput.ts"
 
-export type InlineTokenKind = "skill" | "plugin" | "computer" | "thread" | "note" | "task" | "project" | "folder" | "model" | "pull" | "file" | "attachment" | "secret" | "anchor"
+export type InlineTokenKind = "skill" | "plugin" | "computer" | "browser" | "thread" | "note" | "task" | "project" | "folder" | "model" | "pull" | "file" | "attachment" | "secret" | "anchor"
 
 /** The chip kind for a `mention` part's path: `@Computer`, a Koko note, task, project, folder or model, or a plugin. */
-export function mentionTokenKind(path: string): "computer" | "note" | "task" | "project" | "folder" | "model" | "plugin" | "secret" | "anchor" {
+export function mentionTokenKind(path: string): "computer" | "browser" | "note" | "task" | "project" | "folder" | "model" | "plugin" | "secret" | "anchor" {
   return parseKokoMention(path)?.kind ?? parseComposerChip(path)?.kind ?? "plugin"
 }
 

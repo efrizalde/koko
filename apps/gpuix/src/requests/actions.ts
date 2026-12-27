@@ -6,6 +6,8 @@ import { pickRequestInput } from '../../../../packages/koko-client/src/pickReque
 import { secretRequestInput } from '../../../../packages/koko-client/src/secretRequest.ts'
 import { LOGIN_REQUEST_TOOL, PERMISSION_REQUEST_TOOL, PROMPT_REQUEST_TOOL } from '../../../../packages/koko-client/src/types.ts'
 import { briefProposalInput, leadGitCardInput, noteChangesProposalInput, settingsProposalInput } from '../../../../packages/koko-client/src/coordinatorCards.ts'
+import { browserConsent } from '../../../../packages/koko-client/src/browserTools.ts'
+import { openAgentBrowser } from '../agentBrowser/store.ts'
 import { sendToThread } from '../composer/store.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { getNav } from '../nav/store.ts'
@@ -66,7 +68,9 @@ export function chooseRow(approval: ApprovalRequest, index: number, keyboard: bo
     return true
   }
   if (keyboard) keyboardAnswer()
-  void send(approval, row.action.decision, index)
+  // Taking over a browser means going to it.
+  const takesOver = browserConsent(approval)?.ask === 'hand_over'
+  void send(approval, row.action.decision, index, takesOver ? () => openAgentBrowser(approval.thread_id) : undefined)
   return true
 }
 

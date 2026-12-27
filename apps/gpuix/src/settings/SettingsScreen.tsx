@@ -28,6 +28,7 @@ import { searchSettings, type SettingsSearchResult, type SettingsTabId } from '.
 import { settingsSpoken } from './settingsSpoken.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { General, Agents } from './primary.tsx'
+import { BrowserUse } from './Browser.tsx'
 import { Accounts, Integrations, Computer, Background } from './secondary.tsx'
 import { Appearance } from './Appearance.tsx'
 import { ThemeStudioSheetHost } from './ThemeStudioSheet.tsx'
@@ -61,6 +62,7 @@ export const TABS = [
   ['plugins', 'Plugins', 'Your agents’ plugins and marketplaces across machines. Review what they bring, then choose where to install them.', S.plugin, '', 'settingsPlugins'],
   ['projects', 'Projects', 'What happens when a project’s threads settle, and the space its worktrees take.', N.folder, '', 'settingsProjects'],
   ['computer', 'Computer use', 'Let agents read and use apps on your computer.', S.computer, '', 'settingsComputer'],
+  ['browser', 'Browser use', 'Let agents open and use web pages.', N.globe, '', 'settingsBrowser'],
   ['machines', 'Machines', 'Your network: the machines you code on, and which ones can run agents for you.', N.server, '', 'settingsMachines'],
   ['devices', 'Paired devices', 'Phones and other devices that reach all your machines.', S.devices, '', 'settingsDevices'],
   ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'activity', 'settingsBackground'],
@@ -80,7 +82,7 @@ export function openSettings({ tab, section, control }: { tab: Tab; section?: Se
  if (!getNav().settingsOpen) setNav({ settingsOpen: true })
 }
 export const openSettingsTab = (tab: Tab) => openSettings({ tab })
-const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notifications', 'keyboard', 'memory'] }, { label: 'Coding', ids: ['agents', 'accounts', 'integrations', 'tools', 'skills', 'plugins', 'projects', 'computer'] }, { label: 'System', ids: ['machines', 'devices', 'background', 'storage', 'about'] }]
+const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notifications', 'keyboard', 'memory'] }, { label: 'Coding', ids: ['agents', 'accounts', 'integrations', 'tools', 'skills', 'plugins', 'projects', 'computer', 'browser'] }, { label: 'System', ids: ['machines', 'devices', 'background', 'storage', 'about'] }]
 
 export function SettingsScreen() {
   const environment = useEnvironment()
@@ -187,7 +189,7 @@ export function SettingsScreen() {
     if ('group' in row) offset += (offset ? 12 : 0) + 33
     else { if (row.item[0] === tab) pillTop = offset; offset += 30 }
   }
-  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance page={appearancePage} /> : tab === 'agents' ? <Agents page={agentPage} /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'memory' ? <Memory /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
+  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance page={appearancePage} /> : tab === 'agents' ? <Agents page={agentPage} /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'memory' ? <Memory /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : tab === 'browser' ? <BrowserUse /> : <Computer />
   return <div testId="page-settings" onKeyDown={(e) => { if (e.key === 'tab' && settingsOverlayOwnsEscape()) e.preventDefault() /* Tab navigation is the window default; an open overlay keeps it */; if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
     <div testId="settings-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <div onMouseDown={() => noteRegionFocus('settings-sections')} style={{ display: 'flex', flexDirection: 'column', width: 256, flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 8, paddingBottom: 12, backgroundColor: fills.panel, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, ...ring('settings-sections') }}>

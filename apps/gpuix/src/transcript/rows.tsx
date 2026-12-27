@@ -52,6 +52,7 @@ import { chunkKey, chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, type 
 import { RUN_ANCHOR, RUN_TICK_END, WorkRunRow } from './WorkRun.tsx'
 import { orchestrationLabel, orchestrationTool, parseDelegateInput, parseDelegateResult, parseSendInput } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 import { isPreviewOpenTool, previewToolLabel } from '../../../../packages/koko-client/src/previewTool.ts'
+import { browserConsent, browserTool, browserToolLabel } from '../../../../packages/koko-client/src/browserTools.ts'
 import { record, computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import { shouldRevealLiveText, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { findSubagentFor, subagentCounts, subagentGroupDefaultOpen, subagentGroupTitle, subagentStatusSegments, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
@@ -218,6 +219,12 @@ export function approvalRowText(approval: ApprovalRequest, decision: ApprovalDec
   const computer = computerConsent(approval)
   if (computer) {
     const target = computer.foreground ? `foreground control of ${computer.app}` : `control of ${computer.app}`
+    return ended ? `${ended} ${target}` : decision ? (decision.decision === 'deny' ? `Declined ${target}` : `Allowed ${target}`) : `Waiting to allow ${target}`
+  }
+  const browser = browserConsent(approval)
+  if (browser) {
+    if (browser.ask === 'hand_over') return ended ? `${ended} your turn in the browser` : decision ? (decision.decision === 'deny' ? 'Left the browser to the agent' : 'Took over the browser') : 'Waiting for you to take over the browser'
+    const target = browser.ask === 'site' ? `opening ${browser.site ?? 'pages on this computer'}` : `“${browser.action}”${browser.site ? ` on ${browser.site}` : ''}`
     return ended ? `${ended} ${target}` : decision ? (decision.decision === 'deny' ? `Declined ${target}` : `Allowed ${target}`) : `Waiting to allow ${target}`
   }
   if (isUserInput(approval)) return ended ? `${ended} input request` : decision ? (decision.decision === 'deny' ? 'Input request declined' : 'Answers submitted') : 'Waiting for your input'
@@ -603,6 +610,8 @@ export function toolView(block: ToolBlock, active: boolean) {
       ? orchestrationLabel(orchestration, complete, labelError)
       : item
         ? agentItemLabel(item, block.call.input, itemResult, complete, labelError)
+        : browserTool(block.call.name)
+          ? browserToolLabel(block.call, block.output, complete, labelError)
         : surface
           ? surfaceLabel(surface, block.call.input, complete, labelError)
           : workLabel(activity, block.call.name, complete, labelError)

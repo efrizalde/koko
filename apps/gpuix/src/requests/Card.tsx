@@ -65,7 +65,7 @@ type Tokens = ReturnType<typeof useCardTokens>
 const rimShadow = (color: string, spread = 1) => [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: spread, color, inset: true }]
 
 export const GLYPHS: Record<CardModel['glyph'], string> = {
-  terminal: T.terminal, file: T.file, pencil: T.pencil, trash: T.trash, move: T.arrowRight, plan: T.file, plug: T.mcp, laptop: T.laptop, task: T.listChecks, note: T.note, shield: ICONS.shield,
+  terminal: T.terminal, file: T.file, pencil: T.pencil, trash: T.trash, move: T.arrowRight, plan: T.file, plug: T.mcp, laptop: T.laptop, globe: T.globe, task: T.listChecks, note: T.note, shield: ICONS.shield,
 }
 
 // ---- keyboard focus ----

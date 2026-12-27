@@ -27,6 +27,7 @@ import { addBrowser, addTerminal } from '../dock/documents.tsx'
 import { forkTargetsOf } from '../fork/targets.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { remoteWebUrl } from '../groups/model.ts'
+import { useAgentBrowser } from '../agentBrowser/store.ts'
 import { dockPanels } from '../dock/Dock.tsx'
 import { BranchChoices, Repositories } from './Repositories.tsx'
 import { toast } from '../shell/toasts.tsx'
@@ -115,6 +116,7 @@ const standalone: Partial<Record<Section, true>> = {
 function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: string; scope: string; height: number; autoFocus: boolean }) {
   const t = useTheme()
   const machineId = useApp(s => s.selectedMachineId)
+  const agentBrowser = useAgentBrowser(threadId, machineId)
   const thread = useApp(s => s.open.thread?.id === threadId ? s.open.thread : s.threads.find(th => th.id === threadId && th.machineId === machineId))
   const layout = useDetailLayout(scope)
   const { hidden } = layout
@@ -563,7 +565,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           {needsGit && <MenuItem id="refresh" testId="environment-refresh" label="Refresh Git status" icon={A.refreshGitStatus} disabled={loading} onSelect={refresh} />}
           <MenuSeparator />
           <MenuLabel>Open in right sidebar</MenuLabel>
-          {dockPanels(!!thread?.coordinator_project_id).map(({ id, label, icon }) =>
+          {dockPanels(!!thread?.coordinator_project_id, agentBrowser.enabled).map(({ id, label, icon }) =>
             <MenuItem key={id} id={id} label={label} icon={icon} onSelect={() => dock(id)} />)}
           <MenuItem id="browser" label="Browser" onSelect={() => { addBrowser(threadId); setDock(threadId, { open: true }) }} />
           <MenuItem id="terminal" label="Terminal" disabled={!live} onSelect={() => { setDock(threadId, { open: true }); void addTerminal(threadId) }} />

@@ -57,7 +57,6 @@ export type PalDetailTab = 'activity' | 'approvals' | 'identity' | 'computer'
 
 const SHIELD_GLYPH = glyph('shield-check')
 const COMPUTER_GLYPH = glyph('computer')
-const BROWSER_GLYPH = glyph('browser')
 
 const TAB_DEFS: readonly { id: PalDetailTab; label: string }[] = [
   { id: 'activity', label: 'Work' },
@@ -1501,7 +1500,7 @@ function MindTab({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 4: Device (Live Computer Use + Backlog Browser Use)                    */
+/* Tab 4: Device (Computer use and Browser use)                              */
 /* -------------------------------------------------------------------------- */
 
 function DeviceTab({ computerStatus }: { computerStatus: ComputerStatus | null }) {
@@ -1646,61 +1645,87 @@ function DeviceTab({ computerStatus }: { computerStatus: ComputerStatus | null }
         </div>
       </div>
 
-      {/* Browser Use Backlog Module (deliberately quieter recessed surface; honest Coming soon per R-26/R-38) */}
-      {/* TODO: Wire Browser use controls once native Koko browser automation lands from backlog. */}
-      <div
-        testId="pal-detail-browser-card"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          padding: 14,
-          gap: 10,
-          borderRadius: 11,
-          borderWidth: 1,
-          borderColor: ink(t, dark ? 0.08 : 0.08),
-          backgroundColor: ink(t, dark ? 0.025 : 0.02),
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-            <Icon source={BROWSER_GLYPH} size={16} color={t.textSecondary} />
-            <Label color={t.text} size={13.5} lineHeight={18} weight={600}>
+      <BrowserUseCard />
+    </div>
+  )
+}
+
+/** Browser use as the Device tab shows it: the switch, and the sites agents open without asking. */
+function BrowserUseCard() {
+  const t = useTheme()
+  const dark = t.variant === 'dark'
+  const { settings } = useSettings()
+  // A machine on an older Koko has no browser to turn on.
+  const browser = settings?.browser_use
+  if (!browser) return null
+  const { enabled } = browser
+  const allowed = browser.allowed_sites ?? []
+  const update = (patch: Partial<typeof browser>) => void updateSettings({ browser_use: { ...browser, ...latestSettings()?.browser_use, ...patch } })
+  const tint = !enabled ? t.textTertiary : dark ? '#40C977' : '#008A38'
+  return (
+    <div
+      testId="pal-detail-browser-card"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        borderRadius: 11,
+        borderWidth: 1,
+        borderColor: ink(t, dark ? 0.1 : 0.095),
+        backgroundColor: dark ? '#1C1C1D' : '#FFFFFF',
+        overflow: 'hidden',
+      }}
+    >
+      <div style={{ height: 2, backgroundColor: enabled ? tint : ink(t, dark ? 0.08 : 0.06) }} />
+      <div style={{ display: 'flex', flexDirection: 'column', padding: 14, gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flexGrow: 1 }}>
+            <Icon source={N.globe} size={16} color={enabled ? tint : t.textSecondary} />
+            <Label color={t.text} size={14} lineHeight={18} weight={600}>
               Browser use
             </Label>
-          </div>
-          <div
-            testId="pal-detail-browser-coming-soon"
-            style={{
-              paddingLeft: 7,
-              paddingRight: 7,
-              paddingTop: 2,
-              paddingBottom: 2,
-              borderRadius: 5,
-              backgroundColor: withAlpha(t.link, dark ? 0.14 : 0.11),
-              flexShrink: 0,
-            }}
-          >
-            <Label
-              color={dark ? t.link : t.text}
-              size={10.5}
-              lineHeight={14}
-              weight={600}
-              style={{ fontFamily: FONT_MONO }}
-            >
-              Coming soon
+            <Label color={tint} size={10} lineHeight={14} weight={600} style={{ fontFamily: FONT_MONO }}>
+              {enabled ? 'ON' : 'OFF'}
             </Label>
           </div>
+          <Switch
+            testId="pal-detail-browser-toggle"
+            aria-label="Enable browser use"
+            checked={enabled}
+            onCheckedChange={(checked) => update({ enabled: checked })}
+          />
         </div>
 
-        <Label color={t.textSecondary} size={12} lineHeight={17}>
-          Inspect open tabs, fill forms, and capture pages directly from your Pal. Currently on the Koko backlog.
+        <Label color={t.textSecondary} size={12.5} lineHeight={18}>
+          Open web pages, read them, and click and type in them, in a private browser for each chat.
         </Label>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 2 }}>
-          <Label color={t.textSecondary} size={11} lineHeight={15} style={{ fontFamily: FONT_MONO }}>
-            Tab reading · Form actions · Live capture
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <Label color={t.textTertiary} size={10.5} lineHeight={14} weight={600} style={{ fontFamily: FONT_MONO }}>
+            ALLOWED SITES
           </Label>
+          {allowed.length === 0 ? (
+            <Label color={t.textSecondary} size={12} lineHeight={16}>
+              None yet. Choose “Always allow” when a Pal asks to open a site.
+            </Label>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {allowed.map((site) => (
+                <TokenChip
+                  key={site}
+                  testId={`pal-detail-allowed-site-${site}`}
+                  removeLabel={`Stop allowing ${site}`}
+                  onRemove={() => update({ allowed_sites: allowed.filter((item) => item !== site) })}
+                >
+                  {site}
+                </TokenChip>
+              ))}
+            </div>
+          )}
         </div>
+
+        <Button size="sm" variant="secondary" testId="pal-detail-open-browser-settings" onClick={() => openSettingsTab('browser')}>
+          Open Browser use settings
+        </Button>
       </div>
     </div>
   )

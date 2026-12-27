@@ -14,6 +14,7 @@ export function tokenIcon(kind: InlineTokenKind, token: string): string {
     case 'skill': return G.skill
     case 'plugin': return G.plugin
     case 'computer': return G.laptop
+    case 'browser': return T.globe
     case 'thread': return G.message
     case 'pull': return G.pullRequest
     case 'project': case 'folder': return G.folder

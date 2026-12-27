@@ -50,6 +50,8 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
 import { leftSource } from '../drag/leave.ts'
 import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabContext, TabSlot, trackTabDrag } from './reorder.tsx'
+import { AgentBrowserPanel } from '../agentBrowser/Panel.tsx'
+import { useAgentBrowser } from '../agentBrowser/store.ts'
 import { chooseTab, closeTab, dirtyDockBuffer, dockBufferKey, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
 import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -78,6 +80,7 @@ const PANELS: { id: DockTab; label: string; icon: string; motion: IconMotion; wi
   { id: 'review', label: 'Review', icon: A.panelReview, motion: 'panelReview', width: 96 },
   { id: 'links', label: 'PRs & issues', icon: A.panelLinks, motion: 'panelLinks', width: 128 },
   { id: 'devices', label: 'Devices', icon: deviceIcon, motion: 'panelDevices', width: 100 },
+  { id: 'agent-browser', label: 'Agent browser', icon: N.globe, motion: 'panelAgentBrowser', width: 132 },
   { id: 'artifacts', label: 'Artifacts', icon: A.panelArtifacts, motion: 'panelArtifacts', width: 110 },
   { id: 'explorer', label: 'Explorer', icon: A.panelExplorer, motion: 'panelExplorer', width: 110 },
   { id: 'notes', label: 'Notes', icon: A.panelNotes, motion: 'panelNotes', width: 96 },
@@ -86,8 +89,8 @@ const PANELS: { id: DockTab; label: string; icon: string; motion: IconMotion; wi
 
 /** Panels that exist only on a project's Coordinator thread. */
 const COORDINATOR_ONLY = new Set<DockTab | null>(['project', 'map'])
-const regularPanels = PANELS.filter(panel => !COORDINATOR_ONLY.has(panel.id))
-export const dockPanels = (coordinator: boolean) => coordinator ? PANELS : regularPanels
+/** `agentBrowser`: the chat's machine lets agents use a browser. */
+export const dockPanels = (coordinator: boolean, agentBrowser: boolean) => PANELS.filter(panel => (coordinator || !COORDINATOR_ONLY.has(panel.id)) && (agentBrowser || panel.id !== 'agent-browser'))
 
 export function Dock({ sidebarOpen }: { sidebarOpen: boolean }) {
   const t = useTheme()
@@ -182,7 +185,8 @@ function DockContent({ threadId, thread, width }: { threadId: string | null; thr
  * so they stay in step with the menu. A deliberate divergence from the desktop.
  */
 function NoPanels({ threadId, coordinator, instant }: { threadId: string; coordinator: boolean; instant: boolean }) {
-  const panels = dockPanels(coordinator)
+  const machine = useApp(s => s.selectedMachineId)
+  const panels = dockPanels(coordinator, useAgentBrowser(threadId, machine).enabled)
   return (
     <Empty testId="dock-empty" style={{ padding: 24 }}>
       <EmptyHeader play={!instant}>
@@ -202,6 +206,7 @@ function NoPanels({ threadId, coordinator, instant }: { threadId: string; coordi
 }
 
 function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
+  const machineId = useApp(s => s.selectedMachineId)
   const t = useTheme()
   const dock = useDock(thread.id)
   const tasks = useRuntimeTasks(thread.id)
@@ -224,6 +229,7 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
         {tab === 'agents' ? <Agents thread={thread} runtime={tasks} />
         : tab === 'links' ? <LinkedItems thread={thread} width={width} />
         : tab === 'devices' ? <DevicePanel threadId={thread.id} />
+        : tab === 'agent-browser' ? <AgentBrowserPanel thread={thread} machineId={machineId} />
         : tab === 'side' ? <StartSideChat thread={thread} />
         : sideId ? <SideThread ownerId={thread.id} targetId={sideId} />
         : tab === 'artifacts' ? <ArtifactsPane thread={thread} />
@@ -270,11 +276,12 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
   const { renderer } = useGpuix()
   const nodes = useRef(new Map<string, PublicInstance>())
   const strip = useRef<PublicInstance | null>(null)
-  const panels = dockPanels(coordinator)
+  const machine = useApp(s => s.selectedMachineId)
+  // An open panel keeps its tab when the setting goes off, so it can be closed.
+  const panels = dockPanels(coordinator, useAgentBrowser(threadId, machine).enabled || dock.tabs.includes('agent-browser'))
   const hasSide = dock.tabs.some(sideThreadId)
   const threads = useApp(s => hasSide ? s.threads : null)
   const children = useNav(s => hasSide ? s.children : null)
-  const machine = useApp(s => s.selectedMachineId)
   // Unseen finished/failed terminals carry a Done/Failed/Idle marker (#115).
   useSyncExternalStore(terminalAttention.subscribe, () => terminalAttention.version)
   const liveTabs = useMemo(() => dock.tabs.flatMap((id) => {
@@ -287,7 +294,7 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
     if (document) return [{ id, ...document, width: 120 }]
     const panel = panels.find(p => p.id === id)
     return panel ? [panel] : []
-  }).map(panel => dock.labels?.[panel.id] ? { ...panel, label: dock.labels[panel.id]! } : panel), [dock.tabs, dock.labels, coordinator, threads, children, machine])
+  }).map(panel => dock.labels?.[panel.id] ? { ...panel, label: dock.labels[panel.id]! } : panel), [dock.tabs, dock.labels, panels.length, coordinator, threads, children, machine])
   const tab = COORDINATOR_ONLY.has(dock.tab) && !coordinator ? liveTabs[0]?.id ?? null : dock.tab
   const widths = liveTabs.map((panel) => { const node = nodes.current.get(panel.id); return (node && renderer?.getElementBounds?.(node.id)?.width) || panel.width })
   setTabContext({ threadId, ids: liveTabs.map((p) => p.id), widths, icons: liveTabs.map((p) => p.icon), labels: liveTabs.map((p) => p.label), scroll: strip.current, row: strip.current })

@@ -20,7 +20,7 @@ import { Icon } from '../icons.tsx'
 import { FramePoller } from './poll.ts'
 import { A } from '../motion/actionGlyphs.ts'
 /** koko.css `.computer-live-view`: black backing, a 1px white-10% ring and the two-layer shadow. */
-const LIVE_CARD = { backgroundColor: '#000000', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 56, spreadRadius: -16, color: 'rgba(0,0,0,0.5)' } } as const
+export const LIVE_CARD = { backgroundColor: '#000000', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 56, spreadRadius: -16, color: 'rgba(0,0,0,0.5)' } } as const
 export function ComputerLiveView({ insetBottom = 0 }: { insetBottom?: number } = {}) {
   const id = useApp(s => s.selectedId)
   const machineId = useApp(s => s.selectedMachineId)
@@ -127,14 +127,14 @@ function FrameImage({ frame, current = false }: { frame: ComputerFrame; current?
 }
 
 /** `linear-gradient(to top, .66, .4 50%, transparent)` under `mask-image: linear-gradient(to top, black 50%, transparent)`, as four contiguous two-stop bands (top to bottom: 0, .1, .4, .53, .66). */
-function Scrim({ height }: { height: number }) {
+export function Scrim({ height }: { height: number }) {
   const stops = [0, 0.1, 0.4, 0.53, 0.66], band = height / 4
   return <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height, display: 'flex', flexDirection: 'column', borderBottomLeftRadius: 16, borderBottomRightRadius: 16, overflow: 'hidden', pointerEvents: 'none' }}>
     {[0, 1, 2, 3].map(i => <div key={i} style={{ height: band, flexShrink: 0, background: { type: 'linear-gradient', angle: 180, stops: [{ color: `rgba(0,0,0,${stops[i]})`, position: 0 }, { color: `rgba(0,0,0,${stops[i + 1]})`, position: 1 }] } }} />)}
   </div>
 }
 /** While the agent works, the leading verb shimmers; a finished step carries a check (desktop `ActionText`). */
-function Caption({ action, live }: { action: string; live: boolean }) {
+export function Caption({ action, live }: { action: string; live: boolean }) {
   const parts = actionParts(action), lead = Math.max(0, parts.findIndex(part => !part.subject))
   return <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 16 }}>
     {!live && <Icon source={N.check} size={12} color="#ffffff" />}

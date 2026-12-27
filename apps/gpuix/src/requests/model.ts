@@ -3,6 +3,7 @@
 // follow the visible order and Decline is always the last number.
 import { locationPaths, toolLine } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { basename } from '../shared/lib/format.ts'
+import { browserConsent, browserConsentCopy } from '../../../../packages/koko-client/src/browserTools.ts'
 import { computerConsent, connectorApproval, connectorApprovalResponse, notesTasksConsent, planReadOnce, record, string, array, type ConnectorApproval, type NotesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalDecision, ApprovalRequest, JsonValue } from '../../../../packages/koko-client/src/types.ts'
 
@@ -23,7 +24,7 @@ export interface RowSpec {
   action: RowAction
 }
 
-export type CardKind = 'command' | 'read' | 'edit' | 'plan' | 'connector' | 'computer' | 'notes' | 'grant'
+export type CardKind = 'command' | 'read' | 'edit' | 'plan' | 'connector' | 'computer' | 'browser' | 'notes' | 'grant'
 
 export interface DiffLine { kind: 'add' | 'del' | 'ctx'; text: string }
 export interface DiffSpec { path: string; added: number; removed: number; lines: DiffLine[] }
@@ -40,7 +41,7 @@ export type WellSpec =
 
 export interface CardModel {
   kind: CardKind
-  glyph: 'terminal' | 'file' | 'pencil' | 'trash' | 'move' | 'plan' | 'plug' | 'laptop' | 'task' | 'note' | 'shield'
+  glyph: 'terminal' | 'file' | 'pencil' | 'trash' | 'move' | 'plan' | 'plug' | 'laptop' | 'globe' | 'task' | 'note' | 'shield'
   title: string
   /** The line under the title, aligned with the title text. */
   meta?: string
@@ -301,6 +302,14 @@ export function approvalCard(approval: ApprovalRequest, provider: string | undef
       meta: computer.foreground ? `${computer.app} comes to the front while the agent works. Avoid typing until it finishes.` : 'It works in the background. Your cursor and keyboard stay yours.',
     }
   }
+  const browser = browserConsent(approval)
+  if (browser) {
+    const copy = browserConsentCopy(browser)
+    return {
+      kind: 'browser', glyph: 'globe', agent, well: null, chip: { label: 'Browser' }, title: copy.title, meta: copy.meta,
+      rows: copy.choices.map((choice) => choice.id === 'deny' ? { ...deniedRow(agent), ...(browser.ask === 'hand_over' ? { label: [text(choice.label)] } : {}) } : decide(choice.id, [text(choice.label)], choice.decision)),
+    }
+  }
   const notes = notesTasksConsent(approval)
   if (notes) {
     return {
@@ -406,15 +415,15 @@ export const stepHighlight = (current: number, dir: 1 | -1, count: number): numb
 /** The keys a card with `count` rows answers to ("1–3"), for the hint line. */
 export const digitRange = (count: number): string => (count > 1 ? `1–${count}` : '1')
 
-/** Harnesses whose driver drops a deny's `reason`, so the note goes as a follow-up message instead. Claude's driver forwards it as the deny `message`, and the daemon's own cards (computer use, notes and tasks) read it. */
+/** Harnesses whose driver drops a deny's `reason`, so the note goes as a follow-up message instead. Claude's driver forwards it as the deny `message`, and the daemon's own cards (computer and browser use, notes and tasks) read it. */
 export function forwardsDeclineReason(approval: ApprovalRequest, provider: string | undefined): boolean {
-  if (computerConsent(approval) || notesTasksConsent(approval)) return true
+  if (computerConsent(approval) || browserConsent(approval) || notesTasksConsent(approval)) return true
   return provider === 'claude-code'
 }
 
-/** How long a card ignores answers after it appears (#219): computer use consent hands over the cursor, so a click meant for something else, landing as the card shows up, must not approve it. The daemon enforces the same floor and refuses an early answer. */
+/** How long a card ignores answers after it appears (#219): computer and browser use consent let an agent act, so a click meant for something else, landing as the card shows up, must not approve it. The daemon enforces the same floor and refuses an early answer. */
 export const COMPUTER_ANSWER_FLOOR_MS = 750
 
 export function answerFloorMs(approval: ApprovalRequest): number {
-  return computerConsent(approval) ? COMPUTER_ANSWER_FLOOR_MS : 0
+  return computerConsent(approval) || browserConsent(approval) ? COMPUTER_ANSWER_FLOOR_MS : 0
 }

@@ -165,6 +165,15 @@ describe('the rows of each card, in key order', () => {
     expect(background?.rows[2]!.action).toEqual({ kind: 'decide', decision: { decision: 'submit', response: { scope: 'always' } } })
     expect(rowLabels(approvalCard(request('koko_computer_use', { app: 'Safari', mode: 'foreground' }), 'claude-code'))).toHaveLength(3)
   })
+  test('browser use: a site can be always allowed, a step cannot, and declining a hand-over is a plain no', () => {
+    const site = approvalCard(request('koko_browser_use', { ask: 'site', site: 'example.com' }), 'claude-code')
+    expect(site?.title).toBe('Let this chat open example.com?')
+    expect(rowLabels(site)).toEqual(['Allow for this turn', 'Allow in this chat', 'Always allow example.com', 'Decline and tell Claude what to do instead'])
+    expect(site?.rows[2]!.action).toEqual({ kind: 'decide', decision: { decision: 'submit', response: { scope: 'always' } } })
+    const step = approvalCard(request('koko_browser_use', { ask: 'act', site: 'example.com', action: 'Press “Delete”' }), 'claude-code')
+    expect(rowLabels(step)).toEqual(['Allow once', 'Allow on this site in this chat', 'Decline and tell Claude what to do instead'])
+    expect(rowLabels(approvalCard(request('koko_browser_use', { ask: 'hand_over', action: 'Sign in' }), 'codex'))).toEqual(['Take control', 'Not now'])
+  })
   test('a note or task change: once, this thread, decline', () => {
     const card = approvalCard(request('koko_notes_tasks', { action: 'create_task', title: 'T', criteria: 2 }, [], 'Create the task “T”'), 'claude-code')
     expect(card?.title).toBe('Create the task “T”?')
@@ -184,6 +193,7 @@ describe('the rows of each card, in key order', () => {
 describe('answer floor', () => {
   test('computer use cards ignore answers for 750 ms; other cards answer at once', () => {
     expect(answerFloorMs(request('koko_computer_use', { app: 'Safari', mode: 'foreground' }))).toBe(750)
+    expect(answerFloorMs(request('koko_browser_use', { ask: 'site', site: 'example.com' }))).toBe(750)
     expect(answerFloorMs(request('Bash', {}))).toBe(0)
     expect(answerFloorMs(request('koko_notes_tasks', { action: 'create_note' }))).toBe(0)
   })
@@ -207,6 +217,7 @@ describe('decline reason', () => {
     expect(forwardsDeclineReason(request('Bash', {}), 'claude-code')).toBe(true)
     expect(forwardsDeclineReason(request('shell', {}), 'codex')).toBe(false)
     expect(forwardsDeclineReason(request('koko_computer_use', { app: 'x' }), 'codex')).toBe(true)
+    expect(forwardsDeclineReason(request('koko_browser_use', { ask: 'site', site: 'x.com' }), 'codex')).toBe(true)
     expect(forwardsDeclineReason(request('koko_notes_tasks', { action: 'create_note' }), 'codex')).toBe(true)
   })
 })

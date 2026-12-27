@@ -9,7 +9,7 @@ import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText 
 
 export type SettingsTabId =
   | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'memory' | 'agents' | 'accounts' | 'integrations' | 'tools'
-  | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
+  | 'skills' | 'plugins' | 'projects' | 'computer' | 'browser' | 'machines' | 'devices'
   | 'background' | 'storage' | 'about'
 
 export interface SettingsSectionEntry {
@@ -92,6 +92,9 @@ export const SETTINGS_SECTIONS = [
   section('computer-access', 'computer', 'Access', 'cursor keyboard agent cursor ask first apps allowed without asking permission'),
   section('computer-setup', 'computer', 'Setup', 'driver accessibility screen recording display session install cuadriver agent-desktop'),
   section('app-notes', 'computer', 'App notes', 'notes per app computer use'),
+  // Browser use
+  section('browser-access', 'browser', 'Access', 'agents browser web pages chrome permission'),
+  section('browser-sites', 'browser', 'Sites', 'allowed blocked websites domains'),
   // Machines
   section('your-network', 'machines', 'Your network', 'network tailscale tailnet find each other keep network data check doctor reachable'),
   section('saved-machines', 'machines', 'Saved machines', 'saved remote machines remove'),
@@ -208,6 +211,11 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('setup-again', 'about', 'about-app', 'Setup Again', 'onboarding welcome walkthrough restart setup first run'),
   control('clean-on-settle', 'projects', 'project-settle', 'Clean build output when it settles', 'clean build output settle settled target node_modules folders disk space'),
   control('prewarm-new-chats', 'background', 'background', 'Prewarm new chats', 'prewarm first turn draft warm start session composing faster send'),
+  control('browser-enabled', 'browser', 'browser-access', 'Let agents use a browser', 'web browsing open pages click type'),
+  control('browser-install', 'browser', 'browser-access', 'Browser', 'chrome for testing headless download install version'),
+  control('browser-asks', 'browser', 'browser-access', 'When agents ask first', 'browser permission approve sign in payment'),
+  control('browser-allowed', 'browser', 'browser-sites', 'Sites allowed without asking', 'always allow website domain'),
+  control('browser-blocked', 'browser', 'browser-sites', 'Blocked sites', 'block website domain never'),
 ]
 
 export type SettingsControlId = typeof SETTINGS_CONTROLS[number]['id']
