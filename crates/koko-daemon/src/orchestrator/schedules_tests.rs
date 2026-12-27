@@ -2167,7 +2167,8 @@ mod schedule_tests {
         let before = Utc::now();
         let seen = t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: schedule.id }).unwrap();
         let cleanup_at = seen.cleanup_at.expect("marking it seen anchors the cleanup date");
-        assert!(cleanup_at >= before + chrono::Duration::days(7) && cleanup_at <= Utc::now() + chrono::Duration::days(7));
+        // Stored timestamps keep second precision, so allow the truncation.
+        assert!(cleanup_at >= before + chrono::Duration::days(7) - chrono::Duration::seconds(1) && cleanup_at <= Utc::now() + chrono::Duration::days(7));
         assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().cleanup_at, Some(cleanup_at));
     }
 
