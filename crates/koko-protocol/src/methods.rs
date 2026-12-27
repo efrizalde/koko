@@ -3183,7 +3183,17 @@ pub struct ThreadsAnswerParams {
 }
 method!(ThreadsAnswer, "threads.answer", Some(Scope::OrchestrationOperate), ThreadsAnswerParams, Empty);
 method!(ThreadsCompact, "threads.compact", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadsSendResult);
-method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Empty);
+/// `threads.interrupt`: stop the running turn. `seen_through` is the newest event sequence the
+/// sender's view of the thread holds. A stop whose view predates the thread's latest session clear
+/// was meant for a round that is gone (#869): the daemon refuses it before interrupting anything or
+/// touching the queue. Without it (older clients, or a sender with no view) a stop acts as before.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsStopParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_through: Option<EventSeq>,
+}
+method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsStopParams, Empty);
 // `/clear`: close the thread's agent and start its next turn in a fresh provider session (same harness, account,
 // model, effort and mode). The transcript stays, with a `SessionCleared` divider. Refused while a turn runs.
 // Daemons that have it list `session.clear.v1` in `daemon.info` features.

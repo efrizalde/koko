@@ -1022,6 +1022,9 @@ struct DaemonApproval {
     consumed_by: Option<Uuid>,
 }
 
+/// Meta key prefix holding the sequence of a thread's newest `SessionCleared` event (#869).
+const LAST_CLEAR_PREFIX: &str = "last_clear_seq:";
+
 /// How an answer to a request landed. Two surfaces can answer the same
 /// card at nearly the same time: exactly one settles it, and the other is
 /// told it was already settled, with nothing changed by its answer.
@@ -2647,6 +2650,13 @@ impl Orchestrator {
                 | EventPayload::RuntimeTaskCompleted { .. }
         ) {
             self.inner.queue_wakeup.notify_one();
+        }
+        // The newest session clear, so a stop sent from a view older than it is refused (#869,
+        // `stop_is_stale`). Clients see the same event at the same sequence.
+        if matches!(ev.payload, EventPayload::SessionCleared { .. })
+            && let Err(error) = self.inner.store.meta_set(&format!("{LAST_CLEAR_PREFIX}{thread_id}"), &ev.seq.to_string())
+        {
+            tracing::warn!(%thread_id, %error, "could not record the session clear for stale stops");
         }
         // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
         if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
@@ -5927,6 +5937,21 @@ impl Orchestrator {
 
     /// Stop a thread's turn and everything it delegated (user Stop, Lineage Stop).
     /// `cause` names who asked, for `daemon.log`.
+    /// Whether a stop sent from a view of the thread that held events up to `seen_through` was meant for
+    /// a round a session clear has since ended (#869): the thread's newest clear came after everything the
+    /// sender saw. A stop sent with no view (`None`) is never stale. A thread cleared before this was
+    /// recorded has no record and reads as never cleared, which keeps today's behavior.
+    pub fn stop_is_stale(&self, thread_id: ThreadId, seen_through: Option<koko_protocol::EventSeq>) -> Result<bool> {
+        let Some(seen) = seen_through else { return Ok(false) };
+        let cleared = self
+            .inner
+            .store
+            .meta_get(&format!("{LAST_CLEAR_PREFIX}{thread_id}"))?
+            .and_then(|value| value.parse::<koko_protocol::EventSeq>().ok())
+            .unwrap_or(0);
+        Ok(cleared > seen)
+    }
+
     pub async fn stop_thread(&self, thread_id: ThreadId, cause: &str) -> Result<()> {
         tracing::info!(%thread_id, cause, "stopping the thread and its delegated agents");
         // A thread waiting for a limit to reset has nothing running: Stop ends the wait.
@@ -18713,6 +18738,7 @@ for line in sys.stdin:
     }
 
     include!("orchestrator/antigravity_tests.rs");
+    include!("orchestrator/stale_stop_tests.rs");
     include!("orchestrator/model_catalog_tests.rs");
     include!("orchestrator/acp_agent_tests.rs");
     include!("orchestrator/delegation_tests.rs");
