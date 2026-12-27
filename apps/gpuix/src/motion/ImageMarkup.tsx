@@ -141,9 +141,12 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
       toast.error('Unable to copy the marked region', { description: 'Copy the marked image instead, or check clipboard permissions.' })
     } finally { setCopying(false) }
   }
+  // Wrap inside the preview bar's width: with Copy region and Attach region the
+  // row is wider than the bar (720 at most), and a plain row clipped both ends
+  // on narrow windows. Wrapping keeps every label whole and one control per action.
   return <div testId="image-markup-tools" style={{
-    display: 'flex', alignItems: 'center', gap: 4, padding: 6, borderRadius: 14,
-    borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover,
+    display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 4, padding: 6, borderRadius: 14,
+    maxWidth: '100%', borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover,
   }}>
     {TOOLS.map(({ kind, label, icon }) => <ToolButton key={kind}
       label={kind === 'crop' && !props.marks.length ? 'Crop frame, add a mark first' : label} testId={`image-markup-${kind}`}
@@ -174,10 +177,12 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
     {props.canDelete && <ToolButton label="Delete mark" testId="image-markup-delete" onClick={props.onDelete}>
       <Icon source={TRASH} size={14} color={t.iconSecondary} />
     </ToolButton>}
-    {props.marks.length > 0 && <Button variant="ghost" size="sm" testId="image-markup-copy-region" busy={copying}
-      onClick={() => void copyRegion()}>Copy region</Button>}
-    {props.marks.length > 0 && props.onAttach && <Button variant="ghost" size="sm" testId="image-markup-attach-region" busy={attaching}
-      onClick={() => void attachRegion()}>Attach region</Button>}
+    {props.marks.length > 0 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      <Button variant="ghost" size="sm" testId="image-markup-copy-region" busy={copying}
+        onClick={() => void copyRegion()}>Copy region</Button>
+      {props.onAttach && <Button variant="ghost" size="sm" testId="image-markup-attach-region" busy={attaching}
+        onClick={() => void attachRegion()}>Attach region</Button>}
+    </div>}
   </div>
 }
 
