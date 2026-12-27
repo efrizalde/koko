@@ -3,7 +3,7 @@
 // the side-by-side layout, and word-level segments inside a paired line.
 // Everything reads the unified patch the daemon sent; nothing here
 // re-runs git.
-import { parseUnifiedDiff, type DiffLine } from '../shared/lib/diff.ts'
+import { parseUnifiedDiff, type DiffHunk, type DiffLine } from '../shared/lib/diff.ts'
 
 const squeeze = (text: string) => text.replace(/\s+/g, '')
 
@@ -145,6 +145,33 @@ export function hunkPatch(patch: string, hunkIndex: number): string | null {
     i = j - 1
   }
   return null
+}
+
+/** A picked line range, numbered on one side like a line comment. */
+export interface PickedRange {
+  side: 'new' | 'old'
+  startLine: number
+  endLine: number
+}
+
+/**
+ * The rows a pick covers, as `hunk:line` keys for the highlight. The span
+ * runs from the first picked row to the last inside each hunk, so changed
+ * lines between the ends that ride along in `lineRangePatch` read as picked
+ * too. A pick across hunks highlights each hunk's part; staging refuses it.
+ */
+export function pickedRows(hunks: readonly DiffHunk[], pick: PickedRange): Set<string> {
+  const lo = Math.min(pick.startLine, pick.endLine)
+  const hi = Math.max(pick.startLine, pick.endLine)
+  const rows = new Set<string>()
+  hunks.forEach((hunk, hiIndex) => {
+    const picked = hunk.lines
+      .map((line, index) => ({ index, no: pick.side === 'new' ? line.newNo : line.oldNo }))
+      .filter((line) => line.no !== null && line.no >= lo && line.no <= hi)
+    if (!picked.length) return
+    for (let index = picked[0]!.index; index <= picked.at(-1)!.index; index++) rows.add(`${hiIndex}:${index}`)
+  })
+  return rows
 }
 
 export type LineRangeVerdict =

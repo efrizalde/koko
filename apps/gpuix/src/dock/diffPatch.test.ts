@@ -2,7 +2,7 @@
 // content lines only, split rows pair removals with additions, and word
 // segments pick out the changed tokens inside a paired line.
 import { expect, test } from 'bun:test'
-import { diffViewport, findInPatch, findInVisiblePatches, hunkPatch, hideWhitespaceOnly, hunkWordSegments, lineRangePatch, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
+import { diffViewport, findInPatch, findInVisiblePatches, hunkPatch, hideWhitespaceOnly, hunkWordSegments, lineRangePatch, patchCopyVerdict, pickedRows, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -132,6 +132,26 @@ test('a line range stages only its changed lines, the rest reads as context', ()
   // A context-only range and a range the diff does not show are refused.
   expect(lineRangePatch(patch, 'new', 1, 1).ok).toBe(false)
   expect(lineRangePatch(patch, 'new', 40, 41).ok).toBe(false)
+})
+
+test('the picked rows span the lines between the pick ends', () => {
+  const hunks = parseUnifiedDiff(`diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,4 +1,4 @@
+ const a = 1
+-const b = 2
+-const c = 4
++const b = 3
++const c = 5
+ const d = 6
+`)[0]!.hunks
+  // One removed line picks only itself, not the unpicked removal beside it.
+  expect([...pickedRows(hunks, { side: 'old', startLine: 2, endLine: 2 })]).toEqual(['0:1'])
+  // A context-to-context pick covers the changed lines between its ends,
+  // which ride along when the range stages. Reversed ends read the same.
+  expect([...pickedRows(hunks, { side: 'new', startLine: 4, endLine: 1 })]).toEqual(['0:0', '0:1', '0:2', '0:3', '0:4', '0:5'])
+  expect(pickedRows(hunks, { side: 'new', startLine: 40, endLine: 41 }).size).toBe(0)
 })
 
 test('a line range inside a larger block stages exactly the picked line', () => {

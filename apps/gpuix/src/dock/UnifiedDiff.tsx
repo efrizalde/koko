@@ -1,6 +1,8 @@
 // The unified diff body. At rest it is the native diff element (row
-// virtualization, its own horizontal scroller). With word-level changes
-// on (#302) the parsed patch renders directly instead, like the split
+// virtualization, its own horizontal scroller). A picked line range also
+// renders the parsed rows, because the native element cannot mark the pick.
+// With word-level changes on (#302) the parsed patch renders directly
+// instead, like the split
 // layout, so paired lines can pick out their changed words; the native
 // element's wordDiff stays omitted (see `native/diff.ts`). The word body
 // keeps the same contract: both line-number gutters, markers, a row
@@ -13,7 +15,7 @@ import { FONT_MONO, MONO_ADVANCE, over, type Theme } from '../theme.ts'
 import { parseUnifiedDiff, type DiffLine } from '../shared/lib/diff.ts'
 import { alpha } from '../transcript/kit.tsx'
 import { Label } from '../ui.tsx'
-import { diffViewport, hunkWordSegments } from './diffPatch.ts'
+import { diffViewport, hunkWordSegments, pickedRows, type PickedRange } from './diffPatch.ts'
 import { useAutoHideScrollbar } from './autoHideScrollbar.ts'
 import { WordDiffText } from './WordDiff.tsx'
 import type { DiffSettings } from './diffSettings.ts'
@@ -21,13 +23,15 @@ import type { DiffSettings } from './diffSettings.ts'
 const SIZE = 13
 const ROW_CAP = 600
 
-export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pickLine, t, viewportWidth, glass = false, bounded: boundedOverride, testId, hunkAction }: {
+export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pick, pickLine, t, viewportWidth, glass = false, bounded: boundedOverride, testId, hunkAction }: {
   viewportWidth: number
   path: string
   patch: string
   palette?: DiffSettings['palette']
   /** Pick out changed words inside paired lines (#302). */
   wordDiff?: boolean
+  /** The picked line range, highlighted in the body (#109). The native element has no selected-range prop, so a pick renders the parsed rows instead. */
+  pick?: PickedRange | null
   pickLine: (side: 'new' | 'old', line: number) => void
   t: Theme
   glass?: boolean
@@ -47,7 +51,7 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
   // converts vertical wheel ticks to horizontal movement on wide patches.
   // Reserve space for the two line-number gutters, marker and row padding.
   const minWidth = Math.ceil(columns * SIZE * MONO_ADVANCE) + 140
-  if (wordDiff) return <WordUnifiedDiff path={path} patch={patch} palette={palette} pickLine={pickLine} t={t} viewportWidth={viewportWidth} minWidth={minWidth} hunkAction={hunkAction} />
+  if (wordDiff || pick) return <WordUnifiedDiff path={path} patch={patch} palette={palette} wordDiff={wordDiff} pick={pick} bounded={bounded} pickLine={pickLine} t={t} viewportWidth={viewportWidth} minWidth={minWidth} hunkAction={hunkAction} />
   return <div
     onScrollChange={scrollbar.onScroll}
     onMouseEnter={scrollbar.onMouseEnter}
@@ -64,10 +68,13 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
   </div>
 })
 
-const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pickLine, t, viewportWidth, minWidth, hunkAction }: {
+const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, wordDiff = false, pick, bounded = false, pickLine, t, viewportWidth, minWidth, hunkAction }: {
   path: string
   patch: string
   palette?: DiffSettings['palette']
+  wordDiff?: boolean
+  pick?: PickedRange | null
+  bounded?: boolean
   pickLine: (side: 'new' | 'old', line: number) => void
   t: Theme
   viewportWidth: number
@@ -81,17 +88,22 @@ const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pi
   const del = palette === 'colorblind' ? '#D55E00' : t.red
   if (!file) return <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>
   const totalRows = file.hunks.reduce((n, hunk) => n + hunk.lines.length, 0)
+  const picked = pick ? pickedRows(file.hunks, pick) : null
   let budget = expanded ? Number.POSITIVE_INFINITY : ROW_CAP
-  const row = (line: DiffLine, segments: ReturnType<typeof hunkWordSegments>) => {
-    const bg = line.kind === 'add' ? over(alpha(add, 0.08), t.v('--background')) : line.kind === 'del' ? over(alpha(del, 0.08), t.v('--background')) : undefined
+  const row = (line: DiffLine, segments: ReturnType<typeof hunkWordSegments>, isPicked: boolean) => {
+    const base = line.kind === 'add' ? over(alpha(add, 0.08), t.v('--background')) : line.kind === 'del' ? over(alpha(del, 0.08), t.v('--background')) : t.v('--background')
+    // The pick reads over the add or delete tint, with an accent bar and
+    // accent line numbers, so a picked row never matches its neighbour.
+    const bg = isPicked ? over(alpha(t.link, 0.32), base) : base === t.v('--background') ? undefined : base
     const lineSegments = segments.get(line)
     return (
       <div
+        testId={isPicked ? `picked-line-${line.oldNo ?? ''}-${line.newNo ?? ''}` : undefined}
         onClick={() => { if (line.newNo) pickLine('new', line.newNo); else if (line.oldNo) pickLine('old', line.oldNo) }}
-        style={{ display: 'flex', minWidth: 0, backgroundColor: bg, cursor: 'pointer' }}
+        style={{ display: 'flex', minWidth: 0, backgroundColor: bg, borderLeftWidth: 3, borderColor: isPicked ? t.link : 'transparent', cursor: 'pointer' }}
       >
-        <Label color={t.textTertiary} size={11} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line.oldNo ?? ''}</Label>
-        <Label color={t.textTertiary} size={11} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line.newNo ?? ''}</Label>
+        <Label color={isPicked ? t.link : t.textTertiary} size={11} weight={isPicked ? 600 : undefined} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line.oldNo ?? ''}</Label>
+        <Label color={isPicked ? t.link : t.textTertiary} size={11} weight={isPicked ? 600 : undefined} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line.newNo ?? ''}</Label>
         <Label color={line.kind === 'add' ? add : line.kind === 'del' ? del : t.textTertiary} size={12} style={{ width: 12, flexShrink: 0 }}>{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}</Label>
         <div style={{ flexGrow: 1, minWidth: 0, overflow: 'hidden' }}>
           {lineSegments
@@ -106,21 +118,21 @@ const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pi
       onScrollChange={scrollbar.onScroll}
       onMouseEnter={scrollbar.onMouseEnter}
       onMouseLeave={scrollbar.onMouseLeave}
-      style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: scrollbar.scrollbarColor, scrollbarWidth: scrollbar.scrollbarWidth }}
+      style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', ...(bounded ? { height: 360, overflowY: 'scroll' } : {}), scrollbarColor: scrollbar.scrollbarColor, scrollbarWidth: scrollbar.scrollbarWidth }}
     >
       <div testId={`dock-word-diff-${path}`} style={{ display: 'flex', flexDirection: 'column', width: Math.max(viewportWidth, minWidth), flexShrink: 0 }}>
         {file.hunks.map((hunk, hi) => {
           const shown = hunk.lines.slice(0, Math.max(0, budget))
           budget -= shown.length
           if (!shown.length) return null
-          const segments = hunkWordSegments(hunk.lines)
+          const segments = wordDiff ? hunkWordSegments(hunk.lines) : new Map()
           return (
             <div key={hi} style={{ display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 8, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary') }}>
               <Label color={t.textTertiary} size={11} style={{ flexGrow: 1, paddingTop: 3, paddingBottom: 3 }}>{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${hunk.header ? ` ${hunk.header}` : ''}`}</Label>
               {hunkAction?.(hi)}
             </div>
-              {shown.map((line, li) => <div key={li}>{row(line, segments)}</div>)}
+              {shown.map((line, li) => <div key={li}>{row(line, segments, !!picked?.has(`${hi}:${li}`))}</div>)}
             </div>
           )
         })}
