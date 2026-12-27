@@ -79,41 +79,81 @@ const mounted = new Map<string, Set<string>>()
 const listeners = new Set<() => void>()
 const emit = () => { for (const listener of listeners) listener() }
 
-/** Move queued lines to the identity a thread continues under. Delivered lines
- * are finished and never repeat under the new identity. */
-export function rekeyPasteSpoken(from: string, to: string): void {
-  if (from === to || !queue.some((entry) => entry.identity === from)) return
+/** Confirmed-move aliases, oldest first and capped: an upload that settles
+ * after its thread moved offers its line under the departed identity, and the
+ * alias routes it to the continued thread instead of stranding it. The cap
+ * keeps a long session from remembering every move forever. */
+const ALIAS_LIMIT = 32
+const aliases = new Map<string, string>()
+
+function resolvePasteSpoken(identity: string): string {
+  let current = identity
+  const seen = new Set<string>()
+  while (aliases.has(current) && !seen.has(current)) {
+    seen.add(current)
+    current = aliases.get(current)!
+  }
+  return current
+}
+
+function rememberAlias(from: string, to: string): void {
+  if (from === to) return
+  aliases.delete(from)
+  aliases.set(from, to)
+  while (aliases.size > ALIAS_LIMIT) aliases.delete(aliases.keys().next().value!)
+}
+
+function moveQueue(from: string, to: string): boolean {
+  if (from === to || !queue.some((entry) => entry.identity === from)) return false
   queue = queue.flatMap((entry) => entry.identity !== from
     ? [entry]
     : entry.delivered ? [] : [{ ...entry, identity: to, claimedBy: null }])
-  emit()
+  return true
+}
+
+/** Move queued lines to the identity a thread continues under, and remember
+ * the alias even when the queue is empty, so a line offered later under the
+ * departed identity still lands on the continued thread. Delivered lines are
+ * finished and never repeat under the new identity. */
+export function rekeyPasteSpoken(from: string, to: string): void {
+  const source = resolvePasteSpoken(from)
+  const target = resolvePasteSpoken(to)
+  if (source === target && from === target) return
+  rememberAlias(from, target)
+  if (source !== from) rememberAlias(source, target)
+  const moved = moveQueue(from, target)
+  const movedSource = source !== from && moveQueue(source, target)
+  if (moved || movedSource) emit()
 }
 
 /** A thread remounting under a new machine after a move takes its queued lines
  * with it, but only when no announcer is left under the old machine and the new
  * identity has no queue of its own. Identical ids mounted on both machines at
  * once are separate threads and never steal each other's lines. */
-function migratePasteSpoken(identity: string): void {
+function migratePasteSpoken(identity: string): boolean {
   const target = threadIdentity(identity)
-  if (!target || queue.some((entry) => entry.identity === identity)) return
+  if (!target || queue.some((entry) => entry.identity === identity)) return false
   const candidates = queue.filter((entry) => {
     const source = threadIdentity(entry.identity)
     return source?.threadId === target.threadId && source.machineId !== target.machineId && !mounted.get(entry.identity)?.size
   })
   const newest = candidates.at(-1)
-  if (newest) rekeyPasteSpoken(newest.identity, identity)
+  return newest ? moveQueue(newest.identity, identity) : false
 }
 
 /** Register a mounted announcer. Mounting a thread under a new machine first
- * migrates its queue, before the announcer can claim a line. */
+ * migrates its queue, before the announcer can claim a line. Leaving
+ * publishes, so a composer already mounted under the new machine wakes and
+ * inherits the queue once no announcer remains under the old one. */
 export function mountPasteSpoken(owner: string, identity: string): () => void {
-  migratePasteSpoken(identity)
+  if (migratePasteSpoken(identity)) emit()
   const owners = mounted.get(identity) ?? new Set<string>()
   owners.add(owner)
   mounted.set(identity, owners)
   return () => {
     owners.delete(owner)
     if (!owners.size) mounted.delete(identity)
+    emit()
   }
 }
 
@@ -122,18 +162,23 @@ export function subscribePasteSpoken(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-/** The oldest line waiting for this composer, claimed or not. */
+/** The oldest line waiting for this composer, claimed or not. Reading the
+ * head rechecks migration, so a composer mounted beside the old machine
+ * inherits the queue when the old announcer leaves, with no remount or press.
+ * Identical ids still mounted on both machines stay independent. */
 export function pasteSpokenHead(identity: string): PasteSpokenEntry | null {
+  migratePasteSpoken(identity)
   return queue.find((entry) => entry.identity === identity) ?? null
 }
 
 export function offerPasteSpoken(identity: string, event: PasteNoticeEvent): void {
-  queue = [...queue, { id: ++nextId, identity, line: pasteNoticeSpoken(event), claimedBy: null, delivered: false }]
+  queue = [...queue, { id: ++nextId, identity: resolvePasteSpoken(identity), line: pasteNoticeSpoken(event), claimedBy: null, delivered: false }]
   emit()
 }
 
 /** Claim the head line for one announcer. False when another announcer holds it. */
 export function claimPasteSpoken(id: number, owner: string): boolean {
+  for (const [identity, owners] of mounted) if (owners.has(owner)) migratePasteSpoken(identity)
   const entry = queue.find((candidate) => candidate.id === id)
   if (!entry || (entry.claimedBy && entry.claimedBy !== owner)) return false
   if (entry.claimedBy !== owner) {

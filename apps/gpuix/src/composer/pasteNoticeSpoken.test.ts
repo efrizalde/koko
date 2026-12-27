@@ -109,6 +109,82 @@ describe('paste spoken identity', () => {
     expect(pasteSpokenHead(after)?.line).toBe('Kept @pasted1 as a file.')
     drain(after, 'announcer-after')
   })
+
+  test('an upload settling after a confirmed move offers under the departed identity and lands on the continued thread', () => {
+    const before = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t6', threadId: 't6', machineId: 'machine-1' })
+    const after = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t7', threadId: 't7', machineId: 'machine-2' })
+    // The move confirms while the upload still runs, so the queue is empty at rekey.
+    rekeyPasteSpoken(before, after)
+    const settled = [
+      pasteUploadSettledSpoken({ ok: true, cancelled: false, kept: false, token: '@pasted1', bytes: 4096 })!,
+      pasteUploadSettledSpoken({ ok: true, cancelled: false, kept: true, token: '@pasted2', bytes: 4096 })!,
+      pasteUploadSettledSpoken({ ok: false, cancelled: false, kept: true, token: '@pasted3', bytes: 4096 })!,
+    ]
+    for (const event of settled) offerPasteSpoken(before, event)
+    expect(pasteSpokenHead(before)).toBeNull()
+    expect(drain(after, 'announcer-after').line).toBe('Large paste attached as @pasted1, 4 KB. Paste inline, keep the file, or remove it.')
+    expect(drain(after, 'announcer-after').line).toBe('Kept @pasted2 as a file.')
+    expect(drain(after, 'announcer-after').line).toBe('Pasted text is back inline.')
+    expect(pasteSpokenHead(after)).toBeNull()
+  })
+
+  test('a confirmed-move alias follows a second move and stays bounded', () => {
+    const first = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t10', threadId: 't10', machineId: 'machine-1' })
+    const second = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t11', threadId: 't11', machineId: 'machine-2' })
+    const third = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t12', threadId: 't12', machineId: 'machine-3' })
+    rekeyPasteSpoken(first, second)
+    rekeyPasteSpoken(second, third)
+    offerPasteSpoken(first, { kind: 'kept', token: '@pasted1' })
+    expect(pasteSpokenHead(first)).toBeNull()
+    expect(pasteSpokenHead(second)).toBeNull()
+    drain(third, 'announcer-third')
+
+    const oldest = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:bound0', threadId: 'bound0', machineId: 'machine-1' })
+    const oldestTarget = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:bound0-next', threadId: 'bound0-next', machineId: 'machine-2' })
+    rekeyPasteSpoken(oldest, oldestTarget)
+    for (let i = 1; i <= 32; i++) {
+      rekeyPasteSpoken(
+        pasteSpokenIdentity({ paneId: 'pane-a', draftKey: `thread:bound${i}`, threadId: `bound${i}`, machineId: 'machine-1' }),
+        pasteSpokenIdentity({ paneId: 'pane-a', draftKey: `thread:bound${i}-next`, threadId: `bound${i}-next`, machineId: 'machine-2' }),
+      )
+    }
+    offerPasteSpoken(oldest, { kind: 'kept', token: '@pasted1' })
+    expect(pasteSpokenHead(oldestTarget)).toBeNull()
+    drain(oldest, 'announcer-oldest')
+  })
+
+  test('a new-machine announcer beside the old one inherits when the old one leaves', () => {
+    const before = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t8', threadId: 't8', machineId: 'machine-1' })
+    const after = pasteSpokenIdentity({ paneId: 'pane-b', draftKey: 'thread:t8', threadId: 't8', machineId: 'machine-2' })
+    const leaveBefore = mountPasteSpoken('announcer-before', before)
+    offerPasteSpoken(before, { kind: 'kept', token: '@pasted1' })
+    const leaveAfter = mountPasteSpoken('announcer-after', after)
+    // Both mounted: identical ids stay independent, nothing is stolen.
+    expect(pasteSpokenHead(after)).toBeNull()
+    expect(pasteSpokenHead(before)?.line).toBe('Kept @pasted1 as a file.')
+    leaveBefore()
+    expect(drain(after, 'announcer-after').line).toBe('Kept @pasted1 as a file.')
+    expect(pasteSpokenHead(before)).toBeNull()
+    expect(pasteSpokenHead(after)).toBeNull()
+    leaveAfter()
+  })
+
+  test('claiming rechecks migration when the old announcer has left', () => {
+    const before = pasteSpokenIdentity({ paneId: 'pane-a', draftKey: 'thread:t9', threadId: 't9', machineId: 'machine-1' })
+    const after = pasteSpokenIdentity({ paneId: 'pane-b', draftKey: 'thread:t9', threadId: 't9', machineId: 'machine-2' })
+    const leaveBefore = mountPasteSpoken('announcer-before', before)
+    offerPasteSpoken(before, { kind: 'removed', token: '@pasted1' })
+    const head = pasteSpokenHead(before)!
+    const leaveAfter = mountPasteSpoken('announcer-after', after)
+    leaveBefore()
+    expect(claimPasteSpoken(head.id, 'announcer-after')).toBe(true)
+    expect(pasteSpokenHead(before)).toBeNull()
+    expect(pasteSpokenHead(after)?.claimedBy).toBe('announcer-after')
+    deliverPasteSpoken(head.id, 'announcer-after')
+    finishPasteSpoken(head.id, 'announcer-after')
+    expect(pasteSpokenHead(after)).toBeNull()
+    leaveAfter()
+  })
 })
 
 describe('keep during upload', () => {
