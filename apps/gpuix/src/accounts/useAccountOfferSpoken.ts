@@ -1,29 +1,48 @@
 // The spoken label for the account offer card (`accountOfferSpoken.ts`):
-// empty until the card is shown and the fill lands, empty while a dialog
-// or Settings hides it, and empty after answering. Hiding before the
-// fill keeps the line pending for the return; hiding after delivery
-// clears the label so the return stays silent.
+// empty until the card is shown and the fill lands. A filled line then
+// stays for the hold across answering, hiding behind a dialog or
+// Settings, the next offer, and updated words, and clears before the
+// next fill. Hiding before the fill keeps the line pending for the
+// return, and a delivered offer stays silent when it returns.
 import { useEffect, useState } from 'react'
-import { accountOfferSpokenDelay, deliverAccountOfferSpoken } from './accountOfferSpoken.ts'
+import {
+  ACCOUNT_OFFER_SPOKEN_HOLD_MS,
+  accountOfferSpokenDelay,
+  accountOfferSpokenHoldRemaining,
+  deliverAccountOfferSpoken,
+} from './accountOfferSpoken.ts'
 
 interface AccountOfferLabel { key: string; line: string }
 
 export function useAccountOfferSpoken(key: string, line: string, shown: boolean): string {
   const [label, setLabel] = useState<AccountOfferLabel | null>(null)
   useEffect(() => {
-    const delay = shown && key && line ? accountOfferSpokenDelay(key, line) : null
-    if (delay === null) {
-      setLabel(null)
-      return
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const clearLabel = (filled: AccountOfferLabel) => {
+      setLabel((current) => (current?.key === filled.key && current.line === filled.line ? null : current))
     }
-    // Clear a previous offer first: the next card can speak the same
-    // words, and an unchanged label would not announce again.
-    setLabel(null)
-    const timer = setTimeout(() => {
-      setLabel({ key, line })
-      deliverAccountOfferSpoken(key, line)
-    }, delay)
-    return () => clearTimeout(timer)
+    const hold = label ? accountOfferSpokenHoldRemaining() : 0
+    if (label && hold > 0) {
+      // The filled line keeps the live region until its hold ends,
+      // whatever the card does meanwhile.
+      timers.push(setTimeout(() => clearLabel(label), hold))
+    } else if (label) {
+      setLabel(null)
+    }
+    const delay = shown && key && line ? accountOfferSpokenDelay(key, line) : null
+    if (delay !== null) {
+      timers.push(setTimeout(() => {
+        const filled = { key, line }
+        const now = Date.now()
+        setLabel(filled)
+        deliverAccountOfferSpoken(key, line, now)
+        timers.push(setTimeout(() => clearLabel(filled), ACCOUNT_OFFER_SPOKEN_HOLD_MS))
+      }, delay))
+    }
+    return () => { for (const timer of timers) clearTimeout(timer) }
+    // The label is read as the filled line to retain, not a trigger:
+    // filling and clearing it must not reschedule the pending line.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, line, shown])
-  return shown && label?.key === key && label.line === line ? label.line : ''
+  return label?.line ?? ''
 }

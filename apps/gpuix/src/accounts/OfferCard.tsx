@@ -20,7 +20,7 @@ import { useApp } from '../state.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { AccountMarkStack } from '../usage/AccountMark.tsx'
 import { acceptOffer, answerOffer } from './actions.ts'
-import { accountOfferKey, accountOfferSpokenLine, answerAccountOfferSpoken } from './accountOfferSpoken.ts'
+import { accountOfferKey, accountOfferShownAccounts, accountOfferSpokenLine, answerAccountOfferSpoken } from './accountOfferSpoken.ts'
 import { nextCard, offerCopy, type Offer } from './offers.ts'
 import { useAccountOfferSpoken } from './useAccountOfferSpoken.ts'
 import { useAccountsEverywhere, useOffers, type UnifiedView } from './store.ts'
@@ -94,7 +94,7 @@ function Cards() {
     card && copy ? accountOfferSpokenLine({
       title: copy.title,
       body: copy.body,
-      accounts: accounts.map((account) => account.name).sort((a, b) => a.localeCompare(b)).slice(0, 3),
+      accounts: accountOfferShownAccounts(accounts.map((account) => account.name)),
       moreAccounts: Math.max(0, accounts.length - 3),
       choices: card.kind === 'migration_clash' ? [copy.alternative!, copy.action] : ['Never', 'Not now', copy.action],
     }) : '',
