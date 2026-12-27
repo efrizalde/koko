@@ -98,6 +98,8 @@ export interface MarkupToolbarProps {
   canDelete: boolean
   /** The region Copy region copies: the adjusted frame, or the auto frame. */
   crop: CropFrame | null
+  /** Present when the preview has a composer to attach to (#1662): Attach region adds the region to its draft. */
+  onAttach?: (image: { data: Uint8Array; mediaType: string; name: string }) => void
   onTool: (tool: MarkupTool) => void
   onColor: (color: string) => void
   onWidth: (width: number) => void
@@ -113,6 +115,21 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
   const t = useTheme()
   const renderer = useGpuixRequired()
   const [copying, setCopying] = useState(false)
+  const [attaching, setAttaching] = useState(false)
+  // The same region Copy region copies, joined to the draft as a paste would be, never sent. The crop note stays a
+  // toast, as for Copy region: the person decides whether the agent needs it.
+  const attachRegion = async () => {
+    const crop = props.crop
+    if (!crop || attaching || !props.onAttach) return
+    setAttaching(true)
+    try {
+      const data = await burnedImage(props.src, props.size, props.marks, crop)
+      props.onAttach({ data, mediaType: 'image/png', name: 'marked-region.png' })
+      toast('Marked region attached', { description: `Crop at x ${crop.x}, y ${crop.y} in the full image.` })
+    } catch {
+      toast.error('Unable to attach the marked region', { description: 'Copy the region and paste it into the composer instead.' })
+    } finally { setAttaching(false) }
+  }
   const copyRegion = async () => {
     const crop = props.crop
     if (!crop || copying) return
@@ -159,6 +176,8 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
     </ToolButton>}
     {props.marks.length > 0 && <Button variant="ghost" size="sm" testId="image-markup-copy-region" busy={copying}
       onClick={() => void copyRegion()}>Copy region</Button>}
+    {props.marks.length > 0 && props.onAttach && <Button variant="ghost" size="sm" testId="image-markup-attach-region" busy={attaching}
+      onClick={() => void attachRegion()}>Attach region</Button>}
   </div>
 }
 

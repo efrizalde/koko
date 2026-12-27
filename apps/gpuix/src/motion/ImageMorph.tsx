@@ -176,6 +176,9 @@ export interface ImageViewerProps {
   finalFocus?: () => void
   /** "Open in tab" (ADE-54): the image becomes a tab of the thread; the quick look closes. */
   onOpenInTab?: () => void
+  /** Attach region (#1662): hands the marked region to the pane's composer and returns what to focus once the
+   *  preview has closed. Absent when that pane shows no composer. */
+  onAttach?: (image: { data: Uint8Array; mediaType: string; name: string }) => () => void
   testId?: string
 }
 
@@ -183,7 +186,7 @@ export interface ImageViewerProps {
 const OPEN_TAB = glyph('square-arrow-expand-01')
 const MARK_UP = glyph('pen-01')
 
-export function ImageViewer({ src, label, gallery, from, source, onClose, finalFocus, onOpenInTab, testId = 'image-viewer' }: ImageViewerProps) {
+export function ImageViewer({ src, label, gallery, from, source, onClose, finalFocus, onOpenInTab, onAttach, testId = 'image-viewer' }: ImageViewerProps) {
   useEffect(() => {
     noteFullscreenLayer(true)
     return () => noteFullscreenLayer(false)
@@ -371,6 +374,7 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
         <MarkupToolbar src={src} size={size} marks={history.marks} tool={tool} color={ink} width={inkWidth} hidden={marksHidden}
           canUndo={history.past.length > 0} canRedo={history.future.length > 0}
           canDelete={selectedMark !== null} crop={region}
+          onAttach={onAttach ? (image) => { focus.current = onAttach(image); close(true) } : undefined}
           onTool={next => { setTool(next); if (next !== 'select') setSelectedMark(null) }} onColor={setInk} onWidth={setInkWidth}
           onUndo={() => { setSelectedMark(null); setCropFrame(null); setHistory(undoMark) }} onRedo={() => { setSelectedMark(null); setCropFrame(null); setHistory(redoMark) }}
           onHidden={setMarksHidden}
