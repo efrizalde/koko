@@ -22,9 +22,11 @@ export interface CardUi {
   error: string
   /** The clamped command, diff or plan shows in full. */
   expanded: boolean
+  /** When the computer-use answer floor lifts, claimed on first sight so leaving and returning keeps the elapsed time. */
+  answerableAt: number | null
 }
 
-const IDLE: CardUi = { highlight: 0, note: false, noteText: '', sending: null, sent: false, cancelling: false, cancelled: false, error: '', expanded: false }
+const IDLE: CardUi = { highlight: 0, note: false, noteText: '', sending: null, sent: false, cancelling: false, cancelled: false, error: '', expanded: false, answerableAt: null }
 const cards = new Map<string, CardUi>()
 const mounts = new Map<string, number>()
 const listeners = new Set<() => void>()
@@ -64,6 +66,18 @@ export function patchCardUi(id: string, patch: Partial<CardUi>) {
   cards.set(id, next)
   notify()
   pruneIdleCardUi()
+}
+
+/**
+ * Claim the answer floor on first sight and return what remains of it. The deadline is shared, so a second
+ * pane and a sole pane returning after switching away keep the elapsed time instead of restarting the floor.
+ */
+export function claimCardAnswerFloor(id: string, floorMs: number, now = Date.now()): number {
+  if (floorMs <= 0) return 0
+  const current = getCardUi(id).answerableAt
+  if (current !== null) return Math.max(0, current - now)
+  patchCardUi(id, { answerableAt: now + floorMs })
+  return floorMs
 }
 
 /**

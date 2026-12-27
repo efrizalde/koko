@@ -15,6 +15,7 @@ import {
   releaseApprovalSilence,
   releaseApprovalSpoken,
   resetApprovalSpoken,
+  retainApprovalSpoken,
   settleApprovalSpoken,
   silenceApprovalSpoken,
   syncApprovalExpanded,
@@ -295,6 +296,41 @@ test('a newer sending line supersedes an undelivered one', () => {
   expect(approvalHead('approval-a')?.text).toBe('Sending your choice: Decline.')
 })
 
+
+test('a landed send clears its undelivered busy line, so a decline return stays silent and locked', async () => {
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  offerApprovalBusy('approval-a', 2, 'Sending your choice: Decline.')
+  // Sole pane leaves before the busy line fills and the send lands while away.
+  releaseApprovalSpoken('approval-a', 'pane-a')
+  settleApprovalSpoken('approval-a')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')).toBeNull()
+  // Returning offers nothing: no stale busy line, no ask, no prompt, no failure.
+  offerApprovalBusy('approval-a', 2, 'Sending your choice: Decline.')
+  offerApprovalAsk('approval-a', 'ask', 'Run this command?')
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  offerApprovalError('approval-a', 'Unable to send your choice.')
+  expect(approvalHead('approval-a')).toBeNull()
+})
+
+test('bounded idle cleanup retains a mounted idle card, then evicts it after release', async () => {
+  const leave = retainApprovalSpoken('approval-mounted')
+  offerApprovalAsk('approval-mounted', 'ask', 'Mounted ask.')
+  claimApprovalSpoken('approval-mounted', 'pane-a')
+  deliverApprovalSpoken('approval-mounted', approvalHead('approval-mounted')!.id, 'pane-a')
+  await Bun.sleep(650)
+  for (let i = 0; i < 40; i++) syncApprovalHighlight(`approval-idle-${i}`, 0)
+  // Still mounted and idle: the claim survives, so the same ask never repeats.
+  offerApprovalAsk('approval-mounted', 'ask', 'Mounted ask.')
+  expect(approvalHead('approval-mounted')).toBeNull()
+  leave()
+  leave()
+  for (let i = 40; i < 80; i++) syncApprovalHighlight(`approval-idle-${i}`, 0)
+  offerApprovalAsk('approval-mounted', 'ask', 'Mounted ask.')
+  expect(approvalHead('approval-mounted')?.text).toBe('Mounted ask.')
+})
 
 test('the sole pane leaving and returning preserves ask, note, busy, and failure claims', async () => {
   offerApprovalAsk('approval-a', 'ask', 'Run this command?')

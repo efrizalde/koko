@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { claimCardCancel, claimCardSend, getCardUi, patchCardUi, resetCardUi, retainCardUi, settleCardCancel, settleCardSend } from './ui.ts'
+import { claimCardAnswerFloor, claimCardCancel, claimCardSend, getCardUi, patchCardUi, resetCardUi, retainCardUi, settleCardCancel, settleCardSend } from './ui.ts'
 
 afterEach(resetCardUi)
 
@@ -12,6 +12,21 @@ test('one synchronous send claim across panes, released by the failure patch', (
   expect(claimCardSend('approval-a', 0)).toBe(false)
   patchCardUi('approval-a', { sending: null, error: 'Unable to send your choice.' })
   expect(claimCardSend('approval-a', 2)).toBe(true)
+})
+
+test('the answer floor deadline is claimed once and keeps its elapsed time on return', () => {
+  const leave = retainCardUi('approval-floor')
+  expect(claimCardAnswerFloor('approval-floor', 750, 1_000)).toBe(750)
+  leave()
+  // Sole pane back 500ms later: only the remaining 250ms runs, never a fresh floor.
+  const leaveReturn = retainCardUi('approval-floor')
+  expect(claimCardAnswerFloor('approval-floor', 750, 1_500)).toBe(250)
+  expect(claimCardAnswerFloor('approval-floor', 750, 1_750)).toBe(0)
+  expect(claimCardAnswerFloor('approval-floor', 750, 9_000)).toBe(0)
+  expect(getCardUi('approval-floor').answerableAt).toBe(1_750)
+  leaveReturn()
+  expect(claimCardAnswerFloor('approval-no-floor', 0, 1_000)).toBe(0)
+  expect(getCardUi('approval-no-floor').answerableAt).toBeNull()
 })
 
 test('one shared cancel claim locks sends in both panes, failure releases, landed stays locked', () => {

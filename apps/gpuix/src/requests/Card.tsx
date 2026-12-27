@@ -498,7 +498,7 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
   const labelNode = <RowLabel parts={label} color={fg} weight={weight} code={highlighted ? k.c.acc(0.2) : k.chipBg} />
   return (
     <div
-      testId={testId} role={role} aria-checked={highlighted || checked} aria-label={label.map((p) => p.text).join('')} aria-keyshortcuts={n ? String(n) : undefined}
+      testId={testId} role={role} aria-checked={highlighted || checked} aria-disabled={disabled || undefined} aria-label={label.map((p) => p.text).join('')} aria-keyshortcuts={n ? String(n) : undefined}
       onClick={disabled || editing ? undefined : onClick}
       paintTransform={pressTransform(!disabled && !children && !editing, SCALE.tiny)}
       style={{

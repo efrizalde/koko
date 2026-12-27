@@ -10,6 +10,7 @@ import {
   claimApprovalSpoken,
   deliverApprovalSpoken,
   releaseApprovalSpoken,
+  retainApprovalSpoken,
   subscribeApprovalSpoken,
 } from './approvalSpoken.ts'
 
@@ -39,6 +40,8 @@ export function useApprovalSpoken(approvalId: string): string {
     // The snapshot re-runs this when another card claims, releases, or
     // delivers, so a remaining card picks the line up.
   }, [approvalId, headId, instance, snapshot])
+  // A mounted idle card keeps its spoken claim: cleanup evicting it would repeat the ask on the next offer.
+  useEffect(() => retainApprovalSpoken(approvalId), [approvalId])
   useEffect(() => () => releaseApprovalSpoken(approvalId, instance), [approvalId, instance])
   return head && label?.id === head.id ? label.text : ''
 }

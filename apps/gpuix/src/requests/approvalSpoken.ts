@@ -105,6 +105,7 @@ const MAX_IDLE_ENTRIES = 32
 export const APPROVAL_HOLD_MS = 600
 
 let entries: ReadonlyMap<string, ApprovalEntry> = new Map()
+const mounts = new Map<string, number>()
 const listeners = new Set<() => void>()
 const holdTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const notify = () => { for (const listener of listeners) listener() }
@@ -118,14 +119,11 @@ export function subscribeApprovalSpoken(listener: () => void): () => void {
 const idleEntry = (entry: ApprovalEntry): boolean =>
   entry.queue.length === 0 && (entry.busyRow === null || entry.terminal) && (!entry.silenced || entry.terminal)
 
-function setEntry(id: string, entry: ApprovalEntry): void {
-  const next = new Map(entries)
-  next.delete(id)
-  next.set(id, entry)
-  // Bounded idle cleanup only: an undelivered or holding line, a send in
-  // flight, and a cancel in flight keep their claim however many idle
-  // approvals cycle past while the sole pane is away.
-  let idle = [...next].filter(([, value]) => idleEntry(value))
+function pruneIdleEntries(next: Map<string, ApprovalEntry>): Map<string, ApprovalEntry> {
+  // Bounded idle cleanup only: a mounted card, an undelivered or holding
+  // line, a send in flight, and a cancel in flight keep their claim however
+  // many idle approvals cycle past.
+  let idle = [...next].filter(([id, value]) => !mounts.has(id) && idleEntry(value))
   while (idle.length > MAX_IDLE_ENTRIES) {
     const [oldest] = idle[0]
     idle = idle.slice(1)
@@ -134,8 +132,33 @@ function setEntry(id: string, entry: ApprovalEntry): void {
     holdTimers.delete(oldest)
     next.delete(oldest)
   }
-  entries = next
+  return next
+}
+
+function setEntry(id: string, entry: ApprovalEntry): void {
+  const next = new Map(entries)
+  next.delete(id)
+  next.set(id, entry)
+  entries = pruneIdleEntries(next)
   notify()
+}
+
+/** Hold a mounted card's spoken claim, so bounded idle cleanup cannot evict it and repeat its ask. */
+export function retainApprovalSpoken(id: string): () => void {
+  mounts.set(id, (mounts.get(id) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const count = mounts.get(id) ?? 0
+    if (count > 1) mounts.set(id, count - 1)
+    else mounts.delete(id)
+    const next = pruneIdleEntries(new Map(entries))
+    if (next.size !== entries.size) {
+      entries = next
+      notify()
+    }
+  }
 }
 
 const emptyEntry = (): ApprovalEntry => ({ askKey: '', askDelivered: false, silenced: false, terminal: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', errorDelivered: false, queue: [], nextLine: 1 })
@@ -247,14 +270,15 @@ export function releaseApprovalSilence(id: string): void {
 }
 
 /**
- * The send or cancel landed and the approval is leaving. The phase claim
- * stays locked if the sole pane returns before the approval goes, no new
- * line offers, and bounded idle cleanup may take the entry once its queue
- * has drained.
+ * The send or cancel landed and the approval is leaving. Undelivered lines
+ * clear, so a sole pane returning after a landed decline send hears no stale
+ * sending line; a delivered line keeps its hold. The phase claim stays
+ * locked, no new line offers, and bounded idle cleanup may take the entry
+ * once its queue has drained.
  */
 export function settleApprovalSpoken(id: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (!entry.terminal) setEntry(id, { ...entry, terminal: true })
+  if (!entry.terminal) setEntry(id, { ...entry, terminal: true, noteOpen: false, queue: entry.queue.filter(line => line.delivered) })
 }
 
 export type ApprovalSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'
@@ -306,6 +330,7 @@ export function releaseApprovalSpoken(id: string, instance: string): void {
 export function resetApprovalSpoken(): void {
   for (const timer of holdTimers.values()) clearTimeout(timer)
   holdTimers.clear()
+  mounts.clear()
   entries = new Map()
   notify()
 }

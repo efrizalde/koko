@@ -7,7 +7,7 @@ import { ICONS } from '../icons.tsx'
 import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
-import { patchCardUi, retainCardUi, useCardUi } from './ui.ts'
+import { claimCardAnswerFloor, patchCardUi, retainCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
 import { approvalAskKey, approvalAskSpoken, approvalBusySpoken, approvalHighlightSpoken, offerApprovalAsk, offerApprovalBusy, offerApprovalError, offerApprovalExpanded, offerApprovalHighlight, offerApprovalNote, syncApprovalExpanded, syncApprovalHighlight } from './approvalSpoken.ts'
@@ -32,12 +32,16 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
   // The one retain API: releasing the sole pane preserves the phase for a return to this approval.
   useEffect(() => retainCardUi(approval.id), [approval.id])
   // Inside the answer floor clicks and keys do nothing, and the hint says the card is about to take answers.
+  // The deadline is shared card state: returning after switching away keeps the elapsed time, so the floor
+  // neither restarts nor repeats its ask.
   const floor = answerFloorMs(approval)
-  const [answerable, setAnswerable] = useState(floor === 0)
+  const [floorLifted, setFloorLifted] = useState<{ id: string; answerable: boolean }>({ id: approval.id, answerable: floor === 0 })
+  const answerable = floor === 0 || (ui.answerableAt !== null && ui.answerableAt <= Date.now()) || (floorLifted.id === approval.id && floorLifted.answerable)
   useEffect(() => {
-    if (floor === 0) return setAnswerable(true)
-    setAnswerable(false)
-    const timer = setTimeout(() => setAnswerable(true), floor)
+    const remaining = claimCardAnswerFloor(approval.id, floor)
+    if (remaining === 0) return setFloorLifted({ id: approval.id, answerable: true })
+    setFloorLifted({ id: approval.id, answerable: false })
+    const timer = setTimeout(() => setFloorLifted({ id: approval.id, answerable: true }), remaining)
     return () => clearTimeout(timer)
   }, [approval.id, floor])
   if (!card) return null
@@ -97,7 +101,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
               sending={ui.sending === i} sendingLive={false} disabled={sending || cancelling || !answerable}
               onClick={() => { if (!answerable || cancelling) return; patchCardUi(approval.id, { highlight: i }); if (!open) chooseRow(approval, i, false) }}
             >
-              {open && <NoteField agent={card.agent} value={ui.noteText} onChange={(noteText) => patchCardUi(approval.id, { noteText })} disabled={cancelling} onSend={() => sendDecline(approval, threadId, ui.noteText, true)} onBack={back} />}
+              {open && <NoteField agent={card.agent} value={ui.noteText} onChange={(noteText) => patchCardUi(approval.id, { noteText })} disabled={cancelling || sending} onSend={() => sendDecline(approval, threadId, ui.noteText, true)} onBack={back} />}
             </OptionRow>
           )
         })}
