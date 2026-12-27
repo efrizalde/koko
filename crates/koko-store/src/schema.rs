@@ -1267,6 +1267,18 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN problem TEXT;
     COMMIT;
     ",
+    // Borrowed draft attachments (#1877): a client restoring an attachment
+    // from a sent prompt pins its upload here, so the asset sweep keeps the
+    // file while the draft holds it even if the original thread goes away.
+    // Pins expire, so a draft nobody returns to cannot leak the file forever.
+    "
+    BEGIN;
+    CREATE TABLE asset_pins (
+        asset_id TEXT PRIMARY KEY,
+        expires_at TEXT NOT NULL
+    );
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
