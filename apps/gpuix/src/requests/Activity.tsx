@@ -55,15 +55,40 @@ function heldOwnerMachineId(machineId?: string): string | undefined {
   try { return machineHub().localMachineId } catch { return undefined }
 }
 
+const EMPTY_HELD_ANNOUNCE: ReadonlySet<string> = new Set()
+
 export function useRequestActivity(threadId: string | null) {
-  const [held, setHeld] = useState<ThreadMessageRecord[]>([])
-  const [loadedChildren, setChildren] = useState<Thread[]>([])
   const liveChildren = useNav(s => s.children)
   const thread = useApp(s => s.open.thread)
   const selectedMachineId = useApp(s => s.selectedId === threadId ? s.selectedMachineId : undefined)
   useMachines()
   const localMachineId = heldOwnerMachineId(undefined)
   const machineId = threadId ? heldOwnerMachineId(selectedMachineId ?? (thread?.id === threadId ? (thread as { machineId?: string }).machineId : undefined)) : undefined
+  // Held rows belong to one machine plus thread. The same pane can switch
+  // to an identical thread id on another machine, and the old rows, their
+  // expansion, and their arrival baseline must not leak across that switch.
+  const scope = threadId ? heldMessageScope(machineId, threadId) : ''
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const [heldState, setHeldState] = useState<{ scope: string; rows: ThreadMessageRecord[]; announce: ReadonlySet<string> }>({ scope: '', rows: [], announce: new Set() })
+  const [childrenState, setChildrenState] = useState<{ scope: string; rows: Thread[] }>({ scope: '', rows: [] })
+  // The first completed load for this scope is the silent baseline, even
+  // when it is empty. This hook stays mounted while the panel is hidden,
+  // so an arrival from empty, or after the last row leaves, still speaks.
+  // Switching away and back remounts or rescopes it, so rows already
+  // there on the next open stay silent.
+  const heldBaseline = useRef<{ scope: string; known: Set<string>; announce: Set<string> } | null>(null)
+  const held = heldState.scope === scope ? heldState.rows : []
+  const announceHeld = heldState.scope === scope ? heldState.announce : EMPTY_HELD_ANNOUNCE
+  const loadedChildren = childrenState.scope === scope ? childrenState.rows : []
+  const setHeld = useCallback((update: (rows: ThreadMessageRecord[]) => ThreadMessageRecord[]) => {
+    if (scopeRef.current !== scope) return
+    setHeldState(previous => previous.scope === scope ? { ...previous, rows: update(previous.rows) } : previous)
+  }, [scope])
+  const setChildren = useCallback((update: (rows: Thread[]) => Thread[]) => {
+    if (scopeRef.current !== scope) return
+    setChildrenState(previous => ({ scope, rows: update(previous.scope === scope ? previous.rows : []) }))
+  }, [scope])
   const { tasks } = useRuntimeTasks(threadId ?? '')
   const target = useComposer(d => d.target?.threadId === threadId ? d.target.state : null)
   useEffect(() => {
@@ -72,11 +97,22 @@ export function useRequestActivity(threadId: string | null) {
     try { client = threadClient(threadId, machineId) } catch { /* that machine is offline */ }
     if (!client || !threadId) return
     let alive = true, generation = 0
-    const loadHeld = () => { const version = ++generation; void client.call('threads.messages.list', { thread_id: threadId, states: ['held'] }).then(r => { if (alive && owner === activeEnvironment() && version === generation) setHeld(r.messages.filter(m => m.to_thread_id === threadId)) }).catch(e => { if (alive && owner === activeEnvironment()) reportError('Unable to load held messages', e) }) }
+    const loadHeld = () => { const version = ++generation; void client.call('threads.messages.list', { thread_id: threadId, states: ['held'] }).then(r => {
+      if (!alive || owner !== activeEnvironment() || version !== generation) return
+      const rows = r.messages.filter(m => m.to_thread_id === threadId)
+      let baseline = heldBaseline.current
+      if (!baseline || baseline.scope !== scope) {
+        baseline = { scope, known: new Set(rows.map(m => m.id)), announce: new Set() }
+        heldBaseline.current = baseline
+      } else {
+        for (const row of rows) if (!baseline.known.has(row.id)) { baseline.known.add(row.id); baseline.announce.add(row.id) }
+      }
+      setHeldState({ scope, rows, announce: new Set(baseline.announce) })
+    }).catch(e => { if (alive && owner === activeEnvironment()) reportError('Unable to load held messages', e) }) }
     loadHeld()
     // Children are on their parent's machine and open there.
     const machine = machineId && machineId !== localMachineId ? machineId : undefined
-    void client.call('threads.list', { parent_thread_id: threadId }).then(r => { if (alive && owner === activeEnvironment()) setChildren(machine ? r.threads.map(child => ({ ...child, machineId: machine })) : r.threads) }).catch(() => {})
+    void client.call('threads.list', { parent_thread_id: threadId }).then(r => { if (alive && owner === activeEnvironment()) setChildren(() => machine ? r.threads.map(child => ({ ...child, machineId: machine })) : r.threads) }).catch(() => {})
     const update = (e: import('../../../../packages/koko-client/src/types.ts').ThreadEvent) => {
       if (e.thread_id === threadId && e.kind.startsWith('thread_message_')) loadHeld()
       if ((e.kind === 'thread_created' || e.kind === 'thread_updated') && e.thread.parent_thread_id === threadId) setChildren(rows => [...rows.filter(t => t.id !== e.thread.id), machine ? { ...e.thread, machineId: machine } : e.thread])
@@ -84,13 +120,13 @@ export function useRequestActivity(threadId: string | null) {
     }
     const off = machine ? machineHub().onMachineEvent((source, event) => { if (source === machine) update(event) }) : onLiveEvent(update)
     return () => { alive = false; off() }
-  }, [threadId, machineId, localMachineId])
+  }, [threadId, machineId, localMachineId, scope, setChildren])
   useEffect(() => { if (threadId) void loadTarget(threadId, machineId) }, [threadId, machineId, thread?.status])
   const children = useMemo(() => {
     const merged = new Map(loadedChildren.filter(c => c.parent_thread_id === threadId).map(c => [c.id, c]))
-    for (const child of Object.values(liveChildren)) if (child.parent_thread_id === threadId) merged.set(child.id, child)
+    for (const child of Object.values(liveChildren)) if (child.parent_thread_id === threadId && (machineId === localMachineId ? !(child as { machineId?: string }).machineId || (child as { machineId?: string }).machineId === machineId : (child as { machineId?: string }).machineId === machineId)) merged.set(child.id, child)
     return [...merged.values()].filter(c => c.status !== 'archived')
-  }, [loadedChildren, liveChildren, threadId])
+  }, [loadedChildren, liveChildren, threadId, machineId, localMachineId])
   const helpers = useMemo(() => children.filter(c => !c.subagent && !c.delegation), [children])
   const turnRunning = thread?.status === 'running' || thread?.status === 'awaiting-approval'
   const turnId = useApp(s => {
@@ -110,7 +146,7 @@ export function useRequestActivity(threadId: string | null) {
   const awayFeatures = accounts.machines.find((m) => m.machineId === awayMachine)?.features
   const away = own ? accountAway(accounts.machines, accounts.groups, awayMachine, target?.target.provider ?? own.provider, daemonSaysUnavailable(target, awayFeatures)) : null
   const pendingPermission = pendingPermissionMode(thread, target)
-  return { held, setHeld, helpers, strip, active, target, thread, away, machineId, visible: !!(held.length || helpers.length || strip || active.length || pendingPermission || target?.quota_limited || away) }
+  return { held, setHeld, announceHeld, helpers, strip, active, target, thread, away, machineId, visible: !!(held.length || helpers.length || strip || active.length || pendingPermission || target?.quota_limited || away) }
 }
 
 /** Outside the request stack's visibility gate: the last held row leaving must not unmount its result. */
@@ -122,7 +158,7 @@ export function HeldMessageAnnouncer({ threadId, data }: { threadId: string; dat
 }
 
 export function ActivityPanels({ threadId, data }: { threadId: string; data: ReturnType<typeof useRequestActivity> }) {
-  const { held, setHeld, target, thread, away } = data
+  const { held, setHeld, announceHeld, target, thread, away } = data
   const t = useTheme()
   const changed = !!target && !!thread && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
   const effectiveMode = target?.effective_permission_mode ?? thread?.permission_mode
@@ -172,7 +208,7 @@ export function ActivityPanels({ threadId, data }: { threadId: string; data: Ret
     </div></ActivityBody></PanelEnter></PanelPresence>
     <PanelPresence show={!!target?.quota_limited && !!thread}>{thread && <LimitRecovery thread={thread} />}</PanelPresence>
     <PanelPresence show={!!away && !!thread}>{thread && away && <AccountAwayCard thread={thread} away={away} />}</PanelPresence>
-    <PanelPresence show={held.length > 0}><PanelEnter><HeldMessages messages={held} machineId={heldMachineId} localMachineId={heldOwnerMachineId(undefined)} onDone={id => setHeld(items => items.filter(m => m.id !== id))} /></PanelEnter></PanelPresence>
+    <PanelPresence key={heldMessageScope(heldMachineId, threadId)} show={held.length > 0}><PanelEnter><HeldMessages key={heldMessageScope(heldMachineId, threadId)} messages={held} announce={announceHeld ?? EMPTY_HELD_ANNOUNCE} machineId={heldMachineId} localMachineId={heldOwnerMachineId(undefined)} onDone={id => setHeld(items => items.filter(m => m.id !== id))} /></PanelEnter></PanelPresence>
   </>
 }
 
@@ -191,20 +227,22 @@ export async function stopRuntimeTask(task: RuntimeTask): Promise<boolean> {
 }
 // Measure visible rows so a short card has no blank tail; long held-message
 // lists still mount only the rows inside the capped viewport.
-function HeldMessages({ messages, machineId, localMachineId, onDone }: { messages: ThreadMessageRecord[]; machineId?: string; localMachineId?: string; onDone: (id: string) => void }) {
+function HeldMessages({ messages, announce, machineId, localMachineId, onDone }: { messages: ThreadMessageRecord[]; announce: ReadonlySet<string>; machineId?: string; localMachineId?: string; onDone: (id: string) => void }) {
   const [heights, setHeights] = useState<Record<string, number>>({})
   const measure = useCallback((id: string, height: number) => setHeights(previous => previous[id] === height ? previous : { ...previous, [id]: height }), [])
-  // A row enters once, and only if it arrived after the panel first showed: rows there at the start, and rows a scroll brings back, paint plainly.
+  // Arrival is decided by the hook baseline, not by this panel mounting:
+  // the panel unmounts when the list empties. Rows there at the baseline,
+  // and rows a scroll brings back, paint plainly and stay silent.
   const seen = useRef<Set<string> | null>(null)
-  seen.current ??= new Set(messages.map(message => message.id))
-  return <virtual-list testId="held-messages-panel" style={{ width: '100%', height: Math.min(256, messages.reduce((total, message) => total + (heights[message.id] ?? 56), 0)) }}>{messages.map(message => <MeasuredHeldRow key={message.id} message={message} machineId={machineId} localMachineId={localMachineId} seen={seen.current!} onDone={() => onDone(message.id)} onHeight={measure} />)}</virtual-list>
+  seen.current ??= new Set(messages.filter(message => !announce.has(message.id)).map(message => message.id))
+  return <virtual-list testId="held-messages-panel" style={{ width: '100%', height: Math.min(256, messages.reduce((total, message) => total + (heights[message.id] ?? 56), 0)) }}>{messages.map(message => <MeasuredHeldRow key={message.id} message={message} machineId={machineId} localMachineId={localMachineId} announce={announce.has(message.id)} seen={seen.current!} onDone={() => onDone(message.id)} onHeight={measure} />)}</virtual-list>
 }
-function MeasuredHeldRow({ message, machineId, localMachineId, seen, onDone, onHeight }: { message: ThreadMessageRecord; machineId?: string; localMachineId?: string; seen: Set<string>; onDone: () => void; onHeight: (id: string, height: number) => void }) {
+function MeasuredHeldRow({ message, machineId, localMachineId, announce, seen, onDone, onHeight }: { message: ThreadMessageRecord; machineId?: string; localMachineId?: string; announce: boolean; seen: Set<string>; onDone: () => void; onHeight: (id: string, height: number) => void }) {
   const renderer = useGpuixRequired(), ref = useRef<PublicInstance>(null)
-  const [play] = useState(() => !seen.has(message.id))
+  const [play] = useState(() => announce && !seen.has(message.id))
   useEffect(() => { seen.add(message.id) }, [seen, message.id])
   useEffect(() => ref.current ? observeElementBounds(renderer, ref.current.id, event => { if (event.rect) onHeight(message.id, Math.ceil(event.rect.height)) }) : undefined, [renderer, message.id, onHeight])
-  return <div ref={ref} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}><Rise kind="row" play={play}><HeldRow message={message} machineId={machineId} localMachineId={localMachineId} announceAsk={play} onDone={onDone} /></Rise></div>
+  return <div ref={ref} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}><Rise kind="row" play={play}><HeldRow message={message} machineId={machineId} localMachineId={localMachineId} announceAsk={announce} onDone={onDone} /></Rise></div>
 }
 const HeldRow = memo(function HeldRow({ message, machineId, localMachineId, announceAsk, onDone }: { message: ThreadMessageRecord; machineId?: string; localMachineId?: string; announceAsk: boolean; onDone: () => void }) {
   const t = useTheme(); const c = useControls(); const [expanded, setExpanded] = useState(false)

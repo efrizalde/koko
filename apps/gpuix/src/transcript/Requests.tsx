@@ -78,8 +78,11 @@ export function ThreadRequests() {
   const threadId = useApp((s) => s.selectedId)
   const pane = usePaneAccess()
   const holder = useApp(s => s.status === 'open' && s.selectedId ? s.selectedMachineId ?? '' : null)
+  const machineId = useApp(s => s.selectedId ? s.selectedMachineId ?? '' : '')
   const ready = useProposalFeed(pane.frozen ? null : holder)
-  return threadId ? <RequestStack key={threadId} threadId={threadId} holder={ready ? holder : null} /> : null
+  // Identical thread ids on different machines are different stacks:
+  // activity, held rows, and card state must not carry across the switch.
+  return threadId ? <RequestStack key={`${machineId}\0${threadId}`} threadId={threadId} holder={ready ? holder : null} /> : null
 }
 
 function RequestStack({ threadId, holder }: { threadId: string; holder: string | null }) {

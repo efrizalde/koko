@@ -30,6 +30,21 @@ mock.module('../state.ts', () => ({
   machineOfThreadId: () => undefined,
 }))
 
+let liveListener: ((event: never) => void) | null = null
+const realLive = { ...await import('../nav/live.ts') }
+mock.module('../nav/live.ts', () => ({
+  ...realLive,
+  onLiveEvent: (listener: (event: never) => void) => { liveListener = listener; return () => { if (liveListener === listener) liveListener = null } },
+}))
+const realDockActivity = { ...await import('../dock/Activity.tsx') }
+mock.module('../dock/Activity.tsx', () => ({ ...realDockActivity, useRuntimeTasks: () => ({ tasks: [] }), isActiveTask: () => false }))
+const realComposer = { ...await import('../composer/store.ts') }
+mock.module('../composer/store.ts', () => ({ ...realComposer, useComposer: (select: (d: never) => unknown) => select({ target: null } as never) }))
+const realAccounts = { ...await import('../accounts/store.ts') }
+mock.module('../accounts/store.ts', () => ({ ...realAccounts, useAccountsView: () => ({ primaryId: 'desk', machines: [], groups: [] }) }))
+const realNav = { ...await import('../nav/store.ts') }
+mock.module('../nav/store.ts', () => ({ ...realNav, useNav: (select: (s: never) => unknown) => select({ children: {} } as never) }))
+
 const realMachines = { ...await import('../machines/index.ts') }
 mock.module('../machines/index.ts', () => ({
   ...realMachines,
@@ -37,7 +52,7 @@ mock.module('../machines/index.ts', () => ({
   useMachines: () => [],
 }))
 
-const { ActivityPanels, HeldMessageAnnouncer, pendingPermissionMode } = await import('./Activity.tsx')
+const { ActivityPanels, HeldMessageAnnouncer, pendingPermissionMode, useRequestActivity } = await import('./Activity.tsx')
 const { resetHeldMessageSpoken } = await import('./heldMessageSpoken.ts')
 const { PATCHED_NATIVE } = await import('../native/local-build.ts')
 const { ThemeProvider } = await import('../ui.tsx')
@@ -49,13 +64,19 @@ afterAll(() => {
   mock.module('../state.ts', () => realState)
   mock.module('../machines/index.ts', () => realMachines)
   mock.module('../native/visibility.ts', () => realVisibility)
+  mock.module('../nav/live.ts', () => realLive)
+  mock.module('../dock/Activity.tsx', () => realDockActivity)
+  mock.module('../composer/store.ts', () => realComposer)
+  mock.module('../accounts/store.ts', () => realAccounts)
+  mock.module('../nav/store.ts', () => realNav)
 })
 
 beforeEach(() => {
   calls = []
   rpcImpl = async () => ({})
   resetHeldMessageSpoken()
-  realState.set({ threads: [] })
+  liveListener = null
+  realState.set({ threads: [], selectedId: null, selectedMachineId: undefined, open: { thread: null } } as never)
 })
 
 function harness() {
@@ -159,6 +180,7 @@ function activityData(thread: Thread, target: ThreadTargetState | null, held: Th
   return {
     held,
     setHeld: () => {},
+    announceHeld: new Set<string>(),
     helpers: [],
     strip: null,
     active: [],
@@ -338,6 +360,130 @@ test('held row scopes sender and client to the explicit local machine, toggle ho
     h.render(<ThemeProvider><div testId="root"><HeldMessageAnnouncer threadId={thread.id} data={empty} /><ActivityPanels threadId={thread.id} data={empty} /></div></ThemeProvider>)
     await new Promise(resolve => setTimeout(resolve, 900))
     expect(h.props(h.find('held-message-announcer')!)['aria-label']).toBe('Message delivered.')
+  } finally {
+    h.close()
+  }
+})
+
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const makeHeld = (id: string, body: string, sender = 'sender'): ThreadMessageRecord => ({
+  id, from_thread_id: sender, to_thread_id: 'thread-1', purpose: 'question',
+  body, state: 'held', delivery: 'queue', created_at: at,
+  updated_at: at, held_reason: 'Private held reason.',
+} as ThreadMessageRecord)
+
+function HeldProbe({ threadId }: { threadId: string }) {
+  const data = useRequestActivity(threadId)
+  return <><HeldMessageAnnouncer threadId={threadId} data={data} /><ActivityPanels threadId={threadId} data={data} /></>
+}
+const renderProbe = (h: ReturnType<typeof harness>, threadId = 'thread-1') =>
+  h.render(<ThemeProvider><div testId="root"><HeldProbe threadId={threadId} /></div></ThemeProvider>)
+const announcerLabel = (h: ReturnType<typeof harness>) => h.props(h.find('held-message-announcer')!)['aria-label'] as string
+
+test('held arrival from empty speaks, arrival after the last row leaves speaks, rows on open stay silent', async () => {
+  const h = harness()
+  let held: ThreadMessageRecord[] = []
+  rpcImpl = async (method) => {
+    if (method === 'threads.messages.list') return { messages: held }
+    if (method === 'threads.list') return { threads: [] }
+    return {}
+  }
+  realState.set({
+    threads: [makeThread({ id: 'sender', title: 'Local helper' }), makeThread({ id: 'sender-2', title: 'Second helper' })],
+    selectedId: 'thread-1', selectedMachineId: undefined,
+    open: { thread: makeThread() },
+  } as never)
+  try {
+    renderProbe(h)
+    await sleep(30)
+    expect(h.find('held-message-msg-1')).toBeUndefined()
+    expect(announcerLabel(h)).toBe('')
+
+    held = [makeHeld('msg-1', 'Private first body.')]
+    liveListener?.({ thread_id: 'thread-1', kind: 'thread_message_held' } as never)
+    await sleep(150)
+    expect(h.find('held-message-msg-1')).toBeDefined()
+    expect(announcerLabel(h)).toContain('Local helper')
+    expect(announcerLabel(h)).toContain('Dismiss or Deliver')
+    expect(announcerLabel(h)).not.toContain('Private first body')
+    expect(announcerLabel(h)).not.toContain('Private held reason')
+
+    held = []
+    liveListener?.({ thread_id: 'thread-1', kind: 'thread_message_delivered' } as never)
+    await sleep(500)
+    expect(h.find('held-message-msg-1')).toBeUndefined()
+
+    held = [makeHeld('msg-2', 'Private second body.', 'sender-2')]
+    liveListener?.({ thread_id: 'thread-1', kind: 'thread_message_held' } as never)
+    for (let i = 0; i < 30 && !announcerLabel(h).includes('Second helper'); i++) await sleep(50)
+    expect(h.find('held-message-msg-2')).toBeDefined()
+    expect(announcerLabel(h)).toContain('Second helper')
+    expect(announcerLabel(h)).not.toContain('Private second body')
+
+    // Switching away and back: the row is already there on open, silent.
+    renderProbe(h, 'thread-2')
+    await sleep(30)
+    renderProbe(h, 'thread-1')
+    await sleep(200)
+    expect(h.find('held-message-msg-2')).toBeDefined()
+    expect(announcerLabel(h)).toBe('')
+  } finally {
+    h.close()
+  }
+})
+
+test('identical held ids do not leak across a machine switch in the same pane', async () => {
+  const h = harness()
+  const local = [makeHeld('msg-1', 'Local private body.')]
+  const remote = [makeHeld('msg-1', 'Remote private body.')]
+  let gate: ReturnType<typeof deferred<{ messages: ThreadMessageRecord[] }>> | null = null
+  rpcImpl = async (method, _params, machineId) => {
+    if (method === 'threads.messages.list') {
+      if (gate) return gate.promise
+      return { messages: machineId === 'studio' ? remote : local }
+    }
+    if (method === 'threads.list') return { threads: [] }
+    return {}
+  }
+  realState.set({
+    threads: [
+      { ...makeThread({ id: 'sender', title: 'Remote helper' }), machineId: 'studio' },
+      makeThread({ id: 'sender', title: 'Local helper' }),
+    ],
+    selectedId: 'thread-1', selectedMachineId: undefined,
+    open: { thread: makeThread() },
+  } as never)
+  try {
+    renderProbe(h)
+    await sleep(80)
+    expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Local helper')
+    expect(announcerLabel(h)).toBe('')
+    h.fire(h.find('held-expand-msg-1')!, 'keyDown', { key: 'enter' })
+    expect(h.props(h.find('held-expand-msg-1')!)['aria-expanded']).toBe(true)
+
+    // Switch to the identical thread on the remote machine while its
+    // held list is still loading: no old row remains to press.
+    gate = deferred()
+    realState.set({ selectedId: 'thread-1', selectedMachineId: 'studio' } as never)
+    renderProbe(h)
+    expect(h.find('held-message-msg-1')).toBeUndefined()
+    gate.resolve({ messages: remote }); gate = null
+    await sleep(120)
+    expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Remote helper')
+    expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Remote private body')
+    expect(h.props(h.find('held-expand-msg-1')!)['aria-expanded']).toBe(false)
+    expect(announcerLabel(h)).toBe('')
+
+    gate = deferred()
+    realState.set({ selectedId: 'thread-1', selectedMachineId: undefined } as never)
+    renderProbe(h)
+    expect(h.find('held-message-msg-1')).toBeUndefined()
+    gate.resolve({ messages: local }); gate = null
+    await sleep(120)
+    expect(h.textUnder(h.find('held-message-msg-1')!)).toContain('Local helper')
+    expect(h.props(h.find('held-expand-msg-1')!)['aria-expanded']).toBe(false)
+    expect(announcerLabel(h)).toBe('')
   } finally {
     h.close()
   }
