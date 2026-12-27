@@ -121,6 +121,38 @@ test('notices coalesce by key, highlight moves speak once across panes and again
   offerPromptRequestNotice('approval-a', 'highlight', 'Trust and connect highlighted.')
 })
 
+test('expanding the command well during a busy press speaks after the busy line, a failure speaks before it', async () => {
+  offerPromptRequestBusy('approval-a', send)
+  claimPromptRequestSpoken('approval-a', 'pane-a')
+  const busy = promptRequestHead('approval-a')!
+  deliverPromptRequestSpoken('approval-a', busy.id, 'pane-a')
+  // The well stays open for reading while the answer sends. Opening
+  // then closing it coalesces to the latest line, claimed once.
+  offerPromptRequestNotice('approval-a', 'expand:pane-a', 'Showing all lines.')
+  offerPromptRequestNotice('approval-a', 'expand:pane-a', 'Showing less.')
+  expect(promptRequestHead('approval-a')).toEqual({ id: busy.id, text: send.line })
+  await Bun.sleep(650)
+  expect(promptRequestHead('approval-a')?.text).toBe('Showing less.')
+  expect(claimPromptRequestSpoken('approval-a', 'pane-a')).toBe('pending')
+  expect(claimPromptRequestSpoken('approval-a', 'pane-b')).toBe('other')
+  // A failure landing after the expand speaks first; the expand
+  // confirmation still lands after it.
+  offerPromptRequestBusy('approval-b', cancel)
+  offerPromptRequestNotice('approval-b', 'expand:pane-b', 'Showing all lines.')
+  offerPromptRequestError('approval-b', failure)
+  claimPromptRequestSpoken('approval-b', 'pane-b')
+  const secondBusy = promptRequestHead('approval-b')!
+  expect(secondBusy.text).toBe(cancel.line)
+  deliverPromptRequestSpoken('approval-b', secondBusy.id, 'pane-b')
+  await Bun.sleep(650)
+  const failed = promptRequestHead('approval-b')!
+  expect(failed.text).toBe(failure)
+  claimPromptRequestSpoken('approval-b', 'pane-b')
+  deliverPromptRequestSpoken('approval-b', failed.id, 'pane-b')
+  await Bun.sleep(650)
+  expect(promptRequestHead('approval-b')?.text).toBe('Showing all lines.')
+})
+
 test('typing clears the visible failure in every pane, the spoken line still lands', () => {
   offerPromptRequestBusy('approval-a', send)
   offerPromptRequestError('approval-a', failure)

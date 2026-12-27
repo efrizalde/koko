@@ -125,12 +125,18 @@ export function offerPromptRequestBusy(id: string, action: PromptRequestAction):
  * Offer the exact visible failure and release the press for a retry.
  * Only the press in flight may fail: a card mounting after the failure
  * already spoke does not offer it again, and a repeat failure after a
- * retry is a fresh line.
+ * retry is a fresh line. The failure speaks before a notice offered
+ * while the press was in flight, since the result matters first; the
+ * notice still lands after it.
  */
 export function offerPromptRequestError(id: string, text: string): void {
   const entry = entries.get(id)
   if (!entry?.busy || !text) return
-  const queue = [...entry.queue, { id: entry.nextLine, text, kind: 'error' as const, owner: null, delivered: false }]
+  const queue = [...entry.queue]
+  const noticeAt = queue.findIndex(line => line.kind === 'notice' && !line.delivered)
+  const line = { id: entry.nextLine, text, kind: 'error' as const, owner: null, delivered: false }
+  if (noticeAt >= 0) queue.splice(noticeAt, 0, line)
+  else queue.push(line)
   setEntry(id, { ...entry, busy: null, error: text, queue, nextLine: entry.nextLine + 1 })
 }
 
@@ -145,11 +151,13 @@ export function clearPromptRequestError(id: string): void {
  * well opening, the field showing its value. The latest undelivered
  * notice with the same key wins, so rapid moves coalesce. Highlight
  * moves are shared by both panes, so the same move offered twice
- * speaks once, while moving away and back speaks again.
+ * speaks once, while moving away and back speaks again. A notice
+ * offered while a press is in flight queues behind the busy line:
+ * the command well stays open for reading while the answer sends, so
+ * opening or closing it then still speaks, exactly once.
  */
 export function offerPromptRequestNotice(id: string, key: string, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
-  if (entry.busy) return
   if (key === 'highlight' && entry.lastHighlight === text) return
   const queue = entry.queue.filter(line => line.delivered || line.kind !== 'notice' || line.key !== key)
   queue.push({ id: entry.nextLine, text, kind: 'notice', key, owner: null, delivered: false })
