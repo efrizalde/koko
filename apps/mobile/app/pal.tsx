@@ -1,13 +1,16 @@
 // A Pal's panel (#248): its face and introduction on top, then one row per page (Profile, Personality, What you know
 // about me, Model, Memory) and its lifecycle (pause or resume, restart, delete). Opened from the Pal's chat header.
 import { router, Stack, useLocalSearchParams } from "expo-router";
+import { useState } from "react";
 import { ScrollView, View } from "react-native";
 import { findModel } from "../../../packages/koko-client/src/models";
 import { confirmDeletePal, PalAvatar } from "../src/features/Pals";
-import { palLifecycle, usePal, usePals } from "../src/state/pals";
+import { palLifecycle, updatePal, usePal, usePals } from "../src/state/pals";
 import type { Pal, PalLifecycleAction } from "../src/state/protocol";
 import { problemFor, useApp } from "../src/state/runtime";
+import { useSettings } from "../src/state/settings";
 import { PalHeartbeatSettings } from "../src/features/Heartbeat";
+import { ToggleRow } from "../src/features/settings/common";
 import { Alert } from "../src/ui/Alert";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import { Empty, T } from "../src/ui/primitives";
@@ -37,6 +40,8 @@ export default function PalPanel() {
   const { loaded } = usePals();
   const app = useApp();
   const { colors } = useTheme();
+  const browserOn = useSettings().settings?.browser_use?.enabled === true;
+  const [saving, setSaving] = useState(false);
 
   if (!pal)
     return (
@@ -52,6 +57,18 @@ export default function PalPanel() {
   const modelName = model?.model ? (findModel(provider?.models ?? [], model.model)?.display_name ?? model.model) : "Choose a model";
   const edit = (page: "profile" | "soul" | "user_context") => router.push({ pathname: "/pal-edit", params: { palId: pal.id, page } });
   const paused = pal.status === "paused";
+  const setBrowser = async (browser: boolean) => {
+    if (!capabilities) return;
+    setSaving(true);
+    try {
+      await updatePal({ pal_id: pal.id, expected_version: pal.version, capabilities: { ...capabilities, browser } });
+    } catch (e) {
+      const problem = problemFor(e, "change the Pal");
+      Alert.alert(problem.title, problem.body, [{ text: "OK" }]);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <>
@@ -103,6 +120,21 @@ export default function PalPanel() {
             onPress={() => router.push({ pathname: "/pal-memory", params: { palId: pal.id } })}
           />
         </InsetGroup>
+
+        {capabilities?.browser !== undefined ? (
+          <View style={{ marginTop: space.lg }}>
+            <InsetGroup>
+              <ToggleRow
+                title="Browser"
+                subtitle={browserOn ? "Can open sites in a private browser you can watch." : "Can open sites in a private browser, once Browser use is on in Settings."}
+                leading="globe"
+                value={capabilities.browser}
+                disabled={saving}
+                onChange={(browser) => void setBrowser(browser)}
+              />
+            </InsetGroup>
+          </View>
+        ) : null}
 
         <SectionHeader title="Lifecycle" inset />
         <InsetGroup>

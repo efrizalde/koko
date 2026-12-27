@@ -49,6 +49,7 @@ import {
   openPalSettings,
   palLifecycle,
   togglePalTechnicalSteps,
+  setPalBrowser,
   usePals,
   usePalsUi,
 } from './store.ts'
@@ -603,7 +604,7 @@ export function PalDetailPane({
             onToggleMemory={() => setMemoryOpen((open) => !open)}
           />
         )}
-        {tab === 'computer' && <DeviceTab computerStatus={computerStatus} />}
+        {tab === 'computer' && <DeviceTab pal={pal} computerStatus={computerStatus} />}
       </div>
     </div>
   )
@@ -1503,7 +1504,7 @@ function MindTab({
 /* Tab 4: Device (Computer use and Browser use)                              */
 /* -------------------------------------------------------------------------- */
 
-function DeviceTab({ computerStatus }: { computerStatus: ComputerStatus | null }) {
+function DeviceTab({ pal, computerStatus }: { pal: Pal; computerStatus: ComputerStatus | null }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
   const { settings } = useSettings()
@@ -1645,13 +1646,13 @@ function DeviceTab({ computerStatus }: { computerStatus: ComputerStatus | null }
         </div>
       </div>
 
-      <BrowserUseCard />
+      <BrowserUseCard pal={pal} />
     </div>
   )
 }
 
-/** Browser use as the Device tab shows it: the switch, and the sites agents open without asking. */
-function BrowserUseCard() {
+/** Browser use as the Device tab shows it: the switch for every agent, this Pal's own, and the sites agents open without asking. */
+function BrowserUseCard({ pal }: { pal: Pal }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
   const { settings } = useSettings()
@@ -1698,6 +1699,20 @@ function BrowserUseCard() {
         <Label color={t.textSecondary} size={12.5} lineHeight={18}>
           Open web pages, read them, and click and type in them, in a private browser for each chat.
         </Label>
+
+        {enabled && pal.profile.capabilities.browser !== undefined && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 8, paddingBottom: 8, borderTopWidth: 1, borderBottomWidth: 1, borderColor: ink(t, dark ? 0.075 : 0.07) }}>
+            <Label color={t.text} size={12.5} lineHeight={17} style={{ minWidth: 0, flexGrow: 1 }}>
+              {`${pal.profile.name} can use it`}
+            </Label>
+            <Switch
+              testId="pal-detail-pal-browser-toggle"
+              aria-label={`${pal.profile.name} can use the browser`}
+              checked={pal.profile.capabilities.browser}
+              onCheckedChange={(checked) => { void setPalBrowser(pal, checked) }}
+            />
+          </div>
+        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <Label color={t.textTertiary} size={10.5} lineHeight={14} weight={600} style={{ fontFamily: FONT_MONO }}>

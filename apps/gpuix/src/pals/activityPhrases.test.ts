@@ -8,10 +8,10 @@ import {
 } from './activityPhrases.ts'
 
 describe('Pal activity phrases', () => {
-  test('contains 100 phrases across 10 categories', () => {
+  test('contains 110 phrases across 11 categories', () => {
     const categories = Object.keys(PAL_ACTIVITY_PHRASES) as PalActivityCategory[]
-    expect(categories).toHaveLength(10)
-    expect(PAL_ACTIVITY_PHRASE_COUNT).toBe(100)
+    expect(categories).toHaveLength(11)
+    expect(PAL_ACTIVITY_PHRASE_COUNT).toBe(110)
     for (const cat of categories) {
       expect(PAL_ACTIVITY_PHRASES[cat]).toHaveLength(10)
     }
@@ -32,6 +32,7 @@ describe('Pal activity phrases', () => {
     expect(resolvePalActivityCategory({ mark: 'working', delegating: true })).toBe('delegating')
     expect(resolvePalActivityCategory({ mark: 'working', reviewing: true })).toBe('tidying')
     expect(resolvePalActivityCategory({ mark: 'working', toolName: 'git grep foo' })).toBe('searching')
+    expect(resolvePalActivityCategory({ mark: 'working', toolName: 'mcp__koko__koko_browser_read' })).toBe('browsing')
     expect(resolvePalActivityCategory({ mark: 'working', toolName: 'cargo nextest run' })).toBe('testing')
     expect(resolvePalActivityCategory({ mark: 'working' })).toBe('working')
     expect(resolvePalActivityCategory({ mark: 'none' })).toBe('idle')

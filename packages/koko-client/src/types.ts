@@ -1305,9 +1305,10 @@ export interface LoginRequestInput {
 
 /** The `input` of a `PROMPT_REQUEST_TOOL` approval. */
 export interface PromptRequestInput {
-  /** `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password` or `other`. */
+  /** `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password`, `web_password`, `web_code` or `other`. The `web_`
+   *  ones come from browser use: Koko types the answer into a page and the agent never sees it. */
   purpose: string;
-  /** The prompt as the program printed it. */
+  /** The prompt as the program printed it, or what the page calls the field. */
   prompt: string;
   /** Mask the field. */
   secret: boolean;
@@ -1317,11 +1318,18 @@ export interface PromptRequestInput {
   command?: string | null;
   /** The harness's display name, e.g. `Claude Code`. */
   harness: string;
+  /** For a page: exactly where the answer goes, with an unusual port. */
   host?: string | null;
   /** An SSH host key's type, e.g. `ED25519`. */
   key_type?: string | null;
   fingerprint?: string | null;
-  /** 1 on the first ask, 2 or more when the same command asked again (a wrong password). */
+  /** The page around the field, when `host` is a frame of another site in it. */
+  embedded_in?: string | null;
+  /** The connection to `host`, a device on the local network, is not encrypted. */
+  unencrypted?: boolean;
+  /** Koko also presses Enter, so the answer signs in. */
+  submits?: boolean;
+  /** 1 on the first ask, 2 or more when the same command or page asked again (a wrong password). */
   attempt: number;
   /** Seconds the helper waits before it fails the command. */
   wait_seconds: number;
@@ -7664,6 +7672,8 @@ export interface PalCapabilities {
   tasks: boolean;
   automations: boolean;
   own_skills: boolean;
+  /** May use the browser tools while browser use is on. Absent from daemons without browser use. */
+  browser?: boolean;
   model: PalModel;
 }
 export interface PalProfile {
@@ -7796,6 +7806,8 @@ export interface PalGroupRound {
   id: string;
   responders: PalId[];
   speaking: PalId[];
+  /** The conversation each of them answers in, in the order of `speaking`. Absent from older daemons. */
+  speaking_threads?: ThreadId[];
   posted: number;
   started_at: string;
   /** 0 for a round the user started; n for the nth round "Keep talking" added. */
@@ -7947,7 +7959,7 @@ export const PAL_PACKAGE_MAX_BYTES = 12 * 1024 * 1024;
 export const PAL_TRANSFER_CARRY_OVER_MESSAGES = 80;
 export const PAL_TRANSFER_CARRY_OVER_BYTES = 24 * 1024;
 
-export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean }
+export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean; browser?: boolean }
 export interface PalPackageRoutine { name: string; prompt: string; timing: ScheduleTiming; time_zone?: string; enabled?: boolean }
 export type PalGapKind = "memory" | "knowledge" | "skill" | "routine" | "avatar" | "conversation" | "user_context" | "profile";
 /** Something an export, install, update or move could not carry, and why. */

@@ -1,12 +1,15 @@
-// Dev-only fixture for the agent's browser: the dock panel and the corner view in every state, and Settings › Browser
-// use. An in-process socket answers in the daemon's place. FIXTURE_MODE picks one, FIXTURE_FRAME is the page's picture.
+// Dev-only fixture for the agent's browser: the dock panel and the corner view in every state, a group chat whose Pal
+// browses (`group`, `group-waiting`), and Settings › Browser use. An in-process socket answers in the daemon's place. FIXTURE_MODE picks one, FIXTURE_FRAME is the page's picture.
 import '../native/local-build.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { render } from '@gpuix/react'
 import { emptyThreadState } from '../../../../packages/koko-client/src/transcript.ts'
-import { PROTOCOL_VERSION, type BrowserFrameResult, type BrowserStatus, type BrowserView, type Settings, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { PROTOCOL_VERSION, type BrowserFrameResult, type BrowserStatus, type BrowserView, type Pal, type PalGroup, type PalGroupMessage, type Settings, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { onWindowKeyDown } from '../nav/keys.ts'
+import { GroupChatPage } from '../pals/GroupChat.tsx'
+import { setGroupsState } from '../pals/groups.ts'
+import { setPalsState } from '../pals/store.ts'
 import { BrowserUse } from '../settings/Browser.tsx'
 import { connect, set } from '../state.ts'
 import { ThemeProvider, useTheme } from '../ui.tsx'
@@ -42,10 +45,10 @@ const STATUSES: Record<string, BrowserStatus> = {
   'settings-failed': { ...STATUS, install: 'failed', error: 'The download stopped: no connection.', ready: false },
   'settings-unsupported': { ...STATUS, install: 'unsupported', ready: false },
 }
-const view = VIEWS[mode.replace('corner-', '').replace(/^corner$/, 'watch')] ?? null
+const view = VIEWS[mode.replace('corner-', '').replace(/^corner$|^group.*$/, 'watch')] ?? null
 const picture = process.env.FIXTURE_FRAME ? readFileSync(process.env.FIXTURE_FRAME).toString('base64') : ''
 const frame = (): BrowserFrameResult => view ? { view, picture: { seq: 1, media_type: 'image/jpeg', data: picture, captured_at: at } } : {}
-const thread = { id: 'fixture-browser', title: 'Order a plant', project_id: 'fixture', provider: { kind: 'claude-code', instance: 'default' }, status: 'running', permission_mode: 'supervised', created_at: at, updated_at: at } as unknown as Thread
+const thread = { id: 'fixture-browser', title: 'Order a plant', project_id: 'fixture', provider: { kind: 'claude-code', instance: 'default' }, status: mode === 'group-waiting' ? 'awaiting-approval' : 'running', permission_mode: 'supervised', created_at: at, updated_at: at } as unknown as Thread
 const settings = { browser_use: { enabled: mode !== 'settings-off', allowed_sites: mode === 'settings' ? ['docs.rs', 'localhost'] : [], blocked_sites: mode === 'settings' ? ['ads.example'] : [] }, ask_deadlines: { enabled: true, max_seconds: 900 } } as unknown as Settings
 
 const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) { if (s.upgrade(req)) return; return new Response('fixture') }, websocket: { message(ws, raw) {
@@ -76,11 +79,22 @@ writeFileSync(path.join(process.env.KOKO_DATA_DIR, 'daemon.token'), 'fixture', {
 connect()
 set({ selectedId: thread.id, threads: [thread], open: { ...emptyThreadState(), thread, loaded: true } })
 
+const pal = (id: string, name: string, emoji: string) => ({ id, version: 1, status: 'active', canonical_thread_id: `thread-${id}`, created_at: at, updated_at: at, profile: { name, description: '', avatar: { kind: 'emoji', emoji }, soul: '', user_context: '', system_prompt: '', capabilities: { memory: true, tasks: true, automations: false, own_skills: false, browser: true, model: {} } } }) as unknown as Pal
+const group: PalGroup = { id: 'group', name: 'Balcony', members: [{ pal_id: 'mira', status: 'active' }, { pal_id: 'otis', status: 'active' }], reply_mode: 'mentioned', speaking_mode: 'auto', round: { id: 'round', started_at: at, speaking: ['mira'], speaking_threads: [thread.id], responders: ['mira'], posted: 0 }, created_at: at, updated_at: at }
+const said = (seq: number, author: PalGroupMessage['author'], text: string): PalGroupMessage => ({ id: `m-${seq}`, group_id: group.id, seq, kind: 'message', author, text, created_at: at })
+if (mode.startsWith('group')) {
+  setPalsState({ supported: true, pals: [pal('mira', 'Mira', '🌿'), pal('otis', 'Otis', '🧰')] })
+  setGroupsState({ supported: true, groups: [group], timelines: { group: { messages: [
+    said(1, { kind: 'user' }, 'What should go in the shady corner?'), said(2, { kind: 'pal', pal_id: 'otis' }, 'A monstera. It copes with little light and fills the space.'), said(3, { kind: 'user' }, '@Mira put a medium one in the cart, please.'),
+  ], hasMore: false, loading: false } } })
+}
+
 function Fixture() {
   const t = useTheme()
   return <div testId="fixture-ready" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', position: 'relative', backgroundColor: t.surface }}>
     {mode.startsWith('settings') ? <div style={{ display: 'flex', flexDirection: 'column', padding: 24 }}><BrowserUse /></div>
       : mode.startsWith('corner') ? <BrowserCornerView />
+      : mode.startsWith('group') ? <GroupChatPage group={group} />
       : <AgentBrowserPanel thread={thread} />}
   </div>
 }

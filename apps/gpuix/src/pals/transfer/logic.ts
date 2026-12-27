@@ -115,6 +115,7 @@ export function packageAsks(summary: Pick<PalPackageSummary, 'capabilities'>): s
   if (summary.capabilities.tasks) asks.push('Starts tasks and messages other Pals')
   if (summary.capabilities.automations) asks.push('Proposes routines for you to approve')
   if (summary.capabilities.own_skills) asks.push('Saves methods as its own skills')
+  if (summary.capabilities.browser) asks.push('Opens sites in a private browser, when Browser use is on')
   return asks
 }
 

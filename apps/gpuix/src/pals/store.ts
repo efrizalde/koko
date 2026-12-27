@@ -260,6 +260,15 @@ export async function updatePal(params: PalsUpdateParams): Promise<Pal> {
   return pal
 }
 
+/** Whether this Pal may use the browser, on top of the setting for every agent. */
+export async function setPalBrowser(pal: Pal, browser: boolean): Promise<void> {
+  try {
+    await updatePal({ pal_id: pal.id, expected_version: pal.version, capabilities: { ...pal.profile.capabilities, browser } })
+  } catch (error) {
+    toastProblem(error, { action: `change ${pal.profile.name}` })
+  }
+}
+
 export async function setPalAvatarImage(pal: Pal, image: { mime: string; data_base64: string }): Promise<Pal> {
   const next = await requireClient().call('pals.avatar.set', { pal_id: pal.id, expected_version: pal.version, ...image })
   put(next)

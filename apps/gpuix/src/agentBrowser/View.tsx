@@ -41,7 +41,10 @@ export function BrowserPage({ threadId, machineId, view, width, height, live, dr
   useFollowBrowser(threadId, machineId, live, pictureEdge(Math.max(page.width, page.height) * 2))
   const image = useCallback((node: ImgInstance | null) => {
     if (!node) return
-    return onBrowserPicture(threadId, machineId, picture => renderer?.setImage?.(node.id, Buffer.from(picture.data, 'base64')))
+    return onBrowserPicture(threadId, machineId, picture => {
+      // A picture that arrived broken leaves the last one: the next is moments away.
+      try { renderer?.setImage?.(node.id, Buffer.from(picture.data, 'base64')) } catch {}
+    })
   }, [renderer, threadId, machineId])
   const surface = useRef<PublicInstance | null>(null)
   const place = (event: EventPayload): { x: number; y: number } | null => {

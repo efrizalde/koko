@@ -5,10 +5,12 @@ import { shortAddress, usedBrowser } from '../../../../packages/koko-client/src/
 import { useDock } from '../dock/store.ts'
 import { Floating } from '../live/Floating.tsx'
 import { Caption, LIVE_CARD, LiveControls, Scrim } from '../live/ComputerLiveView.tsx'
+import { useGroupsUi } from '../pals/groups.ts'
 import { useApp } from '../state.ts'
 import { Label } from '../ui.tsx'
-import { openAgentBrowser, useAgentBrowser, useBrowserSetting, useFollowBrowser } from './store.ts'
+import { openAgentBrowser, useAgentBrowser, useBrowserSetting, useBrowsing, useFollowBrowser } from './store.ts'
 import { activeTab, BrowserPage } from './View.tsx'
+import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 
 const WIDTH = 320, TALLEST = 360
 /** How long the view stays after the agent is done. */
@@ -18,18 +20,43 @@ export function BrowserCornerView() {
   const threadId = useApp(s => s.selectedId)
   const machineId = useApp(s => s.selectedMachineId)
   const thread = useApp(s => s.open.thread)
+  // A group chat covers the chat that was open before it.
+  const covered = useGroupsUi(s => !!s.open)
   useBrowserSetting(threadId, machineId)
   const { enabled } = useAgentBrowser(threadId, machineId)
-  if (!enabled || !threadId || thread?.id !== threadId) return null
+  if (!enabled || covered || !threadId || thread?.id !== threadId) return null
   return <Corner key={threadId} threadId={threadId} machineId={machineId} running={thread.status === 'running' || thread.status === 'awaiting-approval'} />
 }
 
-function Corner({ threadId, machineId, running }: { threadId: string; machineId?: string; running: boolean }) {
-  const dock = useDock(threadId)
+/** The browser of the Pal that answers in a group chat right now. Each Pal has its own, in the conversation `threads` names;
+ *  the group's page has no panel for it, so a click opens that conversation. */
+export function GroupBrowserCorner({ threads, dockKey, onOpen }: { threads: readonly ThreadId[]; dockKey: string; onOpen: (threadId: ThreadId) => void }) {
+  const browsing = useBrowsing(threads)
+  // The page stays for a moment after its Pal is done, as in a chat.
+  const [last, setLast] = useState<ThreadId | null>(null)
+  useEffect(() => { if (browsing) setLast(browsing) }, [browsing])
+  const shown = browsing ?? last
+  return <>
+    {threads.map(id => <LaneWatch key={id} threadId={id} on={id !== shown} />)}
+    {shown && <Corner key={shown} threadId={shown} running={threads.includes(shown)} group={{ dockKey, onOpen }} />}
+  </>
+}
+
+/** Learn whether a Pal opens a page, without its picture. */
+function LaneWatch({ threadId, on }: { threadId: ThreadId; on: boolean }) {
+  useBrowserSetting(threadId)
+  const { enabled } = useAgentBrowser(threadId)
+  useFollowBrowser(threadId, undefined, on && enabled, 0)
+  return null
+}
+
+function Corner({ threadId, machineId, running, group }: { threadId: string; machineId?: string; running: boolean; group?: { dockKey: string; onOpen: (threadId: ThreadId) => void } }) {
+  const dock = useDock(group?.dockKey ?? threadId)
   const { view } = useAgentBrowser(threadId, machineId)
   // A call from another machine leaves its steps in the chat it came from.
-  const used = useApp(s => !!s.open.thread?.inbound || usedBrowser(s.open.blocks))
-  const inDock = dock.open && dock.tab === 'agent-browser'
+  const used = useApp(s => !!group || !!s.open.thread?.inbound || usedBrowser(s.open.blocks))
+  const inDock = !group && dock.open && dock.tab === 'agent-browser'
+  const open = () => { openAgentBrowser(threadId); group?.onOpen(threadId) }
   const [dismissed, setDismissed] = useState(false)
   const [lingering, setLingering] = useState(running)
   const [leaving, setLeaving] = useState(false)
@@ -50,8 +77,8 @@ function Corner({ threadId, machineId, running }: { threadId: string; machineId?
   const tab = activeTab(view)
   return <Floating storageKey="koko.browserLiveView.corner" testId="browser-live" width={width} height={height} overlayDrag leaving={leaving}
     onLeft={() => { setDismissed(true); setLeaving(false) }} cardStyle={LIVE_CARD} insetEnd={dock.open ? Math.min(dock.width, 538) : 0}>
-    <div testId="browser-live-open" role="button" aria-label="Show the browser in the panel" tabIndex={0} onClick={() => openAgentBrowser(threadId)}
-      onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') openAgentBrowser(threadId) }}
+    <div testId="browser-live-open" role="button" aria-label="Show the browser in the panel" tabIndex={0} onClick={open}
+      onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') open() }}
       onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'pointer' }}>
       <BrowserPage threadId={threadId} machineId={machineId} view={view} width={width} height={height} live radius={16} testId="browser-live-page" />
       <Scrim height={76} />
@@ -59,7 +86,7 @@ function Corner({ threadId, machineId, running }: { threadId: string; machineId?
         <Label color="rgba(255,255,255,0.72)" size={11} lineHeight={14} weight={500} truncate>{tab ? shortAddress(tab.url) || tab.title : ''}</Label>
         <Caption action={browserStatusLine(view, running)} live={running && !view.stopped && view.driver === 'agent'} />
       </div>
-      <LiveControls hovered={overBody || overControls} expanded={false} onEnter={() => setOverControls(true)} onLeave={() => setOverControls(false)} onToggle={() => openAgentBrowser(threadId)} onClose={() => setLeaving(true)} />
+      <LiveControls hovered={overBody || overControls} expanded={false} onEnter={() => setOverControls(true)} onLeave={() => setOverControls(false)} onToggle={open} onClose={() => setLeaving(true)} />
     </div>
   </Floating>
 }

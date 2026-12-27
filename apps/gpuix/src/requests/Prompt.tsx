@@ -1,17 +1,18 @@
 // The password prompt (`koko_askpass`): a command the agent ran asks for a password through Koko's askpass helper (sudo, an SSH
-// passphrase, git credentials, or a yes/no on an unknown SSH host key). Always a closed form: the composer input hides, Esc is
+// passphrase, git credentials, or a yes/no on an unknown SSH host key), or browser use needs a password or a code for a page. Always a closed form: the composer input hides, Esc is
 // ignored, it is never answered automatically, and it rises in even right after a keyboard answer (`PanelEnter always`). The value
 // lives in a ref, is cleared after sending and on unmount, and never reaches React state. Spec: `cards/spec.md` §2.
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import type { ApprovalRequest, PromptRequestInput, ThreadId } from '../../../../packages/koko-client/src/types.ts'
-import { lockLine, passwordCopy, passwordMeta, passwordPurpose, wrongAnswerError } from '../../../../packages/koko-client/src/requestCards.ts'
+import { isWebPassword, lockLine, passwordCopy, passwordMeta, passwordPurpose, passwordWarning, promptCaption, wrongAnswerError } from '../../../../packages/koko-client/src/requestCards.ts'
 import { useApp } from '../state.ts'
 import { Button } from '../kit/Button.tsx'
 import { useEditMenu } from '../kit/EditMenu.tsx'
 import { FieldShell } from '../kit/Field.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
+import { usePalForThread } from '../pals/store.ts'
 import { respondApproval } from '../transcript/store.ts'
 import { Label, ProviderMark } from '../ui.tsx'
 import { Icon } from '../icons.tsx'
@@ -38,12 +39,15 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
   const hostKey = passwordPurpose(input) === 'ssh_host_key'
   const title = useApp((s) => s.threads.find((t) => t.id === approval.thread_id)?.title ?? (s.open.thread?.id === approval.thread_id ? s.open.thread.title : null))
   const provider = harnessKind(input.harness) ?? threadProvider(approval.thread_id)
+  const pal = usePalForThread(approval.thread_id)?.profile.name.trim()
+  const caption = promptCaption(input)
+  const warning = passwordWarning(input)
   const [expanded, setExpanded] = useState(false)
   const header = (
     <RequestHeader
       glyph={RG[copy.glyph]} title={copy.title} badge={count > 1 ? `1 of ${count}` : undefined}
       chip={{ label: input.harness }} chipMark={provider ? <ProviderMark kind={provider} size={12} /> : undefined}
-      meta={passwordMeta(input, title ?? null)}
+      meta={passwordMeta(input, title ?? null, pal)} wrap={isWebPassword(input)}
     />
   )
   const command = input.command ? <CodeWell command={input.command} expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null
@@ -52,24 +56,30 @@ export function PromptRequestPanel({ approval, input, count, threadId }: { appro
     <CardShell testId="prompt-panel" stealFocus={false}>
       {header}
       {command}
-      {input.prompt && (
-        <div testId="prompt-caption" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginTop: 8, paddingLeft: 2, minWidth: 0 }}>
-          <Label color={k.t.textSecondary} size={12} lineHeight={17}>The prompt says</Label>
-          <text style={{ color: k.t.textSecondary, fontFamily: FONT_MONO, fontSize: 11.5, lineHeight: 17, minWidth: 0, userSelect: 'text' }}>{input.prompt.trim()}</text>
+      {warning && (
+        <div testId="prompt-warning" style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 10, paddingLeft: 2, minWidth: 0 }}>
+          <div style={{ display: 'flex', height: 17, alignItems: 'center', flexShrink: 0 }}><Icon source={RG.shield} size={12} color={k.t.warning} /></div>
+          <text style={{ color: k.t.warning, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0 }}>{warning}</text>
         </div>
       )}
-      <PromptField approval={approval} input={input} />
+      {caption && (
+        <div testId="prompt-caption" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginTop: 8, paddingLeft: 2, minWidth: 0 }}>
+          <Label color={k.t.textSecondary} size={12} lineHeight={17}>{caption.label}</Label>
+          <text style={{ color: k.t.textSecondary, fontFamily: FONT_MONO, fontSize: 11.5, lineHeight: 17, minWidth: 0, userSelect: 'text' }}>{caption.quote}</text>
+        </div>
+      )}
+      <PromptField approval={approval} input={input} pal={pal} />
     </CardShell>
   )
 }
 
-function PromptField({ approval, input }: { approval: ApprovalRequest; input: PromptRequestInput }) {
+function PromptField({ approval, input, pal }: { approval: ApprovalRequest; input: PromptRequestInput; pal?: string | undefined }) {
   const k = useCardTokens()
   const copy = passwordCopy(input)
   const value = useRef('')
   useEffect(() => () => { value.current = '' }, [])
   const [autoFocus] = useState(() => !someoneIsTyping())
-  const canReveal = input.secret && (input.purpose === 'ssh_passphrase' || input.purpose === 'git_password')
+  const canReveal = input.secret && (input.purpose === 'ssh_passphrase' || input.purpose === 'git_password' || isWebPassword(input))
   const [revealed, setRevealed] = useState(false)
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
@@ -116,7 +126,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
       {input.secret && (
         <div testId="prompt-lock-line" style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 8, paddingLeft: 2, minWidth: 0 }}>
           <div style={{ display: 'flex', height: 17, alignItems: 'center', flexShrink: 0 }}><Icon source={RG.lock} size={12} color={k.t.textTertiary} /></div>
-          <text style={{ color: k.t.textTertiary, fontSize: 11.5, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0 }}>{lockLine(harnessAgent(input.harness) ?? agentFor(approval))}</text>
+          <text style={{ color: k.t.textTertiary, fontSize: 11.5, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0 }}>{lockLine(pal || (harnessAgent(input.harness) ?? agentFor(approval)), input)}</text>
         </div>
       )}
       <Hints
@@ -125,7 +135,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
         right={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <Button variant="ghost" size="sm" testId="prompt-cancel" disabled={busy} onKeyboard={keyboardAnswer} onClick={() => void respond(false)}>Cancel</Button>
-            <Button variant="primary" size="sm" swap kbd="↵" testId="prompt-send" disabled={busy || !hasValue} onKeyboard={keyboardAnswer} onClick={() => void respond(true)}>{busy ? 'Sending…' : 'Send'}</Button>
+            <Button variant="primary" size="sm" swap kbd="↵" testId="prompt-send" disabled={busy || !hasValue} onKeyboard={keyboardAnswer} onClick={() => void respond(true)}>{busy ? 'Sending…' : copy.send}</Button>
           </div>
         }
       />

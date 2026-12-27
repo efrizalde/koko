@@ -65,6 +65,11 @@ export function useAgentBrowser(threadId: ThreadId | null, machineId?: string): 
   return useSyncExternalStore(subscribe, () => (threadId && entries.get(threadSyncKey(threadId, machineId))?.state) || NONE)
 }
 
+/** The first of these chats that has a page open. */
+export function useBrowsing(threadIds: readonly ThreadId[]): ThreadId | null {
+  return useSyncExternalStore(subscribe, () => threadIds.find(id => (entries.get(threadSyncKey(id, undefined))?.state.view?.tabs.length ?? 0) > 0) ?? null)
+}
+
 /** Keep the setting of the thread's machine current, and learn once whether a quiet chat has a browser open. */
 export function useBrowserSetting(threadId: ThreadId | null, machineId?: string) {
   const connected = useApp(s => s.status === 'open')

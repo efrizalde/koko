@@ -17,6 +17,7 @@ import {
   type PalGroupReplyMode,
   type PalGroupSpeakingMode,
   type PalId,
+  type ThreadId,
 } from '../../../../packages/koko-client/src/types.ts'
 import {
   canContinue,
@@ -51,7 +52,7 @@ import { frostBackdrop, frostFill, frostHoverFill, raisedFill, raisedRim, settin
 import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { isPrimary, shortcutLabel } from '../platform/keys.ts'
 import { problemSentence } from '../problems/sentence.ts'
-import { focusPane, usePaneAccess, usePaneCompact } from '../state.ts'
+import { focusPane, useApp, usePaneAccess, usePaneCompact } from '../state.ts'
 import { GUTTER } from '../Transcript.tsx'
 import { useMessageColumnWidth } from '../transcript/columnWidth.ts'
 import { Shimmer } from '../transcript/motion.tsx'
@@ -60,6 +61,8 @@ import { MemberPicker, REPLY_MODES } from './CreateGroup.tsx'
 import { PalField } from './Field.tsx'
 import { GroupAvatars } from './GroupsSection.tsx'
 import { groupMentionSpoken } from './groupMentionSpoken.ts'
+import { GroupBrowserCorner } from '../agentBrowser/CornerView.tsx'
+import { openThread } from '../nav/history.ts'
 import {
   askDeleteGroup,
   closeGroupSettings,
@@ -90,6 +93,16 @@ function usePalsById(): Map<PalId, Pal> {
   return useMemo(() => new Map(pals.map((pal) => [pal.id, pal])), [pals])
 }
 
+const NO_THREADS: readonly ThreadId[] = []
+
+/** The first Pal of the round that waits for the user, with the conversation it waits in. */
+function useWaitingPal(group: PalGroup, pals: Map<PalId, Pal>): { name: string; threadId: ThreadId } | null {
+  const threads = group.round?.speaking_threads ?? NO_THREADS
+  const threadId = useApp((s) => threads.find((id) => s.threads.find((thread) => thread.id === id)?.status === 'awaiting-approval') ?? null)
+  if (!threadId) return null
+  return { name: pals.get(group.round!.speaking[threads.indexOf(threadId)]!)?.profile.name ?? 'A Pal', threadId }
+}
+
 /** Dock key for a Pal group so the right sidebar toggles cleanly even when no thread is open. */
 export const groupDockKey = (groupId: string) => `pal-group:${groupId}`
 
@@ -102,6 +115,7 @@ export function GroupChatPage({ group }: { group: PalGroup }) {
     <div testId="group-chat" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%', height: '100%' }}>
       <GroupTimeline group={group} pals={pals} gutter={gutter} column={column} />
       <GroupFloatingHeader group={group} pals={pals} />
+      <GroupBrowserCorner threads={group.round?.speaking_threads ?? NO_THREADS} dockKey={groupDockKey(group.id)} onOpen={openThread} />
       <div
         style={{
           position: 'absolute',
@@ -134,9 +148,12 @@ function GroupFloatingHeader({ group, pals }: { group: PalGroup; pals: Map<PalId
   const [hover, setHover] = useState(false)
   const speaking = (group.round?.speaking ?? []).map((id) => pals.get(id)?.profile.name).filter((name): name is string => !!name)
   const planner = group.planning ? pals.get(group.planning)?.profile.name ?? 'The organizer' : null
+  const waiting = useWaitingPal(group, pals)
   const active = !!planner || !!group.round
   const status = planner
     ? `${planner} is splitting the work…`
+    : waiting
+      ? `${waiting.name} is waiting for you`
     : group.round
       ? (speaking.length === 0 ? 'The Pals are talking…' : speaking.length === 1 ? `${speaking[0]} is writing…` : `${speaking.join(', ')} are writing…`)
       : null
@@ -318,6 +335,7 @@ function GroupTimeline({ group, pals, gutter, column }: { group: PalGroup; pals:
   const lastSeq = timeline.messages.length ? timeline.messages[timeline.messages.length - 1]!.seq : 0
   useEffect(() => { if (tail.current) renderer?.scrollIntoView?.(tail.current.id) }, [lastSeq, !!group.round])
   const speaking = (group.round?.speaking ?? []).map((id) => pals.get(id)?.profile.name).filter((name): name is string => !!name)
+  const waiting = useWaitingPal(group, pals)
   const continuable = canContinue(group, timeline.messages)
   const keepTalking = keepTalkingLine(group)
   const planner = group.planning ? pals.get(group.planning)?.profile.name ?? 'The organizer' : null
@@ -346,12 +364,13 @@ function GroupTimeline({ group, pals, gutter, column }: { group: PalGroup; pals:
           {group.round && (
             <div testId="group-chat-round" style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 4 }}>
               <Shimmer
-                text={`${keepTalking ? `${keepTalking}. ` : ''}${speaking.length === 0 ? 'The Pals are talking…' : speaking.length === 1 ? `${speaking[0]} is writing…` : `${speaking.join(', ')} are writing…`}`}
+                text={waiting ? `${waiting.name} is waiting for you` : `${keepTalking ? `${keepTalking}. ` : ''}${speaking.length === 0 ? 'The Pals are talking…' : speaking.length === 1 ? `${speaking[0]} is writing…` : `${speaking.join(', ')} are writing…`}`}
                 color={muted(t, 0.8)}
                 size={13}
                 lineHeight={18}
               />
               <div style={{ flexGrow: 1 }} />
+              {waiting && <Button variant="primary" size="sm" testId="group-chat-answer" onClick={() => openThread(waiting.threadId)}>{`Answer ${waiting.name}`}</Button>}
               <Button variant="secondary" size="sm" icon={N.stop} testId="group-chat-stop" onClick={() => void stopRound(group)}>Stop</Button>
             </div>
           )}

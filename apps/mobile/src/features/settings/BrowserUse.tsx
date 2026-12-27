@@ -98,7 +98,7 @@ function BrowserUseBody() {
         <>
           <Section
             title="When agents ask first"
-            footer="This follows each chat's permission mode. Full access never asks. Approve for me asks before a step that sends, publishes or deletes something. Other modes also ask before the first page of each site. Sign-ins, card numbers and payments are always left to you."
+            footer="This follows each chat's permission mode. Full access never asks. Approve for me asks before a step that sends, publishes or deletes something. Other modes also ask before the first page of each site. When a page needs a password, you type it into Koko and the agent never sees it. Card numbers and payments are always left to you."
           />
           <Sites
             title="Allowed without asking"

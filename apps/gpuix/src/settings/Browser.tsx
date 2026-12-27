@@ -87,7 +87,7 @@ export function BrowserUse() {
       <Row searchId="browser-install" title="Browser" description={copy.description} status={copy.status}>
         {status?.install === 'installed' ? <Installed /> : copy.action && <Button testId="browser-install" size="sm" busy={busy} disabled={busy} label={copy.action} onClick={() => void install()}>{copy.action}</Button>}
       </Row>
-      <Row searchId="browser-asks" title="When agents ask first" description="This follows each chat’s permission mode. Full access never asks. Approve for me asks before a step that sends, publishes or deletes something. Other modes also ask before the first page of each site. Sign-ins, card numbers and payments are always left to you." />
+      <Row searchId="browser-asks" title="When agents ask first" description="This follows each chat’s permission mode. Full access never asks. Approve for me asks before a step that sends, publishes or deletes something. Other modes also ask before the first page of each site. When a page needs a password, you type it into Koko and the agent never sees it. Card numbers and payments are always left to you." />
     </Section>
     <Section id="browser-sites" title="Sites">
       <Row searchId="browser-allowed" title="Sites allowed without asking" description={allowed.length ? 'Agents open these without asking. Steps that send or delete something still ask.' : 'None yet. Choose “Always allow” when an agent asks to open a site, or add one here.'} wrap>

@@ -12,7 +12,7 @@ import { SectionFooter } from "../src/ui/List";
 import { ErrorBanner, IconButton, T } from "../src/ui/primitives";
 import { space, useTheme } from "../src/ui/theme";
 
-const DEFAULT_CAPABILITIES: PalCapabilities = { memory: true, tasks: true, automations: true, own_skills: true, model: {} };
+const DEFAULT_CAPABILITIES: PalCapabilities = { memory: true, tasks: true, automations: true, own_skills: true, browser: true, model: {} };
 
 export default function PalModelScreen() {
   const { palId } = useLocalSearchParams<{ palId?: string }>();
