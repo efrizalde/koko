@@ -380,15 +380,34 @@ pub fn ignored_outside_build_output(root: &Path, names: &[String], excluded: &[S
     let (removable, _) = git_guards(root, candidates_excluding(root, names, excluded));
     let mut accounted: Vec<String> = removable.iter().map(|path| format!("{}/", relative(root, path))).collect();
     accounted.extend(excluded.iter().map(|folder| format!("{}/", folder.trim_end_matches('/'))));
-    output.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()).map(String::from_utf8_lossy).any(|entry| {
-        // `--directory` also lists each folder above a removable or excluded
-        // folder (`web/` above `web/node_modules/`, `api/` for an excluded
-        // `api` git ignores), and the exclude pathspec does not suppress
-        // those entries. Anything ignored in such a folder outside the
-        // build output is listed as its own entry, so only the bare
-        // ancestor folder entry is accounted for, never a file entry.
-        !accounted.iter().any(|folder| entry.starts_with(folder.as_str()) || (entry.ends_with('/') && folder.starts_with(entry.as_ref())))
-    })
+    // `--directory` also lists each folder above a removable or excluded
+    // folder (`web/` above `web/node_modules/`, `api/` for an excluded `api`
+    // git ignores), and the exclude pathspec does not suppress those
+    // entries. A folder above the build output that git does not itself
+    // ignore lists anything else ignored in it as its own entry, so its
+    // bare entry is accounted for. A folder git does ignore collapses
+    // everything in it into that one entry, so it may hold more than the
+    // build output and keeps the worktree, unless it is itself removable
+    // or excluded.
+    let mut ancestors: Vec<String> = Vec::new();
+    for entry in output.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()).map(String::from_utf8_lossy) {
+        if accounted.iter().any(|folder| entry.starts_with(folder.as_str())) {
+            continue;
+        }
+        if entry.ends_with('/') && accounted.iter().any(|folder| folder.starts_with(entry.as_ref())) {
+            ancestors.push(entry.into_owned());
+            continue;
+        }
+        return true;
+    }
+    if ancestors.is_empty() {
+        return false;
+    }
+    let input: Vec<u8> = ancestors.iter().flat_map(|entry| entry.bytes().chain([0])).collect();
+    match git(root, &["check-ignore", "-z", "--stdin"], Some(&input)) {
+        Some(ignored) => ignored.split(|byte| *byte == 0).any(|entry| !entry.is_empty()),
+        None => true,
+    }
 }
 
 #[cfg(test)]
@@ -474,6 +493,12 @@ mod tests {
         std::fs::create_dir(root.join(".next")).unwrap();
         assert!(ignored_outside_build_output(&root, &names, &[]), "an empty ignored folder keeps the worktree");
         std::fs::remove_dir(root.join(".next")).unwrap();
+        // An ignored folder holding build output collapses into one entry,
+        // so a local file beside that build output is not listed on its own.
+        write(&root.join(".next/node_modules/pkg/index.js"), 10);
+        std::fs::write(root.join(".next/secret"), "local").unwrap();
+        assert!(ignored_outside_build_output(&root, &names, &[]), "an ignored folder may hold more than build output");
+        std::fs::remove_dir_all(root.join(".next")).unwrap();
         assert!(!ignored_outside_build_output(&root, &names, &[]), "only ignored build output again");
         std::fs::write(root.join(".env"), "local").unwrap();
         assert!(ignored_outside_build_output(&root, &names, &[]), "a local settings file is not build output");
