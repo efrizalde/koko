@@ -13,6 +13,7 @@ import {
   offerApprovalHighlight,
   offerApprovalNote,
   releaseApprovalSpoken,
+  reofferApprovalAsk,
   resetApprovalSpoken,
   silenceApprovalSpoken,
 } from './approvalSpoken.ts'
@@ -201,6 +202,39 @@ test('highlight speaks after a failure, expanded speaks in every phase, failure 
   deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
   await Bun.sleep(650)
   expect(approvalHead('approval-a')?.text).toBe('Showing all lines.')
+})
+
+test('a failed cancel re-offers the ask for the retry, never the stale decline prompt', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command? Choices: 1. Run once')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  // The decline prompt queues, the note closes before it delivers, then Escape cancels and fails.
+  offerApprovalNote('approval-a', true, 'Tell Claude what to do instead.')
+  expect(offerApprovalNote('approval-a', false, '')).toBe(true)
+  offerApprovalAsk('approval-a', 'ask', 'Run this command? Choices: 1. Run once', true)
+  silenceApprovalSpoken('approval-a')
+  expect(approvalHead('approval-a')).toBeNull()
+  reofferApprovalAsk('approval-a')
+  expect(approvalHead('approval-a')?.text).toBe('Run this command? Choices: 1. Run once')
+  claimApprovalSpoken('approval-a', 'pane-b')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-b')
+  await Bun.sleep(650)
+  // Nothing stale follows: no prompt, no second ask.
+  expect(approvalHead('approval-a')).toBeNull()
+})
+
+test('a failed cancel keeps an undelivered send failure ahead of the re-offered ask', async () => {
+  offerApprovalAsk('approval-a', 'ask', 'Run this command? Choices: 1. Run once')
+  offerApprovalBusy('approval-a', 0, 'Sending your choice: Run once.')
+  offerApprovalError('approval-a', 'Unable to send your choice. Check the connection and pick again.')
+  silenceApprovalSpoken('approval-a')
+  reofferApprovalAsk('approval-a')
+  expect(approvalHead('approval-a')?.text).toContain('Unable to send your choice.')
+  claimApprovalSpoken('approval-a', 'pane-a')
+  deliverApprovalSpoken('approval-a', approvalHead('approval-a')!.id, 'pane-a')
+  await Bun.sleep(650)
+  expect(approvalHead('approval-a')?.text).toBe('Run this command? Choices: 1. Run once')
 })
 
 test('a newer sending line supersedes an undelivered one', () => {

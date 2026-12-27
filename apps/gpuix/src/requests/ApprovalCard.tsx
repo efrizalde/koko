@@ -4,13 +4,13 @@ import { useEffect, useState } from 'react'
 import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../state.ts'
 import { ICONS } from '../icons.tsx'
-import { cancelTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
+import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
 import { forgetCardUi, patchCardUi, useCardUi } from './ui.ts'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { usePalForThread } from '../pals/store.ts'
-import { approvalAskKey, approvalAskSpoken, approvalBusySpoken, approvalHighlightSpoken, offerApprovalAsk, offerApprovalBusy, offerApprovalError, offerApprovalExpanded, offerApprovalHighlight, offerApprovalNote, silenceApprovalSpoken, syncApprovalHighlight } from './approvalSpoken.ts'
+import { approvalAskKey, approvalAskSpoken, approvalBusySpoken, approvalHighlightSpoken, offerApprovalAsk, offerApprovalBusy, offerApprovalError, offerApprovalExpanded, offerApprovalHighlight, offerApprovalNote, syncApprovalHighlight } from './approvalSpoken.ts'
 import { useApprovalSpoken } from './useApprovalSpoken.ts'
 
 /** The thread's folder as the chip shows it: relative to the home folder, tail only when long. */
@@ -100,7 +100,7 @@ export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId
           // A harness that drops a deny's reason gets the note as the next message (`sendDecline`): say so before it goes.
           ? <><Kbd keys={['↵']} /><HintText>{forwardsDeclineReason(approval, provider) ? 'to send your note' : 'to send it as your next message'}</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>
           : <><Kbd keys={['↑', '↓']} /><HintText>to move</HintText><HintText>·</HintText><Kbd keys={['1']} /><HintText>–</HintText><Kbd keys={[String(rows.length)]} /><HintText>or</HintText><Kbd keys={['↵']} /><HintText>to choose</HintText></>}
-        right={sending || ui.note ? undefined : <CancelLink onClick={() => { silenceApprovalSpoken(approval.id); cancelTurn(threadId, false) }} />}
+        right={sending || ui.note ? undefined : <CancelLink onClick={() => void cancelApprovalTurn(approval, threadId, false)} />}
       />
     </CardShell>
   )

@@ -14,7 +14,7 @@ import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
 import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
-import { silenceApprovalSpoken } from './approvalSpoken.ts'
+import { reofferApprovalAsk, silenceApprovalSpoken } from './approvalSpoken.ts'
 import { claimCardSend, getCardUi, patchCardUi } from './ui.ts'
 
 /** The daemon's summoned cards (sign-in, password prompt, macOS permission): each draws and routes its own rows. */
@@ -89,9 +89,29 @@ export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note:
     : undefined)
 }
 
-export function cancelTurn(threadId: ThreadId, keyboard = true) {
+/** Cancel the turn. The promise settles when the interrupt does: true when it landed, false after the failure toast. */
+export function cancelTurn(threadId: ThreadId, keyboard = true): Promise<boolean> {
   if (keyboard) keyboardAnswer()
-  interrupt(threadId).catch((e) => reportError('Unable to cancel the turn. Press Esc to try again', e))
+  return interrupt(threadId).then(() => true, (e) => { reportError('Unable to cancel the turn. Press Esc to try again', e); return false })
+}
+
+/** Approvals with a cancel already running, so Escape in two panes interrupts once. */
+const cancelling = new Set<string>()
+
+/**
+ * Cancel from an approval card: silence its undelivered lines while the interrupt runs, and when the
+ * cancel fails the card stays, so offer the ask again for the retry. The stale decline prompt the
+ * silence removed never speaks. One claim per approval until the interrupt settles.
+ */
+export async function cancelApprovalTurn(approval: ApprovalRequest, threadId: ThreadId, keyboard = true): Promise<void> {
+  if (cancelling.has(approval.id)) return
+  cancelling.add(approval.id)
+  silenceApprovalSpoken(approval.id)
+  try {
+    if (!await cancelTurn(threadId, keyboard)) reofferApprovalAsk(approval.id)
+  } finally {
+    cancelling.delete(approval.id)
+  }
 }
 
 export function moveHighlight(approval: ApprovalRequest, dir: 1 | -1): boolean {
@@ -121,7 +141,7 @@ export function handleCardKey(approval: ApprovalRequest, threadId: ThreadId, key
   if (key === 'enter') return chooseRow(approval, Math.min(ui.highlight, (cardFor(approval)?.rows.length ?? 1) - 1), true)
   if (key === 'escape') {
     if (overlayOwnsEscape()) return false
-    if (ui.sending === null) { silenceApprovalSpoken(approval.id); cancelTurn(threadId) }
+    if (ui.sending === null) void cancelApprovalTurn(approval, threadId)
     return true
   }
   return false

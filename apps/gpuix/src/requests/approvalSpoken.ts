@@ -80,6 +80,9 @@ interface ApprovalLine {
 
 interface ApprovalEntry {
   askKey: string
+  /** The last full ask offered, kept through a cancel silence so a failed cancel can offer it again. */
+  askText: string
+  lastAskKey: string
   /** The current ask reached a screen reader, so the answer floor lifting needs only its short ready line. */
   askDelivered: boolean
   noteOpen: boolean
@@ -87,6 +90,7 @@ interface ApprovalEntry {
   expanded: boolean | null
   busyRow: number | null
   error: string
+  errorDelivered: boolean
   queue: ApprovalLine[]
   nextLine: number
 }
@@ -122,7 +126,7 @@ function setEntry(id: string, entry: ApprovalEntry): void {
   notify()
 }
 
-const emptyEntry = (): ApprovalEntry => ({ askKey: '', askDelivered: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', queue: [], nextLine: 1 })
+const emptyEntry = (): ApprovalEntry => ({ askKey: '', askText: '', lastAskKey: '', askDelivered: false, noteOpen: false, highlight: null, expanded: null, busyRow: null, error: '', errorDelivered: false, queue: [], nextLine: 1 })
 
 function push(entry: ApprovalEntry, kind: LineKind, text: string, supersede: LineKind[] = []): ApprovalEntry {
   const queue = entry.queue.filter(line => line.delivered || !supersede.includes(line.kind))
@@ -140,7 +144,7 @@ export function offerApprovalAsk(id: string, key: string, text: string, force = 
   const entry = entries.get(id) ?? emptyEntry()
   if (!force && entry.askKey === key) return
   const readyOnly = !force && floor !== undefined && entry.askKey === floor.key && entry.askDelivered
-  setEntry(id, push({ ...entry, askKey: key, askDelivered: readyOnly }, 'ask', readyOnly ? floor.ready : text, ['ask', 'note', 'highlight', 'expanded']))
+  setEntry(id, push({ ...entry, askKey: key, askText: text, lastAskKey: key, askDelivered: readyOnly }, 'ask', readyOnly ? floor.ready : text, ['ask', 'note', 'highlight', 'expanded']))
 }
 
 /**
@@ -183,7 +187,7 @@ export function offerApprovalExpanded(id: string, expanded: boolean): void {
 export function offerApprovalBusy(id: string, row: number, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.busyRow === row) return
-  setEntry(id, push({ ...entry, busyRow: row, error: '', noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'busy', 'error']))
+  setEntry(id, push({ ...entry, busyRow: row, error: '', errorDelivered: false, noteOpen: false }, 'busy', text, ['ask', 'note', 'highlight', 'expanded', 'busy', 'error']))
 }
 
 /**
@@ -194,21 +198,34 @@ export function offerApprovalBusy(id: string, row: number, text: string): void {
 export function offerApprovalError(id: string, text: string): void {
   const entry = entries.get(id) ?? emptyEntry()
   if (entry.error === text && entry.busyRow === null) return
-  setEntry(id, push({ ...entry, busyRow: null, error: text }, 'error', text, ['highlight', 'expanded']))
+  setEntry(id, push({ ...entry, busyRow: null, error: text, errorDelivered: false }, 'error', text, ['highlight', 'expanded']))
 }
 
 /**
- * The turn was cancelled from the card: every undelivered line is stale, prompt included, and never speaks.
- * A delivered line keeps its hold so it cannot repeat, and the phase memory resets, so a card that stays
- * after a failed cancel offers its ask again on return.
+ * The turn is being cancelled from the card: every undelivered line is stale, prompt included, and never
+ * speaks while the interrupt runs. A delivered line keeps its hold so it cannot repeat. The last full ask
+ * and an undelivered failure stay in memory, so a failed cancel can offer them again for the retry.
  */
 export function silenceApprovalSpoken(id: string): void {
   const entry = entries.get(id)
   if (!entry) return
   setEntry(id, {
-    ...entry, askKey: '', askDelivered: false, noteOpen: false, busyRow: null, error: '',
+    ...entry, askKey: '', askDelivered: false, noteOpen: false, busyRow: null,
     queue: entry.queue.filter(line => line.delivered),
   })
+}
+
+/**
+ * The cancel failed and the card stays: offer the ask again so the retry is spoken, never the stale
+ * decline prompt the silence removed. An undelivered send failure queues first, since its line is still
+ * owed and the ask follows it.
+ */
+export function reofferApprovalAsk(id: string): void {
+  const entry = entries.get(id)
+  if (!entry?.askText) return
+  let next: ApprovalEntry = { ...entry, askKey: entry.lastAskKey, askDelivered: false, noteOpen: false }
+  if (next.error && !next.errorDelivered) next = push(next, 'error', next.error, ['highlight', 'expanded'])
+  setEntry(id, push(next, 'ask', next.askText, ['ask', 'note', 'highlight', 'expanded']))
 }
 
 export type ApprovalSpokenClaim = 'pending' | 'delivered' | 'other' | 'none'
@@ -236,7 +253,7 @@ export function deliverApprovalSpoken(id: string, lineId: number, instance: stri
   const entry = entries.get(id)
   const head = entry?.queue[0]
   if (!entry || !head || head.id !== lineId || head.owner !== instance || head.delivered) return false
-  setEntry(id, { ...entry, askDelivered: entry.askDelivered || head.kind === 'ask', queue: [{ ...head, delivered: true }, ...entry.queue.slice(1)] })
+  setEntry(id, { ...entry, askDelivered: entry.askDelivered || head.kind === 'ask', errorDelivered: entry.errorDelivered || head.kind === 'error', queue: [{ ...head, delivered: true }, ...entry.queue.slice(1)] })
   const timer = setTimeout(() => {
     holdTimers.delete(id)
     const current = entries.get(id)
