@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import wasmPath from '../../blood/viewport/viewport.wasm' with { type: 'file' }
+import { pageStateFallback } from './workPageState.ts'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
@@ -56,6 +59,15 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
         y += 260
       }
     })
+    // Page 14 starts 2,820 px below the viewport. A reversal just after
+    // prefetch must keep it warm. Once seen, it leaves at three screens.
+    scroll(2260)
+    expect(mounted.has(140)).toBe(true)
+    scroll(0)
+    expect(mounted.has(140)).toBe(true)
+    scroll(3000)
+    scroll(0)
+    expect(mounted.has(140)).toBe(false)
     scroll(26000)
     expect(mounted.has(1002)).toBe(true)
     expect(mounted.has(0)).toBe(false)
@@ -64,6 +76,25 @@ test('a long run mounts a bounded slice, reaches the final partial page and disp
     expect(mounted.has(1002)).toBe(false)
   } finally { root.unmount(); closeFind('window-test') }
   expect(observers.size).toBe(0)
+})
+
+test('Blood and the fallback agree at both viewport edges and every retention boundary', () => {
+  const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasmPath)))
+  const page = wasm.exports.koko_work_page as typeof pageStateFallback
+  for (const viewport of [0, 360, 820.5]) {
+    const top = 60
+    const bottom = top + viewport
+    for (const state of [0, 1, 2]) {
+      for (const screens of [0, 0.75, 3, 3.75]) {
+        for (const offset of [-0.25, 0, 0.25]) {
+          const gap = Math.max(viewport, 480) * screens + offset
+          for (const y of [top - gap - 260, bottom + gap]) {
+            expect(page(y, 260, top, bottom, state)).toBe(pageStateFallback(y, 260, top, bottom, state))
+          }
+        }
+      }
+    }
+  }
 })
 
 test('word fades track split words, Unicode whitespace, replacement and shrink', () => {

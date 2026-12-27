@@ -11,6 +11,7 @@
 // Run from apps/gpuix:
 //   bun scripts/bench-chat-native.ts
 //   bun scripts/bench-chat-native.ts --sustained   (five round trips through expanded work)
+//   bun scripts/bench-chat-native.ts --long-sweep  (two round trips crossing more page boundaries)
 //   bun scripts/bench-chat-native.ts --root C:/path/to/baseline/apps/gpuix --json perf/chat-native-baseline.json
 //
 // --root points at a saved baseline apps/gpuix snapshot (src/ + node_modules + package.json); the runner
@@ -43,7 +44,7 @@ function stageRoot(): { gpu: string; root: string } {
   mkdirSync(path.join(stage, 'packages'), { recursive: true })
   mkdirSync(path.join(stage, 'scripts'), { recursive: true })
   cpSync(path.join(baselineGpu, 'src'), path.join(gpu, 'src'), { recursive: true })
-  for (const file of ['packaging/windows/lib.ts', 'packaging/release-tag.ts']) {
+  for (const file of ['packaging/windows/lib.ts', 'packaging/release-tag.ts', 'blood/viewport/viewport.wasm']) {
     const source = path.join(baselineGpu, file)
     if (existsSync(source)) cpSync(source, path.join(gpu, file))
   }
@@ -215,7 +216,7 @@ function isWorkCommand(line: string) {
 
 async function measureHistory() {
   const { app } = run
-  const sustained = argv.includes('--sustained')
+  const reversal = argv.includes('--long-sweep') ? 60 : argv.includes('--sustained') ? 24 : 0
   stage = 'metrics before'
   const before = await control('metrics')
 
@@ -286,14 +287,14 @@ async function measureHistory() {
   stage = 'scroll bounds'
   const surfaceBounds = await app.getByTestId('transcript-surface').bounds()
   const point = { x: surfaceBounds.x + surfaceBounds.width / 2, y: surfaceBounds.y + surfaceBounds.height / 2 }
-  const steps = sustained ? 240 : 40
+  const steps = reversal ? 240 : 40
   const anchors: unknown[] = []
   const retained: unknown[] = []
   const scrollStart = performance.now()
   stage = 'scroll wheel'
   for (let i = 0; i < steps; i++) {
     // The expanded fixture opens at the tail. Start upward to avoid measuring a clamped wheel.
-    const delta = sustained ? (i % 48 < 24 ? 100 : -100) : (i < steps / 2 ? -120 : 120)
+    const delta = reversal ? (i % (2 * reversal) < reversal ? 100 : -100) : (i < steps / 2 ? -120 : 120)
     await app.mouse.wheel(point, 0, delta)
     await Bun.sleep(16)
     if (i % 8 === 7) {
@@ -321,7 +322,7 @@ async function measureHistory() {
     expand,
     expandReopened,
     collapse,
-    scroll: { seconds: scrollElapsed / 1000, steps, anchors, retained },
+    scroll: { seconds: scrollElapsed / 1000, steps, reverseEvery: reversal || steps / 2, anchors, retained },
     windows: { expand: expandWindow, expandReopened: reopenWindow, collapse: collapseWindow, scroll: scrollWindow },
   }
 }

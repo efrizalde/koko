@@ -27,3 +27,29 @@ Commit source and binary together. The diff should be empty when rebuilding
 unchanged source. The GPUIX suite exercises the checked-in module and compares
 its output across batch boundaries with the TypeScript decoder. The Blood
 runtime license is in the repository's `THIRD_PARTY_NOTICES.md`.
+
+## Work history pages
+
+The desktop client loads `viewport/viewport.wasm` on the first bounds report from
+a long work run. A page enters the buffer 0.75 screens ahead. Until the page
+reaches the viewport, it can travel three screens back from the prefetch
+boundary without unmounting. Once seen, it leaves three screens from the
+viewport edge as before. Selection, focus and find overrides stay in React.
+The TypeScript fallback uses the same boundaries.
+
+Rebuild from this directory with the tools above.
+
+```sh
+cd viewport
+blood lint
+blood build viewport --release --emit cdylib --target wasm32-unknown-unknown -o viewport.wasm
+llvm-strip viewport.wasm
+git diff --exit-code -- viewport.wasm
+cd ../..
+bun test ./src/transcript/WorkWindow.test.tsx
+bun scripts/bench-chat-native.ts --sustained
+bun scripts/bench-chat-native.ts --long-sweep
+```
+
+Compare the two scroll patterns separately. Both send 240 wheel events.
+The first reverses every 24 events and the second every 60.

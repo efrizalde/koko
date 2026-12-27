@@ -1,16 +1,11 @@
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { workPageState } from './workPageState.ts'
 import { hasWindowSelection } from './quoteSelection.ts'
 import { useFind } from '../find/store.ts'
 import { observeElementBounds } from '../native/layout.ts'
 
 export const WorkViewport = createContext({ top: 0, bottom: 0 })
-
-function nearPage(y: number, height: number, top: number, bottom: number, visible: boolean) {
-  // A wider exit band avoids repeatedly rebuilding terminals on direction changes.
-  const margin = Math.max(480, bottom - top) * (visible ? 3 : 0.75)
-  return y + height >= top - margin && y <= bottom + margin
-}
 
 type PageProps = {
   estimate: (index: number) => number
@@ -38,19 +33,20 @@ function WorkPage({ start, count, gap, estimate, render, initial, finding, rende
     return total
   })
   const height = useRef(initialHeight)
-  const live = useRef({ mounted, visible })
-  live.current = { mounted, visible }
+  const state = useRef(initial ? 2 : 0)
+  const live = useRef(mounted)
+  live.current = mounted
   useEffect(() => {
     if (!node.current) return
     return observeElementBounds(renderer, node.current.id, ({ rect, clippedRect }) => {
       if (!rect) return
-      if (live.current.mounted && rect.height > 0) height.current = rect.height
-      // Clip comes from the native scroll surface. Keep a buffer on either
-      // side, including while a disclosure is opening or partly clipped.
-      const near = !!clippedRect?.height || nearPage(rect.y, rect.height, viewport.top, viewport.bottom, live.current.visible)
-      if (near === live.current.visible) return
-      if (!near && hasWindowSelection() !== false && (renderer as { getSelectedText?(): string }).getSelectedText?.()) return
-      setVisible(near)
+      if (live.current && rect.height > 0) height.current = rect.height
+      const next = clippedRect?.height ? 2 : workPageState(rect.y, rect.height, viewport.top, viewport.bottom, state.current)
+      if (next === state.current) return
+      if (!next && hasWindowSelection() !== false && (renderer as { getSelectedText?(): string }).getSelectedText?.()) return
+      const changed = !!next !== !!state.current
+      state.current = next
+      if (changed) setVisible(!!next)
     })
   }, [renderer, viewport])
   // Keep paint bounds available for focus reveal and jumping to a find match.

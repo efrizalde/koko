@@ -1,0 +1,13 @@
+namespace viewport;
+
+// 0 = distant, 1 = prefetched, 2 = seen. A reversal just after prefetch
+// gets three screens of travel, the same as leaving a visible page.
+@export("koko_work_page")
+pub fn page(y: f64, height: f64, top: f64, bottom: f64, state: u32) -> u32 {
+    let size = if bottom - top < 480.0 { 480.0 } else { bottom - top }
+    let gap = if y > bottom { y - bottom } else { top - (y + height) }
+    if gap <= 0.0 { return 2 }
+    if state == 2 { return if gap <= size * 3.0 { 2 } else { 0 } }
+    let margin = if state == 1 { 3.75 } else { 0.75 }
+    if gap <= size * margin { 1 } else { 0 }
+}
