@@ -4128,6 +4128,11 @@ pub struct TerminalOutputNotification {
     pub terminal_id: TerminalId,
     /// Raw bytes, base64.
     pub data: String,
+    /// Retained scrollback sent on subscribe, not live output. A viewer
+    /// must not answer terminal queries found in it: the program that
+    /// asked may be long gone, and the reply would land as stray input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay: bool,
 }
 /// Params of the `terminal.exited` notification.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -758,7 +758,7 @@ impl ConnectionCtx {
         let out = self.out.clone();
         if replay {
             for data in replay_chunks {
-                let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data };
+                let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data, replay: true };
                 if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
                     break;
                 }
@@ -777,6 +777,7 @@ impl ConnectionCtx {
                             let params = koko_protocol::methods::TerminalOutputNotification {
                                 terminal_id: id,
                                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                                replay: false,
                             };
                             if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
                                 break;
