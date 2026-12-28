@@ -698,6 +698,7 @@ mod schedule_tests {
             interaction_mode: None,
             snoozed_until: Some(until),
             snooze_indefinitely: None,
+            snooze_client_now: None,
             promote_side_chat: false,
         };
 
