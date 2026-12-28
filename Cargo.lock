@@ -2257,6 +2257,7 @@ name = "koko-git"
 version = "0.5.2"
 dependencies = [
  "anyhow",
+ "junction",
  "koko-protocol",
  "libc",
  "tempfile",

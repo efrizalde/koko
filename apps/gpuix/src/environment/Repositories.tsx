@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { BranchInfo, ProjectsScanReposResult, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { foldSearchText, matchFoldedSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { openWeb } from '../dock/Diff.tsx'
 import { remoteSlug } from '../groups/model.ts'
 import { Icon } from '../icons.tsx'
@@ -31,7 +32,9 @@ export function BranchChoices({ thread, machineId, rootId, onSwitch, writable, u
     return () => { closed = true }
   }, [thread.id, thread.project_id, machineId, rootId])
   const query = name.trim()
-  const matches = branches.filter(branch => branch.name.toLowerCase().includes(query.toLowerCase()))
+  const needle = prepareSearchQuery(query)
+  const matches = branches.filter(branch => !needle.folded
+    || matchFoldedSearchText(foldSearchText(branch.name), branch.name.normalize('NFC').toLowerCase(), needle) !== null)
   const canCreate = !!query && !query.startsWith('-') && !branches.some(b => b.name === query)
   const spoken = branchChoicesSpoken({ query, matches: matches.length, loaded, failed, canCreate })
   return <>

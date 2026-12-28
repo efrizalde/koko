@@ -17,7 +17,7 @@ const SCOPE_LABELS: Record<string, string> = {
  * a standalone skill the plugin also ships an identical copy of is "Plugin · Personal" (its own label after the dot).
  */
 export function skillSourceLabel(skill: SkillSourceFields): string {
-  const own = SCOPE_LABELS[skill.scope] ?? 'Provider';
+  const own = Object.hasOwn(SCOPE_LABELS, skill.scope) ? SCOPE_LABELS[skill.scope] : 'Provider';
   if (!skill.plugin) return own;
   return skill.scope === 'app' ? 'Plugin' : `Plugin · ${own}`;
 }

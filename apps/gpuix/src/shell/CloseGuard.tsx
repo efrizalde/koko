@@ -13,6 +13,7 @@ import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 import { load, save, flushBeforeClose } from './persist.ts'
 import { closeFocusedTab } from '../dock/store.ts'
 import { commandChord, parseChord, sameChord } from '../nav/keybindings.ts'
+import { closeActiveNoteTab } from '../notes/store.ts'
 import { closeRequestSource } from '../tabs/closeKey.ts'
 import { dirtyBufferKeys, getBuffer, overwriteBuffer, saveBuffer } from '../dock/fileBuffers.ts'
 import { bulkSavePrimary } from '../dock/leaveGuard.ts'
@@ -73,11 +74,11 @@ export function CloseGuard() {
   useEffect(() => {
     if (!renderer.setCloseGuard || !renderer.resolveCloseRequest) return
     const off = setWindowCloseHandler(renderer, () => {
-      // ⌘W closes the active document tab, never the thread; on the chat tab the window closes as before (ADE-54).
+      // ⌘W closes the active document tab (or active Notes tab), never the thread; on the chat tab or Notes gallery the window closes as before (ADE-54).
       // Only while Close tab still names ⌘W (#35): a moved or unassigned
       // binding leaves ⌘W to the window, as the menu item says.
       const closeTabChord = commandChord('close-tab')
-      if (closeRequestSource() !== 'pointer' && closeTabChord && sameChord(closeTabChord, parseChord('mod+w')!) && closeFocusedTab()) return false
+      if (closeRequestSource() !== 'pointer' && closeTabChord && sameChord(closeTabChord, parseChord('mod+w')!) && (closeActiveNoteTab() || closeFocusedTab())) return false
       // Pending autosaves flush first (#336): only buffers that still could not save (conflicted, refused) ask.
       return flushAutosaves(undefined, false).then(async () => {
         const dirty = dirtyBufferKeys()

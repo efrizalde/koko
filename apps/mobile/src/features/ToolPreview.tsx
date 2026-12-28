@@ -3,6 +3,7 @@ import { Linking, View } from "react-native";
 import { router } from "expo-router";
 import type { ToolPreview as Preview } from "../../../../packages/koko-client/src/toolPreviewTypes";
 import { failureParts, fileTree, numberedSource, type FileNode } from "../../../../packages/koko-client/src/toolPreviewDisplay";
+import { clipGraphemes } from "../../../../packages/koko-client/src/text";
 import { SourceCode } from "../ui/SourceCode";
 import { isRasterImagePath } from "../state/readPreview";
 import { showToast } from "../ui/Toast";
@@ -11,7 +12,7 @@ import { Icon, T, Tap } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 import { openThreadFile } from "./ReadPreview";
 
-const clip = (s: string, max = 500) => (s.length > max ? s.slice(0, max) + "…" : s);
+const clip = (s: string, max = 500) => clipGraphemes(s, max);
 function Disclosure({ title, children, initial = false }: { title: string; children: React.ReactNode; initial?: boolean }) {
   const [open, setOpen] = useState(initial);
   const { colors } = useTheme();

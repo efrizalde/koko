@@ -1608,7 +1608,6 @@ mod tests {
     }
 
     /// A scratch folder outside the system folders the destination check refuses (`/var` holds the macOS temp folder).
-    #[cfg(unix)]
     fn scratch() -> PathBuf {
         let base = std::env::var_os("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
         let dir = base.join(format!("koko-provision-links-{}", Uuid::now_v7()));

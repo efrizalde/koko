@@ -70,6 +70,8 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // focused terminal off macOS keeps the shipped chord for its shell; an
   // explicit binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'open-settings', label: 'Open Settings', defaultChord: 'mod+,', context: 'Everywhere' },
+  // The escape from an unreadable custom theme (#270): works on any page, even with Settings or a sheet open.
+  { id: 'reset-color-theme', label: 'Reset color theme', defaultChord: 'mod+alt+shift+0', context: 'Everywhere' },
   // The thread panel toggle (#35): mod+b ships as the default, so a person
   // whose terminal or window manager owns it can move or unassign it. A
   // focused terminal off macOS keeps the shipped chord for its shell; an

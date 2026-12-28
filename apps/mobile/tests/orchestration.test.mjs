@@ -88,6 +88,7 @@ test("agent results summarise to one line with branch or file count", () => {
   assert.equal(resultLocation({ ...item, workspace: "worktree", branch: "koko/x" }), "koko/x");
   assert.equal(resultLocation({ ...item, files_touched: undefined }), "");
   assert.equal(firstLine("x".repeat(200), 10).length, 10);
+  assert.equal(firstLine("🇮🇩".repeat(20), 10), `${"🇮🇩".repeat(9)}…`);
 });
 
 test("queued relays get a one-line label", () => {

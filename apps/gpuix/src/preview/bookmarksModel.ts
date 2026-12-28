@@ -1,5 +1,6 @@
 // Local preview bookmarks (#462): kept only in this desktop's preferences, never synced.
 // A removal stays as a tombstone so a concurrent edit in another window cannot bring it back.
+import { graphemePrefixWithinUnits } from '../../../../packages/koko-client/src/text.ts'
 
 export interface PreviewBookmark {
   id: string
@@ -10,7 +11,7 @@ export interface PreviewBookmark {
 }
 
 export const BOOKMARKS_CAP = 100
-const clean = (value: unknown, max: number) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
+const clean = (value: unknown, max: number) => typeof value === 'string' ? graphemePrefixWithinUnits(value.replace(/\s+/g, ' ').trim(), max) : ''
 
 export function parseBookmarks(json: string | null | undefined): PreviewBookmark[] {
   let raw: unknown

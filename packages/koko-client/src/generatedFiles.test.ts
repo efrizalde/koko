@@ -70,3 +70,32 @@ test("a per-file toggle after expand-all wins for that file only", () => {
   const collapsed = setAllDiffFilesOpen(toggled, ["a.ts", "b.ts"], false);
   expect(diffFileOpen(collapsed, "b.ts", false, true)).toBe(false);
 });
+
+test("yarn and gradle outputs classify but hand-written neighbours stay normal", () => {
+  for (const path of [
+    ".yarn/releases/yarn-4.5.0.cjs",
+    "web/.yarn/plugins/@yarnpkg/plugin-typescript.cjs",
+    ".yarn/sdks/typescript/lib/typescript.js",
+    "gradle/verification-metadata.xml",
+    "app/lint-baseline.xml",
+    "app/src/main/baselineProfiles/startup-prof.txt",
+  ]) {
+    expect(isGeneratedPath(path)).toBe(true);
+  }
+  for (const path of [
+    ".yarn/patches/lodash-npm-4.17.21.patch",
+    "yarn/releases/notes.md",
+    ".yarn/releases-notes.md",
+    "gradle/verification-metadata.xml.bak",
+    "docs/specs/login.md",
+    "specs/api.md",
+    "t/basic.t",
+    "xt/author.t",
+    ".sqlx/query-abc.json",
+    "app/src/main/baseline-prof.txt",
+    "baselineProfiles.md",
+    "docs/baselineProfiles/notes.md",
+  ]) {
+    expect(isGeneratedPath(path)).toBe(false);
+  }
+});

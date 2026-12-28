@@ -61,9 +61,10 @@ export function noteImageHome(id: string): ImageHome {
 }
 /** `.note-outline` sits 120px below the scroll top as its reading line. */
 const READING_LINE = 120
-/** `width`: the note is a tab beside a chat (ADE-54): it lays out by its own width, not the window's, and Escape stays put. */
-/** `onClose`: the editor is a tab (ADE-54); a missing note offers to close it instead of leaving for the Notes page. */
-export function NoteEditor({ id, compact = false, width, onClose }: { id: string; compact?: boolean; width?: number; onClose?: () => void }) {
+/** `width`: the note is a tab beside a chat (ADE-54): it lays out by its own width, not the window's. */
+/** `instant`: opened from the Notes tab strip, so switching tabs skips the page entrance animation. */
+/** `onClose`: the editor is a tab; a missing note offers to close it instead of leaving for the Notes page. */
+export function NoteEditor({ id, compact = false, instant = false, width, onClose }: { id: string; compact?: boolean; instant?: boolean; width?: number; onClose?: () => void }) {
   const t = useTheme()
   const k = useNotesTokens()
   const { renderer } = useGpuix()
@@ -102,12 +103,11 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
   useEffect(() => addWindowKeyHandler((e) => {
     if (getNav().paletteOpen || getNav().settingsOpen || getNotes().quick || getNotes().capture) return
     if (isPrimaryNotAltGr(e.modifiers) && e.key === 's') { void session.flush(); return true }
-    if (!compact && width === undefined && e.key === 'escape' && !editing) { gallery(); return true }
-  }), [session, editing, compact, width])
+  }), [session])
   const finish = () => { renderer?.blur?.(); void session.flush() }
-  // The document rises in when a pointer opened it (gallery click, New note); Enter and ⌘N show it at once. Banners that
+  // The document rises in when a pointer opened it (gallery click, New note); Enter, ⌘N and tab switches show it at once. Banners that
   // appear later play their own entrance, those present when the note opened are part of the page's.
-  const [docIn] = useState(() => (compact || getNav().keyboardNav ? undefined : noteDocIn()))
+  const [docIn] = useState(() => (compact || instant || getNav().keyboardNav ? undefined : noteDocIn()))
   const [openedAt] = useState(() => Date.now())
   // "Make task" from a checklist line (desktop `noteTaskActions.ts`): save the note so the
   // daemon finds the line, then make the task; the daemon ends the line with its link.
