@@ -24,7 +24,7 @@ import { machineName } from './composer/outbox.ts'
 import { countComposerSend } from './shell/starPromptApp.ts'
 import { getNav } from './nav/store.ts'
 import { pendingFor, removePending } from './composer/pending.ts'
-import { advanceChordLabel, advanceToNextThread, isAdvanceKey, waitForSendSettlement } from './composer/sendAdvance.ts'
+import { advanceToNextThread, waitForSendSettlement } from './composer/sendAdvance.ts'
 import { goPage, openThread } from './nav/history.ts'
 import { setComposerDrafts, setNav } from './nav/store.ts'
 import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource.ts'
@@ -77,7 +77,7 @@ import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { raisedFill, useGlass } from './platform/glass.ts'
-import { isPrimary, isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
+import { isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
 import { observePrimaryModifier } from './native/primaryModifier.ts'
 import { useChatHidden } from './tabs/hidden.ts'
 import { addWindowKeyHandler } from './nav/keys.ts'
@@ -282,6 +282,7 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 // ---- wiring: an open thread ----
 
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
+  const advanceChord = useCommandChord('steer-or-send-and-advance')
   const pane = usePaneAccess()
   const threadId = thread.id
   const pal = usePalForThread(threadId)
@@ -392,7 +393,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         return (waiting && replyToVisual(waiting, message)) || sendToThread(threadId, message, delivery)
       }}
       onAside={canAside ? (question) => void askAside(threadId, question, askThread) : undefined}
-      advanceHint={running || hosted ? undefined : `Send & next ${advanceChordLabel()}`}
+      advanceHint={running || hosted || !advanceChord ? undefined : `Send & next ${chordCaps(advanceChord).join('')}`}
       onAdvance={hosted ? undefined : async (sendId) => {
         // Advance only after the send is accepted locally: a failed bubble keeps the reader here (#256).
         if (typeof sendId === 'string' && (await waitForSendSettlement(threadId, sendId)) === 'failed') return
@@ -496,6 +497,7 @@ export interface DraftExtras {
 }
 
 export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?: DraftExtras }) {
+  const advanceChord = useCommandChord('steer-or-send-and-advance')
   const pane = usePaneAccess()
   /** The last background start's feedback line (#256), read by `onAdvance` after the send resolves. */
   const backgroundNote = useRef<string | undefined>(undefined)
@@ -662,7 +664,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       listsOn={listsOn}
       sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId) || (compareSelections.length > 1 && !compareEnabled)}
       sendDisabledReason={compareSelections.length > 1 && !compareEnabled ? 'Comparing models needs a git project. Clear the comparison in the model picker or pick a git project.' : groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
-      advanceHint={coordinator || extras.task ? undefined : `Start in background ${advanceChordLabel()}`}
+      advanceHint={coordinator || extras.task || !advanceChord ? undefined : `Start in background ${chordCaps(advanceChord).join('')}`}
       compare={compareEnabled || compareSelections.length > 1 ? {
         selected: compareSelections,
         onToggle: (clicked) => {
@@ -1071,7 +1073,7 @@ export interface ComposerViewProps {
   /** A typed `/btw <question>`: a side question for a helper model, never a message to the agent. Absent sends
    *  `/btw` as typed (a daemon without `threads.aside`, a draft, a subagent). */
   onAside?: (question: string) => void
-  /** The advance chord's name for the Send tooltip (`Send & next ⌘↵`); absent hides the hint. */
+  /** The recorded chord's name for the Send tooltip (`Send & next ⌘↵` by default); absent hides the hint. */
   advanceHint?: string
   canSteer?: boolean
   sendDisabled?: boolean
@@ -1388,6 +1390,7 @@ export function ComposerView(input: ComposerViewProps) {
   editingQueuedRef.current = editingQueued
   const stashEntries = useStashes()
   const stashChord = useCommandChord('stash-draft')
+  const steerChord = useCommandChord('steer-or-send-and-advance')
   const registerModelPicker = useCallback(
     (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
     [props.currentThreadId],
@@ -1434,7 +1437,8 @@ export function ComposerView(input: ComposerViewProps) {
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
   const steering = !!running && !props.chatOnly && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  const previewSteer = running && !props.chatOnly && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  // Holding the primary modifier previews steering only while the recorded chord still is that modifier plus Enter (#35).
+  const previewSteer = running && !props.chatOnly && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen && !!steerChord?.mod && steerChord.key === 'enter' && !steerChord.ctrl && !steerChord.alt && !steerChord.shift
   useEffect(() => {
     if (!previewSteer) { setSteerHeld(false); return }
     return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
@@ -3135,7 +3139,14 @@ export function ComposerView(input: ComposerViewProps) {
                     // as text and sends, Esc keeps it as text from detection or cancels the name form back to detection.
                     // While a store is pending, neither chord keeps the raw key as text.
                     const caught = secretCatchRef.current[0]
-                    if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
+                    // Steer or send and advance (#35): mod+enter by default, rebindable in Settings, Keyboard.
+                    // Never during IME composition; a bare hand-edited chord does not steal typing, and the
+                    // shipped default yields to an explicit binding on the same chord.
+                    const steerAdvance = commandChord('steer-or-send-and-advance')
+                    const steerAdvanceKey = !!steerAdvance && chordMatches(steerAdvance, e) && !tokenEditor.current?.selection().composing
+                      && (steerAdvance.mod || steerAdvance.ctrl || steerAdvance.alt || /^f\d+$/.test(steerAdvance.key))
+                      && (isCustomized('steer-or-send-and-advance') || !customChordClaim(e, ['steer-or-send-and-advance']))
+                    if (caught && steerAdvanceKey) { e.preventDefault(); keepSecret(true); return }
                     if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
                       e.preventDefault()
                       if (secretWorkspace) setHeadPhase('name')
@@ -3182,10 +3193,10 @@ export function ComposerView(input: ComposerViewProps) {
                       && (isCustomized('send-oldest-queued') || !customChordClaim(e, ['send-oldest-queued']))) {
                       e.preventDefault(); sendOldestQueued(); return
                     }
-                    // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
+                    // The recorded chord steers while a turn runs, even with a completion menu open. With nothing
                     // running it is send-and-advance (#256): send, then move to the next thread (or start this chat in
-                    // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
-                    if (isAdvanceKey(e.key, e.modifiers)) {
+                    // the background).
+                    if (steerAdvanceKey) {
                       e.preventDefault()
                       void submit(running && !props.chatOnly ? 'steer' : 'queue', !running)
                       return
@@ -3206,7 +3217,7 @@ export function ComposerView(input: ComposerViewProps) {
                       e.preventDefault()
                       return
                     }
-                    if (e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
+                    if (e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl && !e.modifiers?.cmd) {
                       e.preventDefault()
                       void submit()
                     }
@@ -3617,12 +3628,13 @@ const ComposerFooter = memo(function ComposerFooter({
  * spinner or the stop square grows in). A keyboard send still swaps because it reports state, not navigation, and never delays input.
  */
 export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
+  const steerChord = useCommandChord('steer-or-send-and-advance')
   const c = useControls()
   const inactive = !running && !sending && !canSend
   const tone = running ? 'destructive' : inactive ? 'disabled' : 'send'
   const colors = c[tone]
   const glyph = colors.fg
-  const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
+  const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? (steerChord ? `Steer now ${chordCaps(steerChord).join('')}` : 'Steer now') : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
     <Tip label={label}>
       <RoundButton tone={tone} fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>

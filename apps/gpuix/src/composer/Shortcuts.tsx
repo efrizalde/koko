@@ -12,10 +12,11 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   const stashChord = useCommandChord('stash-draft')
   const editQueuedChord = useCommandChord('edit-newest-queued')
   const sendOldestChord = useCommandChord('send-oldest-queued')
+  const steerChord = useCommandChord('steer-or-send-and-advance')
   const rows: [string, string[]][] = [
     [running ? steer ? 'Steer now' : 'Queue follow-up' : 'Send', ['↵']],
   ]
-  if (!running || canSteer) rows.push([running ? 'Steer now' : launch ? 'Start in background' : 'Send and open next', ['⌘', '↵']])
+  if ((!running || canSteer) && steerChord) rows.push([running ? 'Steer now' : launch ? 'Start in background' : 'Send and open next', chordCaps(steerChord)])
   rows.push(['New line', ['⇧', '↵']])
   if (running) rows.push(['Stop when menus are closed', ['Esc']])
   rows.push(['Paste inline', ['⌘', '⇧', 'V']])
