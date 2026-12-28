@@ -19,6 +19,7 @@ import { threadSyncKey, useApp } from '../state.ts'
 import { parseSize } from '../transcript/images.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { deviceHub, devices, screenshot, startDevice, streamDevice, type Device, type Hub, type Input } from './hub.ts'
+import { deviceSpoken, NO_DEVICES } from './deviceSpoken.ts'
 import { getDock, subscribeDock } from '../dock/store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -69,7 +70,8 @@ export function DevicePanel({ threadId }: { threadId: string }) {
     live.disconnect(); setLive(undefined); setList(null); setToken(''); setError('')
   }} />
   return <virtual-list testId="device-picker" style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
-    <div style={{ ...column, padding: 16, gap: 12 }}>
+    <div style={{ ...column, position: 'relative', padding: 16, gap: 12 }}>
+      <div testId="device-announcer" role="status" aria-live="polite" aria-label={deviceSpoken({ busy, count: list ? list.length : null })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} weight={600} size={14}>Expo Device Hub</Label>
       <Label size={12} color={t.textSecondary} lineHeight={18}>Start expo-device-hub on the device host. For a remote machine, use HTTPS or forward its port to localhost.</Label>
       <TextField testId="device-address" label="Device Hub address" value={address} disabled={!!busy} onChange={value => { setAddress(value); setToken(''); setList(null); setError('') }} />
@@ -89,9 +91,9 @@ export function DevicePanel({ threadId }: { threadId: string }) {
           : <Button size="sm" testId="device-connect" variant="primary" onClick={() => void connect()}>{list ? 'Refresh' : 'Find devices'}</Button>}
       </div>
       {busy && <Label size={12} color={t.textSecondary}>{busy}</Label>}
-      {typeof error === 'string' ? !!error && <Label size={12} color={t.red} lineHeight={18}>{error}</Label>
+      {typeof error === 'string' ? !!error && <div role="alert"><Label size={12} color={t.red} lineHeight={18}>{error}</Label></div>
         : <ProblemLine error={error.error} action={error.action} retry={error.action === 'open the device' ? undefined : () => void connect()} />}
-      {list?.length === 0 && <Label size={13} color={t.textSecondary}>No devices found on this host.</Label>}
+      {list?.length === 0 && <Label size={13} color={t.textSecondary}>{NO_DEVICES}</Label>}
       {list?.map(device => <div key={`${device.platform}:${device.id}`} style={{ ...row, borderTopWidth: 1, borderColor: t.surfaceDivider, paddingTop: 12 }}>
         <div style={column}><Label color={t.text} size={13} weight={500} truncate>{device.name}</Label><Label size={12} color={t.textSecondary} truncate>{`${device.platform === 'ios' ? 'iOS' : 'Android'} · ${device.version} · ${device.physical ? 'Physical device' : device.booted ? 'Running' : 'Off'}`}</Label></div>
         <Button size="sm" disabled={!!busy} onClick={() => void connect(device)}>{device.booted ? 'Open' : 'Start'}</Button>

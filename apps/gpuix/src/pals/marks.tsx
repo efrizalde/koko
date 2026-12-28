@@ -47,7 +47,8 @@ function useThreadFlags(ids: readonly string[]) {
 /** The mark a Pal's row shows now. */
 export function usePalMark(pal: Pal): PalMark {
   const flags = useThreadFlags(palThreads(pal))
-  return palMark({ status: pal.status, attention: pal.attention, ...flags })
+  const unread = flags.unread || (pal.status === 'active' && !!pal.heartbeat?.message)
+  return palMark({ status: pal.status, attention: pal.attention, ...flags, unread })
 }
 
 /**
@@ -57,10 +58,12 @@ export function usePalMark(pal: Pal): PalMark {
 export function usePalsMark(pals: readonly Pal[]): PalMark {
   const flags = useThreadFlags(pals.flatMap((pal) => palThreads(pal)))
   const attention = pals.find((pal) => pal.attention?.reason === 'blocked')?.attention ?? pals.find((pal) => pal.attention)?.attention
+  const unread = flags.unread || pals.some((pal) => pal.status === 'active' && !!pal.heartbeat?.message)
   const mark = palMark({
     status: pals.some((pal) => pal.status === 'error') ? 'error' : 'active',
     attention,
     ...flags,
+    unread,
   })
   return mark === 'paused' ? 'none' : mark
 }

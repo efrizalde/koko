@@ -7,6 +7,7 @@ import { confirmDeletePal, PalAvatar } from "../src/features/Pals";
 import { palLifecycle, usePal, usePals } from "../src/state/pals";
 import type { Pal, PalLifecycleAction } from "../src/state/protocol";
 import { problemFor, useApp } from "../src/state/runtime";
+import { PalHeartbeatSettings } from "../src/features/Heartbeat";
 import { Alert } from "../src/ui/Alert";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import { Empty, T } from "../src/ui/primitives";
@@ -87,6 +88,7 @@ export default function PalPanel() {
           </View>
         ) : null}
 
+        <PalHeartbeatSettings pal={pal} />
         <SectionHeader title="Pal" inset first={!pal.attention && pal.status !== "error"} />
         <InsetGroup>
           <ListRow title="Profile" leading="person.crop.circle" subtitle="Name, introduction and avatar" chevron onPress={() => edit("profile")} />

@@ -17,6 +17,7 @@ import {
   type PalForm,
 } from '../../../../packages/koko-client/src/pals.ts'
 import { glyph, Icon } from '../icons.tsx'
+import { palHeartbeatMark } from '../icons/meanings.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -39,6 +40,7 @@ import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { ChatApps } from './channels/ChatApps.tsx'
 import { useChannels } from './channels/store.ts'
 import { PalField } from './Field.tsx'
+import { HeartbeatSettings } from './Heartbeat.tsx'
 import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
@@ -71,6 +73,7 @@ const PAGES: readonly PageDef[] = [
   { id: 'memory', label: 'Memory', icon: glyph('ai-brain-01'), group: 'core' },
   { id: 'model', label: 'Model', icon: glyph('cpu'), group: 'core' },
   { id: 'capabilities', label: 'Capabilities', icon: N.tasks, group: 'core' },
+  { id: 'heartbeat', label: 'Heartbeat', icon: palHeartbeatMark, group: 'core' },
   { id: 'chat-apps', label: 'Chat apps', icon: N.mention, group: 'core' },
   { id: 'advanced', label: 'Advanced', icon: N.settings, group: 'system' },
   { id: 'lifecycle', label: 'Lifecycle', icon: glyph('pause-circle'), group: 'system' },
@@ -513,6 +516,11 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
               </DrawerSection>
             )}
 
+            {active === 'heartbeat' && (
+              <DrawerSection id="heartbeat" title="Heartbeat" description="Revisit open ideas and share a suggestion when it helps.">
+                <HeartbeatSettings pal={pal} />
+              </DrawerSection>
+            )}
             {active === 'lifecycle' && (
               <DrawerSection id="lifecycle" title="Lifecycle" description="Pause, restart, or remove this Pal.">
                 <LifecycleRows pal={pal} onChanged={autosave.adopt} />

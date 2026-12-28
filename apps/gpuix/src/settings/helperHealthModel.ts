@@ -37,3 +37,21 @@ export function helperHealthTitle(candidates: HelperCandidateHealth[]): string {
   const features = affectedFeatures(candidates)
   return features ? `Generated ${features} need attention` : 'Generated text needs attention'
 }
+
+/**
+ * The spoken notice: the visible title and each candidate's reason and
+ * substitute, with pause seconds and failure counts left out so a refresh
+ * that only moves those numbers cannot re-announce the same notice. Empty
+ * before any notice stands; once one has stood and cleared, the recovery
+ * speaks instead of silence.
+ */
+export function helperHealthSpoken(candidates: HelperCandidateHealth[], label: (kind: string) => string, hadNotice: boolean): string {
+  if (candidates.length === 0) return hadNotice ? 'Generated text is working again.' : ''
+  const lines = candidates.map((candidate) => {
+    const parts = [candidate.reason]
+    if (candidate.paused_for_ms) parts.push('paused')
+    if (candidate.substitute) parts.push(`${label(candidate.substitute)} is generating instead`)
+    return parts.join(' · ')
+  })
+  return `${helperHealthTitle(candidates)}. ${lines.join('. ')}.`
+}

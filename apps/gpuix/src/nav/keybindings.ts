@@ -30,6 +30,9 @@ export interface BindableCommand {
   label: string
   /** The shipped chord, or null when the command is unbound until the person binds it. */
   defaultChord: string | null
+  /** The shipped chord off macOS, when it differs there (open parent: Alt+Up). */
+  /** The shipped chord off macOS, when it differs there. */
+  defaultChordOffMac?: string
   /** Where the command acts, shown beside it in Settings › Keyboard. */
   context: string
   /** Context clause (`evaluateWhen`); the binding only fires while it holds. */
@@ -57,6 +60,11 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // off macOS keeps the shipped chord for its shell; an explicit binding is
   // the override that reaches the app (`nav/keys.ts`).
   { id: 'new-chat', label: 'New chat', defaultChord: 'mod+n', context: 'Everywhere' },
+  // Search (#35): mod+k ships as the default, so a person whose terminal
+  // or window manager owns it can move or unassign it. A focused terminal
+  // off macOS keeps the shipped chord for its shell; an explicit binding
+  // is the override that reaches the app (`nav/keys.ts`).
+  { id: 'open-search', label: 'Search', defaultChord: 'mod+k', context: 'Everywhere' },
   // Settings (#35): mod+, ships as the default, so a person whose terminal
   // or window manager owns it can move it (Alt+, say) or unassign it. A
   // focused terminal off macOS keeps the shipped chord for its shell; an
@@ -72,6 +80,34 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // Find in thread (#35): mod+f ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. A focused
+  // terminal keeps the shipped chord for its own find; an explicit binding
+  // is the override that reaches the app (`find/keys.ts`). A file editor,
+  // a document tab, and other pages keep their own find either way.
+  { id: 'find-in-thread', label: 'Find in thread', defaultChord: 'mod+f', context: 'Thread' },
+  // Attention triage (#35): mod+shift+a ships as the default, so a person
+  // whose terminal or window manager owns it can move or unassign it. A
+  // focused terminal off macOS keeps the shipped chord for its shell; an
+  // explicit binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'next-attention', label: 'Next thread needing attention', defaultChord: 'mod+shift+a', context: 'Everywhere' },
+  // Copy link or path (#35): mod+shift+c ships as the default, so a person
+  // whose terminal or window manager owns it can move or unassign it. Off
+  // macOS the shipped chord is also the terminal copy chord and a terminal
+  // selection still wins; a recorded chord is the explicit override that
+  // reaches the app from a terminal (`nav/keys.ts`).
+  { id: 'copy-surface', label: 'Copy link or path', defaultChord: 'mod+shift+c', context: 'Everywhere' },
+  // Open parent thread (#35): mod+up ships on macOS and alt+up elsewhere,
+  // so a person whose terminal or window manager owns it can move or
+  // unassign it. Off macOS a focused terminal keeps the shipped Alt+Up for
+  // its shell; an explicit binding is the override (`nav/keys.ts`).
+  { id: 'open-parent-thread', label: 'Open parent thread', defaultChord: 'mod+up', defaultChordOffMac: 'alt+up', context: 'Thread' },
+  // History (#35): mod+[ and mod+] ship on macOS; Alt+left and Alt+right
+  // ship elsewhere, where Ctrl+[ is Escape in a terminal. A focused
+  // terminal off macOS keeps the shipped Alt chords for its shell; an
+  // explicit binding is the override that reaches the app (`nav/keys.ts`).
+  { id: 'go-back', label: 'Go back', defaultChord: 'mod+[', defaultChordOffMac: 'alt+left', context: 'Everywhere' },
+  { id: 'go-forward', label: 'Go forward', defaultChord: 'mod+]', defaultChordOffMac: 'alt+right', context: 'Everywhere' },
 ]
 
 /** Cycling the open thread's tabs (#35): Control+Tab and Control+Shift+Tab
@@ -81,6 +117,23 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
 export const TAB_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-tab', label: 'Next tab', defaultChord: 'ctrl+tab', context: 'Thread tabs' },
   { id: 'previous-tab', label: 'Previous tab', defaultChord: 'ctrl+shift+tab', context: 'Thread tabs' },
+  // Reopen tab (#35): mod+shift+t ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // the shipped chord still reaches the app from a focused terminal, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'reopen-tab', label: 'Reopen tab', defaultChord: 'mod+shift+t', context: 'Thread tabs' },
+  // Close pane (#35): mod+shift+w ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // the shipped chord still reaches the app from a focused terminal, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'close-pane', label: 'Close pane', defaultChord: 'mod+shift+w', context: 'Thread tabs' },
+  // Split right and down (#35): mod+\ and mod+shift+\ ship as defaults, so
+  // a person whose terminal or window manager owns them can move or
+  // unassign them. Off macOS a focused terminal keeps the shipped
+  // Ctrl+\ for its shell, Ctrl+Shift+\ still reaches the app, and a
+  // recorded chord is the explicit override (`nav/keys.ts`).
+  { id: 'split-right', label: 'Split right', defaultChord: 'mod+\\', context: 'Thread tabs' },
+  { id: 'split-down', label: 'Split down', defaultChord: 'mod+shift+\\', context: 'Thread tabs' },
 ]
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
@@ -99,10 +152,11 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
 ]
 
-/** Thread commands (#50, #1): toggling the open thread between read and
- *  unread, and settling or reopening it, ship unbound, so neither collides
- *  with a built-in chord (mark-unread, edit queued follow-up); the person's
- *  own binding is the only one. */
+/** Thread commands (#35, #50, #1): mark thread unread ships on
+ *  mod+shift+u, so a person whose terminal or window manager owns it can
+ *  move or unassign it. Toggling the open thread between read and unread,
+ *  and settling or reopening it, ship unbound, so neither collides with a
+ *  built-in chord; the person's own binding is the only one. */
 /** Sidebar undo (#35): mod+z ships as the default, so a person whose
  *  terminal or window manager owns it can move or unassign it. Outside text
  *  editing it runs the newest sidebar action inside its five-second window
@@ -111,8 +165,29 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
 export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'undo-sidebar-action', label: 'Undo sidebar action', defaultChord: 'mod+z', context: 'Sidebar' },
   { id: 'rename-thread', label: 'Rename', defaultChord: 'f2', context: 'Thread list' },
+  { id: 'mark-thread-unread', label: 'Mark thread unread', defaultChord: 'mod+shift+u', context: 'Thread' },
+  // Snooze (#35): mod+shift+z ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // the shipped chord already reaches the app from a focused terminal
+  // (Ctrl+Shift is the window's there); a recorded chord is the explicit
+  // override for chords a terminal would otherwise keep (`nav/keys.ts`).
+  { id: 'snooze-thread', label: 'Snooze thread', defaultChord: 'mod+shift+z', context: 'Thread' },
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
   { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
+]
+
+/**
+ * Composer commands (#35): stashing the draft ships on mod+shift+s,
+ * editing the newest queued follow-up on mod+shift+e, and sending the
+ * oldest queued follow-up on mod+shift+enter, so a person whose editor
+ * or window manager owns any of them can move or unassign it. The
+ * composer handler (`Composer.tsx`) owns the surface guards; a shipped
+ * default yields to an explicit binding on the same chord.
+ */
+export const COMPOSER_COMMANDS: readonly BindableCommand[] = [
+  { id: 'stash-draft', label: 'Stash draft', defaultChord: 'mod+shift+s', context: 'Composer' },
+  { id: 'edit-newest-queued', label: 'Edit newest queued follow-up', defaultChord: 'mod+shift+e', context: 'Composer' },
+  { id: 'send-oldest-queued', label: 'Send oldest queued follow-up', defaultChord: 'mod+shift+enter', context: 'Composer' },
 ]
 
 /** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period
@@ -126,7 +201,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...EFFORT_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
@@ -194,13 +269,15 @@ export function chordMatches(chord: Chord, event: { key?: string | null; keyChar
 }
 
 /** The chord as key caps for `Kbd` (macOS glyphs; converted off macOS there). */
+const KEY_CAPS: Record<string, string> = { enter: '↵', escape: '⎋', tab: '⇥', backspace: '⌫', delete: '⌦', up: '↑', down: '↓', left: '←', right: '→' }
+
 export function chordCaps(chord: Chord): string[] {
   return [
     ...(chord.mod ? ['⌘'] : []),
     ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
-    chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key,
+    KEY_CAPS[chord.key] ?? (chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key),
   ]
 }
 
@@ -209,28 +286,12 @@ export function chordCaps(chord: Chord): string[] {
  * chords, find, zoom). A binding that lands on one wins while its command's
  * surface is showing and yields everywhere else; the recorder (#35) uses
  * this to warn before saving. Chords whose spelling differs per platform
- * (back and forward, focus-group arrows) stay out until a row can name
- * both spellings, so no platform gets a warning for a chord it does not use.
+ * (focus-group arrows) stay out until a row can name both spellings, so no
+ * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
-  { chord: 'mod+k', label: 'Search' },
   { chord: 'mod+w', label: 'Close tab' },
-  { chord: 'mod+shift+w', label: 'Close pane' },
-  { chord: 'mod+shift+t', label: 'Reopen tab' },
-  { chord: 'mod+shift+u', label: 'Mark unread' },
-  { chord: 'mod+shift+z', label: 'Snooze thread' },
-  { chord: 'mod+shift+a', label: 'Next thread needing attention' },
-  { chord: 'mod+shift+c', label: 'Copy link or path' },
-  { chord: 'mod+\\', label: 'Split' },
-  { chord: 'mod+shift+\\', label: 'Split vertically' },
-  { chord: 'mod+[', label: 'Back' },
-  { chord: 'mod+]', label: 'Forward' },
-  { chord: 'mod+up', label: 'Open parent thread' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
-  { chord: 'mod+shift+enter', label: 'Send oldest queued follow-up' },
-  { chord: 'mod+shift+s', label: 'Stash draft' },
-  { chord: 'mod+shift+e', label: 'Edit newest queued follow-up' },
-  { chord: 'mod+f', label: 'Find in thread' },
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
   { chord: 'mod+0', label: 'Actual size' },
@@ -406,7 +467,8 @@ const parseCached = (text: string | null | undefined): Chord | null => {
 export function commandChord(id: string): Chord | null {
   const bound = bindings[id]
   if (bound !== undefined) return parseCached(bound)
-  return parseCached(COMMANDS.get(id)?.defaultChord)
+  const command = COMMANDS.get(id)
+  return parseCached(!isMacKeys() && command?.defaultChordOffMac ? command.defaultChordOffMac : command?.defaultChord)
 }
 
 /** Bind (or, with null, explicitly unbind) a command. The recorder (#35) writes through here. */

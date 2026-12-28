@@ -19,7 +19,7 @@ import { A } from '../motion/actionGlyphs.ts'
 
 const HOURS = [0, 6, 12, 18] as const
 const dayName = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-const GREENS = {
+export const GREENS = {
   dark: ['#20252C', '#0E4429', '#006D32', '#26A641', '#39D353'],
   light: ['#EBEDF0', '#9BE9A8', '#40C463', '#30A14E', '#216E39'],
 }

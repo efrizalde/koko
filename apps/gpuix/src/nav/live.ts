@@ -78,7 +78,7 @@ const childKey = (t: Thread) =>
 
 /** Fields the panel, title bar and palette show for a top-level thread. */
 const threadKey = (t: Thread) =>
-  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.last_turn_attention ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
+  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.last_turn_attention ?? ''}|${t.problem ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
 
 /** Threads archived here or by an event, with the event's sequence (Infinity until it arrives): a late `thread_updated`
  *  must not bring their rows back. Only an update after the archive (`threads.unarchive`) does. */
@@ -403,6 +403,8 @@ interface Prefs {
   snoozeWokeSeen?: NavState['snoozeWokeSeen']
   sidebarView?: NavState['sidebarView']
   hideEmptyProjects?: boolean
+  groupByWorktree?: boolean
+  worktreeFolded?: NavState['worktreeFolded']
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
   palSectionsCollapsed?: NavState['palSectionsCollapsed']
@@ -438,6 +440,8 @@ function persistPrefs() {
     snoozeWokeSeen: getNav().snoozeWokeSeen,
     sidebarView: getNav().sidebarView,
     hideEmptyProjects: getNav().hideEmptyProjects,
+    groupByWorktree: getNav().groupByWorktree,
+    worktreeFolded: getNav().worktreeFolded,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
     palSectionsCollapsed: getNav().palSectionsCollapsed,
@@ -493,6 +497,8 @@ export function startLive() {
     automaticUnread: prefs.unread ?? {}, manualUnread: [], mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, snoozedOpen: prefs.snoozedOpen ?? {}, snoozeWokeSeen: prefs.snoozeWokeSeen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
     hideEmptyProjects: prefs.hideEmptyProjects === true,
+    groupByWorktree: prefs.groupByWorktree === true,
+    worktreeFolded: prefs.worktreeFolded ?? {},
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     palSectionsCollapsed: prefs.palSectionsCollapsed ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},

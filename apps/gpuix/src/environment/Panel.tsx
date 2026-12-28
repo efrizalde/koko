@@ -132,7 +132,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const [stashMessage, setStashMessage] = useState('')
   const [stashUntracked, setStashUntracked] = useState(false)
   const [showingStashes, setShowingStashes] = useState(false)
-  const [confirmingDrop, setConfirmingDrop] = useState<number | null>(null)
+  const [confirmingDrop, setConfirmingDrop] = useState<string | null>(null)
   const [committing, setCommitting] = useState(false)
   const [confirmingForce, setConfirmingForce] = useState(false)
   const [includeUnstaged, setIncludeUnstaged] = useState(true)
@@ -206,14 +206,15 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   }, [threadId, machineId, reload, live, needsGit, folder?.root_id])
   useEffect(() => onOpenEvent((e) => { if (e.thread_id === threadId && (e.kind === 'turn_completed' || e.kind === 'turn_failed')) refresh() }), [threadId])
   useEffect(() => {
-    if (!needsGit || !git?.is_git || git.repos?.length || !folderGitActions) { setStashes([]); return }
+    // Stashes only show inside the Git actions row, so a hidden row runs no `git stash list`.
+    if (hidden.gitActions || !needsGit || !git?.is_git || git.repos?.length || !folderGitActions) { setStashes([]); return }
     let cancelled = false
     try {
       void requireThreadClient(threadId, machineId).call('git.stash_list', { thread_id: threadId, ...scoped })
         .then(result => { if (!cancelled) setStashes(result.stashes) }, () => { if (!cancelled) setStashes([]) })
     } catch { setStashes([]) }
     return () => { cancelled = true }
-  }, [threadId, machineId, reload, needsGit, git?.is_git, git?.repos?.length, git?.dirty_files, folder?.root_id, folderGitActions])
+  }, [threadId, machineId, reload, needsGit, hidden.gitActions, git?.is_git, git?.repos?.length, git?.dirty_files, folder?.root_id, folderGitActions])
   const dock = (tab: DockTab) => { chooseTab(threadId, tab); setDock(threadId, { open: true }) }
   const running = useRef(false)
   const run = async (kind: 'commit' | 'commitPush' | 'push' | 'forcePush' | 'pr' | 'terminal', command?: string[], draft = false) => {
@@ -506,21 +507,22 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         </div>}
         {showingStashes && !group && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
           <Label size={12} color={t.textSecondary}>Apply keeps the stash entry. Pop applies and drops it.</Label>
-          {stashes.map(stash => <div key={stash.index} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {stashes.some(stash => !stash.id) && <Label size={12} color={t.textSecondary}>Update Koko on this machine to apply, pop, or drop stashes safely.</Label>}
+          {stashes.map(stash => <div key={stash.id ?? stash.index} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Label size={12} color={t.text} truncate style={{ flexGrow: 1 }}>{stash.message}</Label>
               <Label size={11} color={t.textSecondary}>{stashAgeLabel(stash.created_at, Date.now())}</Label>
             </div>
-            {confirmingDrop === stash.index
+            {confirmingDrop === (stash.id ?? String(stash.index))
               ? <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <Label size={12} color={t.text} style={{ flexGrow: 1 }}>{`Drop this stash? ${stash.message}`}</Label>
                   <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirmingDrop(null)}>Cancel</Button>
-                  <Button size="sm" variant="destructive" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_drop', { thread_id: threadId, ...scoped, index: stash.index }), 'Stash dropped', 'drop the stash', 'Drop stash')}>Drop</Button>
+                  <Button size="sm" variant="destructive" disabled={!canWrite || !!writeHold || !!stashBlock || !stash.id} onClick={() => void runGitAction(() => gitCall().call('git.stash_drop', { thread_id: threadId, ...scoped, index: stash.index, expected_id: stash.id }), 'Stash dropped', 'drop the stash', 'Drop stash')}>Drop</Button>
                 </div>
               : <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                  <Button size="sm" variant="ghost" danger disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => setConfirmingDrop(stash.index)}>Drop</Button>
-                  <Button size="sm" variant="ghost" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_apply', { thread_id: threadId, ...scoped, index: stash.index }), 'Stash applied (entry kept)', 'apply the stash', 'Apply stash')}>Apply</Button>
-                  <Button size="sm" disabled={!canWrite || !!writeHold || !!stashBlock} onClick={() => void runGitAction(() => gitCall().call('git.stash_pop', { thread_id: threadId, ...scoped, index: stash.index }), 'Stash popped', 'pop the stash', 'Pop stash')}>Pop</Button>
+                  <Button size="sm" variant="ghost" danger disabled={!canWrite || !!writeHold || !!stashBlock || !stash.id} onClick={() => setConfirmingDrop(stash.id ?? String(stash.index))}>Drop</Button>
+                  <Button size="sm" variant="ghost" disabled={!canWrite || !!writeHold || !!stashBlock || !stash.id} onClick={() => void runGitAction(() => gitCall().call('git.stash_apply', { thread_id: threadId, ...scoped, index: stash.index, expected_id: stash.id }), 'Stash applied (entry kept)', 'apply the stash', 'Apply stash')}>Apply</Button>
+                  <Button size="sm" disabled={!canWrite || !!writeHold || !!stashBlock || !stash.id} onClick={() => void runGitAction(() => gitCall().call('git.stash_pop', { thread_id: threadId, ...scoped, index: stash.index, expected_id: stash.id }), 'Stash popped', 'pop the stash', 'Pop stash')}>Pop</Button>
                 </div>}
           </div>)}
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

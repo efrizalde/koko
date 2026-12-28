@@ -1,0 +1,19 @@
+namespace viewport;
+
+// Positive states are mounted. A released page remembers whether it
+// stayed close enough for a short reversal (-1) or travelled farther (-2).
+@export("koko_work_page")
+pub fn page(y: f64, height: f64, top: f64, bottom: f64, state: i32, compact: u32) -> i32 {
+    let size = if bottom - top < 480.0 { 480.0 } else { bottom - top }
+    let gap = if y > bottom { y - bottom } else { top - (y + height) }
+    if gap <= 0.0 { return 2 }
+    if state == 0 { return if gap <= size * 0.75 { 1 } else { 0 } }
+    if state == 1 { return if gap <= size * 3.75 { 1 } else { 0 } }
+    if gap > size * 3.0 { return -2 }
+    // Returning pages already have a measured placeholder.
+    let lead = if compact == 0 { size * 0.75 } else { size * 0.4 }
+    if state < 0 { return if gap <= lead { 1 } else { state } }
+    // Keep GPUIX's 96 px paint guard. 3 = above, 4 = below.
+    if gap <= lead + 96.0 { return 2 }
+    if y > bottom { 4 } else { 3 }
+}

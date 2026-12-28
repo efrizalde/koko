@@ -34,6 +34,30 @@ export function findPromptProject<T extends PromptProjectLike>(
   return findPromptLinkProject(projects, repo);
 }
 
+/**
+ * The route params for a prompt link tapped inside the app, read from the
+ * link as written. Routing through `app/prompt.tsx` gives the tap the
+ * same repo, provider, and toast handling as a link opened from outside,
+ * instead of a second opener that can drift. Only the named fields ride
+ * along, from the query string alone: a fragment cannot inject params,
+ * and a permission, branch, worktree, or send flag is dropped here just
+ * as the parser drops it. The text stays raw so the route still counts
+ * the invisible characters it removes.
+ */
+export function promptLinkRouteParams(href: string): Record<string, string> {
+  let value = href.trim();
+  if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
+  const params: Record<string, string> = {};
+  try {
+    const query = new URL(value).searchParams;
+    for (const name of ["text", "repo", "provider", "model", "pr"]) {
+      const carried = query.get(name);
+      if (carried !== null) params[name] = carried;
+    }
+  } catch { /* the caller only routes links the parser already accepted */ }
+  return params;
+}
+
 /** A repo name short enough for one toast line. */
 export function shortRepoName(repo: string, max = 40): string {
   return repo.length <= max ? repo : `${repo.slice(0, max - 1).trimEnd()}…`;

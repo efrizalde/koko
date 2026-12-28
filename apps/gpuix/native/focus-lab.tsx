@@ -38,7 +38,12 @@ function Lab() {
       {stop('b')}
       {stop('consume', { onKeyDown: (e: { key?: string; preventDefault(): void }) => { if (e.key === 'tab') e.preventDefault() } })}
       {stop('c')}
+      <div {...{ clipWorkPage: true }} style={{ position: 'absolute', top: 900, left: 0 }}>
+        <div>{stop('clipped')}</div>
+        <div>{stop('next')}</div>
+      </div>
       <div testId="open" ref={(node: { id: number } | null) => { refs.current.set('open', node) }} tabIndex={0} onClick={() => setOpen(true)} style={{ width: 120, height: 32 }}><text style={{ color: t.text, fontSize: 13 }}>Open preview</text></div>
+      <text testId="selection" style={{ color: t.text, fontSize: 16, lineHeight: 24, userSelect: 'text' }}>Select these words</text>
       {open && <ImageViewer testId="viewer" src={image} label="icon.png" from={null} source={() => null} onClose={() => setOpen(false)} />}
     </div>
   </ThemeProvider>

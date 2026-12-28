@@ -3,7 +3,6 @@
 // row opens its sheet: the form, who may use it, its recent calls and Remove. Last, the servers the agents' own
 // settings name; pressing one opens the same sheet prefilled and switched off. The switch and the fix stay outside
 // the press area. The wording and checks are in `toolsModel.ts`.
-import { Working } from '../kit/Working.tsx'
 import { useState, type ReactNode } from 'react'
 import type { McpGatewayFoundServer, McpGatewayServerView, McpGatewayView, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
@@ -22,15 +21,19 @@ import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { PageBlock, Row, Section } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useResource } from './resource.ts'
+import { SKELETON_FADE, SkeletonBar, SkeletonRows } from './skeletons.tsx'
 import { toolsSpoken } from './toolsSpoken.ts'
 import { S } from './glyphs.ts'
 import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
+import { toolsActionSpoken, type ToolsAction } from './toolsActionSpoken.ts'
+import { toolsServerSheetSpoken, type ServerSheetAction } from './toolsServerSheetSpoken.ts'
 
 export function Tools() {
   const t = useTheme()
   const gateway = useResource('mcp_gateway.get', {})
   const [latest, setLatest] = useState<McpGatewayView | null>(null)
   const [busy, setBusy] = useState('')
+  const [actionSpoken, setActionSpoken] = useState<ToolsAction | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [editing, setEditing] = useState<McpGatewayServerView | 'new' | null>(null)
   const [adding, setAdding] = useState<McpGatewayFoundServer | null>(null)
@@ -39,18 +42,29 @@ export function Tools() {
   const projects = useApp((s) => s.projects)
   const view = latest ?? gateway.data
   const projectName = (id: ProjectId) => projects.find((project) => project.id === id)?.name
-  const run = async (key: string, action: string, call: () => Promise<McpGatewayView | void>) => {
-    setBusy(key); setError(null)
+  const run = async (key: string, action: string, busyLine: ToolsAction, call: () => Promise<{ view?: McpGatewayView; done: ToolsAction }>) => {
+    setBusy(key); setActionSpoken(busyLine); setError(null)
     try {
-      const next = await call()
+      const { view: next, done } = await call()
       if (next) setLatest(next)
+      setActionSpoken(done)
       gateway.refresh()
       found.refresh()
-    } catch (e) { setError(failure(action, e)) } finally { setBusy('') }
+    } catch (e) { setActionSpoken(null); setError(failure(action, e)) } finally { setBusy('') }
   }
-  const setEnabled = (enabled: boolean) => void run('gateway', enabled ? 'turn the gateway on' : 'turn the gateway off', () => requireClient().call('mcp_gateway.set_enabled', { enabled }))
-  const toggleServer = (entry: McpGatewayServerView, enabled: boolean) => void run(entry.server.name, `turn ${entry.server.name} ${enabled ? 'on' : 'off'}`, () => requireClient().call('mcp_gateway.save_server', { server: { ...entry.server, enabled } }))
-  const check = (entry: McpGatewayServerView) => void run(entry.server.name, `start ${entry.server.name}`, async () => { await requireClient().call('mcp_gateway.check', { name: entry.server.name }) })
+  const setEnabled = (enabled: boolean) => void run('gateway', enabled ? 'turn the gateway on' : 'turn the gateway off', { kind: 'gateway', enabled, done: false }, async () => {
+    const view = await requireClient().call('mcp_gateway.set_enabled', { enabled })
+    return { view, done: { kind: 'gateway', enabled: view.enabled, done: true } }
+  })
+  const toggleServer = (entry: McpGatewayServerView, enabled: boolean) => void run(entry.server.name, `turn ${entry.server.name} ${enabled ? 'on' : 'off'}`, { kind: 'server', name: entry.server.name, enabled, done: false }, async () => {
+    const view = await requireClient().call('mcp_gateway.save_server', { server: { ...entry.server, enabled } })
+    const landed = view.servers.find((server) => server.server.name === entry.server.name)
+    return { view, done: { kind: 'server', name: entry.server.name, enabled: landed ? landed.server.enabled !== false : enabled, done: true } }
+  })
+  const check = (entry: McpGatewayServerView) => void run(entry.server.name, `start ${entry.server.name}`, { kind: 'check', name: entry.server.name }, async () => {
+    const landed = await requireClient().call('mcp_gateway.check', { name: entry.server.name })
+    return { done: { kind: 'check', name: entry.server.name, statusLine: serverStatus(landed, true).line } }
+  })
   const on = view?.enabled ?? false
   const servers = view ? serverOrder(view.servers) : []
   const full = !!view && view.servers.length >= view.max_servers
@@ -63,6 +77,7 @@ export function Tools() {
   const saved = (next: McpGatewayView) => { setLatest(next); gateway.refresh(); found.refresh() }
   return <>
     <div testId="tools-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+    <div testId="tools-action-announcer" role="status" aria-live="polite" aria-label={toolsActionSpoken(actionSpoken)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 24 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><SearchField testId="tools-search" label="Search servers" placeholder="Search servers" value={query} onChange={setQuery} width="100%" interceptKeys={query ? ['escape'] : undefined} onKeyDown={(event) => { if (event.key === 'escape' && query) { event.preventDefault(); setQuery('') } }} /></div>
@@ -78,7 +93,17 @@ export function Tools() {
     {(!searching || filtered.servers.length > 0 || !view || !!error) && <Section id="tools-servers" title="Servers">
       {error && <div key="problem" style={{ padding: 16 }}><ProblemLine error={error.error} action={error.action} testId="tools-problem" /></div>}
       {gateway.error && !view && <div key="load-problem" style={{ padding: 16 }}><ProblemLine error={gateway.error} action="read the MCP gateway" retry={gateway.refresh} testId="tools-load-problem" /></div>}
-      {!view && !gateway.error && <Row key="loading" title="" description={<Working size={14} label="Reading the servers" />} />}
+      {!view && !gateway.error && (
+        <SkeletonRows
+          testId="tools-servers-loading"
+          label="Reading the servers"
+          rows={[
+            { lead: 28, leadRadius: 7, titleWidth: 132, descWidth: 224, control: 'button' },
+            { lead: 28, leadRadius: 7, titleWidth: 108, descWidth: 196, control: 'button' },
+            { lead: 28, leadRadius: 7, titleWidth: 148, descWidth: 244, control: 'button' },
+          ]}
+        />
+      )}
       {view && !servers.length && <Row key="empty" title="No servers yet" description="Add a server by the command that starts it, or by its web address." />}
       {filtered.servers.map((entry) => {
         const status = serverStatus(entry, on)
@@ -93,7 +118,16 @@ export function Tools() {
     </Section>}
     {(!searching || filtered.found.length > 0 || !found.data) && <Section id="tools-found" title="Found in your agents’ settings">
       {found.error && !found.data && <div key="found-problem" style={{ padding: 16 }}><ProblemLine error={found.error} action="read your agents’ MCP settings" retry={found.refresh} testId="tools-found-problem" /></div>}
-      {!found.data && !found.error && <Row key="found-loading" title="" description={<Working size={14} label="Reading your agents’ settings" />} />}
+      {!found.data && !found.error && (
+        <SkeletonRows
+          testId="tools-found-loading"
+          label="Reading your agents' settings"
+          rows={[
+            { lead: 24, leadRadius: 6, titleWidth: 118, descWidth: 236, control: 'button' },
+            { lead: 24, leadRadius: 6, titleWidth: 140, descWidth: 210, control: 'button' },
+          ]}
+        />
+      )}
       {found.data && !newlyFound.length && <Row key="found-empty" title="Nothing new" description="Servers named in Claude Code, Codex, OpenCode, Omp or Pi settings show up here. Koko reads those files and changes nothing in them." />}
       {filtered.found.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
     </Section>}
@@ -125,31 +159,35 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
   const [problem, setProblem] = useState('')
   const [error, setError] = useState<Failure | null>(null)
   const [saving, setSaving] = useState(false)
+  const [action, setAction] = useState<ServerSheetAction | null>(null)
   const [confirming, setConfirming] = useState(false)
   const operations = useResource('mcp_gateway.operations', { server: entry?.server.name ?? '', limit: 5 }, !!entry)
   const patch = (next: Partial<ServerForm>) => { setForm((current) => ({ ...current, ...next })); setProblem('') }
   const setValue = (index: number, next: Partial<ServerForm['values'][number]>) => patch({ values: form.values.map((row, i) => i === index ? { ...row, ...next } : row) })
   const save = async () => {
     const built = serverFromForm(form)
-    if ('problem' in built) { setProblem(built.problem); return }
-    setSaving(true); setError(null)
+    if ('problem' in built) { setAction(null); setProblem(built.problem); return }
+    setSaving(true); setAction({ kind: entry ? 'save' : 'add', name: built.server.name }); setError(null)
     try {
       const server = found ? { ...built.server, enabled: false } : built.server
       const foundRef = found ? { harness: found.harness, name: found.name } : null
       onSaved(await requireClient().call('mcp_gateway.save_server', { server, previous_name: entry?.server.name ?? null, found: foundRef }))
       onClose()
-    } catch (e) { setError(failure(`save ${built.server.name}`, e)) } finally { setSaving(false) }
+    } catch (e) { setAction(null); setError(failure(`save ${built.server.name}`, e)) } finally { setSaving(false) }
   }
   const remove = async () => {
     if (!entry) return
-    setSaving(true); setError(null)
+    setSaving(true); setAction({ kind: 'remove', name: entry.server.name }); setError(null)
     try { onSaved(await requireClient().call('mcp_gateway.remove_server', { name: entry.server.name })); onClose() }
-    catch (e) { setError(failure(`remove ${entry.server.name}`, e)) } finally { setSaving(false) }
+    catch (e) { setAction(null); setError(failure(`remove ${entry.server.name}`, e)) } finally { setSaving(false) }
   }
   const toggleProject = (id: ProjectId, on: boolean) => { const current = form.projects ?? []; patch({ projects: on ? [...current, id] : current.filter((value) => value !== id) }) }
   const toggleHarness = (kind: ProviderKind, on: boolean) => { const current = form.harnesses ?? []; patch({ harnesses: on ? [...current, kind] : current.filter((value) => value !== kind) }) }
   const valueNoun = form.kind === 'stdio' ? 'Environment' : 'Headers'
+  const recent = !entry || !operations.data || operations.loading && !operations.data.operations.length ? null
+    : operations.data.operations.length ? { state: 'shown' as const, count: operations.data.operations.length } : { state: 'empty' as const }
   return <Sheet open onOpenChange={(open) => { if (!open) onClose() }} width={520} testId="tools-server-sheet">
+    <div testId="tools-server-sheet-announcer" role="status" aria-live="polite" aria-label={toolsServerSheetSpoken({ problem, action, recent })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <SheetHeader>
       <SheetTitle>{entry ? `Edit ${entry.server.name}` : found ? `Add ${found.name} from ${agent}` : 'Add server'}</SheetTitle>
       <SheetDescription>{entry ? 'Saving restarts the server. Threads pick up the change on their next turn.' : found ? `Check what ${agent}’s settings say, then add it. It stays off until you switch it on, and ${agent}’s settings stay as they are.` : 'Koko starts the server and lists its tools for the threads you choose.'}</SheetDescription>
@@ -206,7 +244,12 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
         {entry && <Field title="Recent calls" hint="Each call is recorded before it is sent. A call cut off by a stop is never sent again.">
           {operations.data?.operations.length
             ? operations.data.operations.map((operation) => { const { line, tone } = operationLine(operation); return <StatusLine key={operation.id} line={line} tone={tone} /> })
-            : operations.loading ? <Working size={14} label="Reading calls" /> : <Label color={t.textSecondary} size={14} lineHeight={21.7}>No calls yet.</Label>}
+            : operations.loading ? (
+              <div aria-busy="true" paintTransform={SKELETON_FADE} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2, paddingBottom: 2 }}>
+                <SkeletonBar width={260} height={12} radius={5} />
+                <SkeletonBar width={196} height={12} radius={5} />
+              </div>
+            ) : <Label color={t.textSecondary} size={14} lineHeight={21.7}>No calls yet.</Label>}
         </Field>}
         {problem && <Label color={t.red} size={14} lineHeight={21.7}>{problem}</Label>}
         {error && <ProblemLine error={error.error} action={error.action} testId="tools-form-error" />}

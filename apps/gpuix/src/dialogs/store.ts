@@ -4,6 +4,8 @@ import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts
 type Dialog =
   /** `group`: the folder picker titled "Choose the group folder", which leads to the group sheet. */
   | { kind: 'project'; group?: boolean }
+  /** Clone a repository by its address into a new project (#461). */
+  | { kind: 'clone-project' }
   /** The group sheet for a chosen folder. */
   | { kind: 'group'; path: string }
   /** The members of a group project (sidebar menu, palette, badge card). */

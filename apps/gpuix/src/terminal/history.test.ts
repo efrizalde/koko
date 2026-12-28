@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { exitBadge, historyFolder, historyMeta, historyWhen, insertText, runText } from './history.ts'
+import { exitBadge, HISTORY_LIMIT, historyFolder, historyMeta, historySpoken, historyWhen, insertText, runText } from './history.ts'
 import type { CommandHistoryEntry } from '../../../../packages/koko-client/src/types.ts'
 
 const entry = (over: Partial<CommandHistoryEntry>): CommandHistoryEntry => ({
@@ -26,6 +26,20 @@ describe('command history rows', () => {
     expect(insertText(entry({ command: 'echo a\necho b' }))).toBe('echo a echo b')
     expect(runText(entry({ command: 'make build' }))).toBe('make build\r')
     expect(runText(entry({ command: 'echo a\necho b' }))).toBe('echo a\recho b\r')
+  })
+
+  test('spoken results stay silent browsing, searching, and failed, then name loaded matches', () => {
+    const base = { query: '', failures: false, pending: false, failed: false, count: 3, emptyText: 'No commands match.' }
+    expect(historySpoken(base)).toBe('')
+    expect(historySpoken({ ...base, query: '  ' })).toBe('')
+    expect(historySpoken({ ...base, query: 'git', pending: true })).toBe('Searching command history.')
+    expect(historySpoken({ ...base, query: 'git', failed: true })).toBe('')
+    expect(historySpoken({ ...base, query: ' git ', count: 1 })).toBe('1 command matches “git”.')
+    expect(historySpoken({ ...base, query: 'git', failures: true, count: 2 })).toBe('2 failed commands match “git”.')
+    expect(historySpoken({ ...base, failures: true, count: 1 })).toBe('1 failed command.')
+    expect(historySpoken({ ...base, query: 'git', count: HISTORY_LIMIT })).toBe(`Showing ${HISTORY_LIMIT} commands matching “git”. More may be available.`)
+    expect(historySpoken({ ...base, failures: true, count: HISTORY_LIMIT })).toBe(`Showing ${HISTORY_LIMIT} failed commands. More may be available.`)
+    expect(historySpoken({ ...base, query: 'git', count: 0 })).toBe('No commands match.')
   })
 
   test('the meta line names project, folder, and time', () => {

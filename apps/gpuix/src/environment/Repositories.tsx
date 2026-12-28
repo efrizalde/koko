@@ -13,6 +13,7 @@ import { callThread, ownProjectId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { DetailRow, EmptyDetail } from './detailParts.tsx'
 import { branchChoicesSpoken } from './branchChoicesSpoken.ts'
+import { repositoriesSpoken } from './repositoriesSpoken.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
@@ -51,11 +52,13 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
   const [open, setOpen] = useState(false)
   const [scan, setScan] = useState<ProjectsScanReposResult>()
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   if (!paths.length && !showEmpty && !open) return <EmptyDetail id="repository" />
   const discover = async () => {
     setBusy(true)
+    setFailed(false)
     try { setScan(await callThread(thread.id, 'projects.scan_repos', { path: thread.cwd, depth: 4 }, machineId)) }
-    catch (e) { toastProblem(e, { action: 'find repositories' }) }
+    catch (e) { setFailed(true); toastProblem(e, { action: 'find repositories' }) }
     finally { setBusy(false) }
   }
   const show = (value: boolean) => { setOpen(value); if (value && !busy) void discover() }
@@ -65,6 +68,9 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
     setPaths(next)
   }
   const candidates = scan?.candidates.filter(repo => repo.path !== '.')
+  const emptyText = 'No other repositories'
+  const limitText = 'Scan limit reached'
+  const spoken = repositoriesSpoken({ open, busy, failed, found: candidates?.length ?? null, truncated: !!scan?.truncated, emptyText, limitText })
   const label = 'Choose repositories'
   return <>
     <div style={{ display: 'flex', alignItems: 'center' }}>
@@ -74,10 +80,11 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
       </div>
       <Menu testId="environment-repositories" align="end" width={252} panel={{ maxHeight: 330, overflow: 'scroll' }} open={open} onOpenChange={show}
         trigger={() => <Tip label={label} size={24} side="left"><IconButton label={label} icon={N.plus} size="sm" /></Tip>}>
+        <div testId="environment-repositories-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <MenuLabel>{busy ? 'Finding repositories…' : 'Show in this thread'}</MenuLabel>
         {candidates?.map(repo => <MenuItem key={repo.path} id={repo.path} label={repo.path} detail={repo.branch ?? undefined} checked={paths.includes(repo.path)} keepOpen onSelect={() => toggle(repo.path)} />)}
-        {candidates?.length === 0 && !busy && <MenuLabel>No other repositories</MenuLabel>}
-        {scan?.truncated && <MenuLabel>Scan limit reached</MenuLabel>}
+        {candidates?.length === 0 && !busy && <MenuLabel>{emptyText}</MenuLabel>}
+        {scan?.truncated && <MenuLabel>{limitText}</MenuLabel>}
         {!busy && <MenuItem id="refresh" icon={A.scanAgain} label="Scan again" keepOpen onSelect={() => void discover()} />}
       </Menu>
     </div>

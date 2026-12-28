@@ -20,6 +20,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { EnvFileList, FolderField, ProgressBar, targetClient, useProvisionPlan } from './parts.tsx'
 import { useMachineLive } from '../machines/away.ts'
 import { provisionContextOf } from './targets.ts'
+import { provisionSpoken } from './provisionSpoken.ts'
 
 /** `inline` draws the sheet in the window instead of a popup layer (native fixtures, whose captures leave popups out). */
 export function ProvisionSheet({ projectId, machineId, close, inline = false }: { projectId: string; machineId?: string; close: () => void; inline?: boolean }) {
@@ -45,7 +46,8 @@ export function ProvisionSheet({ projectId, machineId, close, inline = false }: 
   useEffect(() => { if (plan && path === null) setPath(defaultPath(plan)) }, [plan, path])
   useEffect(() => { if (plan && env === null) setEnv(defaultEnvFiles(plan.env_files)) }, [plan, env])
   const [status, setStatus] = useState<ProvisionStatus | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState<{ project: string; target: string } | null>(null)
+  const busy = adding !== null
   const [error, setError] = useState('')
   useEffect(() => {
     if (!status || !sourceClient || provisionSettled(status)) return
@@ -59,21 +61,28 @@ export function ProvisionSheet({ projectId, machineId, close, inline = false }: 
   const ready = !!plan && !plan.blocked && !!target && !checking && (path ?? '').trim() !== '' && pathAccepted(check)
   const add = async () => {
     if (!ready || !sourceClient || !target || !source) return
-    setBusy(true); setError('')
+    setAdding({ project, target: target.machineName }); setError('')
     try {
       const started = await sourceClient.call('projects.provision', { project_id: source.projectId, machine: target.machineId, path: expandPath(path!, plan?.target_home, plan?.target.os), env_files: env ?? [] })
       setStatus(started)
-    } catch (e) { setError(problemSentence(e, { action: 'set up this machine' })) } finally { setBusy(false) }
+    } catch (e) { setError(problemSentence(e, { action: 'set up this machine' })) } finally { setAdding(null) }
   }
   const dismiss = () => { if (!busy) close() }
   const running = !!status && !provisionSettled(status)
   const title = COPY.sheetTitle(project)
+
+  const announcer = <div testId="provision-announcer" role="status" aria-live="polite" aria-label={provisionSpoken({
+    asking: target && !plan && !planError ? target.machineName : null,
+    adding,
+    status: status ? { phase: status.phase, project, target: status.target_name, doneText: provisionStatusText(status) } : null,
+  })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
 
   if (status) {
     const done = status.phase === 'done'
     const failed = status.phase === 'failed' || status.phase === 'cancelled'
     const where = status.result?.project.path ?? status.path ?? ''
     return <Frame onClose={dismiss} width={560} testId="provision-sheet">
+      {announcer}
       <DialogHeader title={done ? `Added to ${status.target_name}` : failed ? `Unable to add ${project}` : COPY.adding(status.target_name)} description={done ? `${project} is in the sidebar on ${status.target_name} now.` : failed ? 'Nothing else changed on either machine.' : 'You can close this; it keeps going and waits if the machine goes offline.'} onClose={dismiss} />
       <DialogBody footer>
         <div testId="provision-status" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -90,6 +99,7 @@ export function ProvisionSheet({ projectId, machineId, close, inline = false }: 
   }
 
   return <Frame onClose={dismiss} width={560} testId="provision-sheet">
+    {announcer}
     <DialogHeader title={title} description={COPY.sheetDescription(target?.machineName ?? 'The machine', source?.machineName ?? 'this machine')} onClose={dismiss} />
     <DialogBody footer scroll>
       {!context || !source ? <Hint>{context ? `No machine that has ${project} is online to send it.` : 'This project is not on any machine of your network.'}</Hint> : <>

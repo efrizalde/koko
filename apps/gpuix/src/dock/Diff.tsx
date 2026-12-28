@@ -13,6 +13,7 @@ import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { autoFollowPull } from '../pulls/follow.ts'
 import { filterFiles } from '../pulls/changes/model.ts'
+import { diffFilesSpoken } from './diffFilesSpoken.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -598,7 +599,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       </div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Filter files" testId="diff-files-filter" value={pathFilter} onChange={setPathFilter} placeholder="Filter files" size="sm" width="100%" /></div>
-        <div testId="diff-files-filter-count" role="status" aria-live="polite" aria-label={filtering ? `${files.length} of ${sourceFiles.length} files shown` : ''} style={{ display: 'flex', flexShrink: 0 }}>{filtering && !files.length && <Label color={t.textTertiary} size={11}>{`${files.length} of ${sourceFiles.length}`}</Label>}</div>
+        <div testId="diff-files-filter-count" role="status" aria-live="polite" aria-label={diffFilesSpoken({ ready: loaded && error == null, shown: files.length, total: allFiles.length, repository: repoFilter, pathFiltering: filtering })} style={{ display: 'flex', flexShrink: 0 }}>{filtering && !files.length && <Label color={t.textTertiary} size={11}>{`${files.length} of ${allFiles.length}`}</Label>}</div>
       </div>
       {mode === 'all' && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Find in diff" testId="diff-find" value={findQuery} onChange={setFindQuery} placeholder="Find in diff" size="sm" width="100%" /></div>

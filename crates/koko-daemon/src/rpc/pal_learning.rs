@@ -12,7 +12,10 @@ pub(super) async fn dispatch_part_pal_learning(
     method: &str,
     slot: &mut Option<Value>,
 ) -> Result<Value, RpcError> {
-    if !matches!(method, PalsDraftsCreate::NAME | PalsLearningGet::NAME | PalsLearningSet::NAME | PalsLearningRun::NAME) {
+    if !matches!(
+        method,
+        PalsHeartbeat::NAME | PalsDraftsCreate::NAME | PalsLearningGet::NAME | PalsLearningSet::NAME | PalsLearningRun::NAME
+    ) {
         return Ok(Value::Null);
     }
     let params = slot.take().unwrap_or_default();
@@ -24,6 +27,10 @@ pub(super) async fn dispatch_part_pal_learning(
         PalsDraftsCreate::NAME => {
             let p: PalsDraftsCreateParams = parse(params)?;
             ok(orchestrator.pal_draft_create(p).await.map_err(pal_anyhow)?)
+        }
+        PalsHeartbeat::NAME => {
+            let p: PalsHeartbeatParams = parse(params)?;
+            ok(orchestrator.pals().heartbeat_action(p).map_err(pal_err)?)
         }
         PalsLearningGet::NAME => {
             let p: PalIdParams = parse(params)?;

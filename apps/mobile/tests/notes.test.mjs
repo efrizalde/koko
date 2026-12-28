@@ -444,6 +444,23 @@ test("a saved message quotes the text and anchors the From link to its seq", () 
   );
 });
 
+test("an excerpt comment sits between the quote and the link", () => {
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, { comment: "  this fixed the cold start  " }),
+    "> warm the cache\n\nthis fixed the cold start\n\n[From Thread](koko://thread/thread-1?seq=7)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("warm the cache", "Thread", "thread-1", 7, { comment: "   " }),
+    "> warm the cache\n\n[From Thread](koko://thread/thread-1?seq=7)",
+    "a blank comment writes nothing",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("let warm = true;", "Thread", "thread-1", 7, { codeLanguage: "rust", comment: "the fix" }),
+    "> ```rust\n> let warm = true;\n> ```\n\nthe fix\n\n[From Thread](koko://thread/thread-1?seq=7)",
+    "a code excerpt keeps its fence and its comment",
+  );
+});
+
 test("a whole message saves whole, however long", () => {
   const text = "word ".repeat(2000).trim();
   const body = model.savedMessageMarkdown(text, "Thread", "thread-1", 7);

@@ -2,8 +2,8 @@
 import { useState } from 'react'
 import { AlertDialog, AlertDialogClose, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { outsideChoices, useOutsideRequest, type OutsideChoice, type OutsideRequest } from './outsideFile.ts'
-
-const LABEL: Record<OutsideChoice, string> = { once: 'Open once', folder: 'Always allow this folder' }
+import { answerOutsideFileSpoken, outsideFileSpokenKey, outsideFileSpokenLine, outsideFileTitle, OUTSIDE_FILE_CHOICE_LABEL } from './outsideFileSpoken.ts'
+import { useOutsideFileSpoken } from './useOutsideFileSpoken.ts'
 
 export function OutsideFileDialog() {
   const request = useOutsideRequest()
@@ -11,19 +11,29 @@ export function OutsideFileDialog() {
   const [shown, setShown] = useState<OutsideRequest | null>(null)
   if (request && request !== shown) setShown(request)
   const current = request ?? shown
-  if (!current) return null
+  const key = current ? outsideFileSpokenKey(current) : 0
+  const spoken = useOutsideFileSpoken(key, current ? outsideFileSpokenLine(current) : '', !!request)
+  const announcer = <div testId="outside-file-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+  if (!current) return announcer
   const [first, second] = outsideChoices(current)
-  const choose = (choice: OutsideChoice) => () => current.answer(choice)
+  const answer = (choice: OutsideChoice | null) => {
+    answerOutsideFileSpoken(key)
+    current.answer(choice)
+  }
+  const choose = (choice: OutsideChoice) => () => answer(choice)
   return (
-    <AlertDialog open={!!request} onOpenChange={(open) => { if (!open) current.answer(null) }} width={448} testId="outside-file">
-      <AlertDialogHeader>
-        <AlertDialogTitle>{`Open ${current.path} read-only?`}</AlertDialogTitle>
-      </AlertDialogHeader>
-      <AlertDialogFooter>
-        <AlertDialogClose variant="outline" testId="outside-file-cancel">Cancel</AlertDialogClose>
-        {second && <AlertDialogClose variant="outline" testId={`outside-file-${second}`} onClick={choose(second)}>{LABEL[second]}</AlertDialogClose>}
-        <AlertDialogClose variant="primary" testId={`outside-file-${first}`} onClick={choose(first!)}>{LABEL[first!]}</AlertDialogClose>
-      </AlertDialogFooter>
-    </AlertDialog>
+    <>
+      {announcer}
+      <AlertDialog open={!!request} onOpenChange={(open) => { if (!open) answer(null) }} width={448} testId="outside-file">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{outsideFileTitle(current.path)}</AlertDialogTitle>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose variant="outline" testId="outside-file-cancel">Cancel</AlertDialogClose>
+          {second && <AlertDialogClose variant="outline" testId={`outside-file-${second}`} onClick={choose(second)}>{OUTSIDE_FILE_CHOICE_LABEL[second]}</AlertDialogClose>}
+          <AlertDialogClose variant="primary" testId={`outside-file-${first}`} onClick={choose(first!)}>{OUTSIDE_FILE_CHOICE_LABEL[first!]}</AlertDialogClose>
+        </AlertDialogFooter>
+      </AlertDialog>
+    </>
   )
 }

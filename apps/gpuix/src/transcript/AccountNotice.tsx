@@ -8,7 +8,7 @@ import { loadTarget } from '../composer/store.ts'
 import { N } from '../nav/glyphs.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { keyboardAnswer } from '../requests/Panel.tsx'
-import { requireThreadClient, threadClientOrNull, useApp } from '../state.ts'
+import { requireThreadClient, seenThrough, threadClientOrNull, useApp } from '../state.ts'
 import { useTreeSlot } from '../tree/Tree.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { fg, muted, Para, ROW_LINE, RowIcon } from './kit.tsx'
@@ -38,7 +38,7 @@ export function AccountNoticeRow({ threadId, text, notice, wave, at }: { threadI
     await client.call('threads.target.set', { thread_id: threadId, target: { ...target, provider: notice.from }, inherit_account: false })
     await loadTarget(threadId)
   })
-  const stop = () => run('cancel the wait', async () => { await requireThreadClient(threadId).call('threads.interrupt', { thread_id: threadId }) })
+  const stop = () => run('cancel the wait', async () => { await requireThreadClient(threadId).call('threads.interrupt', { thread_id: threadId, seen_through: seenThrough(threadId) }) })
   // The thread's own machine decides: an older daemon there hides the button.
   const canContinue = waiting && !!threadClientOrNull(threadId)?.info?.features?.includes(ACCOUNT_WAIT_CONTINUE_FEATURE)
   const continueNow = () => run('continue now', async () => { await requireThreadClient(threadId).call('threads.account_wait.continue', { thread_id: threadId }) })

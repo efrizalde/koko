@@ -1,6 +1,7 @@
 //! Plain HTTP routes beside the WebSocket: health, pairing, and assets.
 
 use axum::body::Bytes;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -28,6 +29,21 @@ const MAX_SMALL_JSON_BYTES: usize = 16 * 1024;
 /// otherwise inherit.
 fn budgeted<S: Clone + Send + Sync + 'static>(route: MethodRouter<S>, bytes: usize) -> MethodRouter<S> {
     route.layer(DefaultBodyLimit::max(bytes))
+}
+
+/// A typed path segment, parsed by the extractor but answered here. The
+/// extractor's own rejection quotes the segment it could not parse and
+/// runs before the handler can authenticate, so handlers take the result
+/// and settle it after their cheap refusals, with one fixed line.
+fn parsed_path<T>(result: Result<Path<T>, PathRejection>) -> Result<T, Box<Response>> {
+    result.map(|Path(value)| value).map_err(|_| Box::new((StatusCode::BAD_REQUEST, "invalid path").into_response()))
+}
+
+/// A typed query string, same rule as [`parsed_path`]: the extractor's
+/// rejection names the field and can quote its value, so the answer is
+/// one fixed line after authentication.
+fn parsed_query<T>(result: Result<Query<T>, QueryRejection>) -> Result<T, Box<Response>> {
+    result.map(|Query(value)| value).map_err(|_| Box::new((StatusCode::BAD_REQUEST, "invalid query").into_response()))
 }
 
 /// Parse a JSON request body by hand instead of through the `Json` extractor.
@@ -82,7 +98,11 @@ struct HealthQuery {
 /// readiness report `koko status` verifies (issue #291). The proof is an HMAC
 /// keyed by the bootstrap token, so only the daemon recorded for a data
 /// directory can answer for it; the token itself never leaves the daemon.
-async fn health(State(state): State<AppState>, Query(query): Query<HealthQuery>) -> Response {
+async fn health(State(state): State<AppState>, query: Result<Query<HealthQuery>, QueryRejection>) -> Response {
+    let query = match parsed_query(query) {
+        Ok(query) => query,
+        Err(response) => return *response,
+    };
     let Some(challenge) = query.challenge else {
         return "ok".into_response();
     };
@@ -202,7 +222,12 @@ const SNAPSHOT_GZIP_MIN_BYTES: usize = 16 * 1024;
 /// `thread_id`), gzip-compressed when the request accepts it. The daemon's WebSocket stack (axum 0.8 over
 /// tungstenite 0.29) has no permessage-deflate, so a client on a slow link fetches a large first page here
 /// instead: transcripts are JSON and shrink about 5-10x. Same token and scope as the `threads.get` RPC.
-async fn post_thread_snapshot(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<Uuid>, body: Bytes) -> Response {
+async fn post_thread_snapshot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    id: Result<Path<Uuid>, PathRejection>,
+    body: Bytes,
+) -> Response {
     let origin = allowed_asset_origin(&headers);
     if headers.contains_key(header::ORIGIN) && origin.is_none() {
         return (StatusCode::FORBIDDEN, "origin cannot read threads").into_response();
@@ -226,13 +251,17 @@ fn parse_snapshot_params(body: &[u8], id: Uuid) -> Result<koko_protocol::methods
     serde_json::from_value(params).map_err(|_| MESSAGE)
 }
 
-async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Uuid, body: Bytes) -> Response {
+async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Result<Path<Uuid>, PathRejection>, body: Bytes) -> Response {
     let Some(raw) = bearer(headers) else { return (StatusCode::UNAUTHORIZED, "missing token").into_response() };
     let scope = koko_protocol::Scope::OrchestrationRead;
     let principal = match authenticate(&state.store, raw) {
         Ok(Some(p)) if p.has(scope) && crate::auth::effective_scopes(state, &p).contains(&scope) => p,
         Ok(Some(_)) => return (StatusCode::FORBIDDEN, "token cannot read threads").into_response(),
         _ => return (StatusCode::UNAUTHORIZED, "invalid token").into_response(),
+    };
+    let id = match parsed_path(id) {
+        Ok(id) => id,
+        Err(response) => return *response,
     };
     if principal.allowed_projects.is_some() {
         let Ok(Some(thread)) = state.store.thread_get(id) else {
@@ -522,13 +551,19 @@ fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<crate::auth:
     }
 }
 
-async fn get_project_icon(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<Uuid>) -> Response {
+async fn get_project_icon(State(state): State<AppState>, headers: HeaderMap, id: Result<Path<Uuid>, PathRejection>) -> Response {
     let origin = allowed_asset_origin(&headers);
     let response = async {
-        match asset_read_gate(&state, &headers) {
+        let principal = match asset_read_gate(&state, &headers) {
             Err(response) => return *response,
-            Ok(p) if !p.allows_project(id) => return StatusCode::FORBIDDEN.into_response(),
-            Ok(_) => {}
+            Ok(principal) => principal,
+        };
+        let id = match parsed_path(id) {
+            Ok(id) => id,
+            Err(response) => return *response,
+        };
+        if !principal.allows_project(id) {
+            return StatusCode::FORBIDDEN.into_response();
         }
         let Ok(Some(project)) = state.store.project_get(id) else { return StatusCode::NOT_FOUND.into_response() };
         let key = format!("project-icon:{id}");
@@ -796,7 +831,7 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 mod tests {
     use super::{
         ByteRange, MAX_SMALL_JSON_BYTES, PairClaimRequest, PairRequest, allowed_asset_origin, asset_preflight, budgeted,
-        is_markdown_blob_path, parse_byte_range, parse_json_body, parse_snapshot_params, png_name,
+        is_markdown_blob_path, parse_byte_range, parse_json_body, parse_snapshot_params, parsed_path, parsed_query, png_name,
     };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
@@ -995,6 +1030,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_url_parts_answer_fixed_lines_without_echoing() {
+        use std::future::IntoFuture as _;
+
+        use axum::extract::rejection::{PathRejection, QueryRejection};
+        use axum::extract::{Path, Query};
+        use axum::response::IntoResponse as _;
+
+        // The shape every typed path and query handler now takes: the
+        // extractor result is settled by the fixed line helpers, never by
+        // the extractor's own rejection, which quotes the supplied value.
+        async fn probe(
+            id: Result<Path<uuid::Uuid>, PathRejection>,
+            query: Result<Query<super::DiffBlobQuery>, QueryRejection>,
+        ) -> axum::response::Response {
+            let id = match parsed_path(id) {
+                Ok(id) => id,
+                Err(response) => return *response,
+            };
+            let query = match parsed_query(query) {
+                Ok(query) => query,
+                Err(response) => return *response,
+            };
+            format!("{id} {}", query.meta).into_response()
+        }
+        let app = axum::Router::new().route("/threads/{id}/diff-blob", axum::routing::get(probe));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let client = reqwest::Client::new();
+        const SENTINEL: &str = "sentinel-secret-value-21";
+        let bad_path = client.get(format!("http://{addr}/threads/{SENTINEL}/diff-blob?rev=abc&path=x")).send().await.unwrap();
+        assert_eq!(bad_path.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(bad_path.text().await.unwrap(), "invalid path");
+        let id = uuid::Uuid::now_v7();
+        let bad_query = client.get(format!("http://{addr}/threads/{id}/diff-blob?rev=abc&path=x&meta={SENTINEL}")).send().await.unwrap();
+        assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(bad_query.text().await.unwrap(), "invalid query");
+        let good = client.get(format!("http://{addr}/threads/{id}/diff-blob?rev=abc&path=x&meta=true")).send().await.unwrap();
+        assert_eq!(good.status(), StatusCode::OK);
+        assert_eq!(good.text().await.unwrap(), format!("{id} true"));
+    }
+
+    #[tokio::test]
     async fn attachment_preflight_returns_the_headers_webviews_require() {
         let response = asset_preflight(headers("tauri://localhost")).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -1011,7 +1089,7 @@ mod tests {
 async fn get_visual_snapshot(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path((id, visual, file)): Path<(Uuid, Uuid, String)>,
+    path: Result<Path<(Uuid, Uuid, String)>, PathRejection>,
 ) -> Response {
     let Some(raw) = bearer(&headers) else { return (StatusCode::UNAUTHORIZED, "missing token").into_response() };
     let principal = match authenticate(&state.store, raw) {
@@ -1022,6 +1100,10 @@ async fn get_visual_snapshot(
             p
         }
         _ => return (StatusCode::FORBIDDEN, "token cannot read visuals").into_response(),
+    };
+    let (id, visual, file) = match parsed_path(path) {
+        Ok(path) => path,
+        Err(response) => return *response,
     };
     if principal.allowed_projects.is_some() {
         let Ok(Some(thread)) = state.store.thread_get(id) else {
@@ -1060,14 +1142,22 @@ fn query_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool,
 async fn get_thread_file(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ImageQuery>,
+    id: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<ImageQuery>, QueryRejection>,
 ) -> Response {
     let Some(raw) = bearer(&headers) else { return StatusCode::UNAUTHORIZED.into_response() };
     let principal = match authenticate(&state.store, raw) {
         Ok(Some(p)) if p.has(koko_protocol::Scope::OrchestrationRead) => p,
         Ok(Some(_)) => return StatusCode::FORBIDDEN.into_response(),
         _ => return StatusCode::UNAUTHORIZED.into_response(),
+    };
+    let id = match parsed_path(id) {
+        Ok(id) => id,
+        Err(response) => return *response,
+    };
+    let query = match parsed_query(query) {
+        Ok(query) => query,
+        Err(response) => return *response,
     };
     let Ok(Some(thread)) = state.store.thread_get(id) else { return StatusCode::NOT_FOUND.into_response() };
     if !principal.allows_project(thread.project_id) {
@@ -1143,11 +1233,15 @@ async fn get_thread_file(
 async fn get_thread_image(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ImageQuery>,
+    id: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<ImageQuery>, QueryRejection>,
 ) -> Response {
     let origin = allowed_asset_origin(&headers);
     let started = std::time::Instant::now();
+    // For the log line below: the parsed values when they parse, never the
+    // raw segment or query a malformed request supplied.
+    let log_thread = id.as_ref().ok().map(|Path(id)| id.to_string()).unwrap_or_else(|| "invalid".to_string());
+    let log_preview = query.as_ref().ok().is_some_and(|Query(query)| query.preview);
     let response = async {
         let Some(raw) = bearer(&headers) else { return (StatusCode::UNAUTHORIZED, "missing token").into_response() };
         let principal = match authenticate(&state.store, raw) {
@@ -1158,6 +1252,14 @@ async fn get_thread_image(
                 p
             }
             _ => return (StatusCode::FORBIDDEN, "token cannot read images").into_response(),
+        };
+        let id = match parsed_path(id) {
+            Ok(id) => id,
+            Err(response) => return *response,
+        };
+        let query = match parsed_query(query) {
+            Ok(query) => query,
+            Err(response) => return *response,
         };
         let Ok(Some(thread)) = state.store.thread_get(id) else { return (StatusCode::NOT_FOUND, "thread not found").into_response() };
         if !principal.allows_project(thread.project_id) {
@@ -1251,9 +1353,9 @@ async fn get_thread_image(
     // Clients only see "Image unavailable"; this says which answer they got and how long it took to make.
     tracing::debug!(
         target: "koko::images",
-        thread = %id,
+        thread = %log_thread,
         status = response.status().as_u16(),
-        preview = query.preview,
+        preview = log_preview,
         ms = started.elapsed().as_millis() as u64,
         "thread image"
     );
@@ -1398,8 +1500,8 @@ fn resolve_diff_blob_target<'a>(
 async fn get_thread_diff_blob(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    Query(query): Query<DiffBlobQuery>,
+    id: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<DiffBlobQuery>, QueryRejection>,
 ) -> Response {
     let origin = allowed_asset_origin(&headers);
     let response = async {
@@ -1412,6 +1514,14 @@ async fn get_thread_diff_blob(
                 p
             }
             _ => return (StatusCode::FORBIDDEN, "token cannot read diff blobs").into_response(),
+        };
+        let id = match parsed_path(id) {
+            Ok(id) => id,
+            Err(response) => return *response,
+        };
+        let query = match parsed_query(query) {
+            Ok(query) => query,
+            Err(response) => return *response,
         };
         if !koko_git::is_valid_oid(&query.rev) {
             return (StatusCode::BAD_REQUEST, "invalid revision").into_response();
@@ -1512,7 +1622,11 @@ struct GithubImageQuery {
 /// An image in an issue's or a pull request's Markdown on one of GitHub's hosts, fetched by the machine that owns the
 /// project, with that machine's `gh` sign-in for a private repository's uploads (`github_images.rs`). The answer is the
 /// image, or a status and one sentence the client shows under the image's caption.
-async fn get_github_image(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<GithubImageQuery>) -> Response {
+async fn get_github_image(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GithubImageQuery>, QueryRejection>,
+) -> Response {
     use crate::github_images::ImageFailure;
     let origin = allowed_asset_origin(&headers);
     let started = std::time::Instant::now();
@@ -1526,6 +1640,10 @@ async fn get_github_image(State(state): State<AppState>, headers: HeaderMap, Que
                 p
             }
             _ => return (StatusCode::FORBIDDEN, "token cannot read images").into_response(),
+        };
+        let query = match parsed_query(query) {
+            Ok(query) => query,
+            Err(response) => return *response,
         };
         if !principal.allows_project(query.project_id) {
             return (StatusCode::FORBIDDEN, "project access restricted").into_response();
@@ -1575,10 +1693,14 @@ const IMAGE_NOT_FOUND: (StatusCode, &str) =
 struct LinkIconQuery {
     url: String,
 }
-async fn get_link_icon(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<LinkIconQuery>) -> Response {
+async fn get_link_icon(State(state): State<AppState>, headers: HeaderMap, query: Result<Query<LinkIconQuery>, QueryRejection>) -> Response {
     let Some(raw) = bearer(&headers) else { return StatusCode::UNAUTHORIZED.into_response() };
     if !matches!(authenticate(&state.store, raw), Ok(Some(p)) if p.has(koko_protocol::Scope::OrchestrationRead)) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let query = match parsed_query(query) {
+        Ok(query) => query,
+        Err(response) => return *response,
+    };
     Json(crate::link_metadata::load(&state.paths.root.join("cache"), &query.url).await).into_response()
 }

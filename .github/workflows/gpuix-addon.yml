@@ -1,6 +1,7 @@
 # Keeps the cache of the patched GPUIX native addon (the cargo build inside
 # apps/gpuix/native/update.sh) warm for releases. Refresh on build inputs and before a release;
-# GitHub deletes a cache nobody has restored for seven days.
+# GitHub deletes a cache nobody has restored for seven days. A hand-dispatched run also uploads
+# each target's addon file as a three-day artifact, for trying a native fork commit before the pin moves.
 #
 # The cache lives in .github/actions/gpuix-addon; desktop.yml's gpuix,
 # gpuix-linux and gpuix-windows jobs use the same action to restore it.
@@ -76,3 +77,13 @@ jobs:
         with:
           target: ${{ matrix.target }}
           save: ${{ github.event_name != 'pull_request' }}
+      # A hand-dispatched run hands back the addon it built, to try a native fork commit before the pin moves (#1604).
+      # Only the addon file, kept three days, and named so it is never mistaken for a release asset. Push runs upload nothing.
+      - name: Hand back the dispatched addon
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatched-addon-${{ matrix.target }}-not-a-release
+          path: apps/gpuix/native/build/gpuix-native.*.node
+          if-no-files-found: error
+          retention-days: 3

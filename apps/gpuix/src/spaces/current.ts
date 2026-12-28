@@ -11,6 +11,7 @@ import { currentEntry, goPage, isNavEntryValid, sameNavEntry, selectChat } from 
 import { getNav, setNav, subscribeNav, type NavEntry } from '../nav/store.ts'
 import { getState, subscribe, useApp } from '../state.ts'
 import { toast } from '../shell/toasts.tsx'
+import { shouldMoveAfterDeleteSpace } from './deleteSpaceSpoken.ts'
 import { getSpaces, subscribeSpaces } from './store.ts'
 
 /**
@@ -70,6 +71,51 @@ export function onSpaceSwitched(listener: () => void): () => void {
 }
 
 let switching = false
+
+/**
+ * Advances when the reader moves to another space, by tile, keyboard, or the
+ * follow rule, and remembers that switch target. The stale-saved fallback
+ * write in `reconcile` changes neither: nobody switched. Async completions
+ * capture both to tell a deliberate switch during their call from an
+ * automatic fallback, even when adoption has already overwritten the saved
+ * id with the rail fallback.
+ */
+let spaceNavigationGeneration = 0
+let lastDeliberateSpaceId: SpaceId | null = null
+export const getSpaceNavigationGeneration = () => spaceNavigationGeneration
+export const getSpaceNavigationSnapshot = () => ({ generation: spaceNavigationGeneration, spaceId: lastDeliberateSpaceId })
+function noteDeliberateSwitch(id: SpaceId) {
+  spaceNavigationGeneration++
+  lastDeliberateSpaceId = id
+}
+
+/**
+ * Settle navigation after a space delete succeeds. The press snapshot carries
+ * the generation at Delete; the current snapshot carries the last deliberate
+ * switch target, preserved across the store adoption and reconcile fallback
+ * that run before this is called.
+ */
+export function completeDeletedSpaceNavigation(input: {
+  pinnedId: SpaceId
+  movedTo: SpaceId
+  wasActive: boolean
+  pressGeneration: number
+}): boolean {
+  const current = getSpaceNavigationSnapshot()
+  const shouldMove = shouldMoveAfterDeleteSpace({
+    wasActive: input.wasActive,
+    pressGeneration: input.pressGeneration,
+    currentGeneration: current.generation,
+    currentSpaceId: getNav().spaceId,
+    deliberateSpaceId: current.spaceId,
+    pinnedId: input.pinnedId,
+    movedTo: input.movedTo,
+  })
+  const spaceViews = { ...getNav().spaceViews }
+  delete spaceViews[input.pinnedId]
+  setNav({ spaceViews, ...(shouldMove ? { spaceId: input.movedTo } : {}) })
+  return shouldMove
+}
 
 /** The switch target whose indicator is showing, after the delay below. Null for fast switches. */
 let switchIndicator: SpaceId | null = null
@@ -171,6 +217,7 @@ function selectQuietly(chat: NavEntry | undefined) {
 export function switchSpace(id: SpaceId, via: 'pointer' | 'keyboard'): boolean {
   const { spaces } = getSpaces()
   if (id === currentSpaceId() || !spaces.some((space) => space.id === id)) return false
+  noteDeliberateSwitch(id)
   const previous = currentSpaceId()
   const chat = chatEntry()
   const before = getNav()
@@ -195,6 +242,8 @@ export function switchSpace(id: SpaceId, via: 'pointer' | 'keyboard'): boolean {
   }, async () => {
     // The reader already moved on while the record loaded; never yank them back.
     if (currentSpaceId() !== id || !sameNavEntry(chatEntry(), target)) return false
+    // The deliberate target did not stick; completions must see where the reader is again.
+    lastDeliberateSpaceId = previous
     let load: Promise<void>
     switching = true
     try {
@@ -250,6 +299,7 @@ function reconcile() {
   seen = inputs
   const target = followTarget()
   if (target) {
+    noteDeliberateSwitch(target)
     setNav({ spaceId: target })
     return
   }

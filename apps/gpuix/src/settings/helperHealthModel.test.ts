@@ -2,7 +2,7 @@
 // and the substitute that covered (#297).
 import { describe, expect, test } from 'bun:test'
 import type { HelperCandidateHealth } from '../../../../packages/koko-client/src/types.ts'
-import { affectedFeatures, candidateLine, helperHealthTitle } from './helperHealthModel.ts'
+import { affectedFeatures, candidateLine, helperHealthSpoken, helperHealthTitle } from './helperHealthModel.ts'
 
 const candidate = (patch: Partial<HelperCandidateHealth> = {}): HelperCandidateHealth => ({
   kind: 'codex',
@@ -38,5 +38,20 @@ describe('helper health notice', () => {
     expect(candidateLine(candidate({ failure: 'runtime', reason: 'Codex: timed out', failures_in_window: 3 }), label)).toBe(
       'Codex: timed out · 3 of the last 10 requests failed',
     )
+  })
+
+  test('the spoken notice names title, reason, pause, and substitute without volatile numbers', () => {
+    const paused = candidate({ failure: 'deterministic', reason: 'Codex: not signed in', paused_for_ms: 42_000, substitute: 'claude-code' })
+    expect(helperHealthSpoken([paused], label, false)).toBe(
+      'Generated thread titles need attention. Codex: not signed in · paused · Claude Code is generating instead.',
+    )
+    expect(helperHealthSpoken([{ ...paused, paused_for_ms: 9_000, failures_in_window: 7 }], label, true)).toBe(
+      helperHealthSpoken([paused], label, false),
+    )
+  })
+
+  test('silence before any notice, recovery after one clears', () => {
+    expect(helperHealthSpoken([], label, false)).toBe('')
+    expect(helperHealthSpoken([], label, true)).toBe('Generated text is working again.')
   })
 })

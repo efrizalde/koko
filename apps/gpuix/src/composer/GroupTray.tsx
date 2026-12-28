@@ -32,6 +32,7 @@ import { G } from './glyphs.ts'
 import { muted, PickerItem, PickerLabel, PickerMenu } from './Menu.tsx'
 import { useMachineTarget } from './machineTarget.ts'
 import { groupPathsKey } from './groupPaths.ts'
+import { groupBranchSpoken, NO_GROUP_BRANCHES } from './groupBranchSpoken.ts'
 import { patchDraft, useComposer } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -145,16 +146,18 @@ function BranchList({ project, repo, selected, onPick, machineId }: { project: P
     )
     return () => { live = false }
   }, [project.id, repo, machineId, live, reload])
-  if (!branches) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Working label="Loading branches" /></div>
-  if (!branches.branches.length) return (
-    <>
-      <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>{failed ? "Couldn't load branches." : 'No branches found.'}</Label></div>
-      <MenuItem id="branch-refresh" label={failed ? 'Retry' : 'Refresh'} keepOpen onSelect={() => { setBranches(null); setReload((n) => n + 1) }} />
-    </>
-  )
+  const spoken = groupBranchSpoken({ count: branches?.branches.length ?? null, failed })
   return (
     <>
-      {branches.branches.map((b) => (
+      <div testId="group-branch-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      {!branches ? (
+        <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Working label="Loading branches" /></div>
+      ) : !branches.branches.length ? (
+        <>
+          <div role={failed ? 'alert' : undefined} style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>{failed ? "Couldn't load branches." : NO_GROUP_BRANCHES}</Label></div>
+          <MenuItem id="branch-refresh" label={failed ? 'Retry' : 'Refresh'} keepOpen onSelect={() => { setBranches(null); setReload((n) => n + 1) }} />
+        </>
+      ) : branches.branches.map((b) => (
         <MenuItem key={b.name} id={`branch:${b.name}`} testId={`tray-branch-${repo}-${b.name}`} label={b.name} detail={b.is_current ? 'current' : undefined} checked={(selected ?? branches.remembered ?? branches.current) === b.name} onSelect={() => onPick(b.name)} />
       ))}
     </>

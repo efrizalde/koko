@@ -244,6 +244,7 @@ async fn a_long_settled_thread_archives_but_snoozed_and_schedule_threads_stay() 
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            cleanup_at: None,
             proposal: None,
             unseen_failed_runs: 0,
             moved_thread: None,

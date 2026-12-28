@@ -201,7 +201,7 @@ test("a Pal chat composer speaks to the Pal", () => {
   assert.equal(model.palPlaceholder("Vega", true), "Ask for follow-up changes…");
 });
 
-test("a Pal chat hides the coding controls and keeps Stop", () => {
+test("a Pal chat hides the coding controls and animates Stop into Send", () => {
   const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const screen = source("app/thread/[id].tsx");
   assert.match(screen, /chatOnly=\{!!pal\}/);
@@ -209,9 +209,16 @@ test("a Pal chat hides the coding controls and keeps Stop", () => {
   assert.match(screen, /!pal && thread && threadRunning && \(\s*<ProjectContextRow/);
   assert.match(screen, /\{!pal && <InspectorColumn/);
   assert.match(source("src/features/ThreadHeader.tsx"), /\{!pal && <WorkspaceMenu/);
-  assert.match(source("src/features/ComposerControls.tsx"), /if \(chatOnly\)/);
+  const controls = source("src/features/ComposerControls.tsx");
+  assert.match(controls, /if \(chatOnly\)/);
+  assert.match(controls, /sendGlyphIn/);
+  assert.match(controls, /sendGlyphOut/);
   const composer = source("src/features/Composer.tsx");
   assert.match(composer, /chatOnly \? \[\] : \[\{\s*title: "Workspace"/);
   assert.match(composer, /running && !chatOnly && \(/);
-  assert.match(composer, /chatOnly && running && onStop && !empty/);
+  // One action button in the trailing bar: Stop when empty, Send when typing.
+  const trailingButtons = composer.match(/<SendButton\b/g) ?? [];
+  assert.equal(trailingButtons.length, 1);
+  // Stop remains reachable from the add menu while typing a draft.
+  assert.match(composer, /chatOnly && running && onStop && !empty[\s\S]*title: stopping \? "Stopping…" : "Stop agent"/);
 });

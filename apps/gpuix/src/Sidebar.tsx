@@ -14,7 +14,8 @@ import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
-import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
+import { buildRows, filterSummary, isFiltering, type Row, type SidebarInput } from './sidebar/model.ts'
+import { sidebarFilterSpoken } from './sidebar/filterSpoken.ts'
 import { planOpens, revealPlan } from './sidebar/reveal.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
@@ -46,6 +47,8 @@ import {
   GoneCopyRow,
   OlderRow,
   SnoozedRow,
+  toggleWorktreeFold,
+  WorktreeRow,
   ArchivedRow,
   ProjectHeader,
   RecentsHeader,
@@ -109,6 +112,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
   const paletteOpen = useNav((s) => s.paletteOpen)
+  const searchChord = useCommandChord('open-search')
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
@@ -131,6 +135,8 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
   const snoozedOpen = useNav((s) => s.snoozedOpen)
+  const groupByWorktree = useNav((s) => s.groupByWorktree)
+  const worktreeFolded = useNav((s) => s.worktreeFolded)
   // Advances at each failed-attention expiry so rows rebuild and markers clear live.
   const attentionNow = useNav((s) => s.attentionNow)
   const archivedCounts = useApp((s) => s.archivedCounts)
@@ -151,15 +157,18 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       showAll,
       omitted,
       expanded,
-      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
+      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, groupByWorktree, worktreeFolded, heldProjects, activityCollapsed, settled, pending },
       archivedCounts,
       goneCopies: goneCopiesOf,
       now: Date.now(),
       space: { id: space?.id ?? null, count: spaceCount },
     }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, groupByWorktree, worktreeFolded, heldProjects, activityCollapsed, settled, pending],
   )
   const rows = useMemo(() => buildRows(rowInput), [rowInput])
+  const filterShowing = rows.filter((row) => row.kind === 'thread').length
+  const filterEmpty = rows.find((row) => row.kind === 'message' && row.clearFilter)
+  const filterSpoken = sidebarFilterSpoken(isFiltering(filter), filterSummary(filter), filterShowing, filterEmpty?.kind === 'message' ? filterEmpty.text : '')
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
     setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
@@ -295,6 +304,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
         else if (row.kind === 'older') toggleOlder(row.projectId)
         else if (row.kind === 'snoozed') toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree') toggleWorktreeFold(row.projectId, row.cluster)
         else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
         return
       case 'right':
@@ -303,6 +313,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
         else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
         else if (row.kind === 'snoozed' && !row.open) toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree' && !row.open) toggleWorktreeFold(row.projectId, row.cluster)
         return
       case 'left':
         if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
@@ -310,6 +321,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
         else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
         else if (row.kind === 'snoozed' && row.open) toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree' && row.open) toggleWorktreeFold(row.projectId, row.cluster)
         return
     }
   }, [moveCursor, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
@@ -526,7 +538,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
           size="sm"
           glyph={15}
           label="Search"
-          tooltip={['Search (⌘K)']}
+          tooltip={[searchChord ? `Search (${chordCaps(searchChord).join('')})` : 'Search']}
           tooltipSide="bottom"
           onClick={() => setNav({ paletteOpen: true })}
           testId="sidebar-search"
@@ -550,6 +562,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       <PalsSection />
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+        <div testId="sidebar-filter-announcer" role="status" aria-live="polite" aria-label={filterSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SidebarMachines.Provider value={machineNames}>
           <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
@@ -702,6 +715,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
     }
     case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
     case 'snoozed': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
+    case 'worktree': { const o = b as typeof a; return a.projectId === o.projectId && a.cluster === o.cluster && a.label === o.label && a.count === o.count && a.open === o.open }
     case 'archived': return a.projectId === (b as typeof a).projectId
     case 'no-threads': return true
     case 'empty-space': return a.onlySpace === (b as typeof a).onlySpace
@@ -785,6 +799,8 @@ function renderRow(row: Row, ctx: RowContext) {
       return <MoreRow key={row.key} projectId={row.projectId} projectName={row.projectName} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
       return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
+    case 'worktree':
+      return <WorktreeRow key={row.key} rowKey={row.key} projectId={row.projectId} cluster={row.cluster} label={row.label} count={row.count} open={row.open} kb={ctx.kb} cursorFocused={focused} />
     case 'snoozed':
       return <SnoozedRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleSnoozed} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':

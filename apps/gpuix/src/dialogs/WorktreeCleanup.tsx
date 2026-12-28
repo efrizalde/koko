@@ -13,6 +13,7 @@ import { worktreeLock, worktreeLockCopy } from './worktreeProblem.ts'
 import { comparisonWorktreeSiblings, removeComparisonWorktrees } from './comparisonCleanup.ts'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { worktreeCleanupSpoken } from './worktreeCleanupSpoken.ts'
 
 export function WorktreeCleanup({ threadId, machineId, close }: { threadId: string; machineId?: string; close: () => void }) {
   const t = useTheme()
@@ -56,6 +57,7 @@ export function WorktreeCleanup({ threadId, machineId, close }: { threadId: stri
   const lead = /[.!?…]$/.test(title) ? title : `${title}.`
   return <Dialog onClose={dismiss} width={512} testId="worktree-cleanup"><DialogHeader title={inspection?.exists === false ? 'Worktree removed' : 'Remove this worktree?'} description={`${lead} Keep this conversation and saved source. Continuing recreates its worktree.`} onClose={dismiss} />
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingLeft:16, paddingRight:16, paddingTop:12, paddingBottom:12 }}>
+      <div role="status" aria-live="polite" aria-label={worktreeCleanupSpoken({ busy, failed: !!error, inspection })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       {error && <WorktreeProblem error={error} retry={failed.current === 'remove' ? () => void remove() : () => setReload((n) => n + 1)} action={failed.current === 'remove' ? 'remove the worktree' : 'check the worktree'} />}
       {!inspection && !error && <Working size={14} label="Checking worktree owners and source" />}
       {inspection && <><Label color={t.text} size={14} lineHeight={22} font={FONT_MONO}>{inspection.path}</Label><Label color={t.text} size={14}>{`Branch: ${inspection.branch}`}</Label>

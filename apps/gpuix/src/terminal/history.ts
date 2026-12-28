@@ -1,5 +1,35 @@
 import type { CommandHistoryEntry } from '../../../../packages/koko-client/src/types.ts'
 
+/** Rows one history read asks for; a full page may hide older matches. */
+export const HISTORY_LIMIT = 100
+
+/**
+ * What the history panel speaks for its search and Failures filter. Browsing
+ * stays silent; a pending read speaks searching so the previous count never
+ * stands for the new filter; a settled read names only loaded rows.
+ */
+export function historySpoken(input: {
+  query: string
+  failures: boolean
+  pending: boolean
+  failed: boolean
+  count: number
+  emptyText: string
+}): string {
+  const query = input.query.trim()
+  if ((!query && !input.failures) || input.failed) return ''
+  if (input.pending) return 'Searching command history.'
+  if (input.count === 0) return input.emptyText
+  const noun = input.failures ? 'failed command' : 'command'
+  const plural = input.count === 1 ? noun : `${noun}s`
+  if (input.count >= HISTORY_LIMIT) {
+    return query
+      ? `Showing ${input.count} ${plural} matching “${query}”. More may be available.`
+      : `Showing ${input.count} ${plural}. More may be available.`
+  }
+  return query ? `${input.count} ${plural} match${input.count === 1 ? 'es' : ''} “${query}”.` : `${input.count} ${plural}.`
+}
+
 /** The exit status a history row shows at a glance. */
 export function exitBadge(entry: Pick<CommandHistoryEntry, 'exit_code' | 'finished_at'>): { label: string; tone: 'ok' | 'failed' | 'unknown' } {
   if (entry.exit_code != null) return entry.exit_code === 0 ? { label: 'exit 0', tone: 'ok' } : { label: `exit ${entry.exit_code}`, tone: 'failed' }

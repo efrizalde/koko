@@ -42,6 +42,7 @@ not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 | Any buffered request body, daemon wide | 64 MiB | Body extractor refuses it before the handler runs |
 | Pairing, pair claim, and thread snapshot JSON | 16 KiB | Refused before parsing or authentication |
 | Asset upload (`POST /assets`) | 50 MiB, buffered whole | Refused with 413; nothing is written |
+| Attachments per message (every composer, `packages/koko-client/src/attachmentBudget.ts`) | 20 files, 100 MiB in total, 50 MiB for one file, on every route including local and LAN | Refused in the composer before reading or uploading, with the reason; a bigger file is given to the agent by its path on the chat's computer |
 | Session exchange (`POST /session`) | No body is read; the bearer header is the whole input | A body is never buffered or parsed |
 | Native tools, askpass, and browser routes | 1 MiB request body | Body extractor refuses it |
 | Native tools answer | 2 MiB total, 256 KiB of text | Replaced with a too large error |
@@ -49,7 +50,10 @@ not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 | Preview proxy request and answer | Streamed both ways, never buffered whole; no byte cap | Connect waits 2 s; a read idle for 30 s ends the stream |
 | Preview tickets | 64 held, 10 min sliding expiry, 2 h hard cap | Oldest ticket is evicted; expired tickets answer 404 |
 
-The small JSON routes carry their own budget because the daemon wide limit is sized for
+Typed path segments and query strings settle inside the handler, after
+authentication where the route has it, with one fixed line (`invalid path`, `invalid query`): the extractor's own rejection quotes the
+value it could not parse, and malformed input never echoes content. The small JSON
+routes carry their own budget because the daemon wide limit is sized for
 asset uploads, and a body extractor buffers the whole body before a handler can
 authenticate. Pairing, pair claim, and the machine network offer, merge, and session
 routes parse their JSON by hand after their cheap refusals (origin, offer rate limit,

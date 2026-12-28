@@ -11,6 +11,7 @@ import { Dialog, useDialogClose } from '../nav/overlay.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { useApp } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { snoozeSpoken, type SnoozeAction } from './snoozeSpoken.ts'
 
 export function SnoozeDialog({ threadId, close }: { threadId: string; close: () => void }) {
   const t = useTheme()
@@ -19,21 +20,35 @@ export function SnoozeDialog({ threadId, close }: { threadId: string; close: () 
   const thread = useApp((s) => s.threads.find((x) => x.id === threadId) ?? (s.open.thread?.id === threadId ? s.open.thread : null))
   const [custom, setCustom] = useState('')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [action, setAction] = useState<SnoozeAction | null>(null)
+  const busy = action !== null
   if (!thread) return null
   const snoozed = isSnoozed(thread)
 
   const apply = async (choice: SnoozeChoice) => {
-    setBusy(true)
+    if (busy) return
+    setAction('snooze'); setError('')
     try {
       await snoozeThread(thread, choice)
       dismiss()
     } catch (e) {
       toastProblem(e, { action: 'snooze the thread', projectId: thread.project_id })
-      setBusy(false)
+      setAction(null)
+    }
+  }
+  const wake = async () => {
+    if (busy) return
+    setAction('wake'); setError('')
+    try {
+      await wakeThread(thread)
+      dismiss()
+    } catch (e) {
+      toastProblem(e, { action: 'wake the thread', projectId: thread.project_id })
+      setAction(null)
     }
   }
   const applyCustom = () => {
+    if (busy) return
     const choice = parseCustomSnooze(custom)
     if (!choice) {
       setError('That time could not be read. Try “45m”, “2 hours”, “tomorrow 9am”, or a date and time.')
@@ -45,6 +60,7 @@ export function SnoozeDialog({ threadId, close }: { threadId: string; close: () 
   return (
     <Dialog onClose={() => { if (!busy) close() }} width={400} testId="snooze-dialog">
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}>
+        <div role="status" aria-live="polite" aria-label={snoozeSpoken({ error, action })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <Label weight={600} color={t.text}>{snoozed ? 'Change snooze' : 'Snooze thread'}</Label>
         <Label color={t.textSecondary} size={13} lineHeight={18}>
           {snoozed
@@ -74,10 +90,7 @@ export function SnoozeDialog({ threadId, close }: { threadId: string; close: () 
         {error && <Label color={t.textSecondary} size={12} lineHeight={16}>{error}</Label>}
         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
           {snoozed && (
-            <Button variant="ghost" size="sm" testId="snooze-wake-now" disabled={busy} onClick={() => {
-              setBusy(true)
-              void wakeThread(thread).then(dismiss).catch((e) => { toastProblem(e, { action: 'wake the thread', projectId: thread.project_id }); setBusy(false) })
-            }}>Wake now</Button>
+            <Button variant="ghost" size="sm" testId="snooze-wake-now" disabled={busy} onClick={() => void wake()}>Wake now</Button>
           )}
           <Button variant="ghost" size="sm" disabled={busy} onClick={dismiss}>Cancel</Button>
         </div>

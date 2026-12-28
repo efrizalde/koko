@@ -37,6 +37,7 @@ export function rowHeight(row: Row): number | null {
     case 'more':
     case 'no-threads':
     case 'older':
+    case 'worktree':
     case 'snoozed':
     case 'archived':
     case 'child':

@@ -4,7 +4,7 @@ import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { load, save } from '../shell/persist.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { defaults, defaultOrder, sectionHidden, sectionOrder, sections, type Section, type Hidden } from './detailLayout.ts'
+import { defaults, defaultOrder, resolveHidden, sectionOrder, sections, type Section, type Hidden } from './detailLayout.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 interface Layout {
@@ -23,7 +23,7 @@ export function useDetailLayout(scope: string): Layout {
   const hiddenKey = `koko.env.hidden.${scope}`
   const orderKey = `koko.env.order.${scope}`
   const [order, setOrder] = useState(() => sectionOrder(load(orderKey, null)))
-  const [hidden, setHidden] = useState<Hidden>(() => ({ ...defaults, ...sectionHidden(load(hiddenKey, load('koko.env.hidden', {}))) }))
+  const [hidden, setHidden] = useState<Hidden>(() => resolveHidden(load(hiddenKey, load('koko.env.hidden', {}))))
   const [sorting, setSorting] = useState(false)
   const [empty, setEmpty] = useState<Hidden>({})
   const reportEmpty = useCallback((id: Section, value: boolean) => {
