@@ -20,11 +20,12 @@
 //! it last saw (`base`); a difference to what its group holds now is its own edit, written out; the registers'
 //! difference to what the group holds is the other machines' edits, applied here.
 //!
-//! **Adding** clones from the member's `origin` with this machine's own git credentials, never a copy from another
-//! machine, in the background. A failure is kept with a `Problem`. One that may pass by itself (the link dropped,
-//! the other machine was busy, the host was unreachable) is tried again soon, waiting twice as long after each
-//! further failure up to [`RETRY_AFTER`]; any other is tried again after [`RETRY_AFTER`]. `projects.members.retry`
-//! tries them all now; `projects.members.status` lists them under `pending`.
+//! **Adding** clones from the member's `origin` with this machine's own git credentials, in the background, and
+//! copies from another machine when cloning cannot work here. A failure is kept with a `Problem`. One that may
+//! pass by itself (the link dropped, the other machine was busy or does not know the repository yet, no machine
+//! that has it is online, the host was unreachable) is tried again soon, waiting twice as long after each further
+//! failure up to [`RETRY_AFTER`]; any other is tried again after [`RETRY_AFTER`]. `projects.members.retry` tries
+//! them all now; `projects.members.status` lists them under `pending`.
 
 use super::{git_transfer, keys, ops, peers::PeerLink, repo_identity, spaces};
 use crate::orchestrator::provision::{
@@ -91,6 +92,9 @@ pub struct Local {
     /// Bundle requests this machine refuses as busy before it serves one, to play a busy machine.
     #[cfg(test)]
     refuse_bundles: std::sync::atomic::AtomicU32,
+    /// Bundle requests this machine answers as not having the repository, to play one that has not caught up.
+    #[cfg(test)]
+    refuse_bundles_missing: std::sync::atomic::AtomicU32,
 }
 
 impl Default for Local {
@@ -102,6 +106,8 @@ impl Default for Local {
             auto_copy: AtomicU64::new(AUTO_COPY_BYTES),
             #[cfg(test)]
             refuse_bundles: Default::default(),
+            #[cfg(test)]
+            refuse_bundles_missing: Default::default(),
         }
     }
 }
@@ -196,9 +202,10 @@ impl AddFailure {
 }
 
 /// A call to another machine that may work when tried again: the session closed or didn't answer (the link dropped,
-/// a timeout; [`PeerLink::call`] reports those as internal), or the machine was too busy to take it.
+/// a timeout; [`PeerLink::call`] reports those as internal), the machine was too busy to take it, or it does not
+/// know the repository yet (it has not reconciled the group, or its local memory was cleared).
 fn passing_rpc(error: &RpcError) -> bool {
-    matches!(error.code, codes::INTERNAL_ERROR | codes::CAPACITY_EXCEEDED | codes::NOT_AVAILABLE)
+    matches!(error.code, codes::INTERNAL_ERROR | codes::CAPACITY_EXCEEDED | codes::NOT_AVAILABLE | codes::NOT_FOUND)
 }
 
 /// One member of a group as this machine sees it now.
@@ -926,7 +933,9 @@ async fn add_one(
             }
             match copy_from_peer(state, lineage, member, &dir, url, copy_large).await {
                 Ok(()) => {}
-                // A machine that has it dropped the call or was busy: the copy may work when tried again.
+                // No machine could copy it yet (none online with the feature, or the one that has it dropped
+                // the call, was busy, or does not know it yet): the copy may work when tried again, even when
+                // the clone failure by itself would not pass.
                 Err(Copy::Unavailable { dropped: true }) => return Err(AddFailure { passing: true, ..clone_failed }),
                 Err(Copy::Unavailable { dropped: false }) => return Err(clone_failed),
                 Err(Copy::Large(size)) => {
@@ -965,8 +974,9 @@ async fn add_one(
 /// Why a copy from another machine did not happen.
 #[derive(Debug)]
 enum Copy {
-    /// No machine online has it (or lets this one copy it). `dropped` when a machine's answer was lost on the way or
-    /// it was too busy to give one, so a later try may find it.
+    /// No machine online has it (or lets this one copy it). `dropped` when no machine could be asked, a machine's
+    /// answer was lost on the way, it was too busy to give one, or it does not know the repository yet, so a
+    /// later try may find it.
     Unavailable { dropped: bool },
     /// Over the automatic size; the person can allow it.
     Large(u64),
@@ -996,11 +1006,13 @@ async fn copy_from_peer(
     let staged = state.paths.root.join("transfers").join(format!("group-in-{}.bundle", uuid::Uuid::now_v7()));
     let mut failed = None;
     let mut dropped = false;
+    let mut asked = false;
     for link in state.network.peers.links() {
         if !state.network.peers.status(&link.machine_id).presence.is_some_and(|p| p.features.iter().any(|f| f == features::GROUPS_SYNC_V1))
         {
             continue;
         }
+        asked = true;
         let ask = |offset| PeerGroupBundleParams { lineage: lineage.to_string(), repo: member.repo.clone(), offset };
         let first = match link.call::<PeerGroupBundle>(ask(0)).await {
             Ok(first) => first,
@@ -1058,7 +1070,9 @@ async fn copy_from_peer(
             }
         }
     }
-    Err(failed.map_or(Copy::Unavailable { dropped }, |(detail, passing)| Copy::Failed { detail, passing }))
+    // Nobody to ask is the same passing state as a dropped answer: a machine that has it may come online, or
+    // its presence may arrive after a reconnect.
+    Err(failed.map_or(Copy::Unavailable { dropped: dropped || !asked }, |(detail, passing)| Copy::Failed { detail, passing }))
 }
 
 /// Make `dir` a repository holding the bundle's commit on its branch, with `origin` set when there is one.
@@ -1099,6 +1113,10 @@ pub async fn serve_bundle(state: &AppState, peer: &str, p: PeerGroupBundleParams
         return Err(RpcError::new(codes::CAPACITY_EXCEEDED, "This machine is busy."));
     }
     let missing = || RpcError::not_found("This machine doesn't have that repository in a synced group.");
+    #[cfg(test)]
+    if state.network.group_sync.refuse_bundles_missing.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        return Err(missing());
+    }
     let dir = {
         let locals = load_local(state).map_err(RpcError::internal)?;
         let registers = load(state).map_err(RpcError::internal)?;

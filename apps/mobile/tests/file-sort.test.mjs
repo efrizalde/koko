@@ -40,6 +40,25 @@ test("missing size or date sorts last, never as zero or epoch", () => {
   assert.equal(formatChangedAt("not a date"), null);
 });
 
+test("a nonsensical size sorts with the unknown sizes, by name", () => {
+  const entries = [
+    entry("zeta.txt", "file", Number.NaN),
+    entry("empty.txt", "file", 0),
+    entry("alpha.txt", "file", -1),
+    entry("known.txt", "file", 5),
+    entry("beta.txt", "file", Number.POSITIVE_INFINITY),
+    entry("unknown.txt"),
+  ];
+  assert.deepEqual(names(sortFileEntries(entries, "size")), [
+    "known.txt",
+    "empty.txt",
+    "alpha.txt",
+    "beta.txt",
+    "unknown.txt",
+    "zeta.txt",
+  ]);
+});
+
 test("recency without any change times degrades to name order", () => {
   const entries = [entry("b.txt", "file", 1), entry("a.txt", "file", 999)];
   assert.deepEqual(names(sortFileEntries(entries, "recent")), ["a.txt", "b.txt"]);

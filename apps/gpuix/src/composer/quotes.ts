@@ -8,6 +8,7 @@
 
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { capFileQuoteText, capQuoteChars, fileQuoteLabel, serializeFileQuote, type FileQuoteSource } from '../../../../packages/koko-client/src/quoteText.ts'
+import { clipGraphemesWithin, graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
 
 /** The longest selection a chip keeps; longer selections are capped and say so. */
 export const MAX_QUOTE_CHARS = 4000
@@ -110,13 +111,13 @@ export function quoteSourceLabel(quote: Quote): string {
 /** The chip's one-line face: the quote's first line, clipped. */
 export function quotePreview(text: string, width = 64): string {
   const line = text.split('\n').find((part) => part.trim())?.trim() ?? ''
-  return line.length > width ? `${line.slice(0, width - 1)}…` : line
+  return clipGraphemesWithin(line, width)
 }
 
 /** What Find searches for when a chip jumps back to its source: the first line, one line only. */
 export function quoteJumpQuery(text: string): string {
   const line = text.split('\n').find((part) => part.trim())?.trim() ?? ''
-  return line.slice(0, 80)
+  return graphemePrefix(line, 80)
 }
 
 /**

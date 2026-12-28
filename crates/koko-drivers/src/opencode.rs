@@ -1682,11 +1682,10 @@ impl OpencodeSession {
             id: task_id,
             status,
             detail,
-            backgrounded: None,
             last_tool_name,
-            usage: None,
             stats,
             capabilities: terminal.then(RuntimeTaskCapabilities::default),
+            ..Default::default()
         };
         self.emit(if terminal { DriverEvent::RuntimeTaskCompleted(update) } else { DriverEvent::RuntimeTaskUpdated(update) }).await;
     }

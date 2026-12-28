@@ -55,15 +55,22 @@ const COMMAND_TOOLS = new Set([
   "run",
   "command",
   "commandexecution",
+  "runcommand",
+  "runshellcommand",
 ])
 const READ_TOOLS = new Set(["read", "readfile", "viewfile", "openfile"])
 const WRITE_TOOLS = new Set(["write", "writefile", "createfile"])
+export const EDIT_PATH_KEYS = ["file_path", "filePath", "path", "filepath", "target_file", "notebook_path", "TargetFile", "Path"] as const
 const EDIT_TOOLS = new Set([
   "edit",
   "editfile",
   "multiedit",
   "applypatch",
+  "strreplace",
+  "strreplaceedit",
   "strreplaceeditor",
+  "multipatch",
+  "notebookedit",
   "searchreplace",
   "patch",
   "filechange",
@@ -115,7 +122,7 @@ const READ_COMMANDS = new Set([
 ])
 const SEARCH_COMMANDS = new Set(["rg", "grep", "ag", "ack"])
 
-function asRecord(value: unknown): JsonRecord | null {
+export function asRecord(value: unknown): JsonRecord | null {
   if (value !== null && typeof value === "object" && !Array.isArray(value))
     return value as JsonRecord
   if (typeof value !== "string" || !value.trimStart().startsWith("{"))
@@ -1488,16 +1495,47 @@ function positionalArgs(args: readonly string[]): string[] {
   return positional
 }
 
-// Only a quoted delimiter gives us literal file text. Stop at its closing
-// line, since Claude often runs tests in the same Bash call.
+// Keep the chip, line counts and preview tied to the same redirect. A
+// provider's command label stops at the first newline, before the body.
+function shellWrite(input: JsonValue): { path: string; content: string } | null {
+  for (const fields of inputRecords(input)) {
+    const actions = fields.actions ?? fields.commandActions
+    const value = fields.command ?? fields.cmd ?? (Array.isArray(actions) && actions.length === 1 ? asRecord(actions[0])?.command : null)
+    const raw = Array.isArray(value) && value.every(part => typeof part === "string") ? value.join(" ") : value
+    if (typeof raw !== "string" || !raw.includes("<<")) continue
+    // Avoid tokenizing a whole source file to unwrap a plain cat command.
+    // Spaces after the closing delimiter matter, even on the last line.
+    const command = /^\s*(?:cd|pushd|cat)\b/.test(raw) ? raw : unwrapShellCommand(raw)
+    const newline = command.indexOf("\n", command.indexOf("<<"))
+    if (newline < 0) return null
+    const segments = shellSegments(command.slice(0, newline))
+    const header = segments.pop()
+    if (!header || segments.some(part => !/^(?:cd|pushd)\s/.test(part) && !isLookupGuard(part))) return null
+    const marker = /<<-?[ \t]*/.exec(header)
+    if (!marker) return null
+    const start = marker.index + marker[0].length
+    const delimiter = heredocDelimiter(header, start)
+    if (!delimiter) return null
+    // Either order is legal: cat >file <<'END' or cat <<'END' >file.
+    const redirect = header.slice(0, marker.index) + " " + header.slice(delimiter.end)
+    const match = /^(?:\/(?:usr\/)?bin\/)?cat(?:\s+1|\s*)>>?\s*("[^"]+"|'[^']+'|[^\s;&|<>()'"]+)\s*$/.exec(redirect)
+    const path = match && shellSpans(match[1]!)?.[0]?.value
+    if (!path || path === "/dev/null" || path.startsWith("&")) return null
+    const body = command.slice(newline + 1).split(/\r?\n/)
+    const strip = marker[0].startsWith("<<-")
+    const close = body.findIndex(line => (strip ? line.replace(/^\t+/, "") : line) === delimiter.delimiter)
+    // Another write could change the same file or describe a different one.
+    if (close <= 0 || body.slice(close + 1).some(line => line.includes(">") && /\bcat\b/.test(line))) return null
+    const content = body.slice(0, close).join("\n") + "\n"
+    // Unquoted delimiters permit parameter, command and backslash expansion.
+    if (!/['"\\]/.test(header.slice(start, delimiter.end)) && /[$\x60\\]/.test(content)) return null
+    return { path, content: strip ? content.replace(/^\t+/gm, "") : content }
+  }
+  return null
+}
+
 export function shellWriteContent(input: JsonValue): string | null {
-  const command = inputText(input, ["command", "cmd"])
-  if (!command?.includes("<<")) return null
-  const [header, ...body] = command.split(/\r?\n/)
-  const match = /^(?:cd\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s*&&\s*)?cat\s*>\s*(?:"[^"]+"|'[^']+'|[^\s;&|<>]+)\s*<<\s*(['"])(\w+)\1\s*$/.exec(header!)
-  if (!match) return null
-  const end = body.indexOf(match[2]!)
-  return end > 0 ? body.slice(0, end).join("\n") + "\n" : null
+  return shellWrite(input)?.content ?? null
 }
 
 /** The file a command writes through `>`/`>>`, if any. */
@@ -1542,9 +1580,9 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
   const positional = positionalArgs(args)
 
   if (READ_COMMANDS.has(tool)) {
-    // `cat > file <<'EOF'` writes the file rather than reading it.
+    // Other redirects have no known file body. Keep their terminal output.
     const written = tool === "cat" ? redirectTarget(args) : undefined
-    if (written) return line("edit", compactPath(written), complete)
+    if (written) return line("command", compactText(segment), complete)
     return readLine(compactPath(positional.at(-1)) || "a file", complete, positional.at(-1))
   }
   if (SEARCH_COMMANDS.has(tool)) {
@@ -1705,7 +1743,7 @@ function changedPaths(input: JsonValue, edit = false): string[] {
   const paths = changedFilePaths(input)
   if (paths.length) return paths
   const locations = locationPaths(input)
-  if (locations.length || !edit || inputString(input, ["file_path", "filePath", "path"])) return locations
+  if (locations.length || !edit || inputString(input, EDIT_PATH_KEYS)) return locations
   return patchPaths(input)
 }
 
@@ -1766,6 +1804,8 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   }
 
   if (!WEB_SEARCH_TOOLS.has(tool) && (matchesTool(COMMAND_TOOLS, tool, leaf) || leaf === "execcommand")) {
+    const write = shellWrite(input)
+    if (write) return line("edit", compactPath(write.path), complete)
     const actions = commandActions(input)
     for (const action of actions) {
       const activity = commandActionLine(action, complete)
@@ -1821,11 +1861,11 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   if (
     matchesTool(WRITE_TOOLS, tool, leaf) ||
     (/^(?:write|createfile)/.test(leaf) &&
-      !!(inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]))
+      !!(inputString(input, EDIT_PATH_KEYS) ?? locationPaths(input)[0]))
   ) {
     return line(
       "write",
-      compactPath(inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]) ||
+      compactPath(inputString(input, EDIT_PATH_KEYS) ?? locationPaths(input)[0]) ||
         readableName,
       complete
     )
@@ -1835,7 +1875,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
     const detail =
       paths.length > 0
         ? paths.join(", ")
-        : compactPath(inputString(input, ["file_path", "filePath", "path"])) || readableName
+        : compactPath(inputString(input, EDIT_PATH_KEYS)) || readableName
     return line("edit", detail, complete)
   }
   if (matchesTool(SEARCH_TOOLS, tool, leaf) || /^(?:search|find)/.test(leaf)) {
@@ -2100,7 +2140,7 @@ function summaryFileKeys(
 ): string[] {
   const changed = changedPaths(call.input, activity.kind === "edit")
   if (changed.length > 0) return changed
-  const direct = inputString(call.input, ["file_path", "filePath", "path"])
+  const direct = inputString(call.input, EDIT_PATH_KEYS)
   if (direct) return [readSelector(call)?.path ?? direct]
   const detail = activity.detail.trim()
   if (!detail || detail === "a file" || detail === "an image") return []
@@ -2149,6 +2189,8 @@ export type ToolTarget =
 /** The target of a read, edit, write, delete, move, command or search; null when the call names none (the row keeps its label). */
 export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine(call)): ToolTarget | null {
   const input = call.input
+  const write = activity.kind === "edit" ? shellWrite(input) : null
+  if (write) return { kind: "files", paths: [write.path] }
   const actions = commandActions(input)
   const command = actions.find((action) => action.command)?.command ?? inputString(input, ["command", "cmd"])
   const operands = command ? commandOperands(command) : null
@@ -2161,7 +2203,7 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
       const changed = activity.kind === "edit" ? changedPaths(input, true) : changedFilePaths(input)
       if (changed.length > 0) return { kind: "files", paths: changed }
       const direct =
-        inputString(input, ["file_path", "filePath", "path", "source", "from"]) ??
+        inputString(input, [...EDIT_PATH_KEYS, "source", "from"]) ??
         locationPaths(input)[0] ??
         actions.find((action) => action.path && /read/i.test(action.type))?.path
       if (direct) return { kind: "files", paths: [readSelector(call)?.path ?? direct] }
@@ -2234,21 +2276,38 @@ function changedFilePaths(input: JsonValue): string[] {
 }
 
 /** ACP reports a single patch. Codex fileChange results carry one diff per path, often starting at @@. */
-export function toolOutputDiff(output: JsonValue | null): string | null {
+export function toolOutputDiff(output: unknown): string | null {
   const result = asRecord(output)
   if (!result) return null
   if (typeof result.diff === "string" && result.diff.trim()) return result.diff
-  if (result.status !== "completed" || !Array.isArray(result.changes)) return null
+  if (result.status !== "completed") return null
+  return changeDiff(result.changes)
+}
+
+/** Codex gives updates as patches, but additions and deletions can be bare file text. */
+export function changeDiff(changes: unknown): string | null {
+  if (!Array.isArray(changes)) return null
 
   const patches: string[] = []
-  for (const change of result.changes) {
+  for (const change of changes) {
     const entry = asRecord(change)
     // Keep the original result visible if a file would be lost from the preview.
-    if (!entry || typeof entry.path !== "string" || !entry.path.trim() || typeof entry.diff !== "string") return null
+    if (!entry) return null
+    const file = entry.path ?? entry.file_path ?? entry.filePath
+    if (typeof file !== "string" || !file.trim()) return null
     const kind = asRecord(entry.kind)
+    const sign = kind?.type === "add" ? "+" : kind?.type === "delete" ? "-" : ""
+    const reported = entry.diff ?? entry.unified_diff ?? entry.patch
+    const diff = reported ?? (sign ? entry.content : null)
+    if (typeof diff !== "string") return null
     const move = kind?.move_path ?? kind?.movePath
-    const path = typeof move === "string" && move ? `${entry.path} → ${move}` : entry.path
-    const patch = entry.diff.replace(/\r\n/g, "\n").replace(/\n$/, "")
+    const path = typeof move === "string" && move ? `${file} → ${move}` : file
+    let patch = diff.replace(/\r\n/g, "\n").replace(/\n$/, "")
+    if (sign && diff && (reported == null || !/^(?:diff --git |--- .*\n\+\+\+ |@@ )/.test(patch))) {
+      // A content field is literal, even when every line begins with + or -.
+      const rows = patch.split("\n")
+      if (reported == null || !rows.every(row => row.startsWith(sign))) patch = rows.map(row => sign + row).join("\n")
+    }
     const label = kind?.type === "add" ? " (new)" : kind?.type === "delete" ? " (deleted)" : ""
     patches.push(patch.startsWith("diff --git ") ? patch : `diff ${path}${label}\n${patch}`)
   }

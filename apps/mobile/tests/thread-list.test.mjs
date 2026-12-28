@@ -133,6 +133,9 @@ test("agents, empty copy and relative time", () => {
   assert.equal(relativeTime(at(0.5), now), "Now");
   assert.equal(relativeTime(at(90), now), "1h");
   assert.equal(relativeTime(at(60 * 24 * 15), now), "2w");
+  assert.equal(relativeTime("not a date", now), "");
+  assert.equal(relativeTime("", now), "");
+  assert.equal(relativeTime(at(5), Number.NaN), "");
 });
 
 test("sections page: ten first, twenty more per tap, never past the total", () => {

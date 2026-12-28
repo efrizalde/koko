@@ -9,6 +9,8 @@ import type { Federation, Note, NoteSummary } from '../../../../packages/koko-cl
 import type { NotesFilter, NotesGroupBy, NotesSortBy } from '@/state/notesModel'
 import { getClient as rawClient, getState, subscribe } from '../state.ts'
 import { goPage } from '../nav/history.ts'
+import { getNav, setNav } from '../nav/store.ts'
+import * as tabModel from './tabs.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { load, save } from '../shell/persist.ts'
 import { toast } from '../shell/toasts.tsx'
@@ -20,9 +22,24 @@ import { foreignOwner, MACHINE_ALL, ownerClient, pinnedIds, recordFederation } f
 
 export interface Capture { text: string; threadTitle: string; threadId: string; /** The message the selection came from, so the saved link can jump back (#312). */ seq?: number; /** A selection excerpt: bounded, code marked as code. Whole messages leave this out. */ excerpt?: { codeLanguage?: string } }
 interface Display { layout: 'gallery' | 'list'; group: NotesGroupBy; sort: NotesSortBy; hints: boolean; outline: boolean }
-interface State { /** "All machines": notes of every machine in the list; the footer names the ones left out. */ allMachines: boolean; federation: Federation | null; notes: NoteSummary[]; /** When categories began (`notes.list` `history_since`): undated notes predate it. */ historySince: string | null; loaded: boolean; error: Failure | null; selected: string | null; filter: NotesFilter; display: Display; quick: boolean; capture: Capture | null; query: string }
+interface State { /** "All machines": notes of every machine in the list; the footer names the ones left out. */ allMachines: boolean; federation: Federation | null; notes: NoteSummary[]; /** When categories began (`notes.list` `history_since`): undated notes predate it. */ historySince: string | null; loaded: boolean; error: Failure | null; openTabs: string[]; selected: string | null; filter: NotesFilter; display: Display; quick: boolean; capture: Capture | null; query: string }
 const defaults: Display = { layout: 'gallery', group: 'none', sort: 'edited', hints: true, outline: true }
-const initialState = (): State => ({ allMachines: false, federation: null, notes: [], historySince: null, loaded: false, error: null, selected: load<string | null>('koko.notes.lastOpenId', null), filter: { kind: 'all' }, display: { ...defaults, ...load<Partial<Display>>('koko.notes.display', {}) }, quick: false, capture: null, query: '' })
+const CLOSED_TABS_LIMIT = 30
+const closedTabs: { id: string; index: number }[] = []
+const initialState = (): State => {
+  const tabs = tabModel.readNotesTabs(load('koko.notes.tabs', null), load<string | null>('koko.notes.lastOpenId', null))
+  return { allMachines: false, federation: null, notes: [], historySince: null, loaded: false, error: null, openTabs: tabs.tabs, selected: tabs.active, filter: { kind: 'all' }, display: { ...defaults, ...load<Partial<Display>>('koko.notes.display', {}) }, quick: false, capture: null, query: '' }
+}
+const currentTabs = (): tabModel.NotesTabsState => ({ tabs: state.openTabs, active: state.selected })
+function commitTabs(next: tabModel.NotesTabsState) {
+  if (next.tabs === state.openTabs && next.active === state.selected) return
+  setNotes({ openTabs: next.tabs, selected: next.active })
+  save('koko.notes.tabs', { tabs: next.tabs, active: next.active })
+}
+function recordClosedTabs(entries: { id: string; index: number }[]) {
+  for (let i = entries.length - 1; i >= 0; i--) closedTabs.push(entries[i]!)
+  while (closedTabs.length > CLOSED_TABS_LIMIT) closedTabs.shift()
+}
 let state: State = initialState()
 const listeners = new Set<() => void>()
 export const getNotes = () => state
@@ -30,10 +47,79 @@ export function setNotes(patch: Partial<State>) { state = { ...state, ...patch }
 export const subscribeNotes = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
 export function useNotes<T>(select: (s: State) => T): T { return useSyncExternalStore(subscribeNotes, () => select(state)) }
 export function display(patch: Partial<Display>) { const value = { ...state.display, ...patch }; setNotes({ display: value }); save('koko.notes.display', value) }
-export function openNote(id: string) { setNotes({ selected: id }); save('koko.notes.lastOpenId', id); goPage('notes') }
+export function openNote(id: string) { commitTabs(tabModel.openNoteTab(currentTabs(), id)); goPage('notes') }
 /** Show the notes of every machine, or only this one's. */
-export function setAllMachines(on: boolean) { setNotes({ allMachines: on, selected: null }); void refreshNotes() }
-export function gallery() { setNotes({ selected: null }) }
+export function setAllMachines(on: boolean) { setNotes({ allMachines: on }); void refreshNotes() }
+export function gallery() { commitTabs(tabModel.selectNoteTab(currentTabs(), null)) }
+export function selectNoteTab(id: string | null) { commitTabs(tabModel.selectNoteTab(currentTabs(), id)) }
+export function closeNoteTab(id: string, options?: { recordClosed?: boolean }) {
+  const index = state.openTabs.indexOf(id)
+  if (index < 0) return
+  if (options?.recordClosed !== false) recordClosedTabs([{ id, index }])
+  commitTabs(tabModel.closeNoteTab(currentTabs(), id))
+}
+export function closeOtherNoteTabs(keepId: string | null) {
+  const entries = state.openTabs
+    .map((id, index) => ({ id, index }))
+    .filter(({ id }) => id !== keepId)
+  if (entries.length) recordClosedTabs(entries)
+  commitTabs(tabModel.closeOtherNoteTabs(currentTabs(), keepId))
+}
+export function closeNoteTabsToRight(id: string) {
+  const at = state.openTabs.indexOf(id)
+  if (at < 0 || at === state.openTabs.length - 1) return
+  recordClosedTabs(state.openTabs.slice(at + 1).map((tabId, offset) => ({ id: tabId, index: at + 1 + offset })))
+  commitTabs(tabModel.closeNoteTabsToRight(currentTabs(), id))
+}
+export function closeAllNoteTabs() {
+  if (state.openTabs.length) recordClosedTabs(state.openTabs.map((id, index) => ({ id, index })))
+  commitTabs(tabModel.closeAllNoteTabs())
+}
+export function reopenNoteTab(): boolean {
+  while (closedTabs.length) {
+    const entry = closedTabs.pop()!
+    const note = state.notes.find((n) => n.id === entry.id)
+    if (!note || note.deleted_at || state.openTabs.includes(entry.id)) continue
+    commitTabs(tabModel.reopenNoteTabAt(currentTabs(), entry.id, entry.index))
+    return true
+  }
+  return false
+}
+export function cycleNoteTabs(delta: 1 | -1): boolean {
+  if (state.openTabs.length === 0) return false
+  const next = tabModel.cycleNoteTabs(currentTabs(), delta)
+  if (next.active === state.selected) return false
+  commitTabs(next)
+  return true
+}
+export function numberNoteTab(n: number): boolean {
+  const next = tabModel.numberNoteTab(currentTabs(), n)
+  if (next.active === state.selected) return false
+  commitTabs(next)
+  return true
+}
+export function reconcileNoteTabs() {
+  if (!state.loaded) return
+  const valid = new Set(state.notes.map((n) => n.id))
+  const cur = currentTabs()
+  const next = tabModel.pruneNoteTabs(cur, valid)
+  if (next.tabs.length !== cur.tabs.length || next.active !== cur.active) commitTabs(next)
+}
+export function resetNoteTabs() {
+  closedTabs.length = 0
+  setNotes({ openTabs: [], selected: null })
+  save('koko.notes.tabs', { tabs: [], active: null })
+}
+export function notesTabsInView(): boolean {
+  const nav = getNav()
+  return nav.page === 'notes' && !nav.settingsOpen && !nav.paletteOpen && !state.quick && !state.capture
+}
+export function closeActiveNoteTab(): boolean {
+  if (!notesTabsInView() || state.selected === null) return false
+  setNav({ keyboardNav: true })
+  closeNoteTab(state.selected)
+  return true
+}
 export function openQuickNote() { setNotes({ quick: true }) }
 export function currentNoteHome() {
   const app = getState()
@@ -74,9 +160,13 @@ export function refreshNotes(): Promise<void> {
         if (all) {
           homeIds.clear()
           setNotes({ notes: withPinnedNotes(result.notes), federation: result.federation ?? null, historySince: result.history_since ?? null, loaded: true, error: null })
+          reconcileNoteTabs()
         } else if (sharesHome()) {
           const home = await homeClient(() => void refreshNotes()).call('notes.list', {}).catch((error) => {
-            if (owner === activeEnvironment()) setNotes({ notes: withPinnedNotes([...result.notes.filter((note) => note.scope !== 'global'), ...state.notes.filter((note) => homeIds.has(note.id))]), loaded: true, error: failure(`load your global notes ${osLabels().onThisComputer}`, error) })
+            if (owner === activeEnvironment()) {
+              setNotes({ notes: withPinnedNotes([...result.notes.filter((note) => note.scope !== 'global'), ...state.notes.filter((note) => homeIds.has(note.id))]), loaded: true, error: failure(`load your global notes ${osLabels().onThisComputer}`, error) })
+              reconcileNoteTabs()
+            }
             return null
           })
           if (!home) return
@@ -85,9 +175,11 @@ export function refreshNotes(): Promise<void> {
           const globals = home.notes.filter((note) => note.scope === 'global')
           globals.forEach((note) => homeIds.add(note.id))
           setNotes({ notes: withPinnedNotes([...result.notes.filter((note) => note.scope !== 'global'), ...globals]), federation: null, historySince: result.history_since ?? null, loaded: true, error: null })
+          reconcileNoteTabs()
         } else {
           homeIds.clear()
           setNotes({ notes: withPinnedNotes(result.notes), federation: null, historySince: result.history_since ?? null, loaded: true, error: null })
+          reconcileNoteTabs()
         }
       } catch (e) {
         if (owner !== activeEnvironment()) return
@@ -113,7 +205,7 @@ export function useNotesFeed() {
     }
     sync()
     const off = subscribe(sync)
-    const unwatch = watchGlobalNotesHome(() => { homeIds.clear(); setNotes({ selected: null, notes: [], loaded: false }); void refreshNotes() })
+    const unwatch = watchGlobalNotesHome(() => { homeIds.clear(); resetNoteTabs(); setNotes({ notes: [], loaded: false }); void refreshNotes() })
     return () => { off(); stop?.(); unwatch() }
   }, [])
 }
@@ -129,7 +221,7 @@ export async function createNote(body = '', title = '', projectId?: string): Pro
 }
 export async function newNote() { const note = await createNote(); if (note) openNote(note.id) }
 export async function deleteNote(id: string) {
-  try { recordNote(await rpc(id).call('notes.delete', { id })); if (state.selected === id) gallery(); toast('Note deleted', { action: { label: 'Undo', onClick: () => void restoreNote(id) } }) }
+  try { recordNote(await rpc(id).call('notes.delete', { id })); closeNoteTab(id, { recordClosed: false }); toast('Note deleted', { action: { label: 'Undo', onClick: () => void restoreNote(id) } }) }
   catch (e) { toastProblem(e, { action: 'delete the note' }) }
 }
 export async function restoreNote(id: string) {
@@ -205,6 +297,11 @@ export async function moveNote(id: string, projectId?: string) {
   const copy = await target.call('notes.create', { scope: projectId ? 'project' : 'global', project_id: projectId, title: note.title, body })
   if (note.pinned) await target.call('notes.pin', { id: copy.id, pinned: true })
   await source.call('notes.delete', { id })
-  if (owner === activeEnvironment()) { await refreshNotes(); openNote(copy.id) }
+  if (owner === activeEnvironment()) {
+    await refreshNotes()
+    const cur = currentTabs()
+    commitTabs(cur.tabs.includes(id) ? tabModel.replaceNoteTab(cur, id, copy.id) : tabModel.openNoteTab(cur, copy.id))
+    goPage('notes')
+  }
   return copy.id
 }

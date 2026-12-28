@@ -61,6 +61,23 @@ export function attachmentChipMaxWidth(windowWidth: number): number {
   return Math.max(160, Math.min(300, width - 72));
 }
 
+/**
+ * A chip file name split so its extension survives truncation: the stem
+ * shrinks with an ellipsis and the extension stays whole, so a long
+ * `quarterly-report-final.pdf` never reads as a nameless stub. Only a
+ * short trailing extension splits off. A dotfile (`.env`), a trailing
+ * dot, a dot in a folder name, or a long dotted suffix stays one name
+ * and truncates as before.
+ */
+export function chipFileName(name: string): { stem: string; extension: string } {
+  const base = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\")) + 1;
+  const dot = name.lastIndexOf(".");
+  const extension = dot > base ? name.slice(dot) : "";
+  if (!extension || extension.length > 12 || dot === name.length - 1)
+    return { stem: name, extension: "" };
+  return { stem: name.slice(0, dot), extension };
+}
+
 /** Folded pastes are not attachments, so they do not show the attachment budget. */
 export function showAttachmentBudget(
   attachmentCount: number,

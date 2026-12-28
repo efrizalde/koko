@@ -1,5 +1,6 @@
 // Local preview bookmarks store (#462): preferences only, merged on write.
 import { useSyncExternalStore } from 'react'
+import { graphemePrefixWithinUnits } from '../../../../packages/koko-client/src/text.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { load, save } from '../shell/persist.ts'
 import { mergeBookmarks, parseBookmarks, visibleBookmarks, type PreviewBookmark } from './bookmarksModel.ts'
@@ -24,8 +25,8 @@ export function useBookmarks(): PreviewBookmark[] {
   return useSyncExternalStore(l => { listeners.add(l); return () => { listeners.delete(l) } }, () => visibleBookmarks(read()))
 }
 export function saveBookmark(row: Omit<PreviewBookmark, 'at' | 'deleted'>, at = Date.now()) {
-  const title = row.title.replace(/\s+/g, ' ').trim().slice(0, 200)
-  write([{ ...row, title: title || row.address, address: row.address.trim().slice(0, 2048), at }])
+  const title = graphemePrefixWithinUnits(row.title.replace(/\s+/g, ' ').trim(), 200)
+  write([{ ...row, title: title || row.address, address: graphemePrefixWithinUnits(row.address.trim(), 2048), at }])
 }
 export function removeBookmark(id: string, at = Date.now()) {
   const held = read().find(row => row.id === id)

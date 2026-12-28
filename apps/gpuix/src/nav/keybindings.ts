@@ -70,6 +70,8 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // focused terminal off macOS keeps the shipped chord for its shell; an
   // explicit binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'open-settings', label: 'Open Settings', defaultChord: 'mod+,', context: 'Everywhere' },
+  // The escape from an unreadable custom theme (#270): works on any page, even with Settings or a sheet open.
+  { id: 'reset-color-theme', label: 'Reset color theme', defaultChord: 'mod+alt+shift+0', context: 'Everywhere' },
   // The thread panel toggle (#35): mod+b ships as the default, so a person
   // whose terminal or window manager owns it can move or unassign it. A
   // focused terminal off macOS keeps the shipped chord for its shell; an
@@ -122,6 +124,13 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // the shipped chord still reaches the app from a focused terminal, and a
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'reopen-tab', label: 'Reopen tab', defaultChord: 'mod+shift+t', context: 'Thread tabs' },
+  // Close tab (#35): mod+w ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // a focused terminal keeps the shipped Ctrl+W for its shell; a recorded
+  // chord is the explicit override (`nav/keys.ts`). On macOS the shipped
+  // chord arrives as the window close request, which closes the tab only
+  // while this binding still names it (`shell/CloseGuard.tsx`).
+  { id: 'close-tab', label: 'Close tab', defaultChord: 'mod+w', context: 'Thread tabs' },
   // Close pane (#35): mod+shift+w ships as the default, so a person whose
   // terminal or window manager owns it can move or unassign it. Off macOS
   // the shipped chord still reaches the app from a focused terminal, and a
@@ -304,7 +313,6 @@ export function chordCaps(chord: Chord): string[] {
  * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
-  { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
   ...Array.from({ length: 9 }, (_, i) => ({ chord: `mod+${i + 1}`, label: `Tab ${i + 1}` })),
 ]

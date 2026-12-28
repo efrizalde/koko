@@ -87,7 +87,8 @@ export function createDiffCommentQueue(
       const queue = commentsFor(threadId)
       let changed = false
       const next = queue.map((comment) => {
-        if (comment.path !== path) return comment
+        // A renamed file rechecks under its new path, like revalidate.
+        if (comment.path !== path && renamedCommentPath(comment.path, patch) !== path) return comment
         if (!comment.source.startsWith('turn:') && !comment.source.startsWith('commit:')) return comment
         const rechecked = staleAgainstThreadPatch(comment, patch)
         if (rechecked !== comment) changed = true

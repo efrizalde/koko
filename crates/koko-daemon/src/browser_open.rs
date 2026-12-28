@@ -68,14 +68,16 @@ pub fn session_env(dir: &Path, endpoint: &str, token: &str, path: Option<&str>) 
     env
 }
 
-/// The page and its host, when `url` is one a row may show: `http` or `https`, with a host, bounded.
+/// The page and its host, when `url` is one a row may show: `http` or `https`, with a host, bounded,
+/// and no credentials in the address. A row is a stored event shown on every client, so a password
+/// written into the address would outlive the turn in the thread history.
 pub fn page(url: &str) -> Option<(String, String)> {
     let url = url.trim();
     if url.is_empty() || url.chars().count() > MAX_URL_CHARS || url.chars().any(char::is_control) {
         return None;
     }
     let parsed = reqwest::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
     let host = parsed.host_str().filter(|host| !host.is_empty())?.to_string();
@@ -93,7 +95,17 @@ mod tests {
             Some(("https://dash.cloudflare.com/x?y=1".into(), "dash.cloudflare.com".into()))
         );
         assert_eq!(page("http://localhost:3000").map(|(_, host)| host), Some("localhost".into()));
-        for refused in ["file:///etc/passwd", "javascript:alert(1)", "ftp://x.test", "https://", "notaurl", "https://a.test/\nx", ""] {
+        for refused in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://x.test",
+            "https://",
+            "notaurl",
+            "https://a.test/\nx",
+            "",
+            "https://user:secret@a.test/",
+            "https://user@a.test/",
+        ] {
             assert!(page(refused).is_none(), "{refused}");
         }
         assert!(page(&format!("https://a.test/{}", "a".repeat(MAX_URL_CHARS))).is_none());

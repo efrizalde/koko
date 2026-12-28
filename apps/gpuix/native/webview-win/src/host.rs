@@ -1186,7 +1186,10 @@ impl Host {
         if starts_press {
             // A live visual goes back to its picture on a press anywhere else (window points, top-left origin).
             for doc in self.docs.iter().filter(|d| d.hwnd == hwnd && d.category == "visual" && d.placed) {
-                if hit.as_deref() != Some(doc.id.as_str()) {
+                if hit.as_deref() == Some(doc.id.as_str()) {
+                    // Authorize the visual's draft before WebView2 handles this press.
+                    emit(json!({"id": doc.id, "generation": doc.generation, "type": "press"}));
+                } else {
                     emit(json!({"id": doc.id, "generation": doc.generation, "type": "outsidePress", "x": x, "y": y}));
                 }
             }

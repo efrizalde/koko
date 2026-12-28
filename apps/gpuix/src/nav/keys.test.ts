@@ -650,6 +650,79 @@ describe('rebindable tab cycling', () => {
   })
 })
 
+describe('bindable close tab', () => {
+  const setup = () => {
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'close-tab-a' })
+    openTab('close-tab-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    expect(getGroup(leaf).active).toBe('preview')
+    return leaf
+  }
+  test('the shipped chord closes, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    let leaf = setup()
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    expect(getNav().keyboardNav).toBe(true)
+    leaf = setup()
+    setCommandBinding('close-tab', 'mod+shift+y')
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    leaf = setup()
+    setCommandBinding('close-tab', null)
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    resetAllBindings()
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('chat')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('close-tab', 'w')
+    const leaf = setup()
+    noteEditableFocus(true)
+    try {
+      press('w', {})
+      expect(getGroup(leaf).active).toBe('preview')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('w', {})
+    expect(getGroup(leaf).active).toBe('chat')
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    const leaf = setup()
+    noteTerminalFocus(true)
+    try {
+      press('w', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      setCommandBinding('close-tab', 'ctrl+shift+w')
+      press('w', { ctrl: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable close pane', () => {
   const split = () => {
     startSplitView()

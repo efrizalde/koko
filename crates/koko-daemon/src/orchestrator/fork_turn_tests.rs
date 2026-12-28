@@ -228,6 +228,27 @@ async fn a_fork_capable_boundary_forks_the_session_natively() {
 }
 
 #[tokio::test]
+async fn a_fork_at_a_compact_turn_reconstructs_instead_of_forking_without_a_cut() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let compact = settled_turn(&fixture, &thread, "first prompt").await;
+    let t2 = settled_turn(&fixture, &thread, "second prompt").await;
+    // The kept compact turn has no last-entry anchor; only the next turn is named.
+    let mut second = fixture.store.checkpoint_get(thread.id, t2).unwrap().unwrap();
+    second.provider_turn_id = Some("turn-2".into());
+    fixture.store.checkpoint_upsert(&second).unwrap();
+    let mut bound = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    bound.provider_session_id = Some("session-a".into());
+    fixture.store.thread_upsert(&bound).unwrap();
+
+    let result = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(compact), ForkEnvironment::Local)).await.unwrap();
+    assert_eq!(result.conversation, ForkConversation::Reconstructed, "no cut anchor: labeled reconstruction");
+    assert!(fixture.orchestrator.inner.pending_rewinds.lock().await.get(&result.thread.id).is_none(), "no uncut fork is queued");
+    assert!(fixture.store.meta_get(&format!("handoff:{}", result.thread.id)).unwrap().is_some_and(|v| !v.is_empty()));
+}
+
+#[tokio::test]
 async fn a_worktree_fork_starts_from_the_boundary_files() {
     let (fixture, _launches) = scripted_claude(None, false);
     git_fixture(&fixture);
@@ -408,6 +429,7 @@ async fn promoting_a_side_chat_clears_its_marker_for_good() {
             tags: None,
             snoozed_until: None,
             snooze_indefinitely: None,
+            snooze_client_now: None,
             interaction_mode: None,
             promote_side_chat: true,
         })

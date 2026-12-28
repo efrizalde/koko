@@ -8,6 +8,7 @@
 // remembers the machine its attachments were uploaded to, so a restore
 // elsewhere transfers them there instead of sending another machine's
 // uploads (`Composer.tsx`, `machineRequests.ts`).
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 import { isAttachmentLabel, type DraftAttachment } from "./attachmentMentions.ts";
 import type { FoldedPaste } from "./largePaste.ts";
 import { quoteChipPreview, readQuoteChips, type QuoteChip } from "./quoteChipsModel.ts";
@@ -89,7 +90,7 @@ export function restoreStashEntry(
 /** One line for the stash list: the prompt's first words, or what it carries. */
 export function stashPreview(entry: PromptStashEntry): string {
   const text = entry.text.replace(/\s+/g, " ").trim();
-  if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+  if (text) return clipGraphemesWithin(text, 80);
   const names = [
     ...entry.attachments.flatMap((held) =>
       held.part.type === "attachment" ? [held.part.name] : [],

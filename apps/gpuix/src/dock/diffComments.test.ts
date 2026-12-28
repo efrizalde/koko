@@ -256,6 +256,29 @@ test('a turn comment goes stale when a later turn changed its added lines', () =
   const other = PATCH.replaceAll('src/a.ts', 'src/other.ts')
   expect(staleAgainstThreadPatch(turn, PATCH + other)).toBe(turn)
   expect(staleAgainstThreadPatch(turn, other + PATCH.replaceAll('src/a.ts', 'src/third.ts'))).toBe(turn)
+  // A rename in the cumulative patch keeps the file: the comment follows it
+  // to the new path, and a line changed under the new name still goes stale.
+  const renamed = `diff --git a/src/a.ts b/src/b.ts
+similarity index 80%
+rename from src/a.ts
+rename to src/b.ts
+--- a/src/a.ts
++++ b/src/b.ts
+@@ -1,4 +1,4 @@
+ const a = 1
+-const b = 2
++const b = 3
+ const c = 4
+ const d = 5
+`
+  const followed = staleAgainstThreadPatch(turn, renamed)
+  expect(followed.path).toBe('src/b.ts')
+  expect(followed.stale).toBe(false)
+  const renamedChanged = staleAgainstThreadPatch(turn, renamed.replace('const b = 3', 'const b = 30'))
+  expect(renamedChanged.path).toBe('src/b.ts')
+  expect(renamedChanged.stale).toBe(true)
+  // The rename is found inside a multi-file cumulative patch too.
+  expect(staleAgainstThreadPatch(turn, other + renamed.replace('const b = 3', 'const b = 30')).stale).toBe(true)
 })
 
 test('the queue rechecks turn and commit comments against the thread patch only', () => {
@@ -268,6 +291,20 @@ test('the queue rechecks turn and commit comments against the thread patch only'
   store.queue('t1', comment({ id: 'c5', source: 'turn:old' }))
   store.recheckAgainstThread('t1', 'src/a.ts', PATCH.replace('const b = 3', 'const b = 30'))
   expect(store.commentsFor('t1').map((entry) => entry.stale)).toEqual([true, true, false, false, true])
+})
+
+test('the queue rechecks a turn comment under the renamed file path', () => {
+  const { store } = queueStore()
+  const added = quoteRange(PATCH, 'src/a.ts', 'new', 2, 2)
+  store.queue('t1', comment({ id: 'c1', source: 'turn:old', endLine: 2, quoted: added }))
+  const renamed = PATCH
+    .replace('diff --git a/src/a.ts b/src/a.ts', 'diff --git a/src/a.ts b/src/b.ts\nsimilarity index 80%\nrename from src/a.ts\nrename to src/b.ts')
+    .replace('+++ b/src/a.ts', '+++ b/src/b.ts')
+    .replace('const b = 3', 'const b = 30')
+  store.recheckAgainstThread('t1', 'src/b.ts', renamed)
+  const [entry] = store.commentsFor('t1')
+  expect(entry!.path).toBe('src/b.ts')
+  expect(entry!.stale).toBe(true)
 })
 
 test('queued comments survive a restart through the saved state', () => {

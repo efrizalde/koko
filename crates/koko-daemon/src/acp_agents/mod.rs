@@ -168,10 +168,53 @@ fn summary(state: &AppState, instance: &str, account: &ProviderAccount, problem:
     }
 }
 
-/// Whether `latest` is a newer version than `installed`, comparing the numeric parts in order.
+/// Whether `latest` is a newer version than `installed`. The numeric core compares part by part,
+/// missing parts read as zero, build metadata after `+` never counts, and a prerelease after `-`
+/// ranks below the same core without one.
 fn newer(latest: &str, installed: &str) -> bool {
-    let parts = |v: &str| v.split(['.', '-', '+']).map(|part| part.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    latest != installed && parts(latest) > parts(installed)
+    fn split(v: &str) -> (&str, Option<&str>) {
+        let v = v.split('+').next().unwrap_or_default();
+        match v.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (v, None),
+        }
+    }
+    let (latest_core, latest_pre) = split(latest);
+    let (installed_core, installed_pre) = split(installed);
+    let core = |v: &str| v.split('.').map(|part| part.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (latest_core, installed_core) = (core(latest_core), core(installed_core));
+    let len = latest_core.len().max(installed_core.len());
+    for i in 0..len {
+        let (a, b) = (latest_core.get(i).copied().unwrap_or(0), installed_core.get(i).copied().unwrap_or(0));
+        if a != b {
+            return a > b;
+        }
+    }
+    match (latest_pre, installed_pre) {
+        (None, Some(_)) => true,
+        (Some(_), None) | (None, None) => false,
+        (Some(a), Some(b)) => {
+            // Prerelease identifiers compare in order: numbers numerically and below words,
+            // words in plain order, and a shorter list below a longer one it prefixes.
+            let mut a = a.split('.');
+            let mut b = b.split('.');
+            loop {
+                match (a.next(), b.next()) {
+                    (None, _) => return false,
+                    (Some(_), None) => return true,
+                    (Some(x), Some(y)) if x != y => {
+                        return match (x.parse::<u64>(), y.parse::<u64>()) {
+                            (Ok(x), Ok(y)) => x > y,
+                            (Ok(_), Err(_)) => false,
+                            (Err(_), Ok(_)) => true,
+                            (Err(_), Err(_)) => x > y,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// What a failed probe means, in words.
@@ -539,5 +582,13 @@ mod tests {
         assert!(newer("1.10.0", "1.9.3"));
         assert!(!newer("1.2.0", "1.2.0"));
         assert!(!newer("0.9.0", "1.0.0"));
+        assert!(!newer("1.2.0", "1.2"), "a trailing zero part is the same version");
+        assert!(newer("1.2.1", "1.2"));
+        assert!(!newer("1.0.0-alpha", "1.0.0"), "a prerelease is not newer than its release");
+        assert!(newer("1.0.0", "1.0.0-alpha"));
+        assert!(newer("1.0.0-alpha.1", "1.0.0-alpha"));
+        assert!(newer("1.0.0-beta", "1.0.0-alpha.1"));
+        assert!(!newer("1.0.0-alpha.beta", "1.0.0-beta"));
+        assert!(!newer("1.0.0+build.2", "1.0.0+build.1"), "build metadata never counts");
     }
 }
