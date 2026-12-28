@@ -118,6 +118,24 @@ export function sameQuestionDraftAnswers(
   })
 }
 
+/**
+ * Saved drafts read back at launch meet whatever was typed while the read
+ * was in flight: a draft typed meanwhile wins over its saved copy, and a
+ * draft cleared meanwhile (deleted, sent, or declined) stays cleared
+ * instead of the saved copy resurrecting over the newer state.
+ */
+export function mergeKeptQuestionDrafts(
+  kept: QuestionDrafts,
+  current: QuestionDrafts,
+  clearedKeys: ReadonlySet<string>,
+): QuestionDrafts {
+  const merged: QuestionDrafts = {}
+  for (const [key, draft] of Object.entries(kept)) {
+    if (!clearedKeys.has(key)) merged[key] = draft
+  }
+  return { ...merged, ...current }
+}
+
 /** Keep at most `cap` drafts, dropping the oldest first. */
 export function pruneQuestionDrafts(drafts: QuestionDrafts, cap = 50): QuestionDrafts {
   const entries = Object.entries(drafts)
