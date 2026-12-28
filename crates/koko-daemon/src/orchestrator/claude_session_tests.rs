@@ -698,12 +698,7 @@ async fn a_retained_agents_result_is_shown_in_the_thread() {
     let completed = DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate {
         id: task.id.clone(),
         status: Some(RuntimeTaskStatus::Completed),
-        detail: None,
-        backgrounded: None,
-        last_tool_name: None,
-        usage: None,
-        stats: None,
-        capabilities: None,
+        ..Default::default()
     });
     fixture.orchestrator.handle_driver_event(thread.id, &live, completed).await.unwrap();
 
@@ -1128,12 +1123,8 @@ async fn retained_agents_survive_sleep_and_progress_resets_their_quiet_time() {
     let progress = DriverEvent::RuntimeTaskUpdated(DriverRuntimeTaskUpdate {
         id: task.id.clone(),
         status: Some(RuntimeTaskStatus::Running),
-        detail: None,
-        backgrounded: None,
         last_tool_name: Some("Read".into()),
-        usage: None,
-        stats: None,
-        capabilities: None,
+        ..Default::default()
     });
     fixture.orchestrator.handle_driver_event(thread.id, &live, progress).await.unwrap();
     fixture.orchestrator.close_quiet_retained_sessions(past_limit).await;
