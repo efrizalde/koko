@@ -101,6 +101,7 @@ describe('words and sources', () => {
   })
   test('avatar sources are https only and sized for the slot', () => {
     expect(avatarSource('https://avatars.githubusercontent.com/u/1?v=4', 20)).toBe('https://avatars.githubusercontent.com/u/1?v=4&s=40')
+    expect(avatarSource('https://notgithubusercontent.com/u/1', 20)).toBe('https://notgithubusercontent.com/u/1')
     expect(avatarSource('http://avatars.githubusercontent.com/u/1', 20)).toBe('')
     expect(avatarSource('not a url', 20)).toBe('')
   })
