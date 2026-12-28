@@ -93,8 +93,8 @@ function Browser({
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const side = gutter(window.width);
-  // The page keeps its own shape, and so does its slot. The status and buttons pin to the bottom, in thumb reach,
-  // and the spare room sits between page and controls. A tall page and an open keyboard shrink the slot, never the buttons.
+  // The page keeps its own shape, and so does its slot. Page, status and buttons sit together as one group,
+  // spare room split around them. A tall page and an open keyboard shrink the slot, never the buttons.
   const pageHeight = (window.width * view.height) / Math.max(1, view.width);
   const shown = view.tabs.length > 0 && !view.problem;
   const driving = view.driver === "user";
@@ -140,6 +140,7 @@ function Browser({
     <>
       <HeaderActions menu={{ label: "Browser actions", items: menu }} />
       <Address url={tab?.url ?? ""} view={view} driving={driving} side={side} run={run} />
+      {shown ? <View style={{ flexGrow: 1 }} /> : null}
       {view.tabs.length === 0 ? (
         <NoTab threadId={threadId} on={on} />
       ) : view.problem ? (
@@ -151,15 +152,15 @@ function Browser({
       )}
       <View
         style={{
-          flexGrow: shown ? 1 : 0,
-          justifyContent: "flex-end",
           gap: space.sm,
           paddingHorizontal: side,
           paddingTop: space.md,
-          paddingBottom: insets.bottom + space.md,
+          paddingBottom: shown ? space.md : insets.bottom + space.md,
           backgroundColor: colors.surface,
           borderTopWidth: 1,
+          borderBottomWidth: shown ? 1 : 0,
           borderTopColor: colors.line,
+          borderBottomColor: colors.line,
         }}
       >
         {view.dialog ? (
@@ -195,6 +196,7 @@ function Browser({
           )}
         </View>
       </View>
+      {shown ? <View style={{ flexGrow: 1 }} /> : null}
     </>
   );
 }
