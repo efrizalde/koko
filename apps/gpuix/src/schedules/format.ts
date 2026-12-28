@@ -1,6 +1,7 @@
 // Words for schedules: when one runs, where, what happens when it can't, and how a run went. The editor's summary card and
 // the list's second line are built here, so both say the same thing in the same words.
 import { cronDayAndTime } from '../../../../packages/koko-client/src/cronTiming.ts'
+import { graphemePrefixWithinUnits } from '../../../../packages/koko-client/src/text.ts'
 import { REPO_SCHEDULES_FILE, proposalApproved, type Schedule, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -193,11 +194,11 @@ export function waitingTitle(reason: string): string {
 
 /**
  * `text` cut at the last whole word that fits `max` characters, with "…": words end at spaces and at the hyphens of names like
- * "koko-website-redesign"; a separator never ends the line.
+ * "koko-website-redesign"; a separator never ends the line, and a character at the cut goes whole or not at all.
  */
 export function fitWords(text: string, max: number): string {
   if (text.length <= max) return text
-  const room = text.slice(0, Math.max(1, max - 1))
+  const room = graphemePrefixWithinUnits(text, Math.max(1, max - 1))
   const end = Math.max(room.lastIndexOf(' '), room.lastIndexOf('-'))
   const cut = (end > 0 ? room.slice(0, end) : room).replace(/[\s·,-]+$/, '')
   return `${cut}…`
