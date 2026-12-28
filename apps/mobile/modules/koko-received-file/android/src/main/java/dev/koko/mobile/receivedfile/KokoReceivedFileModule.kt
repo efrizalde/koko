@@ -20,6 +20,11 @@ import java.util.UUID
 // JavaScript. The received-file screen attaches it through the same
 // staging path as a picked file and deletes the copy either way.
 // Reading consumes the intent, so a relaunch never receives it twice.
+
+// The composer's per-file cap, matching MAX_RECEIVED_BYTES in
+// src/state/receivedFileModel.ts.
+private const val MAX_RECEIVED_BYTES = 25L * 1024 * 1024
+
 class KokoReceivedFileModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("KokoReceivedFile")
@@ -64,35 +69,52 @@ class KokoReceivedFileModule : Module() {
     }
 
   private fun copy(context: Context, uri: Uri, reportedType: String?): Bundle? {
+    var destination: File? = null
     return try {
       val resolver = context.contentResolver
       var name: String? = null
-      var size: Long? = null
-      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor ->
           if (cursor.moveToFirst()) {
             name = cursor.getString(0)
-            if (!cursor.isNull(1)) {
-              size = cursor.getLong(1)
-            }
           }
         }
       val fileName = (name ?: uri.lastPathSegment ?: "Received file")
         .substringAfterLast('/')
         .ifEmpty { "Received file" }
       val folder = File(context.cacheDir, "koko-received").apply { mkdirs() }
-      val destination = File(folder, "${UUID.randomUUID()}-$fileName")
+      val file = File(folder, "${UUID.randomUUID()}-$fileName").also { destination = it }
       val input = resolver.openInputStream(uri) ?: return null
+      // Some providers hand over a stream only and report no size, or
+      // size 0, for a file with real bytes. Copy the stream and measure
+      // what landed, never the provider claim. Stop one byte past the
+      // attach cap: an oversized stream still reaches the screen and
+      // gets the plain over 25 MB refusal, without filling the cache,
+      // and leaving deletes the truncated copy.
       input.use { stream ->
-        destination.outputStream().use { stream.copyTo(it) }
+        file.outputStream().use { out ->
+          val buffer = ByteArray(64 * 1024)
+          var copied = 0L
+          while (copied <= MAX_RECEIVED_BYTES) {
+            val read = stream.read(
+              buffer,
+              0,
+              minOf(buffer.size.toLong(), MAX_RECEIVED_BYTES + 1 - copied).toInt(),
+            )
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            copied += read
+          }
+        }
       }
       Bundle().apply {
-        putString("uri", Uri.fromFile(destination).toString())
+        putString("uri", Uri.fromFile(file).toString())
         putString("name", fileName)
-        putDouble("size", (size ?: destination.length()).toDouble())
+        putDouble("size", file.length().toDouble())
         (resolver.getType(uri) ?: reportedType)?.let { putString("mimeType", it) }
       }
     } catch (error: Exception) {
+      destination?.delete()
       null
     }
   }

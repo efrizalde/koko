@@ -160,3 +160,33 @@ test("a solo picker section keeps its gap from the file group", () => {
   // banner margin below tops up instead of stacking.
   assert.match(screen, /section\.name\s*\?\s*undefined\s*:\s*\{ marginTop: error \? space\.xl : space\["2xl"\] \}/);
 });
+
+test("android measures the copied stream, never the provider size claim", () => {
+  const module = readFileSync(
+    path.join(
+      mobileRoot,
+      "modules",
+      "koko-received-file",
+      "android",
+      "src",
+      "main",
+      "java",
+      "dev",
+      "koko",
+      "mobile",
+      "receivedfile",
+      "KokoReceivedFileModule.kt",
+    ),
+    "utf8",
+  );
+  // Stream-only providers report no size, or size 0, for real bytes, so
+  // the reported size is the copy on disk, and the copy stops one byte
+  // past the same cap the model refuses over.
+  assert.doesNotMatch(module, /OpenableColumns\.SIZE/);
+  assert.match(module, /putDouble\("size", file\.length\(\)\.toDouble\(\)\)/);
+  assert.match(module, /private const val MAX_RECEIVED_BYTES = 25L \* 1024 \* 1024/);
+  assert.equal(MAX_RECEIVED_BYTES, 25 * 1024 * 1024);
+  assert.match(module, /MAX_RECEIVED_BYTES \+ 1 - copied/);
+  // A failed copy leaves no partial file behind.
+  assert.match(module, /destination\?\.delete\(\)/);
+});
