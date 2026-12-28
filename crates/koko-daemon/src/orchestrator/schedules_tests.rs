@@ -844,6 +844,33 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn deleting_a_thread_settles_its_queued_schedule_run() {
+        // A queued run whose thread is deleted can never be delivered: the
+        // queue row cascades with the thread. Left open, the run would also
+        // make every later run skip as a duplicate until a restart.
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let mut draft = t.draft(timing, ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce);
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        let mut edit = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().draft();
+        edit.model = Some("another-model".into());
+        t.fixture.orchestrator.schedule_update(SchedulesUpdateParams { id: schedule.id, draft: edit }).unwrap();
+        let queued = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!((queued.outcome, queued.queued), (ScheduleRunOutcome::Starting, true));
+        assert_eq!(t.fixture.store.queue_list(Some(thread_id)).unwrap().len(), 1);
+
+        t.fixture.orchestrator.delete_thread(thread_id).await.unwrap();
+
+        let settled = t.runs(schedule.id).into_iter().find(|run| run.id == queued.id).unwrap();
+        assert_eq!(settled.outcome, ScheduleRunOutcome::Failed);
+        assert!(!settled.queued);
+        assert!(settled.ended_at.is_some(), "the queued run ended with its thread: {settled:?}");
+    }
+
+    #[tokio::test]
     async fn a_moved_kept_thread_pauses_the_schedule_instead_of_forking_a_replacement() {
         let t = Scheduled::new();
         let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
