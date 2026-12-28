@@ -172,7 +172,6 @@ export const ToolWorkRow = memo(function ToolWorkRow({
 }) {
   const { colors } = useTheme();
   const { activity, target, path } = workTarget(block.call, block.complete, block.output, block.isError);
-  const counts = block.complete && (activity.kind === "edit" || activity.kind === "write") ? toolLineCounts(block.call, block.output) : null;
   const [input, setInput] = useState(false);
   const [raw, setRaw] = useState(false);
   const [full, setFull] = useState(false);
@@ -203,7 +202,9 @@ export const ToolWorkRow = memo(function ToolWorkRow({
   }, [expanded, deferred, fetched, threadId, block.call.id]);
   const result = fetched ?? block;
   const ready = expanded && (!deferred || !!fetched);
-  const diff = ready && block.complete && !block.isError
+  const succeeded = block.complete && !block.isError && !block.resultUnknown;
+  const counts = succeeded ? toolLineCounts(block.call, result.output, activity.kind) : null;
+  const diff = ready && succeeded
     ? toolDiff(activity.kind, block.call.input, result.output)
     : null;
   const preview = ready && !diff ? toolPreview(block.call, result.output, result.stream, block.isError, block.complete) : null;

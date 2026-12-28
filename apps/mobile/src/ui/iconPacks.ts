@@ -250,7 +250,15 @@ export function formatPackSize(bytes: number): string {
 }
 
 /** True when the bundled manifest carries a newer version than installed. */
-export function packUpdateAvailable(installedVersion: string, pack: IconPack): boolean {
+export function packUpdateAvailable(
+  installedVersion: string,
+  pack: IconPack,
+  installedSha256?: string,
+): boolean {
+  // A registry change can redraw glyphs under the same upstream version:
+  // the manifest hash moves even when the version does not, and an
+  // installed pack holding the old hash is stale, not current.
+  if (installedSha256 && installedSha256 !== pack.sha256) return true;
   const parse = (v: string) => v.split(".").map((part) => Number.parseInt(part, 10) || 0);
   const [a, b] = [parse(installedVersion), parse(pack.version)];
   for (let i = 0; i < Math.max(a.length, b.length); i += 1) {

@@ -37,7 +37,7 @@ import type { LoginRecipe } from '../../../../packages/koko-client/src/loginReci
 // desktop's own helpers.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { shellWriteContent, toolLine, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
-import { toolDiff } from '../../../../packages/koko-client/src/toolDiff.ts'
+import { toolDiff, toolLineCounts, type LineCounts } from '../../../../packages/koko-client/src/toolDiff.ts'
 import { toolPreview, rawToolOutput } from '../../../../packages/koko-client/src/toolPreview.ts'
 import { numberedSource, previewText, previewTitle } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
 import { ToolPreviewBody } from './ToolPreviewBody.tsx'
@@ -616,10 +616,23 @@ export function toolView(block: ToolBlock, active: boolean) {
         : surface
           ? surfaceLabel(surface, block.call.input, complete, labelError)
           : workLabel(activity, block.call.name, complete, labelError)
+  const succeeded = block.complete && !block.isError && !block.resultUnknown && !surface && !item
   const hasOutput = hasText || screenshots.length > 0 || !!block.outputOmitted || !!block.streamOmitted ||
     (complete && activity.kind === 'command' && block.output != null) ||
-    (complete && !block.isError && !surface && !item && !!toolDiff(activity.kind, block.call.input, block.output))
-  return { activity, visual, surface, item, itemResult, screenshots, label, hasOutput }
+    (succeeded && !!toolDiff(activity.kind, block.call.input, block.output))
+  const counts = succeeded ? toolLineCounts(block.call, block.output, activity.kind) : null
+  return { activity, visual, surface, item, itemResult, screenshots, label, hasOutput, counts }
+}
+
+export function EditCounts({ counts }: { counts: LineCounts }) {
+  const t = useTheme()
+  if (!counts.additions && !counts.deletions) return null
+  return (
+    <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+      {counts.additions > 0 && <Label color={t.v('--color-decoration-added')} size={12} lineHeight={ROW_LINE}>{'+' + counts.additions}</Label>}
+      {counts.deletions > 0 && <Label color={t.v('--color-decoration-deleted')} size={12} lineHeight={ROW_LINE}>{'−' + counts.deletions}</Label>}
+    </div>
+  )
 }
 
 const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: RowContext }) {
@@ -657,8 +670,9 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
         shimmer={!block.complete || active}
         ariaLabel={block.resultUnknown ? `${view.label}, result unknown` : undefined}
         trailing={
-          block.resultUnknown || ctx.signIn?.get(block.call.id) || (view.surface?.app && !view.label.endsWith(view.surface.app)) ? (
+          view.counts || block.resultUnknown || ctx.signIn?.get(block.call.id) || (view.surface?.app && !view.label.endsWith(view.surface.app)) ? (
             <>
+              {view.counts && <EditCounts counts={view.counts} />}
               {block.resultUnknown && <Label color={muted(t)} size={12} lineHeight={ROW_LINE} style={{ flexShrink: 0 }}>Result unknown</Label>}
               {ctx.signIn?.get(block.call.id) ? (
                 <SignInChip callId={block.call.id} threadId={ctx.threadId} recipe={ctx.signIn.get(block.call.id)!} />
@@ -751,7 +765,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
     if (block.outputOmitted || block.streamOmitted) void hydrateToolOutput(threadId, block)
   }, [threadId, block])
   // Wait for the saved result before falling back to the edit arguments.
-  const patch = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
+  const patch = useMemo(() => surface || item || !block.complete || block.isError || block.resultUnknown || block.outputOmitted
     ? null : toolDiff(activity.kind, block.call.input, block.output), [surface, item, activity.kind, block])
   const shellWrite = useMemo(() => !!patch && !!shellWriteContent(block.call.input), [patch, block.call.input])
   const target = useFindTarget(block.seq, 'tool_output')

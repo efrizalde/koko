@@ -11,6 +11,7 @@ import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../ui/theme";
 import { terminalEdit } from "../lib/terminalInput";
+import { isTerminalQueryReply } from "../lib/terminalReply";
 import terminalHtml from "../generated/terminal.json";
 import {
   type TerminalInfo,
@@ -115,13 +116,17 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
     const client = ownerClient({ threadId });
     if (!client) return;
     let alive = true;
+    // The daemon sends the replay before the subscribe call settles and live
+    // output after it, so output seen while attaching is scrollback.
+    let replaying = true;
+    let attach = 0;
     web.current?.injectJavaScript("window.resetTerminal(); true;");
     const loginOutput = connectorLogin && selected === initialTerminalId ? connectorLoginOutput() : null;
     const off = client.onNotification("terminal.output", (raw) => {
       const event = raw as TerminalOutputNotification;
       if (alive && event.terminal_id === selected) {
         web.current?.injectJavaScript(
-          `window.writeOutput(${JSON.stringify(event.data)}); true;`,
+          `window.writeOutput(${JSON.stringify(event.data)}, ${replaying}); true;`,
         );
         const url = loginOutput?.(event.data);
         if (url) setLoginUrl(url);
@@ -130,12 +135,18 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
     const exit = client.onNotification("terminal.exited", () => {
       if (alive) void reload().catch((e) => setError(errorText(e, "refresh the terminals")));
     });
-    const subscribe = () =>
-      client
+    const subscribe = () => {
+      const generation = ++attach;
+      replaying = true;
+      return client
         .call("terminals.subscribe", { terminal_id: selected, replay: true })
         .catch((e) => {
           if (alive) setError(errorText(e, "attach to the terminal"));
+        })
+        .finally(() => {
+          if (generation === attach) replaying = false;
         });
+    };
     // The daemon dropped output this client could not keep up with: redraw from the replay.
     const lagged = client.onNotification("terminal.lagged", (raw) => {
       if (!alive || (raw as { terminal_id?: string }).terminal_id !== selected) return;
@@ -405,6 +416,7 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
                   const message = JSON.parse(event.nativeEvent.data) as {
                     type: string;
                     data?: string;
+                    replay?: boolean;
                     cols?: number;
                     rows?: number;
                     index?: number;
@@ -416,9 +428,12 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
                   if (message.type === "focus") input.current?.focus();
                   if (message.type === "explain" && typeof message.data === "string")
                     explain(message.data, Number(message.total) || message.data.trim().length);
+                  // A reply to a query inside replayed scrollback is stale
+                  // input for whatever is running now, so it never sends.
                   if (
                     message.type === "input" &&
-                    typeof message.data === "string"
+                    typeof message.data === "string" &&
+                    !(message.replay && isTerminalQueryReply(message.data))
                   )
                     void send(message.data);
                   if (

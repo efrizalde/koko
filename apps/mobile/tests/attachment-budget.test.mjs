@@ -57,6 +57,36 @@ test("a file with no reported size counts toward the count alone", () => {
   assert.deepEqual(admission.refused.map((f) => f.name), ["extra.jpg"]);
 });
 
+test("a nonsensical size counts toward the count alone and never poisons the total", () => {
+  const usage = draftBudgetUsage(
+    [
+      { type: "attachment", size: Number.NaN },
+      { type: "attachment", size: -5 * MiB },
+      { type: "attachment", size: 2 * MiB },
+    ],
+    [{ size: Number.POSITIVE_INFINITY }],
+  );
+  assert.deepEqual(usage, { count: 4, bytes: 2 * MiB });
+
+  // A NaN byte total would pass every later comparison, so the file after
+  // it must still meet the real budget.
+  const admission = admitFiles({ count: 0, bytes: 99 * MiB }, [
+    { name: "unknown.png", size: Number.NaN },
+    { name: "big.png", size: 6 * MiB },
+  ]);
+  assert.deepEqual(admission.accepted.map((f) => f.name), ["unknown.png"]);
+  assert.deepEqual(admission.refused.map((f) => f.name), ["big.png"]);
+  assert.deepEqual(admission.usage, { count: 1, bytes: 99 * MiB });
+
+  const seeded = admitSeededParts({ count: 0, bytes: Number.NaN }, [
+    { type: "attachment", name: "seed.png", size: -1 },
+    { type: "attachment", name: "huge.png", size: 60 * MiB },
+  ]);
+  assert.deepEqual(seeded.accepted.map((part) => part.name), ["seed.png"]);
+  assert.deepEqual(seeded.refused.map((part) => part.name), ["huge.png"]);
+  assert.deepEqual(seeded.usage, { count: 1, bytes: 0 });
+});
+
 test("seeded attachments are admitted against the budget; other parts join as before", () => {
   const current = { count: MAX_ATTACHMENTS_PER_MESSAGE - 1, bytes: 98 * MiB };
   const admission = admitSeededParts(current, [

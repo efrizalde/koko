@@ -3,6 +3,8 @@
 // still counts down, an attempt with no delay never invents a wait, and a
 // notice with neither reads exactly as the daemon wrote it.
 
+import { clipGraphemesWithin } from "./text.ts";
+
 export interface RetryNoticeBlock {
   text: string;
   /** When the daemon recorded the notice. The countdown runs from here. */
@@ -44,7 +46,7 @@ function retryFields(data: unknown): { delayMs: number | null; attempt: number |
 /** The reason on one clipped line, so a long provider error never pushes the thread around. */
 function oneLine(text: string): string {
   const line = text.split(/\r?\n/, 1)[0]!.replace(/\s+/g, " ").trim();
-  return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS - 1).trimEnd()}…` : line;
+  return clipGraphemesWithin(line, MAX_LINE_CHARS);
 }
 
 /**

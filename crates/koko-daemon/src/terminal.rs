@@ -523,7 +523,12 @@ impl CaptureState {
                     }
                     if self.line.len() > 8192 {
                         self.untrusted = true;
-                        self.line.truncate(8192);
+                        // The cap is bytes, so it can land inside a character.
+                        let mut cut = 8192;
+                        while !self.line.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        self.line.truncate(cut);
                     }
                 }
             }
@@ -2799,6 +2804,19 @@ mod tests {
         assert_eq!(capture.feed_input(b"\x1b[200~echo pasted\x1b[201~\r"), Some("echo pasted".into()));
         // Empty and whitespace-only lines record nothing.
         assert_eq!(capture.feed_input(b"   \r"), None);
+    }
+
+    #[test]
+    fn input_capture_caps_a_long_line_inside_a_character() {
+        let mut capture = CaptureState::new("/work".into(), false);
+        // Byte 8192 falls inside the two-byte character, so cutting there
+        // must back up to its start instead of panicking.
+        let mut line = "a".repeat(8191);
+        line.push('é');
+        line.push_str("more\r");
+        assert_eq!(capture.feed_input(line.as_bytes()), None);
+        // Capture keeps working on the next line.
+        assert_eq!(capture.feed_input(b"git status\r"), Some("git status".into()));
     }
 
     #[test]

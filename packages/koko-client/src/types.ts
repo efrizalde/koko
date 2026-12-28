@@ -2274,6 +2274,11 @@ export interface EventNotification {
 /** Params of the `events.lagged` notification. */
 export interface EventsLaggedNotification {
   dropped: number;
+  /**
+   * The one subscription that missed a stream chunk because this socket's queue was full (#860); it gets no more
+   * live events until it resubscribes from its cursor. Absent: every subscription on the socket fell behind.
+   */
+  subscription_id?: SubscriptionId;
 }
 
 // ---- methods ----
@@ -3882,6 +3887,8 @@ export interface ThreadsUpdateParams {
   snoozed_until?: string | null;
   /** Snooze with no deadline (`true`) or clear an indefinite snooze (`false`). */
   snooze_indefinitely?: boolean;
+  /** The client's clock when it computed `snoozed_until`; the daemon shifts the deadline by the clock difference. Absent keeps the deadline as sent. */
+  snooze_client_now?: string;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
@@ -4177,6 +4184,8 @@ export const TERMINALS_ACTIVITY_FEATURE = "terminals.activity.v1";
 export interface TerminalOutputNotification {
   terminal_id: TerminalId;
   data: string;
+  /** Retained scrollback sent on subscribe, not live output. Never answer queries in it. */
+  replay?: boolean;
 }
 
 export interface TerminalExitedNotification {
@@ -6350,6 +6359,8 @@ export interface SkillsListParams {
   provider: ProviderKind;
   /** Also list the skills in other agents' folders, each tagged with its `home`. An older daemon ignores it. */
   include_other_agents?: boolean;
+  /** Skip plugin and connected-app mentions for skill pickers. Older daemons return the full catalog. */
+  skills_only?: boolean;
 }
 
 /**

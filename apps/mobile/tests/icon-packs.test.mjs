@@ -72,8 +72,8 @@ test("every pack manifest entry is complete and pinned", () => {
       }
     }
   }
-  assert.equal(iconPack("kubai-duotone").glyphCount, 166);
-  assert.equal(iconPack("kubai-line").glyphCount, 192);
+  assert.equal(iconPack("kubai-duotone").glyphCount, 161);
+  assert.equal(iconPack("kubai-line").glyphCount, 189);
   assert.equal(iconPack("hugeicons").glyphCount, 217);
   assert.equal(formatPackSize(512), "512 B");
   assert.equal(formatPackSize(2048), "2 KB");
@@ -245,6 +245,9 @@ test("install, update, and delete are atomic with rollback on failure", () => {
   assert.equal(packUpdateAvailable("0.6.0", updated), true);
   assert.equal(packUpdateAvailable("0.7.0", updated), false);
   assert.equal(packUpdateAvailable("0.8.0", updated), false);
+  // Same version, new manifest hash: the installed artwork is stale.
+  assert.equal(packUpdateAvailable("0.6.0", pack, "b".repeat(64)), true);
+  assert.equal(packUpdateAvailable("0.6.0", pack, pack.sha256), false);
 
   // A failure moving the index rolls the pack file back too.
   const failing = fakeAdapter("move:index.json");

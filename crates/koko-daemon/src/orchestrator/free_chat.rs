@@ -225,6 +225,14 @@ impl Orchestrator {
     /// until that thread goes too.
     pub(crate) async fn delete_thread(&self, thread_id: ThreadId) -> Result<()> {
         let thread = self.inner.store.thread_get(thread_id)?;
+        // Queued prompts die with the thread row (the queue cascades), so a
+        // schedule run or thread message still waiting on one settles first,
+        // before archiving stops the turn it was queued behind. A queued
+        // schedule run left open also blocks its schedule's later runs.
+        for queued in self.inner.store.queue_list(Some(thread_id))? {
+            self.messaging_queue_removed(thread_id, queued.id);
+            self.schedule_queued_removed(thread_id, queued.id);
+        }
         self.archive_thread_for_cleanup(thread_id).await?;
         self.inner.store.thread_delete(thread_id)?;
         if let Some(thread) = thread

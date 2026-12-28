@@ -55,7 +55,7 @@ export function useResolvedSkill(threadId: string | null | undefined, target: Sk
     let current = true
     const indexKey = `${context.machineId ?? 'local'}|${context.projectId}|${context.kind}|${context.instance}`
     void skillIndex(indexKey, () => client
-      .call('skills.list', { project_id: context.projectId, provider: context.kind, instance: context.instance, include_other_agents: true })
+      .call('skills.list', { project_id: context.projectId, provider: context.kind, instance: context.instance, include_other_agents: true, skills_only: true })
       .then((result) => uniqueSkills(result.skills)))
       .then((skills) => {
         if (!current) return

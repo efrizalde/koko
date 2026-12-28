@@ -3001,6 +3001,13 @@ pub struct ThreadsUpdateParams {
     /// Setting both a deadline and `true` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_indefinitely: Option<bool>,
+    /// The client's clock reading when it computed `snoozed_until`. Presets are
+    /// picked on the client's clock, which may run ahead of or behind this
+    /// machine's, so the daemon shifts the deadline by the difference and a
+    /// 30 minute snooze stays 30 minutes. Absent keeps the deadline as sent,
+    /// which is what an Undo restoring a stored deadline wants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_client_now: Option<chrono::DateTime<chrono::Utc>>,
     /// The thread's interaction mode (#111). Absent leaves it as it is;
     /// `default` returns the thread to today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4128,6 +4135,11 @@ pub struct TerminalOutputNotification {
     pub terminal_id: TerminalId,
     /// Raw bytes, base64.
     pub data: String,
+    /// Retained scrollback sent on subscribe, not live output. A viewer
+    /// must not answer terminal queries found in it: the program that
+    /// asked may be long gone, and the reply would land as stray input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay: bool,
 }
 /// Params of the `terminal.exited` notification.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -7902,6 +7914,9 @@ pub struct SkillsListParams {
     /// ignores it and returns only the agent's own skills.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_other_agents: bool,
+    /// Skip plugin and connected-app mentions for skill pickers. Older daemons return the full catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

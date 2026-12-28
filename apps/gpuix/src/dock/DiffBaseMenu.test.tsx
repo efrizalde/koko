@@ -40,3 +40,21 @@ test('a short branch list stays a plain menu with no search or paging', () => {
     h.close()
   }
 })
+
+test('the diff base search finds a branch by its words in any order', () => {
+  const h = harness()
+  const bases = [
+    ...Array.from({ length: 40 }, (_, i) => ({ name: `feature/${i}`, committed_at: 0, is_current: false })),
+    { name: 'fix-login', committed_at: 0, is_current: false },
+  ]
+  try {
+    h.render(<ThemeProvider><DiffBaseMenu bases={bases} base={null} automatic="main" onPick={() => {}} /></ThemeProvider>)
+    h.fire(h.find('diff-base-menu')!, { eventType: 'click' })
+    h.fire(h.find('diff-base-search')!, { eventType: 'change', value: 'login fix' })
+    expect(h.find('diff-base-item-fix-login')).toBeDefined()
+    h.fire(h.find('diff-base-search')!, { eventType: 'change', value: 'login logout' })
+    expect(h.find('diff-base-item-fix-login')).toBeUndefined()
+  } finally {
+    h.close()
+  }
+})

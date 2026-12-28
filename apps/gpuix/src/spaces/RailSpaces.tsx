@@ -12,7 +12,7 @@ import { ContextMenu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/ove
 import { useNav, type NavState } from '../nav/store.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { pressTransform } from '../motion/press.ts'
-import { SHORTCUT } from '../platform/keys.ts'
+import { chordCaps, useCommandChord } from '../nav/keybindings.ts'
 import { DURATION, EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { useApp } from '../state.ts'
@@ -132,10 +132,10 @@ export function RailSpaces() {
   )
 }
 
-/** Tooltip shortcut: ⌃1–⌃8 for the first eight and ⌃9 for the last (Alt+1–9 off macOS, `spaces/keys.ts`). */
-function shortcutFor(index: number, count: number): string[] | undefined {
-  if (index === count - 1 && count > 8) return [SHORTCUT.space, '9']
-  return index < 8 ? [SHORTCUT.space, String(index + 1)] : undefined
+/** Which space command picks this row: its own number for the first eight, Space 9 for the last past eight. */
+function spaceCommandFor(index: number, count: number): string | null {
+  if (index === count - 1 && count > 8) return 'space-9'
+  return index < 8 ? `space-${index + 1}` : null
 }
 
 const SpaceRow = memo(function SpaceRow({ space, index, count, active, switching, dot, rowRef }: {
@@ -155,10 +155,13 @@ const SpaceRow = memo(function SpaceRow({ space, index, count, active, switching
   const target = useSpaceDrag((s) => s.target === space.id)
   const [pop] = useState(() => takeSpaceCreated(space.id))
   const ring = dragActive && !active
+  // The tooltip names the chord in force and hides when it is unassigned.
+  const spaceCommand = spaceCommandFor(index, count)
+  const spaceChord = useCommandChord(spaceCommand ?? 'space-1')
   return (
     // The editor is a sibling of the row, so a press inside it never reaches the row's click.
     <div style={{ position: 'relative', width: RAIL, height: ROW, flexShrink: 0 }}>
-    <Tip label={target ? SPACE_COPY.dropTooltip(space.name) : space.name} shortcut={target ? undefined : shortcutFor(index, count)} side="right" sideOffset={6} size={ROW} open={target ? true : undefined}>
+    <Tip label={target ? SPACE_COPY.dropTooltip(space.name) : space.name} shortcut={target || !spaceCommand || !spaceChord ? undefined : chordCaps(spaceChord)} side="right" sideOffset={6} size={ROW} open={target ? true : undefined}>
       <div
         ref={(node) => { registerSpaceTarget(space.id, node); rowRef?.(node) }}
         testId={`rail-space-${space.id}`}

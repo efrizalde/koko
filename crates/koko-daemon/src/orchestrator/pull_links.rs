@@ -415,6 +415,67 @@ impl Orchestrator {
         self.record_pull_link(thread_id, turn_id, created, &mut linked);
     }
 
+    /// A thread that creates a pull request, or pushes to a branch with an open one, starts
+    /// actively watching it (#492): a scheduled check stops settling the thread quietly, and a
+    /// check that already did (its own link lands after the turn ended) lifts it back out.
+    /// The watch is the list of pull request URLs under `pull_watch:<thread>`. It ends when
+    /// the daemon sees the pull request merged or closed (`observe_pull_request`). A link
+    /// event in the history alone starts no watch, so it never exempts a thread for good.
+    pub(super) fn pull_request_linked_to(&self, thread_id: ThreadId, link: &PullRequestLink) {
+        let store = &self.inner.store;
+        let mut watches = self.pull_watches(thread_id).unwrap_or_default();
+        if !watches.iter().any(|url| same_pull_url(url, &link.url)) {
+            watches.push(link.url.clone());
+            if let Err(error) =
+                store.meta_set(&format!("{PULL_WATCH_PREFIX}{thread_id}"), &serde_json::to_string(&watches).unwrap_or_default())
+            {
+                tracing::warn!(%thread_id, %error, "could not record the pull request watch");
+            }
+        }
+        let lifted = match store.meta_get(&format!("quiet_settled:{thread_id}")) {
+            Ok(Some(_)) => self.lift_quiet_settle(thread_id),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = lifted {
+            tracing::warn!(%thread_id, %error, "could not lift a quiet scheduled check");
+        }
+    }
+
+    /// The pull requests the thread actively watches, by URL.
+    fn pull_watches(&self, thread_id: ThreadId) -> Result<Vec<String>> {
+        let Some(raw) = self.inner.store.meta_get(&format!("{PULL_WATCH_PREFIX}{thread_id}"))? else { return Ok(Vec::new()) };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    /// Whether the thread actively watches a pull request (`schedules.rs` quiet settle).
+    pub(super) fn thread_watches_pull_request(&self, thread_id: ThreadId) -> Result<bool> {
+        Ok(!self.pull_watches(thread_id)?.is_empty())
+    }
+
+    /// The daemon read this pull request (detail or list, including the followed pull
+    /// request poll): a merged or closed one ends every thread's watch on it, so a later
+    /// quiet check settles as usual. An open one changes nothing.
+    pub(crate) fn observe_pull_request(&self, pr: &methods::PullRequest) {
+        if pr.state.eq_ignore_ascii_case("OPEN") {
+            return;
+        }
+        let store = &self.inner.store;
+        let entries = match store.meta_list_prefix(PULL_WATCH_PREFIX) {
+            Ok(entries) => entries,
+            Err(error) => return tracing::warn!(%error, "could not read pull request watches"),
+        };
+        for (key, raw) in entries {
+            let watches: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            let kept: Vec<String> = watches.iter().filter(|url| !same_pull_url(url, &pr.url)).cloned().collect();
+            if kept.len() != watches.len()
+                && let Err(error) = store.meta_set(&key, &serde_json::to_string(&kept).unwrap_or_default())
+            {
+                tracing::warn!(%error, "could not end a pull request watch");
+            }
+        }
+    }
+
     /// One event per pull request per turn: a push after `gh pr create` keeps the "created" link.
     fn record_pull_link(&self, thread_id: ThreadId, turn_id: TurnId, link: PullRequestLink, linked: &mut Vec<PullRequestLink>) {
         let key = |l: &PullRequestLink| (l.owner.to_ascii_lowercase(), l.repo.to_ascii_lowercase(), l.number);
@@ -422,10 +483,21 @@ impl Orchestrator {
             return;
         }
         match self.emit(thread_id, Some(turn_id), EventPayload::PullRequestLinked { link: link.clone() }) {
-            Ok(_) => linked.push(link),
+            Ok(_) => {
+                self.pull_request_linked_to(thread_id, &link);
+                linked.push(link);
+            }
             Err(error) => tracing::warn!(%thread_id, %error, "could not link the pull request"),
         }
     }
+}
+
+/// `pull_watch:<thread>`: a JSON list of the pull request URLs the thread actively watches.
+const PULL_WATCH_PREFIX: &str = "pull_watch:";
+
+/// Two spellings of one pull request URL: case and a trailing slash do not split a watch.
+fn same_pull_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
 }
 
 /// Each turn's upstream when it started (`record_upstream`).

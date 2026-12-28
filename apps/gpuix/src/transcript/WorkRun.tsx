@@ -9,7 +9,6 @@
 import { memo, useMemo, useRef, useState } from 'react'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
-import { toolLineCounts } from '../../../../packages/koko-client/src/toolDiff.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
@@ -31,7 +30,7 @@ import { WorkWindow } from './WorkWindow.tsx'
 import { arrivalTransform, ARRIVAL, TICK_GAP, TreeGroup, TreeItem, TreeLines, useTreeSlot, type TreeShape } from '../tree/Tree.tsx'
 import { Chevron, destructive, fg, muted, TEXT } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
-import { isTaskActive, useFindInWork, useToolChildren, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
+import { EditCounts, isTaskActive, useFindInWork, useToolChildren, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
 import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type ToolBlock } from './store.ts'
 import { BoundedMarkdown } from './markdown.tsx'
 import { useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
@@ -197,7 +196,6 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
   const resultImage = view.activity.kind === 'read' && !block.isError && view.screenshots.length === 1 ? view.screenshots[0] : undefined
-  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call, block.output) : null, [block.call, block.output, block.isError, view.activity.kind])
   const { children, nestedTarget } = useToolChildren(block, ctx)
   const canExpand = children.length > 0 || view.hasOutput
   const outputTarget = useFindTarget(block.seq, 'tool_output')
@@ -240,12 +238,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
             {target.scope && <Label color={muted(t, 0.75)} size={12} lineHeight={MEMBER_LINE} truncate style={{ flexShrink: 1 }}>{target.scope === 'the web' ? 'on the web' : `in ${basename(target.scope)}`}</Label>}
           </>
         )}
-        {counts && (counts.additions > 0 || counts.deletions > 0) && (
-          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-            {counts.additions > 0 && <Label color={t.v('--color-decoration-added')} size={12} lineHeight={MEMBER_LINE}>{`+${counts.additions}`}</Label>}
-            {counts.deletions > 0 && <Label color={t.v('--color-decoration-deleted')} size={12} lineHeight={MEMBER_LINE}>{`−${counts.deletions}`}</Label>}
-          </div>
-        )}
+        {view.counts && <EditCounts counts={view.counts} />}
         {block.resultUnknown && <Label color={muted(t)} size={12} lineHeight={MEMBER_LINE} style={{ flexShrink: 0 }}>Result unknown</Label>}
         {view.surface?.app && !view.label.endsWith(view.surface.app) && <Label color={muted(t, 0.55)} size={11}>{view.surface.app}</Label>}
         <div onClick={toggle} style={{ display: 'flex', alignItems: 'center', alignSelf: 'stretch', flexGrow: 1, minWidth: 8, cursor: toggle ? 'pointer' : 'default' }}>

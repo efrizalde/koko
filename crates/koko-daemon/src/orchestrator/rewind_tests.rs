@@ -186,6 +186,29 @@ async fn muse_starts_fresh_when_the_kept_turn_has_no_native_name() {
 }
 
 #[tokio::test]
+async fn rewind_after_a_compact_turn_starts_fresh_instead_of_forking_without_a_cut() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let _compact = settled_turn(&fixture, &thread, "first prompt").await;
+    let t2 = settled_turn(&fixture, &thread, "second prompt").await;
+    // A finished `/compact` (this kept turn) records no last-entry anchor for Claude Code to
+    // resume at, while the dropped turn is named. Forking on that alone
+    // would resume the whole session and keep the dropped turn.
+    let mut second = fixture.store.checkpoint_get(thread.id, t2).unwrap().unwrap();
+    second.provider_turn_id = Some("turn-2".into());
+    fixture.store.checkpoint_upsert(&second).unwrap();
+    let mut bound = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    bound.provider_session_id = Some("session-a".into());
+    fixture.store.thread_upsert(&bound).unwrap();
+
+    let result = fixture.orchestrator.revert(thread.id, t2, false).await.unwrap();
+    assert_eq!(result.conversation, RewindConversation::FreshSession, "no cut anchor: fresh session, labeled");
+    assert!(fixture.orchestrator.inner.pending_rewinds.lock().await.get(&thread.id).is_none(), "no uncut fork is queued");
+    assert!(fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().is_some_and(|v| !v.is_empty()));
+}
+
+#[tokio::test]
 async fn an_older_member_is_never_sent_an_account_of_a_kind_it_cannot_read() {
     let (fixture, _launches) = scripted_claude_with(ScriptedClaude { kind: Some(ProviderKind::Muse), ..Default::default() });
     assert!(fixture.orchestrator.delegation_accounts().await.iter().any(|account| account.provider == ProviderKind::Muse));

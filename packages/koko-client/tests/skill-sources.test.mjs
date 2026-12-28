@@ -13,6 +13,9 @@ test('a plugin skill says Plugin, and a standalone copy of one says both', () =>
 test('skills without a plugin keep their own labels', () => {
   const labels = ['project', 'repo', 'user', 'app', 'plugin', 'system', 'admin', 'other'].map((scope) => skillSourceLabel(skill('x', scope)));
   assert.deepEqual(labels, ['Project', 'Repo', 'Personal', 'App', 'Plugin', 'System', 'System', 'Provider']);
+  // A scope named after an Object.prototype member is unknown, not a label.
+  assert.equal(skillSourceLabel(skill('x', 'constructor')), 'Provider');
+  assert.equal(skillSourceLabel(skill('x', 'toString', { plugin: 'interfaces' })), 'Plugin · Provider');
 });
 
 test('an older daemon\'s repeated plugin skills collapse to one row each', () => {

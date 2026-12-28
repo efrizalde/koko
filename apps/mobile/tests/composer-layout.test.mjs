@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   attachmentChipMaxWidth,
+  chipFileName,
   composerHeightCaps,
   composerInputLabel,
   draftPartIcon,
@@ -50,6 +51,61 @@ test("named attachment chips stay inside a narrow phone row", () => {
   assert.equal(attachmentChipMaxWidth(320), 248);
   assert.equal(attachmentChipMaxWidth(430), 300);
   assert.equal(attachmentChipMaxWidth(0), 288);
+});
+
+test("chip file names keep their extension when the stem truncates", () => {
+  assert.deepEqual(chipFileName("quarterly-report-final.pdf"), {
+    stem: "quarterly-report-final",
+    extension: ".pdf",
+  });
+  assert.deepEqual(chipFileName("archive.tar.gz"), {
+    stem: "archive.tar",
+    extension: ".gz",
+  });
+  assert.deepEqual(chipFileName("src/deep/module.test.tsx"), {
+    stem: "src/deep/module.test",
+    extension: ".tsx",
+  });
+  assert.deepEqual(chipFileName("pasted-text-2.txt"), {
+    stem: "pasted-text-2",
+    extension: ".txt",
+  });
+  // No extension to keep: the whole name truncates as one.
+  for (const name of ["README", ".env", "notes.", "folder.name/file", "a.verylongsuffixhere"]) {
+    assert.deepEqual(chipFileName(name), { stem: name, extension: "" }, name);
+  }
+  const composer = read("../src/features/Composer.tsx");
+  assert.match(composer, /<ChipFileName name=\{entry\.meta\.name\}/);
+  assert.match(composer, /<ChipFileName name=\{contextLabel\(part\)\} \/>/);
+  assert.match(composer, /<ChipFileName name=\{paste\.name\} \/>/);
+});
+
+test("a stale chip on a narrow phone shrinks its mention and label, not the extension", () => {
+  // Worst case the split allows: a 12 character extension beside a mention
+  // and the stale label inside the 248 wide chip a 320 phone gets. The stem
+  // alone cannot absorb that, so the mention and label must truncate too.
+  assert.equal(attachmentChipMaxWidth(320), 248);
+  assert.deepEqual(chipFileName("quarterly-report-final.abcdefghijk"), {
+    stem: "quarterly-report-final",
+    extension: ".abcdefghijk",
+  });
+  const composer = read("../src/features/Composer.tsx");
+  // The extension never shrinks; the stem beside it does.
+  assert.match(
+    composer,
+    /numberOfLines=\{1\} tone=\{tone\} style=\{\{ flexShrink: 0 \}\}>\s*\{extension\}/,
+  );
+  // Both chip mentions (upload and attachment) and the stale label shrink
+  // and truncate on one line instead of pushing past the chip width.
+  const shrinkable = composer.match(
+    /tone="secondary" numberOfLines=\{1\} style=\{\{ flexShrink: 1, minWidth: 0 \}\}/g,
+  );
+  assert.equal(shrinkable?.length, 3);
+  assert.match(composer, /flexShrink: 1, minWidth: 0 \}\}>\s*Upload expired/);
+  // Truncation is visual only: the tap labels keep the full name, mention,
+  // and expired state, and the failed upload keeps its negative tone.
+  assert.match(composer, /Re-attach \$\{part\.name\}.*Its upload has expired/);
+  assert.match(composer, /tone=\{entry\.state === "failed" \? "negative" : undefined\}/);
 });
 
 test("folded pastes alone never show the attachment budget", () => {

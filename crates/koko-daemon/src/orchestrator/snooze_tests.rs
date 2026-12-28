@@ -15,6 +15,7 @@ fn snooze_update(thread: &Thread, snoozed_until: Option<Option<chrono::DateTime<
         tags: None,
         snoozed_until,
         snooze_indefinitely,
+        snooze_client_now: None,
         interaction_mode: None,
         promote_side_chat: false,
     }
@@ -46,6 +47,31 @@ async fn a_timed_snooze_is_quiet_durable_and_wakes_once_at_its_deadline() {
     assert!(woke.snoozed_until.is_none() && !woke.snoozed_indefinitely);
     assert_eq!(woke.snooze_woke_at, Some(until), "the wake marker drives unread and one reminder");
     assert_eq!(o.sweep_snoozed_at(until + chrono::Duration::hours(1)).unwrap(), 0, "a snooze wakes at most once");
+}
+
+#[tokio::test]
+async fn a_preset_from_a_skewed_client_clock_snoozes_for_its_own_length() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let now = chrono::Utc::now();
+
+    // Client clock two hours behind this machine: its 30 minute preset reads
+    // as already past here, and used to be refused outright.
+    let client_now = now - chrono::Duration::hours(2);
+    let mut params = snooze_update(&thread, Some(Some(client_now + chrono::Duration::minutes(30))), None);
+    params.snooze_client_now = Some(client_now);
+    let snoozed = o.update_thread_fields(params).unwrap();
+    let until = snoozed.snoozed_until.unwrap();
+    assert!(until > now + chrono::Duration::minutes(29) && until < now + chrono::Duration::minutes(31), "30 minutes from here, got {until}");
+
+    // Client clock three hours ahead: the preset must not stretch to match.
+    let client_now = now + chrono::Duration::hours(3);
+    let mut params = snooze_update(&thread, Some(Some(client_now + chrono::Duration::minutes(30))), None);
+    params.snooze_client_now = Some(client_now);
+    let snoozed = o.update_thread_fields(params).unwrap();
+    let until = snoozed.snoozed_until.unwrap();
+    assert!(until > now + chrono::Duration::minutes(29) && until < now + chrono::Duration::minutes(31), "still 30 minutes, got {until}");
 }
 
 #[tokio::test]

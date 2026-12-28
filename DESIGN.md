@@ -613,7 +613,10 @@ announces it. An armed harness switch is one quiet row above the
 composer naming the target and its Cancel; while the send that executes
 it is in flight, that same row reads as switching with the handoff being
 written and Cancel is gone, since the delay is the handoff and there is
-nothing left to cancel. Sent user messages reuse the composer
+nothing left to cancel. A pick on the same harness uses that row to name
+only what changes ("Next message: Sonnet 5.5 → Opus 5.5"), by display
+name and never an id. A Pal's own model is a setting, so it shows no
+row. Sent user messages reuse the composer
 surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
@@ -1141,6 +1144,18 @@ highlight, frost classes, readability floors), not a blur filter.
   name); the environment choice (new worktree vs same folder) is a
   radio-tile dialog whose same-folder tile carries the collision
   warning. Whole-thread fork sits in the thread actions menu.
+- **Notes tabs.** The Notes title bar uses the shared tab strip: one
+  pinned Notes gallery tab with the feather glyph, followed by open note
+  tabs with each note's project dot (hollow ring for Global). Actions
+  stay contextual on the right (search, Display and New note on the
+  gallery; Pin, Share and More on a note), and the strip's trailing `+`
+  shows only while a note tab is active so New note never appears twice.
+  Note tabs open permanently (no italic preview slot), keep `dirty` dots
+  for save errors or conflicts only so autosave never flickers the close
+  slot, and switch without entrance animation. Right-click offers Close
+  tab, Close others, Close tabs to the right, and Close all; `Esc` blurs
+  the editor and stays on the tab, while `⌘1`, `⌘2–⌘9`, `⌃Tab`, `⌘W`,
+  and `⌘⇧T` match thread tabs.
 - **Keep awake.** The opt-in hold (Settings › Background, off by
   default) is one quiet switch row whose description carries the
   battery cost and, when there is one to report, the current state

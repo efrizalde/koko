@@ -218,18 +218,24 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
  */
 export function staleAgainstThreadPatch(comment: DiffComment, patch: string): DiffComment {
   if (comment.stale || comment.side !== 'new') return comment
+  // A rename in the cumulative patch keeps the file, so the comment follows
+  // it to the new path before the recheck. Without this the old path never
+  // matches the patch, the quoted lines are never rechecked, and a changed
+  // line under the new name stays fresh.
+  const renamedPath = renamedCommentPath(comment.path, patch)
+  const base = renamedPath ? { ...comment, path: renamedPath } : comment
   const runs: string[][] = []
-  for (const [i, line] of comment.quoted.entries()) {
+  for (const [i, line] of base.quoted.entries()) {
     if (line.kind !== 'add') continue
     // A context line between added lines ends the run: the cumulative patch
     // may trim that context, so the runs need not stay joined there.
-    if (i > 0 && comment.quoted[i - 1]!.kind === 'add') runs[runs.length - 1]!.push(line.text)
+    if (i > 0 && base.quoted[i - 1]!.kind === 'add') runs[runs.length - 1]!.push(line.text)
     else runs.push([line.text])
   }
-  if (!runs.length) return comment
+  if (!runs.length) return base
   const files = parseUnifiedDiff(patch)
-  if (files.length > 1 && !files.some((f) => comment.path === f.path || comment.path.endsWith(`/${f.path}`))) return comment
-  const lines = patchLines(patch, comment.path).filter((line) => line.newNo != null)
+  if (files.length > 1 && !files.some((f) => base.path === f.path || base.path.endsWith(`/${f.path}`))) return base
+  const lines = patchLines(patch, base.path).filter((line) => line.newNo != null)
   const present = (run: string[]) => {
     for (let i = 0; i + run.length <= lines.length; i++) {
       const window = lines.slice(i, i + run.length)
@@ -238,7 +244,7 @@ export function staleAgainstThreadPatch(comment: DiffComment, patch: string): Di
     }
     return false
   }
-  return runs.every(present) ? comment : { ...comment, stale: true }
+  return runs.every(present) ? base : { ...base, stale: true }
 }
 
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
