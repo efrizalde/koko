@@ -1647,6 +1647,7 @@ impl Repo {
         let mut keep = skipped?;
         keep.extend(large?.into_iter().map(|entry| entry.path));
         self.keep_staged_ignored_files(commit, None).await?;
+        self.unlink_restore_links(commit, None, &keep).await?;
         self.git(&["read-tree", "--reset", "-u", commit]).await?;
         let excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         let mut clean = vec!["clean", "-fd", "--", "."];
@@ -1665,6 +1666,7 @@ impl Repo {
         let mut keep = skipped?;
         keep.extend(large?.into_iter().map(|entry| entry.path));
         self.keep_staged_ignored_files(commit, Some(exclude)).await?;
+        self.unlink_restore_links(commit, Some(exclude), &keep).await?;
         let mut excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         excludes.extend(exclude_pathspecs(exclude));
         // The full checkout step fails with a pathspec error when its scope
@@ -1685,6 +1687,96 @@ impl Repo {
         clean.extend(excludes.iter().map(String::as_str));
         self.git(&clean).await?;
         Ok(())
+    }
+
+    /// Remove link components on paths the restore is about to write or
+    /// delete, so git never follows one out of the project. A symlink is
+    /// already safe: git unlinks it instead of following it, and `clean`
+    /// removes only the link. A Windows junction is not: git sees an
+    /// ordinary directory there, so checking out or deleting a tracked
+    /// path below a junction writes or deletes in the junction target,
+    /// outside the project. `clean` alone does not traverse junctions,
+    /// but the checkout steps before it have no such guard. std reports
+    /// junctions as symlinks, so one check covers both. Only the link
+    /// itself goes; the restore then recreates the real path from the
+    /// snapshot, and a link the snapshot holds comes back as a link.
+    /// Ignored trees are never listed here, so links inside them (a
+    /// package manager's junctions, say) stay. Kept and excluded paths
+    /// stay too, matching what the restore leaves alone. A plain file
+    /// where the snapshot holds a folder stops the walk for that path:
+    /// there is no link below it to remove, and looking further only
+    /// fails with ENOTDIR before git can replace the file. `None` covers
+    /// the whole repository for tracked paths, since the plain restore
+    /// resets the whole index; untracked paths and the excluding form
+    /// cover only this folder, matching their `clean` and pathspecs.
+    /// A failure aborts the restore before git changes anything.
+    async fn unlink_restore_links(&self, commit: &str, exclude: Option<&[String]>, keep: &[String]) -> Result<()> {
+        let location = self.git(&["rev-parse", "--show-toplevel", "--show-prefix"]).await?;
+        let mut lines = location.lines();
+        let toplevel = PathBuf::from(lines.next().unwrap_or_default());
+        let prefix = lines.next().unwrap_or_default().to_string();
+        let top = Repo { workdir: toplevel.clone(), env: self.env.clone() };
+        let ls_tree = ["ls-tree", "-r", "-z", "--name-only", commit];
+        let (in_commit, in_index, untracked) = tokio::try_join!(
+            top.git(&ls_tree),
+            top.git(&["ls-files", "-z"]),
+            top.git(&["ls-files", "-z", "-o", "--directory", "--exclude-standard"]),
+        )?;
+        let spared = keep
+            .iter()
+            .chain(exclude.unwrap_or_default())
+            .map(|path| format!("{prefix}{}", path.trim_end_matches('/')))
+            .collect::<Vec<_>>();
+        let under = |path: &str, roots: &[String]| roots.iter().any(|root| path == root || path.starts_with(&format!("{root}/")));
+        let mut seen = std::collections::HashSet::new();
+        let mut paths = Vec::new();
+        for (listing, tracked) in [(&in_commit, true), (&in_index, true), (&untracked, false)] {
+            for path in listing.split('\0').filter(|path| !path.is_empty()) {
+                let path = path.trim_end_matches('/');
+                let in_scope = if tracked && exclude.is_none() { true } else { path.starts_with(&prefix) };
+                if in_scope && !under(path, &spared) && seen.insert(path.to_string()) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut removed = std::collections::HashSet::new();
+            for path in &paths {
+                let mut rel = String::new();
+                for part in path.split('/') {
+                    if !rel.is_empty() {
+                        rel.push('/');
+                    }
+                    rel.push_str(part);
+                    if under(&rel, &spared) || removed.contains(&rel) {
+                        break;
+                    }
+                    let full = toplevel.join(&rel);
+                    match std::fs::symlink_metadata(&full) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            // The link itself only. A Windows junction is a
+                            // directory link: remove_dir unlinks it without
+                            // touching its target.
+                            std::fs::remove_file(&full)
+                                .or_else(|_| std::fs::remove_dir(&full))
+                                .with_context(|| format!("remove link {rel} before restore"))?;
+                            removed.insert(rel);
+                            break;
+                        }
+                        // Nothing below a non-directory can be a link.
+                        // Stopping here lets git replace a plain file
+                        // that took a snapshot folder's place.
+                        Ok(meta) if !meta.is_dir() => break,
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                        Err(error) => return Err(error).with_context(|| format!("look at {rel} before restore")),
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+        .context("unlink restore links")?
     }
 
     /// Unstage ignored files that are staged now but absent from `commit`,
@@ -3387,6 +3479,129 @@ mod tests {
         assert!(!root.join("notes.txt").exists(), "non-ignored untracked files are still removed");
         let staged = repo.git(&["ls-files", "-c", "-i", "--exclude-standard"]).await.unwrap();
         assert_eq!(staged, "api/x.local", "only the excluded file stays staged: {staged}");
+    }
+
+    /// A directory link to a folder outside the project: a symlink, or
+    /// on Windows a junction, which needs no privilege and is the shape
+    /// git mistakes for an ordinary directory.
+    fn make_dir_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        junction::create(target, link).unwrap();
+    }
+
+    /// A turn that swaps a tracked folder for a link to a folder outside
+    /// the project must not let the rewind write or delete through it:
+    /// the outside files keep their contents, the link itself goes, and
+    /// the tracked folder comes back as a real folder. A link inside an
+    /// ignored folder is not the restore's business and stays.
+    #[tokio::test]
+    async fn restore_never_writes_through_a_directory_link() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("file.txt"), "outside\n").unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "keep\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::create_dir(root.join("tracked")).unwrap();
+        std::fs::write(root.join("tracked/file.txt"), "snapshot\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let before = repo.snapshot("before").await.unwrap();
+
+        std::fs::remove_dir_all(root.join("tracked")).unwrap();
+        make_dir_link(outside.path(), &root.join("tracked"));
+        make_dir_link(outside.path(), &root.join("untracked-link"));
+        std::fs::create_dir(root.join("ignored")).unwrap();
+        make_dir_link(outside.path(), &root.join("ignored/link"));
+
+        repo.restore(&before).await.unwrap();
+        assert_eq!(std::fs::read_to_string(outside.path().join("file.txt")).unwrap(), "outside\n", "no write through the link");
+        assert_eq!(std::fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "keep\n", "no delete through the link");
+        assert!(!std::fs::symlink_metadata(root.join("tracked")).unwrap().file_type().is_symlink(), "tracked folder is real again");
+        assert_eq!(std::fs::read_to_string(root.join("tracked/file.txt")).unwrap(), "snapshot\n");
+        assert!(std::fs::symlink_metadata(root.join("untracked-link")).is_err(), "untracked link itself is removed");
+        assert!(
+            std::fs::symlink_metadata(root.join("ignored/link")).unwrap().file_type().is_symlink(),
+            "link inside an ignored folder stays"
+        );
+    }
+
+    /// The pathspec restore form guards the same way, and a link in the
+    /// excluded tree is left exactly as it was.
+    #[tokio::test]
+    async fn restore_excluding_never_writes_through_a_directory_link() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("file.txt"), "outside\n").unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "keep\n").unwrap();
+        std::fs::create_dir(root.join("tracked")).unwrap();
+        std::fs::write(root.join("tracked/file.txt"), "snapshot\n").unwrap();
+        std::fs::create_dir(root.join("member")).unwrap();
+        std::fs::write(root.join("member/a.txt"), "member\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let exclude = vec!["member".to_string()];
+        let before = repo.snapshot_excluding("before", &exclude).await.unwrap();
+
+        std::fs::remove_dir_all(root.join("tracked")).unwrap();
+        make_dir_link(outside.path(), &root.join("tracked"));
+        make_dir_link(outside.path(), &root.join("member/link"));
+
+        repo.restore_excluding(&before, &exclude).await.unwrap();
+        assert_eq!(std::fs::read_to_string(outside.path().join("file.txt")).unwrap(), "outside\n", "no write through the link");
+        assert_eq!(std::fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "keep\n", "no delete through the link");
+        assert!(!std::fs::symlink_metadata(root.join("tracked")).unwrap().file_type().is_symlink(), "tracked folder is real again");
+        assert_eq!(std::fs::read_to_string(root.join("tracked/file.txt")).unwrap(), "snapshot\n");
+        assert!(std::fs::symlink_metadata(root.join("member/link")).unwrap().file_type().is_symlink(), "link in the excluded tree stays");
+    }
+
+    /// A turn that swaps a tracked folder for a plain file must still
+    /// rewind: the link walk stops at the file instead of failing on
+    /// the path below it, and git recreates the folder and its content.
+    #[tokio::test]
+    async fn restore_replaces_a_plain_file_that_took_a_folder() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "snapshot\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let before = repo.snapshot("before").await.unwrap();
+
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs"), "plain file\n").unwrap();
+
+        repo.restore(&before).await.unwrap();
+        assert!(root.join("docs").is_dir(), "snapshot folder is back");
+        assert_eq!(std::fs::read_to_string(root.join("docs/a.md")).unwrap(), "snapshot\n");
+    }
+
+    /// The pathspec restore form shares the link walk, so it rewinds
+    /// the same swap and leaves the excluded tree alone.
+    #[tokio::test]
+    async fn restore_excluding_replaces_a_plain_file_that_took_a_folder() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "snapshot\n").unwrap();
+        std::fs::create_dir(root.join("member")).unwrap();
+        std::fs::write(root.join("member/a.txt"), "member\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let exclude = vec!["member".to_string()];
+        let before = repo.snapshot_excluding("before", &exclude).await.unwrap();
+
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs"), "plain file\n").unwrap();
+        std::fs::write(root.join("member/a.txt"), "changed\n").unwrap();
+
+        repo.restore_excluding(&before, &exclude).await.unwrap();
+        assert!(root.join("docs").is_dir(), "snapshot folder is back");
+        assert_eq!(std::fs::read_to_string(root.join("docs/a.md")).unwrap(), "snapshot\n");
+        assert_eq!(std::fs::read_to_string(root.join("member/a.txt")).unwrap(), "changed\n", "excluded tree is left alone");
     }
 
     #[tokio::test]
