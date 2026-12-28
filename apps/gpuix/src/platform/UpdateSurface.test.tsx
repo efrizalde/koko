@@ -194,15 +194,13 @@ describe('RailUpdateButton', () => {
     expect(h.style(closed).backgroundColor).toBe(c.primary.bg)
   })
 
-  test('shows a spinner in primary.fg while a harness update is active', () => {
+  test('shows the loading wave in primary.fg while a harness update is active', () => {
     seedUpdate({ status: 'updating' })
     const h = mount('dark')
     const c = controlsFor(THEMES.dark)
     const button = h.find('rail-update')!
-    const svgs = h.descendants(button, 'svg')
-    expect(svgs.length).toBeGreaterThan(0)
-    for (const svg of svgs) expect(h.style(svg).color).toBe(c.primary.fg)
-    expect(svgs.some((svg) => String(h.props(svg).source).includes('<circle'))).toBe(true)
+    const bars = h.descendants(button, 'div').filter(id => h.style(id).backgroundColor === c.primary.fg)
+    expect(bars).toHaveLength(5)
   })
 })
 
