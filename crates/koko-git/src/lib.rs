@@ -1273,8 +1273,11 @@ impl Repo {
     /// without the local branch moving, and an unreachable or slow remote
     /// starts from the last fetched tip. With `fetch` off no fetch happens
     /// and the local branch is the start as it stands (a remote-tracking
-    /// base still starts from its last fetched tip). A base that exists
-    /// nowhere comes back unchanged, so creation fails exactly as before.
+    /// base still starts from its last fetched tip). The local branch comes
+    /// back qualified (`refs/heads/...`), and so does a base that exists
+    /// nowhere, so a same-named tag can neither shadow the branch nor stand
+    /// in for a deleted one: git resolves a bare name to the tag first, or
+    /// refuses it as ambiguous.
     pub async fn fresh_base_start(&self, base: &str, fetch: bool, bound: std::time::Duration) -> String {
         if fetch && let Some((remote, branch, tracking)) = self.base_counterpart(base).await {
             let refspec = format!("+refs/heads/{branch}:{tracking}");
@@ -1299,9 +1302,9 @@ impl Repo {
             }
         }
         if !fetch && self.rev_parse(&format!("refs/heads/{base}")).await.is_ok() {
-            return base.to_string();
+            return format!("refs/heads/{base}");
         }
-        self.comparison_base(base).await.unwrap_or_else(|| base.to_string())
+        self.comparison_base(base).await.unwrap_or_else(|| format!("refs/heads/{base}"))
     }
 
     /// Check out a branch in this working tree. A remote-tracking branch
@@ -4070,7 +4073,7 @@ mod tests {
         assert_eq!(clone.comparison_base("main").await.as_deref(), Some(fresh.as_str()));
         // With the fetch off, no fetch happens and the local branch stands.
         let newer = commit_named_file(&origin, origin_dir.path(), "c.txt", "three\n", "third").await;
-        assert_eq!(clone.fresh_base_start("main", false, bound).await, "main");
+        assert_eq!(clone.fresh_base_start("main", false, bound).await, "refs/heads/main");
         assert_eq!(clone.rev_parse("refs/remotes/origin/main").await.unwrap(), fresh, "the remote-tracking ref did not move");
         assert_ne!(fresh, newer);
     }
@@ -4099,9 +4102,27 @@ mod tests {
         // fetched tip is still the start, never an error.
         clone.git(&["remote", "set-url", "origin", "/nonexistent/koko-718"]).await.unwrap();
         assert_eq!(clone.fresh_base_start("main", true, bound).await, fresh);
-        // A base that exists nowhere comes back unchanged.
-        assert_eq!(clone.fresh_base_start("nope", true, bound).await, "nope");
+        // A base that exists nowhere comes back qualified, so creation
+        // fails on the missing branch instead of starting from a tag.
+        assert_eq!(clone.fresh_base_start("nope", true, bound).await, "refs/heads/nope");
         assert_eq!(clone.comparison_base("nope").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_tag_sharing_the_base_name_never_shadows_the_branch() {
+        let (_origin_dir, _origin, clone_dir, clone, start) = clone_with_origin().await;
+        // A tag named like the base branch, left at the older commit while
+        // the branch moves on. A bare `main` start would resolve to the tag
+        // or fail as ambiguous; the qualified branch ref must win.
+        clone.git(&["tag", "main", &start]).await.unwrap();
+        let local = commit_named_file(&clone, &clone_dir.path().join("clone"), "local.txt", "mine\n", "local").await;
+        let bound = std::time::Duration::from_secs(10);
+        let start_ref = clone.fresh_base_start("main", false, bound).await;
+        assert_eq!(start_ref, "refs/heads/main");
+        let tree = clone_dir.path().join("tree-tag");
+        clone.worktree_add(&tree, "koko/tag-shadow", Some(&start_ref)).await.unwrap();
+        assert_eq!(Repo::new(&tree).rev_parse("HEAD").await.unwrap(), local);
+        assert_ne!(local, start);
     }
 
     #[tokio::test]
