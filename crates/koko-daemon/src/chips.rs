@@ -101,8 +101,8 @@ fn valid_secret_file(file: &str) -> bool {
     }
     let mut parts = file.split('/');
     let Some(first) = parts.next() else { return false };
-    let drive = first.len() == 2 && first.as_bytes()[0].is_ascii_alphabetic() && first.as_bytes()[1] == b':';
-    !drive && std::iter::once(first).chain(parts).all(|part| !part.is_empty() && part != "." && part != ".." && part != "~")
+    let drive = matches!(first.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    !first.starts_with('~') && !drive && std::iter::once(first).chain(parts).all(|part| !part.is_empty() && part != "." && part != ".." && part != "~")
 }
 
 fn anchor_text(encoded: &str, asset_path: &impl Fn(&str) -> Option<PathBuf>) -> String {
@@ -191,7 +191,9 @@ mod tests {
             "koko://secret/GITHUB_TOKEN?file=%2e%2e%2f%2e%2e%2f.ssh%2fid_rsa",
             "koko://secret/GITHUB_TOKEN?file=/home/user/.aws/credentials",
             "koko://secret/GITHUB_TOKEN?file=~%2F.aws%2Fcredentials",
+            "koko://secret/GITHUB_TOKEN?file=~user%2F.aws%2Fcredentials",
             "koko://secret/GITHUB_TOKEN?file=C%3A%2FUsers%2Fuser%2F.env",
+            "koko://secret/GITHUB_TOKEN?file=C%3AUsers%2Fuser%2F.env",
             "koko://secret/GITHUB_TOKEN?file=..%5C..%5C.env",
             "koko://secret/GITHUB_TOKEN?file=api%2F..%2F..%2F.env",
         ] {
