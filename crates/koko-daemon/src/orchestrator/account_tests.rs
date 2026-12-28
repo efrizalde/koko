@@ -693,12 +693,8 @@ async fn child_task_updates_reconcile_onto_the_original_turn_after_session_repla
             DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
                 id: started.id.clone(),
                 status: Some(RuntimeTaskStatus::Running),
-                detail: None,
-                backgrounded: None,
-                last_tool_name: None,
-                usage: None,
-                stats: None,
                 capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                ..Default::default()
             }),
         )
         .await

@@ -1682,13 +1682,10 @@ impl PiSession {
                     id: task_id,
                     status: Some(outcome.status),
                     detail: outcome.detail,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
                     stats: outcome
                         .duration_ms
                         .map(|duration_ms| RuntimeTaskStats { duration_ms: Some(duration_ms), ..RuntimeTaskStats::default() }),
-                    capabilities: None,
+                    ..Default::default()
                 }))
                 .await;
             }

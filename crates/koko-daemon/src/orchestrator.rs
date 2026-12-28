@@ -6311,13 +6311,9 @@ impl Orchestrator {
             &live,
             DriverRuntimeTaskUpdate {
                 id: task.id.clone(),
-                status: None,
-                detail: None,
                 backgrounded: Some(true),
-                last_tool_name: None,
-                usage: None,
-                stats: None,
                 capabilities: Some(RuntimeTaskCapabilities { stop: task.capabilities.stop, background: false }),
+                ..Default::default()
             },
             RuntimeTaskUpdateKind::Progress,
         )
@@ -9039,6 +9035,12 @@ impl Orchestrator {
         if resumed || task.status.is_active() || !next_status.is_active() {
             task.status = next_status;
         }
+        if let Some(model) = update.model {
+            task.model = Some(model);
+        }
+        if let Some(effort) = update.effort {
+            task.effort = Some(effort);
+        }
         if let Some(detail) = update.detail {
             task.detail = Some(detail);
         }
@@ -9112,16 +9114,7 @@ impl Orchestrator {
                 .apply_runtime_task_update(
                     thread_id,
                     live,
-                    DriverRuntimeTaskUpdate {
-                        id,
-                        status: Some(status),
-                        detail: Some(detail.into()),
-                        backgrounded: None,
-                        last_tool_name: None,
-                        usage: None,
-                        stats: None,
-                        capabilities: None,
-                    },
+                    DriverRuntimeTaskUpdate { id, status: Some(status), detail: Some(detail.into()), ..Default::default() },
                     RuntimeTaskUpdateKind::Complete,
                 )
                 .await;
@@ -9931,12 +9924,8 @@ impl Orchestrator {
                             DriverRuntimeTaskUpdate {
                                 id: task.id,
                                 status: Some(RuntimeTaskStatus::Running),
-                                detail: None,
-                                backgrounded: None,
                                 last_tool_name: Some(call.name.clone()),
-                                usage: None,
-                                stats: None,
-                                capabilities: None,
+                                ..Default::default()
                             },
                             RuntimeTaskUpdateKind::Progress,
                         )
@@ -10038,10 +10027,7 @@ impl Orchestrator {
                                     status: Some(status),
                                     detail,
                                     backgrounded: detached.then_some(true),
-                                    last_tool_name: None,
-                                    usage: None,
-                                    stats: None,
-                                    capabilities: None,
+                                    ..Default::default()
                                 },
                                 RuntimeTaskUpdateKind::Complete,
                             )
@@ -14640,12 +14626,8 @@ mod tests {
                 DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
                     id: "agent-1".into(),
                     status: Some(RuntimeTaskStatus::Running),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                    ..Default::default()
                 }),
             )
             .await
@@ -18205,7 +18187,17 @@ for line in sys.stdin:
         let mut task = agent_task("child-thread", None, None);
         task.provider_thread_id = Some("child-thread".into());
         o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
+        // Codex can report the resolved settings after the first child event.
+        for update in [
+            DriverRuntimeTaskUpdate { id: "child-thread".into(), model: Some("resolved".into()), ..Default::default() },
+            DriverRuntimeTaskUpdate { id: "child-thread".into(), effort: Some("medium".into()), ..Default::default() },
+        ] {
+            o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskUpdated(update)).await.unwrap();
+        }
         let child = child_of(&fixture, thread.id, "child-thread");
+        assert_eq!(child.model.as_deref(), Some("resolved"));
+        assert_eq!(child.effort.as_deref(), Some("medium"));
+        assert_eq!(child.subagent.as_ref().unwrap().status, RuntimeTaskStatus::Running);
         let wrap = |event| DriverEvent::SubagentOnly { task_id: "child-thread".into(), event: Box::new(event) };
         // The turn has not started: its first message is still unknown.
         assert!(
@@ -18285,6 +18277,8 @@ for line in sys.stdin:
             kinds,
             [
                 "thread_created",
+                "thread_updated", // model
+                "thread_updated", // effort
                 "turn_started",
                 "tool_call_started",
                 "tool_call_output_delta",
