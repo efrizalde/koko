@@ -105,6 +105,6 @@ function Fixture() {
     <Toaster />
   </div>
 }
-render(<ThemeProvider><Fixture /></ThemeProvider>, { title: 'Remote control', width: 1280, height: Number(process.env.FIXTURE_HEIGHT ?? 800), focus: false, onKeyDown: onWindowKeyDown })
+render(<ThemeProvider><Fixture /></ThemeProvider>, { title: 'Remote control', width: Number(process.env.FIXTURE_WIDTH ?? 1280), height: Number(process.env.FIXTURE_HEIGHT ?? 800), focus: false, onKeyDown: onWindowKeyDown })
 process.stdin.on('end', () => { server.stop(true); process.exit(0) })
 process.stdin.on('close', () => { server.stop(true); process.exit(0) })

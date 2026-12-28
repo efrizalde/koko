@@ -15,7 +15,7 @@ for (const theme of themes) {
   const fixture = await launchFixture(path.join(import.meta.dir, 'screen.fixture.tsx'), {
     GPUIX_BACKGROUND: '1', KOKO_APPEARANCE: theme, KOKO_DATA_DIR: scratch, KOKO_CLIENT_CONFIG_DIR: scratch, KOKO_GPUIX_CREDENTIALS_DIR: scratch,
     KOKO_URL: '', KOKO_TOKEN: '', KOKO_GPUIX_ENVIRONMENT: 'local', KOKO_REDUCED_MOTION: '1', KOKO_OPAQUE: '1',
-    ...(process.env.FIXTURE_SCREEN ? { FIXTURE_SCREEN: process.env.FIXTURE_SCREEN } : {}), ...(process.env.FIXTURE_LOG ? { FIXTURE_LOG: process.env.FIXTURE_LOG } : {}),
+    ...(process.env.FIXTURE_WIDTH ? { FIXTURE_WIDTH: process.env.FIXTURE_WIDTH } : {}), ...(process.env.FIXTURE_SCREEN ? { FIXTURE_SCREEN: process.env.FIXTURE_SCREEN } : {}), ...(process.env.FIXTURE_LOG ? { FIXTURE_LOG: process.env.FIXTURE_LOG } : {}),
   })
   const { app } = fixture
   try {

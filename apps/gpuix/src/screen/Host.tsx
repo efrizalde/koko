@@ -54,7 +54,7 @@ function Question({ id, name, control }: { id: string; name: string; control: bo
       <Label color={t.textSecondary} size={14} lineHeight={21}>Only allow a device you know, and only if you expected this.</Label>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 20 }}>
-      <Button testId="screen-always" variant="ghost" disabled={disabled} busy={busy === 'always'} onClick={() => answer('always')} style={{ marginLeft: -8 }}>Always allow</Button>
+      <Button testId="screen-always" disabled={disabled} busy={busy === 'always'} onClick={() => answer('always')}>Always allow</Button>
       <div style={{ flexGrow: 1 }} />
       <Button testId="screen-deny" disabled={disabled} busy={busy === 'deny'} onClick={() => answer('deny')}>Don't allow</Button>
       <Button testId="screen-once" variant="primary" disabled={disabled} busy={busy === 'once'} onClick={() => answer('once')}>Allow once</Button>

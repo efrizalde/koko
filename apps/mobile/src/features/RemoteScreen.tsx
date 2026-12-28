@@ -277,11 +277,17 @@ function Controls({ link, state, name, mode, quality, onMode, onQuality }: {
     title: special.label,
     onPress: () => link.act({ type: "key", key: special.key, ...(special.modifiers ? { modifiers: special.modifiers } : {}) }),
   })), [link, state.platform]);
-  const clipboard: MenuItem[] = [
-    { title: `Paste on ${name}`, onPress: () => void paste() },
-    { title: `Copy from ${name}`, onPress: () => void copy() },
-  ];
-  const looks: MenuItem[] = [
+  // One menu for the rest: a word for each is wider than a phone, and the last would start out of sight.
+  const more: MenuItem[] = [
+    ...(driving
+      ? [{
+          title: "Clipboard", inline: true,
+          children: [
+            { title: `Paste on ${name}`, onPress: () => void paste() },
+            { title: `Copy from ${name}`, onPress: () => void copy() },
+          ],
+        }]
+      : []),
     ...(state.displays.length > 1
       ? [{
           title: "Display", inline: true,
@@ -310,11 +316,10 @@ function Controls({ link, state, name, mode, quality, onMode, onQuality }: {
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.xs }}>
         <IconButton name="xmark" label="Disconnect" onPress={() => router.back()} />
-        <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: "center", flexGrow: 1, justifyContent: "center", gap: space.xs }}>
+        <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: "center", flexGrow: 1, justifyContent: "center" }}>
           {state.control ? <Choice label={`Your finger: ${MODES.find((item) => item.value === mode)?.title}`} items={modes}>{MODES.find((item) => item.value === mode)!.title}</Choice> : <T variant="footnote" tone="secondary">Watching only</T>}
           {driving ? <Choice label="Special keys" items={keys}>Keys</Choice> : null}
-          {driving ? <Choice label="Clipboard" items={clipboard}>Clipboard</Choice> : null}
-          <Choice label="Display and picture" items={looks}>View</Choice>
+          <MenuButton label={driving ? "Clipboard, display and picture" : "Display and picture"} items={more} />
         </ScrollView>
         {driving ? (
           <View>
