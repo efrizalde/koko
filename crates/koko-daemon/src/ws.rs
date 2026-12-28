@@ -2132,8 +2132,11 @@ mod typed_notification_memory_tests {
         let waiting = {
             let out = out.clone();
             tokio::spawn(async move {
-                out.notify(TERMINAL_OUTPUT_NOTIFICATION, TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "next".into(), replay: false })
-                    .await
+                out.notify(
+                    TERMINAL_OUTPUT_NOTIFICATION,
+                    TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "next".into(), replay: false },
+                )
+                .await
             })
         };
         tokio::task::yield_now().await;
