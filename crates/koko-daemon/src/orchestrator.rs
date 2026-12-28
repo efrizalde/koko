@@ -8452,7 +8452,20 @@ impl Orchestrator {
         // MCP gateway servers in this thread's scope (#201), started now. Their tools follow Koko's own
         // in the session's list; a server that does not start is left out rather than delaying the turn.
         let gateway_tools = if self.inner.native_tools.is_some() && thread.provider.kind != ProviderKind::Antigravity {
-            self.inner.mcp_gateway.session_tools(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await
+            let (tools, failed) = self.inner.mcp_gateway.session_start(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await;
+            // Say which servers the session started without, in the thread, instead of only in the
+            // log. A prewarm has no thread row to carry it; the real first turn starts again and says it.
+            if announce
+                && let Some(text) = crate::mcp_gateway::left_out_notice(&failed)
+                && let Err(error) = self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None },
+                )
+            {
+                tracing::warn!(thread_id = %thread.id, %error, "could not record which MCP servers a session started without");
+            }
+            tools
         } else {
             Vec::new()
         };
