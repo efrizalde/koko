@@ -106,6 +106,12 @@ test("vendor codebase URLs resolve to their origin repository", () => {
   assert.equal(promptLinkRepoRemote("https://user:secret@github.com/efrizalde/koko"), "github.com/efrizalde/koko");
   assert.equal(promptLinkRepoLabel("https://user:secret@github.com/efrizalde/koko/pull/45"), "github.com/efrizalde/koko");
   assert.ok(!promptLinkRepoLabel("https://user:secret@example.com/").includes("secret"));
+  // A query or fragment on a bare or scp-like value is not part of the
+  // origin: it still matches, and a credential there never shows.
+  assert.equal(promptLinkRepoRemote("github.com/efrizalde/koko?token=secret"), "github.com/efrizalde/koko");
+  assert.equal(promptLinkRepoRemote("git@github.com:efrizalde/koko.git#secret"), "github.com/efrizalde/koko");
+  assert.equal(promptLinkRepoLabel("github.com/efrizalde?token=secret"), "github.com/efrizalde");
+  assert.ok(!promptLinkRepoLabel("code.example.org/team?token=secret").includes("secret"));
 });
 
 test("a vendor URL matches only the project whose origin it is", () => {
