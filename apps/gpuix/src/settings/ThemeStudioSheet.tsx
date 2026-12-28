@@ -19,13 +19,14 @@ import {
   themeSlug,
   wcagContrast,
   type KokoThemeDefinition,
+  themeContrastWarnings,
 } from '../theme/catalog.ts'
 import {
   extractThemeFromGradient,
   extractThemeFromImageFile,
   extractThemeFromLivePreset,
 } from '../theme/extractPalette.ts'
-import { exportThemeShareString, importThemeFromText } from '../theme/importExport.ts'
+import { exportThemeShareString, importThemeFromText, type ImportFormat } from '../theme/importExport.ts'
 import {
   deleteCustomTheme,
   getResolvedBackground,
@@ -306,12 +307,15 @@ function EditBody({ initial, isNew, active, onClose }: { initial: KokoThemeDefin
   )
 }
 
+const FORMAT_LABEL: Record<ImportFormat, string> = { koko: 'Koko', codex: 'Codex', vscode: 'VS Code', zed: 'Zed', ghostty: 'Ghostty', base16: 'Base16' }
+
 function ImportBody({ onClose }: { onClose: () => void }) {
   const t = useTheme()
   const c = useControls()
   const { renderer } = useGpuix()
   const [raw, setRaw] = useState('')
-  const [customName, setCustomName] = useState('')
+  // Null until the person edits it: the detected name shows as the field value in primary text, not as a muted placeholder.
+  const [customName, setCustomName] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   // Parsed once per edit: a failure also logs its detail.
@@ -341,14 +345,15 @@ function ImportBody({ onClose }: { onClose: () => void }) {
       setError(parseErr || 'Paste a valid theme first.')
       return
     }
-    const finalName = customName.trim() || parsed.theme.name
+    const finalName = customName?.trim() || parsed.theme.name
     saveCustomTheme({ ...parsed.theme, name: finalName, id: themeSlug(finalName) }, true)
     if (parsed.background) setBackground(parsed.theme.variant, parsed.background)
     toast.success(`${finalName} imported and applied.`)
     onClose()
   }
 
-  const detected = parsed ? `Detected ${parsed.format.toUpperCase()} ${parsed.theme.variant} theme${parsed.background ? ' with background' : ''}` : ''
+  const warnings = parsed ? themeContrastWarnings(parsed.theme.seed) : []
+  const detected = parsed ? `Detected ${FORMAT_LABEL[parsed.format]} ${parsed.theme.variant} theme${parsed.background ? ' with background' : ''}` : ''
   return (
     <>
       <div testId="theme-import-announcer" role="status" aria-live="polite" aria-label={themeStudioSpoken(error || parseErr, detected)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
@@ -375,13 +380,17 @@ function ImportBody({ onClose }: { onClose: () => void }) {
           {parsed && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <Label color={t.textSecondary} size={12}>{detected}</Label>
-              <MiniPreview def={{ ...parsed.theme, name: customName.trim() || parsed.theme.name }} />
+              <MiniPreview def={{ ...parsed.theme, name: customName?.trim() || parsed.theme.name }} />
+              {warnings.length > 0 && <div testId="theme-import-contrast" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Label color={t.warning} size={12} weight={500}>{warnings.length === 1 ? 'One color is hard to read on this background' : `${warnings.length} colors are hard to read on this background`}</Label>
+                {warnings.map(w => <Label key={w.token} color={t.textSecondary} size={12}>{`${w.token}: ${w.ratio}:1, needs ${w.minimum}:1`}</Label>)}
+              </div>}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <Label color={t.text} size={13} weight={500}>Name</Label>
                 <TextField
                   testId="theme-import-name"
                   label="Imported theme name"
-                  value={customName}
+                  value={customName ?? parsed.theme.name}
                   onChange={setCustomName}
                   placeholder={parsed.theme.name}
                   width={240}

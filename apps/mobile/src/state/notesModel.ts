@@ -38,10 +38,11 @@ export function noteAuthor(
   return thread?.coordinator_project_id ? "Coordinator" : thread?.title?.trim() || "An agent";
 }
 
-/** "3/7" for notes with checklist items, otherwise nothing. */
+/** "3/7" for notes with checklist items; nothing for no items or unreadable counts. */
 export function checklistBadge(note: Pick<NoteSummary, "checklist">) {
   const { done, total } = note.checklist ?? { done: 0, total: 0 };
-  return total > 0 ? `${done}/${total}` : "";
+  if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total)) return "";
+  return total > 0 && done >= 0 && done <= total ? `${done}/${total}` : "";
 }
 
 /** A selection excerpt, as opposed to a whole message: bounded, and code stays code (#312). */

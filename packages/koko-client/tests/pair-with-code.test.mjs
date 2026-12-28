@@ -100,3 +100,16 @@ test("the first answer's failures say what to do", async () => {
   const { fetch } = host({ "/pair": [json(202, { environment_id: "env", expires_at: later(10) })] });
   await assert.rejects(pairWithCode({ base: BASE, code: "123456", deviceName: "Phone", fetch, sleep: noSleep }), (e) => e.reason === "incomplete");
 });
+
+test("a held answer without a readable expiry is incomplete, never a wait with no deadline", async () => {
+  for (const expires_at of [undefined, "soon"]) {
+    let told = false;
+    const { fetch, requests } = host({ "/pair": [json(202, { claim: "c", environment_id: "env", expires_at })] });
+    await assert.rejects(
+      pairWithCode({ base: BASE, code: "123456", deviceName: "Phone", fetch, sleep: noSleep, onAwaitingApproval: () => (told = true) }),
+      (e) => e instanceof PairingError && e.reason === "incomplete",
+    );
+    assert.equal(told, false, "the app is not told to wait");
+    assert.equal(requests.length, 1, "the claim is never polled");
+  }
+});

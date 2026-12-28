@@ -20,11 +20,15 @@ test('an empty selection makes no quote', () => {
 test('the chip preview is the first non-empty line, clipped', () => {
   expect(quotePreview('\n\nfirst line\nsecond')).toBe('first line')
   expect(quotePreview('a'.repeat(100))).toBe(`${'a'.repeat(63)}…`)
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
+  expect(quotePreview(`${'a'.repeat(62)}${family}tail`)).toBe(`${'a'.repeat(62)}${family}…`)
+  expect(quotePreview(`${'a'.repeat(63)}${family}tail`)).toBe(`${'a'.repeat(63)}…`)
 })
 
 test('the jump query is one capped line', () => {
   expect(quoteJumpQuery('first\nsecond')).toBe('first')
   expect(quoteJumpQuery('b'.repeat(120)).length).toBe(80)
+  expect(quoteJumpQuery(`${'b'.repeat(79)}\u{1F600}tail`)).toBe(`${'b'.repeat(79)}\u{1F600}`)
 })
 
 test('a sent quote is attributed and blockquoted, comment outside the quote', () => {

@@ -27,6 +27,14 @@ test("repository slugs come from the remotes daemons report", () => {
   assert.equal(repoSlug("git@github.com:Acme/App.git"), "acme/app");
   assert.equal(repoSlug("https://github.com/acme/app/"), "acme/app");
   assert.equal(repoSlug("https://gitlab.com/acme/app"), null);
+  // A lookalike host, or a path that only contains the host name, is not GitHub.
+  assert.equal(repoSlug("https://notgithub.com/acme/app"), null);
+  assert.equal(repoSlug("https://github.com.evil.example/acme/app"), null);
+  assert.equal(repoSlug("https://evil.example/github.com/acme/app"), null);
+  // The remote spellings daemons already report keep reading as before.
+  assert.equal(repoSlug("git://github.com/acme/app.git"), "acme/app");
+  assert.equal(repoSlug("ssh://git@github.com/acme/app.git"), "acme/app");
+  assert.equal(repoSlug("https://www.github.com/acme/app"), "acme/app");
   assert.equal(repoSlug(null), null);
 });
 

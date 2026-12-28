@@ -585,6 +585,13 @@ export function CodeMore({ text, preview, onExpand }: { text: string; preview: s
   </div>
 }
 
+export function visibleCodeChunks(text: string, chunks: string[], expanded: boolean, wrap: boolean, diff: boolean): string[] {
+  if (!expanded) return chunks.slice(0, 1)
+  // Each native code node owns its horizontal offset. Keep an unwrapped fence
+  // in one node. Wrapped text and styled diff runs still use virtual rows.
+  return wrap || diff ? chunks : [text]
+}
+
 export function lineChunks(text: string): string[] {
   const chunks: string[] = []
   // Keep the next newline across character cuts, including a very long single line.

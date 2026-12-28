@@ -159,3 +159,15 @@ test("queued and held sends join the list after loaded messages", async () => {
     ["held:h1", "Planner · waiting for you", false, "review this", "held"],
   ]);
 });
+
+test("sent previews never split a character at the clip", async () => {
+  const { pendingSentEntries } = await import("../src/state/findModel.ts");
+  const family = "👨‍👩‍👧‍👦";
+  const entries = pendingSentEntries(
+    [{ id: "q1", thread_id: "t", message: { parts: [{ type: "text", text: family.repeat(100) }] } }],
+    [{ id: "h1", body: `${"a".repeat(159)}${family}bc`, created_at: "2026-12-24T00:00:00Z" }],
+    () => "Planner",
+  );
+  assert.equal(entries[0].preview, family.repeat(100));
+  assert.equal(entries[1].preview, `${"a".repeat(159)}${family}`);
+});

@@ -32,6 +32,28 @@ test("recording caps match the tighter of the file cap and the remaining budget"
   });
 });
 
+test("a nonsensical budget, clip size, or clock never records or attaches", () => {
+  // A NaN cap handed to the recorder would record without limit.
+  assert.deepEqual(recordingCap(Number.NaN, 25 * MiB), { maxFileSize: 0, maxDuration: 0 });
+  assert.deepEqual(recordingCap(90 * MiB, Number.POSITIVE_INFINITY), {
+    maxFileSize: 0,
+    maxDuration: 0,
+  });
+  // A clip whose size cannot be read is refused, never attached.
+  for (const size of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    const verdict = clipVerdict({ size, maxFileSize: 25 * MiB, discarded: false });
+    assert.equal(verdict.action, "refuse");
+    assert.match(verdict.reason, /could not be read/);
+  }
+  // A nonsensical cap leaves no room, so a real clip meets it.
+  assert.equal(
+    clipVerdict({ size: 4 * MiB, maxFileSize: Number.NaN, discarded: false }).action,
+    "refuse",
+  );
+  assert.equal(formatRecordingTime(Number.NaN), "0:00");
+  assert.equal(formatRecordingTime(Number.POSITIVE_INFINITY), "0:00");
+});
+
 test("the microphone is asked for once, then a denial records without sound", () => {
   assert.equal(
     microphonePlan({ granted: true, canAskAgain: false, asked: true }),

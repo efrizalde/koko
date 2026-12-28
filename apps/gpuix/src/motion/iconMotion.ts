@@ -60,7 +60,7 @@ export type IconMotion =
   'filterLabels' | 'filterAssignee' | 'batchTasks' | 'openDownstream' | 'removeFromRun' | 'hideTasksDock' |
   'prevTask' | 'nextTask' | 'menuTask' | 'clearSelection' | 'deleteTasks' | 'addCriterion' |
   'linkNote' | 'addTask' | 'addProjectTasks' | 'displayTasks' | 'taskListView' | 'taskBoardView' |
-  'backNotes' | 'pinNote' | 'shareNote' | 'menuNote' | 'displayNotes' | 'filterProjectNotes' |
+  'pinNote' | 'shareNote' | 'menuNote' | 'displayNotes' | 'filterProjectNotes' |
   'previewBack' | 'previewForward' | 'previewBrowser' | 'pickElement' | 'devicePreview' | 'floatPreview' |
   'menuPreview' | 'zoomOut' | 'zoomIn' | 'zoomReset' | 'reloadPreview' | 'stopLoading' |
   'closePortForward' | 'dismissNotice' | 'removeRecent' | 'bookmarkPage' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
@@ -254,7 +254,6 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   displayTasks: ARCHETYPES.pop,
   taskListView: ARCHETYPES.pop,
   taskBoardView: ARCHETYPES.pop,
-  backNotes: ARCHETYPES.nudgeLeft,
   pinNote: ARCHETYPES.gentleRock,
   shareNote: ARCHETYPES.lift,
   menuNote: ARCHETYPES.pop,

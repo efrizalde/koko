@@ -311,6 +311,28 @@ test("a burst of lagged notifications reissues one subscription", async () => {
   client.close();
 });
 
+test("a lag notice naming one subscription resyncs only that one (#860)", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let first = 0;
+  let second = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => first++);
+  await until(() => first === 1, "the first subscribe answer");
+  client.subscribeEvents({ thread_id: "t2" }, () => {}, () => second++);
+  await until(() => second === 1, "the second subscribe answer");
+  const before = socket.sent.length;
+  socket.notify("events.lagged", { dropped: 1, subscription_id: "s2" });
+  socket.notify("events.lagged", { dropped: 1, subscription_id: "gone" });
+  await until(() => second === 2, "the named subscription resubscribes");
+  const sent = socket.sent.slice(before);
+  const subscribes = sent.filter((f) => f.method === "events.subscribe");
+  assert.deepEqual(subscribes.map((f) => f.params.thread_id), ["t2"]);
+  assert.deepEqual(sent.filter((f) => f.method === "events.unsubscribe").map((f) => f.params.subscription_id), ["s2"]);
+  assert.equal(first, 1);
+  client.close();
+});
+
 test("a lag warning during subscribe retries once from the acknowledged cursor", async () => {
   const daemon = fakeDaemon();
   const { client } = connect(daemon);

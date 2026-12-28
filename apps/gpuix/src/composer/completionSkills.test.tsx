@@ -13,6 +13,8 @@ const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirn
 
 /** `skills.list` answers per (machine, project id); anything else is an unknown project (the "Account … is unavailable" failure). */
 const catalogs = new Map<string, SkillInfo[]>()
+const lookups: Array<{ method: string; params: any }> = []
+let pendingApps: Promise<{ skills: SkillInfo[] }> | undefined
 const listed: Array<{ machine: string | undefined; project_id: string; instance?: string }> = []
 const cleared: string[] = []
 /** `skills.read` calls, answered when the test calls `landRead` (#857). */
@@ -32,7 +34,9 @@ function machineClient(machine: string | undefined) {
     status: 'open',
     clearSkillsCache: () => { cleared.push(machine ?? 'local') },
     call: async (method: string, params: any) => {
+      lookups.push({ method, params })
       if (method === 'skills.list') {
+        if (!params.skills_only && pendingApps) return pendingApps
         listed.push({ machine, project_id: params.project_id, instance: params.instance })
         const skills = catalogs.get(`${machine ?? 'local'}:${params.project_id}`)
         if (!skills) throw new Error(`Account ${params.instance} is unavailable`)
@@ -139,6 +143,41 @@ test('a new chat whose machine chip names another machine lists that machine\'s 
   h.render(<Probe initial="/gri" machine={{ id: 'mac' }} />)
   expect(listed.at(-1)).toEqual({ machine: undefined, project_id: 'row-1', instance: 'default' })
   expect(h.rows()[0]).toContain('Hairline Create')
+  h.root.unmount()
+})
+
+test('a pending @ app lookup cannot hold up $cicd, overwrite its matches or restart discovery per letter', async () => {
+  const h = harness()
+  const view = <Probe initial="@plugin:app" />
+  catalogs.set('local:row-1', [skill('toco-staging-cicd'), { ...skill('cicd-disabled'), enabled: false }])
+  let finish!: (value: { skills: SkillInfo[] }) => void
+  pendingApps = new Promise(resolve => { finish = resolve })
+  lookups.length = 0
+  try {
+    h.render(view)
+    await settle()
+    flushSync(() => api!.setText('$ci'))
+    await settle()
+    flushSync(() => api!.setText('$cicd'))
+    await settle()
+    expect(h.rows()).toHaveLength(1)
+    expect(h.rows()[0]).toContain('Toco Staging Cicd')
+    expect(lookups.filter(x => x.method === 'skills.list').map(x => [x.params.skills_only, x.params.include_other_agents])).toEqual([[false, false], [true, true]])
+    finish({ skills: [] })
+    await settle()
+    expect(h.rows()[0]).toContain('Toco Staging Cicd')
+  } finally {
+    pendingApps = undefined
+    h.root.unmount()
+  }
+})
+
+test('a folder picker lists the directory without searching unrelated sources', async () => {
+  const h = harness()
+  lookups.length = 0
+  h.render(<Probe initial="@folder:docs" />)
+  await settle()
+  expect(lookups.map(x => x.method)).toEqual(['files.list'])
   h.root.unmount()
 })
 

@@ -109,6 +109,83 @@ export function TitleSwap({ text, children }: { text: string; children: ReactNod
   )
 }
 
+/**
+ * Paint-only cross-reveal for Activity View Line 2 (`cue` <-> `project` on hover or focus).
+ * Both layers stay stably mounted so hovering never unmounts a hit-tested child under the
+ * pointer (which would cause GPUI hover-reconciliation flicker). Uses zero blur and pure
+ * GPU `paintTransform` (`opacity` + 3 px vertical glide, collapsing to opacity-only under
+ * Reduce Motion), retargeting smoothly mid-flight.
+ */
+export function SubtitleSwap({
+  showSecondary,
+  primary,
+  secondary,
+}: {
+  showSecondary: boolean
+  primary: ReactNode
+  secondary: ReactNode
+}) {
+  const mounted = useRef(false)
+  const initialRef = useRef(showSecondary)
+  if (showSecondary !== initialRef.current) mounted.current = true
+  const animate = PATCHED_NATIVE && mounted.current
+  const dy = REDUCED_MOTION ? 0 : 3
+  const primaryTransform: PaintTransformProps | undefined = PATCHED_NATIVE
+    ? {
+        initial: false,
+        animate: { opacity: showSecondary ? 0 : 1, translateY: showSecondary ? -dy : 0 },
+        transition: animate ? tween(showSecondary ? 0.11 : 0.16, showSecondary ? EASE.out : EASE.smoothOut) : { duration: 0, ease: [0, 0, 1, 1] },
+        retain: true,
+      }
+    : undefined
+  const secondaryTransform: PaintTransformProps | undefined = PATCHED_NATIVE
+    ? {
+        initial: false,
+        animate: { opacity: showSecondary ? 1 : 0, translateY: showSecondary ? 0 : dy },
+        transition: animate ? tween(showSecondary ? 0.16 : 0.11, showSecondary ? EASE.smoothOut : EASE.out) : { duration: 0, ease: [0, 0, 1, 1] },
+        retain: true,
+      }
+    : undefined
+
+  return (
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', flexGrow: 1, minWidth: 0, height: 18, overflow: 'hidden' }}>
+      <div
+        paintTransform={primaryTransform}
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          ...(!PATCHED_NATIVE ? { opacity: showSecondary ? 0 : 1 } : {}),
+          pointerEvents: 'none',
+        }}
+      >
+        {primary}
+      </div>
+      <div
+        paintTransform={secondaryTransform}
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          ...(!PATCHED_NATIVE ? { opacity: showSecondary ? 1 : 0 } : {}),
+        }}
+      >
+        {secondary}
+      </div>
+    </div>
+  )
+}
+
 /** `lib/kit/marquee.ts`: pixels per second the label travels and the shortest pan. */
 const MARQUEE_SPEED = 28
 const MARQUEE_MIN_MS = 900

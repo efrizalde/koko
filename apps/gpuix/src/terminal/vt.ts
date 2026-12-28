@@ -572,7 +572,7 @@ export class VT {
   private rgb16(color: RGB) { return color.map(v => v.toString(16).padStart(2, '0').repeat(2)).join('/') }
   private requestMode(ansi: boolean) {
     const p = this.params[0]!, prefix = ansi ? '' : '?'
-    const send = (value: number) => this.reply(`\x1b[${prefix}${p};${value}$y`)
+    const send = (value: number) => this.answer(`\x1b[${prefix}${p};${value}$y`)
     const flag = (on: boolean) => send(on ? 1 : 2)
     if (ansi) { if (p === 2) send(4); else if (p === 4) flag(this.insert); else if (p === 12) send(3); else if (p === 20) flag(this.newline); else send(0); return }
     switch (p) {
@@ -604,13 +604,22 @@ export class VT {
   mousePixels = false
   /** Whether the terminal view has keyboard focus (reported when focus reporting turns on). */
   focused = false
+  /** True while retained scrollback is being written back on attach. */
+  private replaying = false
+  /**
+   * Answer a program query (device attributes, cursor position, colours,
+   * mode reports). Replayed scrollback never answers: the program that
+   * asked may be gone, and a stale reply lands as stray input at whatever
+   * runs now. Focus reports are not answers and keep their own path.
+   */
+  private answer(text: string) { if (!this.replaying) this.reply(text) }
   /** xterm's `isCursorInitialized`: the cursor shows once the terminal was focused or switched screens. */
   cursorInitialized = false
   private colorSlot(slot: number, text: string, reportPrefix: string) {
     if (text === '?') {
       const colors = this.colors
       const value = slot === 10 ? this.foregroundOverride ?? colors.foreground : slot === 11 ? this.backgroundOverride ?? colors.background : this.cursorOverride ?? colors.cursor
-      this.reply(`\x1b]${slot};rgb:${this.rgb16(value)}\x1b\\`)
+      this.answer(`\x1b]${slot};rgb:${this.rgb16(value)}\x1b\\`)
       return
     }
     const color = parseColor(text)
@@ -629,7 +638,7 @@ export class VT {
         const index = slots.shift()!, spec = slots.shift()!
         if (!/^\d+$/.test(index) || Number(index) > 255) continue
         const n = Number(index)
-        if (spec === '?') this.reply(`\x1b]4;${n};rgb:${this.rgb16(this.paletteOverrides.get(n) ?? paletteColor(n, this.colors.ansi))}\x1b\\`)
+        if (spec === '?') this.answer(`\x1b]4;${n};rgb:${this.rgb16(this.paletteOverrides.get(n) ?? paletteColor(n, this.colors.ansi))}\x1b\\`)
         else { const color = parseColor(spec); if (color) this.paletteOverrides.set(n, color) }
       }
     } else if (code === 8) {
@@ -722,16 +731,16 @@ export class VT {
       }
       case 'X': { this.restrictCursor(); this.replaceCells(this.row(), this.x, this.x + n, this.erase); break }
       case 'b': this.repeatPreceding(n, joined); break
-      case 'c': if (p0 === 0) this.reply('\x1b[?1;2c'); break
-      case '>c': if (p0 === 0) this.reply('\x1b[>0;276;0c'); break
+      case 'c': if (p0 === 0) this.answer('\x1b[?1;2c'); break
+      case '>c': if (p0 === 0) this.answer('\x1b[>0;276;0c'); break
       case 'd': this.setCursor(this.x, n - 1); break
       case 'e': this.moveCursor(0, n); break
       case 'g': if (p0 === 0) this.buf.tabs[this.x] = false; else if (p0 === 3) this.buf.tabs = []; break
       case 'h': case 'l': for (const mode of params) { if (mode === 4) this.insert = final === 'h'; else if (mode === 20) this.newline = final === 'h' } break
       case '?h': case '?l': for (const mode of params) this.privateMode(mode, final === 'h'); break
       case 'm': this.sgr(); break
-      case 'n': if (p0 === 5) this.reply('\x1b[0n'); else if (p0 === 6) this.reply(`\x1b[${this.y + 1};${this.x + 1}R`); break
-      case '?n': if (p0 === 6) this.reply(`\x1b[?${this.y + 1};${this.x + 1}R`); break
+      case 'n': if (p0 === 5) this.answer('\x1b[0n'); else if (p0 === 6) this.answer(`\x1b[${this.y + 1};${this.x + 1}R`); break
+      case '?n': if (p0 === 6) this.answer(`\x1b[?${this.y + 1};${this.x + 1}R`); break
       case '!p': this.softReset(); break
       case ' q': this.cursorStyle(p0); break
       case 'r': {
@@ -946,7 +955,16 @@ export class VT {
   }
 
   // ---- input ----------------------------------------------------------------------------
-  write(text: string) {
+  write(text: string, replay = false) {
+    const wasReplaying = this.replaying
+    this.replaying = replay
+    try {
+      this.writeInner(text)
+    } finally {
+      this.replaying = wasReplaying
+    }
+  }
+  private writeInner(text: string) {
     for (let i = 0, n = text.length; i < n; i++) {
       let code = text.charCodeAt(i)
       if (code >= 0xd800 && code < 0xdc00 && i + 1 < n) {

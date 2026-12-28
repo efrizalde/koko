@@ -59,8 +59,8 @@ const BRIDGE_URL: &str = "KOKO_MCP_URL";
 const BRIDGE_AUTHORIZATION: &str = "KOKO_MCP_AUTHORIZATION";
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
-const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
-const INSTALL_COMMAND_POWERSHELL: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
+pub(crate) const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+pub(crate) const INSTALL_COMMAND_POWERSHELL: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
 
 /// How to get Antigravity CLI when it is not installed, for this platform.
 fn install_hint() -> String {

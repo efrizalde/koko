@@ -91,7 +91,17 @@ test("search matches titles and previews locally and adds body hits", () => {
 
 test("badges, titles, markdown and retention read plainly", () => {
   assert.equal(model.checklistBadge({ checklist: { done: 3, total: 7 } }), "3/7");
+  assert.equal(model.checklistBadge({ checklist: { done: 7, total: 7 } }), "7/7");
   assert.equal(model.checklistBadge({ checklist: { done: 0, total: 0 } }), "");
+  for (const checklist of [
+    { done: 8, total: 7 },
+    { done: -1, total: 7 },
+    { done: 1.5, total: 7 },
+    { done: 3, total: 7.5 },
+    { done: Number.NaN, total: 7 },
+    { done: 3, total: Number.POSITIVE_INFINITY },
+  ])
+    assert.equal(model.checklistBadge({ checklist }), "");
   assert.equal(model.noteTitle({ title: "  " }), "Untitled");
   assert.equal(model.noteTitle({ title: "", preview: "\n- [ ] Buy milk\nmore" }), "Buy milk");
   assert.equal(model.noteTitle({ title: "", preview: "## Plan for Q4" }), "Plan for Q4");

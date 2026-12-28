@@ -8,7 +8,13 @@ import { StyleSheet, View } from "react-native";
 import type { AccountSummary, Thread, ThreadTargetState } from "../state/protocol";
 import { hasSignIn } from "../../../../packages/koko-client/src/machineAgents";
 import { armedHarnessSwitchLabel, harnessSwitchExecuting, harnessSwitchProgressLabel, pendingNextTurn, pendingNextTurnLabel } from "../../../../packages/koko-client/src/harnessSwitch";
-import { errorText, loadThread, rpc, threadMachine } from "../state/runtime";
+import { findModel } from "../../../../packages/koko-client/src/models";
+import { useMachineAccounts } from "../state/accounts";
+import { useProviders } from "../state/machineProviders";
+import { threadProviderMachine } from "../state/providerSource";
+import { errorText, loadThread, rpc, threadMachine, useThreadConnection } from "../state/runtime";
+import { modelLabel } from "../state/tasksModel";
+import { effortName } from "./SessionMarkers";
 import { MenuButton } from "../ui/ActionMenu";
 import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
@@ -117,14 +123,22 @@ function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: Th
   const { colors } = useTheme();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const harnessSwitch = target.target.provider.kind !== thread.provider.kind;
+  const kind = target.target.provider.kind;
+  const harnessSwitch = kind !== thread.provider.kind;
+  const machine = threadProviderMachine(useThreadConnection(thread.id));
+  const catalog = useProviders(machine).find((provider) => provider.kind === kind)?.models ?? [];
+  const accounts = useMachineAccounts(machine);
   const executing = harnessSwitch && harnessSwitchExecuting(usePendingSends(thread.id));
   return (
     <Panel>
       <View style={{ flexDirection: "row", gap: space.sm, alignItems: "center" }}>
         <Icon name="arrow.triangle.swap" size={16} color={colors.secondary} />
         <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
-          {executing ? harnessSwitchProgressLabel(target.target) : harnessSwitch ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target)}
+          {executing ? harnessSwitchProgressLabel(target.target) : harnessSwitch ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target, {
+            account: (provider) => accounts.find((account) => account.provider.kind === provider.kind && account.provider.instance === provider.instance)?.name ?? "Account unavailable",
+            model: (model) => modelLabel(kind, findModel(catalog, model)?.display_name ?? model),
+            effort: effortName,
+          })}
         </T>
         {executing ? (
           <Busy size="small" color={colors.secondary} accessibilityLabel="Switching harness" />

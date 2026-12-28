@@ -133,9 +133,14 @@ export function isAudioAttachment(name: string, mediaType?: string | null): bool
   return AUDIO_ATTACHMENT_EXTENSIONS.includes(fileExtension(name));
 }
 
-/** A recording's playing time as `1:05` (or `1:02:03` past an hour). */
+/**
+ * A recording's playing time as `1:05` (or `1:02:03` past an hour). A
+ * duration that cannot be read (not a finite number, or below zero, as a
+ * malformed attachment record can carry) reads as `0:00`, never as
+ * `NaN:NaN` or `-1:-1` beside the file name.
+ */
 export function formatDurationMs(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
+  const seconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
   const pad = (n: number) => String(n).padStart(2, "0");
   return seconds >= 3600
     ? `${Math.floor(seconds / 3600)}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`

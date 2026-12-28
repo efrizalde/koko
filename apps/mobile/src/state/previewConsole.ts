@@ -117,13 +117,19 @@ export const PREVIEW_CONSOLE_SCRIPT = `(function () {
       try { return String(v); } catch (x) { return "[unprintable]"; }
     }
   }
+  function cap(s, n) {
+    if (s.length <= n) return s;
+    var cut = s.charCodeAt(n - 1);
+    // Never leave half of a surrogate pair at the cut.
+    return s.slice(0, cut >= 0xd800 && cut <= 0xdbff ? n - 1 : n);
+  }
   function report(level, message, source) {
     try {
       window.ReactNativeWebView.postMessage(JSON.stringify({
         kind: "koko-preview-console",
         level: level,
-        message: String(message).slice(0, 2000),
-        at: String(source || "").slice(0, 512)
+        message: cap(String(message), 2000),
+        at: cap(String(source || ""), 512)
       }));
     } catch (e) {}
   }
@@ -132,7 +138,7 @@ export const PREVIEW_CONSOLE_SCRIPT = `(function () {
     if (typeof f !== "function") return;
     window.console[level] = function () {
       try {
-        report(level, [].map.call(arguments, function (a) { return fmt(a).slice(0, 500); }).join(" "));
+        report(level, [].map.call(arguments, function (a) { return cap(fmt(a), 500); }).join(" "));
       } catch (e) {}
       return f.apply(window.console, arguments);
     };
@@ -146,7 +152,7 @@ export const PREVIEW_CONSOLE_SCRIPT = `(function () {
     if (e.message) report("error", e.message, e.filename ? e.filename + (e.lineno ? ":" + e.lineno : "") : "");
   }, true);
   window.addEventListener("unhandledrejection", function (e) {
-    report("error", "Unhandled rejection: " + fmt(e.reason).slice(0, 500));
+    report("error", "Unhandled rejection: " + cap(fmt(e.reason), 500));
   });
   return true;
 })();`;

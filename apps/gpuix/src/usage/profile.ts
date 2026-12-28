@@ -6,16 +6,26 @@ import { localDay } from './activeHours.ts'
 import { amount } from './activity.ts'
 
 export type Highlight = {
-  /** "Most-worked project". */
+  /** Short category label ("Project", "Agent", "Model"). */
   title: string
+  /** Full accessible label ("Most-worked project", "Top agent", "Top model"). */
+  label: string
   /** The winner's name, or "Unknown project" when unnamed turns lead. */
   value: string
+  /** Raw winning row key (e.g. provider id for ProviderMark and bar color). */
+  winnerKey: string
+  /** Rounded share of turns in the breakdown, 0 to 100. */
+  share: number
+  /** Winner's turns in the breakdown. */
+  turns: number
+  /** Total turns across the breakdown. */
+  totalTurns: number
   /** "42% of 318 turns". */
   detail: string
   key: string
 }
 
-const share = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0)
+const shareOf = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0)
 const turnsText = (n: number) => (n === 1 ? '1 turn' : `${n} turns`)
 
 /** The row with the most turns. Turns are always counted, so "most worked" never depends on token telemetry. */
@@ -29,14 +39,25 @@ export function mostWorked(rows: readonly UsageRow[]): { row: UsageRow; turns: n
 /** One highlight per breakdown: project, agent and model, each by turns. Empty breakdowns are left out. */
 export function highlights(input: { projects: readonly UsageRow[]; providers: readonly UsageRow[]; models: readonly UsageRow[] }, names: { provider: (key: string) => string }): Highlight[] {
   const out: Highlight[] = []
-  const add = (key: string, title: string, rows: readonly UsageRow[], name: (key: string) => string) => {
+  const add = (key: string, title: string, label: string, rows: readonly UsageRow[], name: (key: string) => string) => {
     const top = mostWorked(rows)
     if (!top) return
-    out.push({ key, title, value: name(top.row.key), detail: `${share(top.row.turns, top.turns)}% of ${turnsText(top.turns)}` })
+    const pct = shareOf(top.row.turns, top.turns)
+    out.push({
+      key,
+      title,
+      label,
+      value: name(top.row.key),
+      winnerKey: top.row.key,
+      share: pct,
+      turns: top.row.turns,
+      totalTurns: top.turns,
+      detail: `${pct}% of ${turnsText(top.turns)}`,
+    })
   }
-  add('project', 'Most-worked project', input.projects, (key) => (key === 'unknown' ? 'Unknown project' : key))
-  add('provider', 'Top agent', input.providers, names.provider)
-  add('model', 'Top model', input.models, (key) => (key === '(default)' ? 'Default model' : key === 'unknown' ? 'Unknown model' : key))
+  add('project', 'Project', 'Most-worked project', input.projects, (key) => (key === 'unknown' ? 'Unknown project' : key))
+  add('provider', 'Agent', 'Top agent', input.providers, names.provider)
+  add('model', 'Model', 'Top model', input.models, (key) => (key === '(default)' ? 'Default model' : key === 'unknown' ? 'Unknown model' : key))
   return out
 }
 
@@ -61,6 +82,8 @@ export type Calendar = {
   /** Turns in the calendar's days that reported no usage, plus turns whose day and hour weren't kept. */
   unknownTurns: number
   activeDays: number
+  /** True when at least one day on the grid has only unmeasured turns (drawn as an outline). */
+  hasOutlinedDays: boolean
 }
 
 /** `day_hour` rows (local) folded into local days over the last `weeks` weeks, ending with this week. */
@@ -79,7 +102,7 @@ export function tokenCalendar(dayHourRows: readonly UsageRow[], weeks: number, n
   const today = localDay(now)
   const monday = now.getDate() - ((now.getDay() + 6) % 7) - 7 * (weeks - 1)
   const columns: DayCell[][] = []
-  let maxTokens = 0, tokens = 0, turns = 0, unknownTurns = undated, activeDays = 0
+  let maxTokens = 0, tokens = 0, turns = 0, unknownTurns = undated, activeDays = 0, hasOutlinedDays = false
   for (let w = 0; w < weeks; w++) {
     const column: DayCell[] = []
     for (let d = 0; d < 7; d++) {
@@ -88,6 +111,7 @@ export function tokenCalendar(dayHourRows: readonly UsageRow[], weeks: number, n
       const entry = future ? undefined : byDay.get(day)
       const cell: DayCell = { day, turns: entry?.turns ?? 0, tokens: entry?.tokens ?? 0, unmeasured: entry?.unmeasured ?? 0, future }
       if (cell.turns) activeDays++
+      if (dayUnknown(cell)) hasOutlinedDays = true
       maxTokens = Math.max(maxTokens, cell.tokens)
       tokens += cell.tokens
       turns += cell.turns
@@ -96,10 +120,43 @@ export function tokenCalendar(dayHourRows: readonly UsageRow[], weeks: number, n
     }
     columns.push(column)
   }
-  return { weeks: columns, maxTokens, tokens, turns, unknownTurns, activeDays }
+  return { weeks: columns, maxTokens, tokens, turns, unknownTurns, activeDays, hasOutlinedDays }
 }
 
-/** Fill strength 0–4, GitHub-style. 0 for no turns and for days whose usage is all unknown (drawn as an outline). */
+const defaultMonthLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short' })
+
+/** Short month labels placed above the first week column where each month begins. Skips column 0 when column 1 already opens a new month so adjacent labels never collide. */
+export function calendarMonths(weeks: readonly (readonly DayCell[])[], format: (day: string) => string = defaultMonthLabel): (string | null)[] {
+  const labels: (string | null)[] = []
+  for (let w = 0; w < weeks.length; w++) {
+    const first = weeks[w]?.[0]?.day
+    if (!first) { labels.push(null); continue }
+    const month = first.slice(0, 7)
+    if (w === 0) {
+      const nextMonth = weeks[1]?.[0]?.day.slice(0, 7)
+      labels.push(!nextMonth || nextMonth === month ? format(first) : null)
+    } else {
+      const prevMonth = weeks[w - 1]?.[0]?.day.slice(0, 7)
+      labels.push(month !== prevMonth ? format(first) : null)
+    }
+  }
+  return labels
+}
+
+/** Adaptive week span for the full-width daily heatmap: 52 weeks on desktop, 26 weeks on narrow panes. */
+export const calendarWeeks = (gridWidth: number) => (gridWidth > 0 && gridWidth < 560 ? 26 : 52)
+
+/** Gap between week columns, tightening slightly on narrow or dense grids. */
+export const calendarGap = (gridWidth: number, weeks = 52) => (gridWidth > 0 && gridWidth / Math.max(1, weeks) < 16 ? 2 : 3)
+
+/** Square cell height matching the laid-out width of each week column, clamped for legibility. */
+export function calendarCellSize(gridWidth: number, weeks: number, gap: number): number {
+  if (gridWidth <= 0 || weeks <= 0) return 14
+  const raw = Math.floor((gridWidth - Math.max(0, weeks - 1) * gap) / weeks)
+  return Math.max(10, Math.min(18, raw))
+}
+
+/** Fill strength 0-4, GitHub-style. 0 for no turns and for days whose usage is all unknown (drawn as an outline). */
 export function dayLevel(cell: DayCell, maxTokens: number): 0 | 1 | 2 | 3 | 4 {
   if (!cell.turns || cell.tokens <= 0 || maxTokens <= 0) return 0
   const ratio = Math.sqrt(cell.tokens / maxTokens)
@@ -119,8 +176,8 @@ export function daySummary(cell: DayCell, label: string, tokenLabel: (n: number)
 }
 
 /** The calendar's caption: totals, with unknown turns named instead of folded into the tokens. */
-export function calendarCaption(calendar: Calendar, tokenLabel: (n: number) => string): string {
-  if (!calendar.turns && !calendar.unknownTurns) return 'No turns in the last 26 weeks'
+export function calendarCaption(calendar: Calendar, tokenLabel: (n: number) => string, weeks = calendar.weeks.length || 26): string {
+  if (!calendar.turns && !calendar.unknownTurns) return `No turns in the last ${weeks} weeks`
   const days = calendar.activeDays === 1 ? '1 active day' : `${calendar.activeDays} active days`
   const unknown = calendar.unknownTurns ? ` · ${turnsText(calendar.unknownTurns)} with unknown usage` : ''
   return `${tokenLabel(calendar.tokens)} tokens · ${days}${unknown}`

@@ -78,6 +78,13 @@ test('the reference names the window chords the recorder used to miss', () => {
   // Find in thread is bindable now, not a fixed built-in.
   expect(builtinCollision(parseChord('mod+f')!)).toBeNull()
   expect(chordOwners(parseChord('mod+f')!).commands.map((owner) => owner.command.id)).toEqual(['find-in-thread'])
+  // The zoom trio is bindable now, not fixed built-ins.
+  expect(builtinCollision(parseChord('mod+=')!)).toBeNull()
+  expect(builtinCollision(parseChord('mod+-')!)).toBeNull()
+  expect(builtinCollision(parseChord('mod+0')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+=')!).commands.map((owner) => owner.command.id)).toEqual(['zoom-in'])
+  expect(chordOwners(parseChord('mod+-')!).commands.map((owner) => owner.command.id)).toEqual(['zoom-out'])
+  expect(chordOwners(parseChord('mod+0')!).commands.map((owner) => owner.command.id)).toEqual(['actual-size'])
   expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
   expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
   expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
@@ -252,7 +259,8 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(45)
+  expect(searchCommands('theme').map((command) => command.id)).toEqual(['reset-color-theme'])
+  expect(searchCommands('')).toHaveLength(60)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -500,7 +508,7 @@ test('a shipped effort default yields to an explicit binding on the same chord',
 
 test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   resetAllBindings()
-  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab', 'close-pane', 'split-right', 'split-down'])
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab', 'close-tab', 'close-pane', 'split-right', 'split-down', 'tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5', 'tab-6', 'tab-7', 'tab-8', 'tab-9'])
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
   expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
   expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
@@ -511,6 +519,25 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('close tab ships on mod+w, listed and rebindable, no longer a built-in', () => {
+  resetAllBindings()
+  const close = TAB_COMMANDS.find(command => command.id === 'close-tab')!
+  expect(close.label).toBe('Close tab')
+  expect(close.defaultChord).toBe('mod+w')
+  expect(close.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('close-tab')!)).toBe('mod+w')
+  expect(builtinCollision(parseChord('mod+w')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+w')!).commands.map((owner) => owner.command.id)).toEqual(['close-tab'])
+  expect(searchCommands('close tab').map(command => command.id)).toContain('close-tab')
+  expect(searchCommands('mod+w').map(command => command.id)).toContain('close-tab')
+  setCommandBinding('close-tab', 'alt+w')
+  expect(formatChord(commandChord('close-tab')!)).toBe('alt+w')
+  setCommandBinding('close-tab', null)
+  expect(commandChord('close-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('close-tab')!)).toBe('mod+w')
 })
 
 test('close pane ships on mod+shift+w, listed and rebindable', () => {
@@ -590,6 +617,21 @@ test('open parent thread ships per platform and rebinds like the rest', () => {
     resetAllBindings()
     expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
   } finally { restore(); resetAllBindings() }
+})
+
+test('steer or send and advance ships on mod+enter, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'steer-or-send-and-advance')?.defaultChord)!
+  expect(chord).toEqual({ key: 'enter', mod: true, ctrl: false, alt: false, shift: false })
+  expect(commandChord('steer-or-send-and-advance')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['steer-or-send-and-advance'])
+  expect(searchCommands('steer or send').map((command) => command.id)).toEqual(['steer-or-send-and-advance'])
+  setCommandBinding('steer-or-send-and-advance', 'alt+enter')
+  expect(formatChord(commandChord('steer-or-send-and-advance')!)).toBe('alt+enter')
+  setCommandBinding('steer-or-send-and-advance', null)
+  expect(commandChord('steer-or-send-and-advance')).toBeNull()
+  resetCommandBinding('steer-or-send-and-advance')
+  expect(commandChord('steer-or-send-and-advance')).toEqual(chord)
 })
 
 test('edit newest queued ships on mod+shift+e, rebinds, and unassigns', () => {
@@ -718,4 +760,22 @@ test('space numbers ship per platform, listed and rebindable', () => {
     restoreWin()
     resetAllBindings()
   }
+})
+
+test('tab numbers ship on mod+1 to mod+9, listed and rebindable', () => {
+  resetAllBindings()
+  for (let n = 1; n <= 9; n++) {
+    const command = TAB_COMMANDS.find(entry => entry.id === `tab-${n}`)!
+    expect([command.label, command.defaultChord, command.context]).toEqual([`Tab ${n}`, `mod+${n}`, 'Thread tabs'])
+    expect(formatChord(commandChord(`tab-${n}`)!)).toBe(`mod+${n}`)
+    expect(builtinCollision(parseChord(`mod+${n}`)!)).toBeNull()
+    expect(chordOwners(parseChord(`mod+${n}`)!).commands.map(owner => owner.command.id)).toEqual([`tab-${n}`])
+  }
+  expect(searchCommands('tab 3').map(command => command.id)).toEqual(['tab-3'])
+  setCommandBinding('tab-3', 'alt+3')
+  expect(formatChord(commandChord('tab-3')!)).toBe('alt+3')
+  setCommandBinding('tab-3', null)
+  expect(commandChord('tab-3')).toBeNull()
+  resetCommandBinding('tab-3')
+  expect(formatChord(commandChord('tab-3')!)).toBe('mod+3')
 })

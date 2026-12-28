@@ -422,6 +422,10 @@ export interface MachineSetOptions {
 
 const MAX_PROJECTS_PER_MACHINE = 1000;
 const FAILURE_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 300_000];
+/** A connection must stay live this long before it clears the failure count, so a machine that
+ * opens and drops in a loop keeps backing off instead of retrying at the first delay forever.
+ * Mirrors the socket client's own stable interval in `client.ts`. */
+const STABLE_LIVE_MS = 20_000;
 /**
  * A connect attempt older than this is abandoned when another is asked for: every step of one has its own timeout,
  * so an attempt this old is stuck, and waiting on it would keep the machine offline until the app restarts.
@@ -519,6 +523,8 @@ interface Slot {
   /** Ids of the routes the last attempt looked at. */
   tried?: Set<string>;
   failures: number;
+  /** When the current connection became live (monotonic ms); judged in `goOffline`. */
+  liveSince?: number;
   retryTimer?: unknown;
   /** When `retryTimer` fires (clock ms). */
   retryAt?: number;
@@ -2258,7 +2264,7 @@ export class MachineSet {
   private adopt(slot: Slot, opened: Opened) {
     const previous = slot.inner;
     const previousOwned = slot.owned;
-    const wasLive = LIVE.has(slot.status);
+    const wasLive = LIVE.has(slot.status) && slot.droppedAt === undefined;
     // A connection the app owns may not be open yet: it is listed offline until it opens.
     const live = opened.owned !== false || opened.inner.status === "open";
     slot.offInner?.();
@@ -2270,7 +2276,11 @@ export class MachineSet {
     slot.route = opened.route;
     slot.latencyMs = opened.latencyMs ?? slot.latencyMs;
     slot.error = undefined;
-    slot.failures = 0;
+    // Opening alone does not clear the failure count: `goOffline` clears it only once this
+    // connection has stayed live for STABLE_LIVE_MS, so a flapping machine keeps backing off.
+    // A route swap while live keeps the original stamp; it is the same stable stretch.
+    if (live && !wasLive) slot.liveSince = this.monotonic();
+    if (!live) slot.liveSince = undefined;
     slot.lastSeenAt = this.clock.now();
     slot.owned = opened.owned !== false;
     slot.status = live ? this.liveStatus(slot) : "offline";
@@ -2294,6 +2304,8 @@ export class MachineSet {
     if (slot.inner !== inner || this.disposed) return;
     if (status === "open") {
       this.clock.clearTimeout(slot.graceTimer);
+      // A reopen after a drop starts a new stable stretch; a first open stamps it too.
+      if (slot.droppedAt !== undefined || slot.liveSince === undefined) slot.liveSince = this.monotonic();
       this.clearPhase(slot);
       slot.lastSeenAt = this.clock.now();
       slot.error = undefined;
@@ -2351,6 +2363,10 @@ export class MachineSet {
     // A failed attempt inside the reconnect window does not end the grace early: the phase keeps
     // reading settling/reconnecting until the window runs out. Paused and unpaired are final.
     const phase = this.phaseOf(slot);
+    // Only a connection that stayed live long enough clears the failure count. The stretch
+    // ends at the drop, not after the grace and failover that followed it.
+    if (slot.liveSince !== undefined && (slot.droppedAt ?? this.monotonic()) - slot.liveSince >= STABLE_LIVE_MS) slot.failures = 0;
+    slot.liveSince = undefined;
     const inWindow = status === "offline" && (phase === "settling" || phase === "reconnecting");
     if (!inWindow) this.clearPhase(slot);
     const inner = slot.inner;

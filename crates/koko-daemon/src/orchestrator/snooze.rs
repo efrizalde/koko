@@ -53,6 +53,16 @@ pub(super) fn wakes_snoozed(payload: &EventPayload) -> bool {
     )
 }
 
+/// A deadline picked on a client's clock, moved onto this machine's: shift
+/// it by how far the two clocks disagreed when the client sent it. A preset
+/// keeps its length and a wall-clock pick keeps its wall time, whichever
+/// clock ran ahead. Without the shift, a client behind this machine has its
+/// short presets refused as already past and a client ahead snoozes for
+/// longer than it picked.
+fn rebased_deadline(until: DateTime<Utc>, client_now: DateTime<Utc>, daemon_now: DateTime<Utc>) -> DateTime<Utc> {
+    until.checked_add_signed(daemon_now - client_now).unwrap_or(until)
+}
+
 impl Orchestrator {
     /// Apply a `threads.update` snooze patch. Returns whether the patch carried
     /// one. The caller publishes the thread quietly afterwards.
@@ -61,11 +71,15 @@ impl Orchestrator {
         thread: &Thread,
         snoozed_until: Option<Option<DateTime<Utc>>>,
         snooze_indefinitely: Option<bool>,
+        client_now: Option<DateTime<Utc>>,
     ) -> Result<bool> {
         if snoozed_until.is_none() && snooze_indefinitely.is_none() {
             return Ok(false);
         }
-        let until = snoozed_until.flatten();
+        let until = snoozed_until.flatten().map(|until| match client_now {
+            Some(client_now) => rebased_deadline(until, client_now, Utc::now()),
+            None => until,
+        });
         let indefinite = snooze_indefinitely.unwrap_or(false);
         if until.is_some() && indefinite {
             return Err(anyhow!("Snooze either until a time or indefinitely, not both."));
@@ -108,11 +122,11 @@ impl Orchestrator {
         self.ensure_not_subagent(target_id)?;
         self.ensure_not_inbound(target_id)?;
         if args.wake == Some(true) {
-            self.update_snooze_fields(&target, Some(None), Some(false))?;
+            self.update_snooze_fields(&target, Some(None), Some(false), None)?;
         } else if let Some(until) = args.until {
-            self.update_snooze_fields(&target, Some(Some(until)), None)?;
+            self.update_snooze_fields(&target, Some(Some(until)), None, None)?;
         } else {
-            self.update_snooze_fields(&target, None, Some(true))?;
+            self.update_snooze_fields(&target, None, Some(true), None)?;
         }
         let thread = self.publish_thread_quietly(target_id)?;
         Ok(json!({
@@ -174,6 +188,22 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deadline_from_a_skewed_client_clock_keeps_its_length() {
+        let daemon_now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        // Client two hours behind: its 30 minute preset is already past here.
+        let behind = daemon_now - chrono::Duration::hours(2);
+        let until = behind + chrono::Duration::minutes(30);
+        assert_eq!(rebased_deadline(until, behind, daemon_now), daemon_now + chrono::Duration::minutes(30));
+        // Client three hours ahead: the same preset must not stretch.
+        let ahead = daemon_now + chrono::Duration::hours(3);
+        let until = ahead + chrono::Duration::minutes(30);
+        assert_eq!(rebased_deadline(until, ahead, daemon_now), daemon_now + chrono::Duration::minutes(30));
+        // Clocks agreeing leaves the deadline alone.
+        let until = daemon_now + chrono::Duration::hours(9);
+        assert_eq!(rebased_deadline(until, daemon_now, daemon_now), until);
+    }
 
     #[test]
     fn only_blocking_or_incoming_events_wake_a_snooze() {
