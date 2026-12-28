@@ -123,3 +123,18 @@ test("a vendor URL matches only the project whose origin it is", () => {
   assert.equal(findPromptLinkProject(projects, "Koko")?.id, "p1");
   assert.equal(findPromptLinkProject(projects, "dev/plain")?.id, "p3");
 });
+
+test("the length cap never splits a character in half", () => {
+  // An emoji straddling the 8000 cap: keeping its first half would leave a
+  // lone surrogate in the draft, which cannot even be percent-encoded.
+  const text = `${"a".repeat(7999)}\u{1F600}tail`;
+  assert.equal(parsePromptLink(`koko://prompt?text=${encodeURIComponent(text)}`).text, "a".repeat(7999));
+  assert.equal(parsePromptLink(promptLinkHref({ text })).text, "a".repeat(7999));
+  const id = "01900000-0000-7000-8000-000000000009";
+  assert.equal(parseThreadLink(threadLinkHref("mac-1", id, text)).text, "a".repeat(7999));
+  // The named fields cap the same way, and a character ending exactly at
+  // the cap is kept whole.
+  const model = `${"m".repeat(127)}\u{1F600}`;
+  assert.equal(parsePromptLink(`koko://prompt?text=hi&model=${encodeURIComponent(model)}`).model, "m".repeat(127));
+  assert.equal(parsePromptLink(promptLinkHref({ text: `${"a".repeat(7998)}\u{1F600}` })).text, `${"a".repeat(7998)}\u{1F600}`);
+});
