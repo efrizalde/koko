@@ -1715,6 +1715,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     tags: None,
                     snoozed_until: None,
                     snooze_indefinitely: None,
+                    snooze_client_now: None,
                     move_out_of_older: false,
                     settle: false,
                     interaction_mode: None,

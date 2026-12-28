@@ -3747,7 +3747,7 @@ impl Orchestrator {
         if let Some(tags) = params.tags {
             self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
         }
-        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely)?;
+        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely, params.snooze_client_now)?;
         if let Some(mode) = params.interaction_mode {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
@@ -18136,6 +18136,7 @@ for line in sys.stdin:
                 tags: None,
                 snoozed_until: None,
                 snooze_indefinitely: None,
+                snooze_client_now: None,
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,

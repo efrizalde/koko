@@ -3874,6 +3874,8 @@ export interface ThreadsUpdateParams {
   snoozed_until?: string | null;
   /** Snooze with no deadline (`true`) or clear an indefinite snooze (`false`). */
   snooze_indefinitely?: boolean;
+  /** The client's clock when it computed `snoozed_until`; the daemon shifts the deadline by the clock difference. Absent keeps the deadline as sent. */
+  snooze_client_now?: string;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */

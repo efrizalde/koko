@@ -429,6 +429,7 @@ async fn promoting_a_side_chat_clears_its_marker_for_good() {
             tags: None,
             snoozed_until: None,
             snooze_indefinitely: None,
+            snooze_client_now: None,
             interaction_mode: None,
             promote_side_chat: true,
         })
