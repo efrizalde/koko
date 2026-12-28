@@ -6,11 +6,14 @@ import type { Thread } from "./types.ts";
  * Runs of one prompt share a title, so the list row needs this to tell them
  * apart before one is opened. Archiving a run drops it from the set and
  * renumbers the rest; a lone remaining run and ordinary threads get no label.
+ * A run listed twice counts once, so a duplicated row cannot inflate the set.
  */
 export function comparisonLabels(threads: readonly Thread[]): Map<string, string> {
   const groups = new Map<string, Thread[]>();
+  const seen = new Set<string>();
   for (const thread of threads) {
-    if (!thread.comparison_group_id || thread.status === "archived" || thread.inbound) continue;
+    if (!thread.comparison_group_id || thread.status === "archived" || thread.inbound || seen.has(thread.id)) continue;
+    seen.add(thread.id);
     const group = groups.get(thread.comparison_group_id) ?? [];
     group.push(thread);
     groups.set(thread.comparison_group_id, group);
