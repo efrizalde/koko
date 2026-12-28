@@ -89,6 +89,16 @@ try {
 
   const pressesBefore = log.filter(e => e.type === 'outsidePress').length
   record('the press on the menu (cut out of the page) counts as outside the visual', pressesBefore === 1, log.filter(e => e.type === 'outsidePress'))
+  record('the menu press cannot authorize an answer', !log.some(e => e.type === 'press'))
+
+  // Make the first click in the live visual an answer, before any other interaction can enable Send.
+  await click(win, ...page(270, 158))
+  log = await until('koko.answer.draft from the page', log => messages(log, 'koko-visual-draft').length > 0, 8000)
+  const draft = messages(log, 'koko-visual-draft')[0]
+  const presses = log.filter(e => e.type === 'press' && e.id === draft.id && e.generation === draft.generation)
+  record('the first inline press reaches Koko before the draft', presses.length === 1 && log.indexOf(presses[0]) < log.indexOf(draft))
+  record('visual goes live and drafts an answer (daemon bootstrap.js)', draft.data.value?.choice === 'B' && draft.data.label === 'Option B', draft.data)
+
   await click(win, ...page(80, 158))
   log = await until('the Count click', log => messages(log, 'lab').some(e => e.data.count === 1), 8000)
   record('click forwarded to the page', true)
@@ -121,10 +131,6 @@ try {
   log = await until('the wheel over the scroller', log => messages(log, 'lab').some(e => e.data.scrolled > 0), 5000)
   record('wheel forwarded to the page', true)
 
-  await click(win, ...page(270, 158))
-  log = await until('koko.answer.draft from the page', log => messages(log, 'koko-visual-draft').length > 0, 8000)
-  const draft = messages(log, 'koko-visual-draft')[0].data
-  record('visual goes live and drafts an answer (daemon bootstrap.js)', draft.value?.choice === 'B' && draft.label === 'Option B', draft)
   shot = capture(win, path.join(out, '04-live.png'))
 
   const pressed = log.filter(e => e.type === 'outsidePress').length
