@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   attachmentChipMaxWidth,
+  chipFileName,
   composerHeightCaps,
   composerInputLabel,
   draftPartIcon,
@@ -50,6 +51,33 @@ test("named attachment chips stay inside a narrow phone row", () => {
   assert.equal(attachmentChipMaxWidth(320), 248);
   assert.equal(attachmentChipMaxWidth(430), 300);
   assert.equal(attachmentChipMaxWidth(0), 288);
+});
+
+test("chip file names keep their extension when the stem truncates", () => {
+  assert.deepEqual(chipFileName("quarterly-report-final.pdf"), {
+    stem: "quarterly-report-final",
+    extension: ".pdf",
+  });
+  assert.deepEqual(chipFileName("archive.tar.gz"), {
+    stem: "archive.tar",
+    extension: ".gz",
+  });
+  assert.deepEqual(chipFileName("src/deep/module.test.tsx"), {
+    stem: "src/deep/module.test",
+    extension: ".tsx",
+  });
+  assert.deepEqual(chipFileName("pasted-text-2.txt"), {
+    stem: "pasted-text-2",
+    extension: ".txt",
+  });
+  // No extension to keep: the whole name truncates as one.
+  for (const name of ["README", ".env", "notes.", "folder.name/file", "a.verylongsuffixhere"]) {
+    assert.deepEqual(chipFileName(name), { stem: name, extension: "" }, name);
+  }
+  const composer = read("../src/features/Composer.tsx");
+  assert.match(composer, /<ChipFileName name=\{entry\.meta\.name\}/);
+  assert.match(composer, /<ChipFileName name=\{contextLabel\(part\)\} \/>/);
+  assert.match(composer, /<ChipFileName name=\{paste\.name\} \/>/);
 });
 
 test("folded pastes alone never show the attachment budget", () => {
