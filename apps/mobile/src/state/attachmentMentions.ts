@@ -166,6 +166,30 @@ export function restoreDraftAttachments(
 }
 
 /**
+ * An edited message's attachments join the draft beside whatever is already
+ * drafted, the way its text appends after the current draft instead of
+ * replacing it. Existing entries keep their labels, restored ones avoid
+ * those labels as well as the upload queue's, and an attachment the draft
+ * already holds is not restored a second time.
+ */
+export function mergeRestoredDraftAttachments(
+  existing: readonly DraftAttachment[],
+  parts: readonly ContentPart[],
+  text: string,
+  taken: Iterable<string> = [],
+): DraftAttachment[] {
+  const held = new Set(
+    existing.flatMap((entry) => (entry.part.type === "attachment" ? [entry.part.asset_id] : [])),
+  );
+  const labels = [...taken, ...existing.flatMap((entry) => (entry.label ? [entry.label] : []))];
+  const fresh = parts.filter(
+    (part) => part.type !== "attachment" || !held.has(part.asset_id),
+  );
+  const restored = restoreDraftAttachments(fresh, text, labels);
+  return [...existing, ...restored];
+}
+
+/**
  * Keep the labels a restored pre-upload manifest carried; a missing,
  * malformed or duplicated label is replaced with the next free one, in
  * manifest order, so a label survives the composer (and the app) remounting.
