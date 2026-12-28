@@ -6,8 +6,9 @@ import { randomUUID } from "expo-crypto";
 import { useCallback, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { createPendingStore, noteAgentUpdateWait, settledPending, settleReceipt, withPending, type PendingSend } from "../../../../packages/koko-client/src/pendingSends";
+import { extractPalMentions } from "../../../../packages/koko-client/src/composerTokens";
 import type { Block } from "./transcript";
-import type { UserMessage } from "./protocol";
+import type { ThreadPalMention, UserMessage } from "./protocol";
 import { ConnectionClosedError } from "../../../../packages/koko-client/src/client";
 import { OfflineError } from "../../../../packages/koko-client/src/machines";
 import { queueSend } from "./outbox";
@@ -42,7 +43,7 @@ export function settlePending(threadId: string, blocks: readonly Block[]) {
 // have landed. It stays visibly sending and is resent with the same
 // `message_id` when the link returns, which the daemon dedupes, so
 // send-and-switch never waits for a manual retry and never duplicates.
-const reconciler = new SendReconciler<UserMessage>();
+const reconciler = new SendReconciler<{ message: UserMessage; palMentions?: ThreadPalMention[]; replyToConsultationId?: string | null }>();
 let reconcileRetry: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleReconcileRetry() {
@@ -53,12 +54,22 @@ function scheduleReconcileRetry() {
   }, 15_000);
 }
 
-async function attemptReconcile(send: ReconcilingSend<UserMessage>): Promise<ReconcileOutcome> {
+async function attemptReconcile(
+  send: ReconcilingSend<{ message: UserMessage; palMentions?: ThreadPalMention[]; replyToConsultationId?: string | null }>,
+): Promise<ReconcileOutcome> {
   // Settled another way while waiting (its real block arrived): never resend.
   const pending = pendingSends.pendingFor(send.threadId).find((p) => p.id === send.id);
   if (!pending || pending.state !== "sending") return "delivered";
+  const palMentions = send.message.palMentions ?? extractPalMentions(send.message.message.parts);
+  const replyTo = send.message.replyToConsultationId ?? undefined;
   try {
-    const receipt = await rpc("threads.send", { thread_id: send.threadId, message: send.message, message_id: send.id });
+    const receipt = await rpc("threads.send", {
+      thread_id: send.threadId,
+      message: send.message.message,
+      message_id: send.id,
+      ...(palMentions.length ? { pal_mentions: palMentions } : {}),
+      ...(replyTo ? { reply_to_consultation_id: replyTo } : {}),
+    });
     settleReceipt(pendingSends, send.threadId, send.id, receipt);
     void loadThread(send.threadId).catch(() => {});
     return "delivered";
@@ -67,7 +78,7 @@ async function attemptReconcile(send: ReconcilingSend<UserMessage>): Promise<Rec
     const machine = e instanceof OfflineError ? machineHub().machineOfThread(send.threadId) : undefined;
     if (machine) {
       try {
-        await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id });
+        await queueSend(machine, { thread_id: send.threadId, message: send.message.message, message_id: send.id });
         return "delivered";
       } catch (queueError) {
         e = queueError;
@@ -95,11 +106,24 @@ AppState.addEventListener("change", (next) => {
  * `threads.send` that leaves a failed bubble instead of throwing. Resolves with the receipt, or null when it failed.
  * The one throw: a new send to an away machine whose local queue write failed, so the composer keeps the draft.
  */
-export async function sendWithPending(threadId: string, message: UserMessage, existing?: string) {
+export async function sendWithPending(
+  threadId: string,
+  message: UserMessage,
+  existing?: string,
+  options?: { pal_mentions?: ThreadPalMention[]; reply_to_consultation_id?: string | null },
+) {
   const id = existing ?? randomUUID();
+  const palMentions = options?.pal_mentions ?? extractPalMentions(message.parts);
+  const replyTo = options?.reply_to_consultation_id ?? undefined;
   if (existing) pendingSends.update(threadId, id, { state: "sending", error: undefined, dismissed: false });
   try {
-    const receipt = await rpc("threads.send", { thread_id: threadId, message, message_id: id });
+    const receipt = await rpc("threads.send", {
+      thread_id: threadId,
+      message,
+      message_id: id,
+      ...(palMentions.length ? { pal_mentions: palMentions } : {}),
+      ...(replyTo ? { reply_to_consultation_id: replyTo } : {}),
+    });
     // A first send has no pending entry yet, so only a retry or a queued answer changes anything.
     settleReceipt(pendingSends, threadId, id, receipt);
     void loadThread(threadId).catch(() => {});
@@ -130,7 +154,7 @@ export async function sendWithPending(threadId: string, message: UserMessage, ex
     if (e instanceof ConnectionClosedError) {
       if (!existing) pendingSends.add({ id, threadId, message, at: new Date().toISOString(), delivery: "send", state: "sending" });
       else pendingSends.update(threadId, id, { state: "sending", error: undefined, dismissed: false });
-      reconciler.add({ threadId, id, message });
+      reconciler.add({ threadId, id, message: { message, palMentions: palMentions.length ? palMentions : undefined, replyToConsultationId: replyTo } });
       scheduleReconcileRetry();
       return null;
     }

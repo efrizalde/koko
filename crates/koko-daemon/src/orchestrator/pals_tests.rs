@@ -223,6 +223,8 @@ async fn queued_messages_join_the_running_pal_turn_in_order() {
         message: rows[0].message.clone(),
         message_id: Some(rows[0].id),
         interaction_mode: None,
+        pal_mentions: Vec::new(),
+        reply_to_consultation_id: None,
     };
     assert_eq!(pal.fixture.orchestrator.send_or_queue_for_pal(retry).await.unwrap().turn_id, pal.turn_id);
     assert_eq!(pal.turns_started(), 1);
@@ -364,6 +366,8 @@ async fn sending_to_a_busy_pal_queues_instead_of_refusing() {
         message: UserMessage::text("while you work"),
         message_id: None,
         interaction_mode: None,
+        pal_mentions: Vec::new(),
+        reply_to_consultation_id: None,
     };
     let sent = pal.fixture.orchestrator.send_or_queue_for_pal(params.clone()).await.unwrap();
     assert!(sent.queued);

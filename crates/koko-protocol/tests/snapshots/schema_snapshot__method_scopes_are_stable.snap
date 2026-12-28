@@ -218,6 +218,10 @@ expression: scopes
   - "orchestration:operate"
 - - threads.send
   - "orchestration:operate"
+- - threads.pal.stop
+  - "orchestration:operate"
+- - threads.pal.retry
+  - "orchestration:operate"
 - - threads.steer
   - "orchestration:operate"
 - - threads.workspace_skip

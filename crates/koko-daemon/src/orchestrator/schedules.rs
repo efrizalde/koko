@@ -2378,6 +2378,8 @@ impl Orchestrator {
                 message,
                 message_id: Some(launch.message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await?;
         // A turn began between the check and the send and the prompt queued behind it.

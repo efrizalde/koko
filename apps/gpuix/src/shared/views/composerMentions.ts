@@ -4,14 +4,15 @@
 import type { NoteId, NoteSummary, ProjectId, PullRequest, TaskItem } from "@/protocol"
 import { COMPOSER_TRIGGER_BEFORE, FULLWIDTH_PUNCTUATION } from "../../../../../packages/koko-client/src/composerTokens.ts"
 
-export type MentionKind = "thread" | "note" | "task" | "file" | "folder" | "project" | "model" | "plugin"
+export type MentionKind = "pal" | "thread" | "note" | "task" | "file" | "folder" | "project" | "model" | "plugin"
 export type MentionFilter = "all" | MentionKind
 
 /** Chip order, which is also the order of the sections under All. */
-export const MENTION_KINDS: readonly MentionKind[] = ["thread", "note", "task", "file", "folder", "project", "model", "plugin"]
+export const MENTION_KINDS: readonly MentionKind[] = ["pal", "thread", "note", "task", "file", "folder", "project", "model", "plugin"]
 
 export const MENTION_FILTER_LABEL: Record<MentionFilter, string> = {
   all: "All",
+  pal: "Pals",
   thread: "Threads",
   note: "Notes",
   task: "Tasks",
@@ -27,6 +28,8 @@ export const MENTION_ALL_PER_KIND = 3
 export const MENTION_KIND_LIMIT = 20
 
 const PREFIXES: Record<string, MentionKind> = {
+  pal: "pal",
+  pals: "pal",
   thread: "thread",
   threads: "thread",
   note: "note",

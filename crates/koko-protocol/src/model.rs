@@ -3984,6 +3984,9 @@ pub enum TranscriptEntry {
         /// `default`, including turns recorded before modes existed.
         #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
         interaction_mode: InteractionMode,
+        /// Structured Pal mentions carried by this user message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pal_mentions: Vec<crate::ThreadPalMention>,
     },
     Assistant {
         id: MessageId,
@@ -4245,6 +4248,29 @@ pub enum TranscriptEntry {
         #[serde(default, skip_serializing_if = "is_zero_u32")]
         omitted: u32,
         at: DateTime<Utc>,
+    },
+    /// Inline consultation reply from a Pal tagged in a regular thread.
+    PalConsultation {
+        id: uuid::Uuid,
+        source_message_id: MessageId,
+        turn_id: TurnId,
+        at: DateTime<Utc>,
+        seq: EventSeq,
+        pal_id: crate::PalId,
+        pal_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pal_avatar: Option<crate::PalAvatar>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pal_hue: Option<u16>,
+        lane_thread_id: ThreadId,
+        text: String,
+        status: crate::PalConsultationStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<crate::PalConsultationToolActivity>,
     },
 }
 
@@ -6771,5 +6797,54 @@ mod compaction_settings_tests {
         assert!(wire.get("resets_text").is_none(), "absent text stays off the wire: {wire}");
         let old: UsageLimit = serde_json::from_str(r#"{"name":"5h","used_percent":1.0,"window_minutes":300,"resets_at":null}"#).unwrap();
         assert_eq!(old.resets_text, None, "limits stored before the field still read");
+    }
+
+    #[test]
+    fn transcript_user_pal_mentions_and_consultation_round_trip() {
+        let at = Utc::now();
+        let legacy_user: TranscriptEntry = serde_json::from_value(serde_json::json!({
+            "role": "user",
+            "id": MessageId::from_u128(1),
+            "turn_id": TurnId::from_u128(2),
+            "seq": 3,
+            "message": UserMessage::text("hi"),
+            "at": at,
+        }))
+        .unwrap();
+        assert!(matches!(&legacy_user, TranscriptEntry::User { pal_mentions, .. } if pal_mentions.is_empty()));
+        assert!(serde_json::to_value(&legacy_user).unwrap().get("pal_mentions").is_none());
+
+        let consultation = TranscriptEntry::PalConsultation {
+            id: uuid::Uuid::from_u128(10),
+            source_message_id: MessageId::from_u128(1),
+            turn_id: TurnId::from_u128(2),
+            at,
+            seq: 4,
+            pal_id: uuid::Uuid::from_u128(20),
+            pal_name: "Riri".into(),
+            pal_avatar: Some(crate::PalAvatar::Emoji { emoji: "🦊".into() }),
+            pal_hue: Some(42),
+            lane_thread_id: ThreadId::from_u128(30),
+            text: "All set".into(),
+            status: crate::PalConsultationStatus::Completed,
+            error: None,
+            duration_ms: Some(250),
+            tools: vec![crate::PalConsultationToolActivity {
+                id: "t1".into(),
+                name: "grep".into(),
+                summary: "found 2 hits".into(),
+                completed: true,
+                is_error: false,
+            }],
+        };
+        let wire = serde_json::to_value(&consultation).unwrap();
+        assert_eq!(wire["role"], "pal_consultation");
+        assert!(wire.get("error").is_none());
+        let restored: TranscriptEntry = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            restored,
+            TranscriptEntry::PalConsultation { status: crate::PalConsultationStatus::Completed, ref text, ref tools, .. }
+                if text == "All set" && tools.len() == 1
+        ));
     }
 }

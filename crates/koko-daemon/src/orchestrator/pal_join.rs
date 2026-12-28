@@ -217,7 +217,7 @@ impl Orchestrator {
         match self.send_client_message(params).await {
             Err(error) if error.downcast_ref::<ThreadBusy>().is_some() => {
                 self.enqueue(methods::QueuedMessage { id, thread_id, message, paused: false })?;
-                Ok(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: id, queued: true })
+                Ok(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: id, queued: true, pal_consultation_ids: Vec::new() })
             }
             result => result,
         }

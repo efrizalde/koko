@@ -111,6 +111,11 @@ pub mod features {
     /// persistent per-thread goal the daemon supplies on every turn.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
+    /// `threads.pal.*`, `ThreadsSendParams.pal_mentions`, and the
+    /// `pal_mention_sent` / `pal_consultation_*` events: tag Pals in regular
+    /// threads for inline consultations. A daemon feature, not a network one,
+    /// so it is not part of [`ALL`].
+    pub const THREAD_PAL_MENTIONS_V1: &str = "threads.pal_mentions.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

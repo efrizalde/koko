@@ -24,6 +24,15 @@ use crate::model::{ProviderInstance, ThreadId};
 
 pub type PalId = uuid::Uuid;
 
+/// Prefix used in composer mention links/paths for tagging a Pal in a regular thread.
+pub const PAL_MENTION_PREFIX: &str = "koko://pal/";
+
+/// Parse a Pal mention URI (`koko://pal/<uuid>`) into its [`PalId`].
+pub fn parse_pal_mention_path(path: &str) -> Option<PalId> {
+    let id = path.strip_prefix(PAL_MENTION_PREFIX)?;
+    uuid::Uuid::parse_str(id).ok()
+}
+
 /// Notification sent to every orchestration reader after a Pal changed, was
 /// created or was deleted. Clients re-read `pals.list`.
 pub const PALS_CHANGED_NOTIFICATION: &str = "pals.changed";
@@ -184,6 +193,11 @@ pub struct Pal {
     /// Clients leave it out of the Pal's marks: a night's review is not news for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_thread_id: Option<ThreadId>,
+    /// Consultation lane threads created when this Pal is tagged in regular threads.
+    /// Also listed in `thread_ids` (so ordinary sidebars hide them), but excluded from
+    /// the Pal's personal conversation history and marks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consultation_thread_ids: Vec<ThreadId>,
     /// The Pal's folder on its home machine.
     pub home_dir: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -910,4 +924,145 @@ pub enum HeartbeatAction {
     Dismiss { id: uuid::Uuid },
     Later { id: uuid::Uuid },
     Run,
+}
+
+// ---- thread Pal mentions and inline consultations ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPalMention {
+    pub pal_id: PalId,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalConsultationStatus {
+    #[default]
+    Running,
+    Completed,
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalConsultationToolActivity {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPalStopParams {
+    pub thread_id: ThreadId,
+    /// Stop one active consultation, or omit to stop all active consultations on this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consultation_id: Option<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPalStopResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_ids: Vec<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPalRetryParams {
+    pub thread_id: ThreadId,
+    pub consultation_id: uuid::Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPalRetryResult {
+    pub consultation_id: uuid::Uuid,
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn parse_pal_mention_path_validates_prefix_and_uuid() {
+        let id = uuid::Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0042);
+        assert_eq!(parse_pal_mention_path(&format!("{PAL_MENTION_PREFIX}{id}")), Some(id));
+        assert_eq!(parse_pal_mention_path(&format!("koko://pal/{id}")), Some(id));
+        assert_eq!(parse_pal_mention_path(&format!("koko://pal/{id}/")), None);
+        assert_eq!(parse_pal_mention_path("koko://pal/not-a-uuid"), None);
+        assert_eq!(parse_pal_mention_path("koko://pal/"), None);
+        assert_eq!(parse_pal_mention_path(&format!("https://pal/{id}")), None);
+        assert_eq!(parse_pal_mention_path(&id.to_string()), None);
+    }
+
+    #[test]
+    fn pal_consultation_types_round_trip_and_default() {
+        let mention = ThreadPalMention { pal_id: uuid::Uuid::from_u128(1), display_name: "Riri".into() };
+        let wire = serde_json::to_value(&mention).unwrap();
+        assert_eq!(serde_json::from_value::<ThreadPalMention>(wire).unwrap(), mention);
+
+        for (status, expected) in [
+            (PalConsultationStatus::Running, "running"),
+            (PalConsultationStatus::Completed, "completed"),
+            (PalConsultationStatus::Stopped, "stopped"),
+            (PalConsultationStatus::Failed, "failed"),
+        ] {
+            let wire = serde_json::to_value(status).unwrap();
+            assert_eq!(wire, serde_json::json!(expected));
+            assert_eq!(serde_json::from_value::<PalConsultationStatus>(wire).unwrap(), status);
+        }
+        assert_eq!(PalConsultationStatus::default(), PalConsultationStatus::Running);
+
+        let tool: PalConsultationToolActivity =
+            serde_json::from_value(serde_json::json!({ "id": "t1", "name": "read", "summary": "README.md" })).unwrap();
+        assert!(!tool.completed);
+        assert!(!tool.is_error);
+
+        let stop_all: ThreadsPalStopParams = serde_json::from_value(serde_json::json!({ "thread_id": ThreadId::nil() })).unwrap();
+        assert_eq!(stop_all.consultation_id, None);
+        assert!(serde_json::to_value(&stop_all).unwrap().get("consultation_id").is_none());
+
+        let stop_result = ThreadsPalStopResult { stopped_ids: Vec::new() };
+        assert!(serde_json::to_value(&stop_result).unwrap().get("stopped_ids").is_none());
+
+        let retry = ThreadsPalRetryParams { thread_id: ThreadId::nil(), consultation_id: uuid::Uuid::from_u128(7) };
+        assert_eq!(serde_json::from_value::<ThreadsPalRetryParams>(serde_json::to_value(&retry).unwrap()).unwrap(), retry);
+
+        let retry_result = ThreadsPalRetryResult { consultation_id: uuid::Uuid::from_u128(8) };
+        assert_eq!(serde_json::from_value::<ThreadsPalRetryResult>(serde_json::to_value(&retry_result).unwrap()).unwrap(), retry_result);
+    }
+
+    #[test]
+    fn pal_consultation_thread_ids_defaults_empty_and_omits_when_empty() {
+        let mut pal = Pal {
+            id: uuid::Uuid::from_u128(1),
+            heartbeat: None,
+            profile: PalProfile::default(),
+            version: 1,
+            status: PalStatus::Active,
+            built_in: false,
+            hidden: false,
+            pinned: false,
+            canonical_thread_id: None,
+            thread_ids: Vec::new(),
+            review_thread_id: None,
+            consultation_thread_ids: Vec::new(),
+            home_dir: "/tmp/pal".into(),
+            attention: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_activity_at: None,
+        };
+        let wire = serde_json::to_value(&pal).unwrap();
+        assert!(wire.get("consultation_thread_ids").is_none());
+        let restored: Pal = serde_json::from_value(wire).unwrap();
+        assert!(restored.consultation_thread_ids.is_empty());
+
+        let lane = ThreadId::from_u128(99);
+        pal.consultation_thread_ids.push(lane);
+        let wire = serde_json::to_value(&pal).unwrap();
+        assert_eq!(wire["consultation_thread_ids"], serde_json::json!([lane]));
+        assert_eq!(serde_json::from_value::<Pal>(wire).unwrap().consultation_thread_ids, vec![lane]);
+    }
 }

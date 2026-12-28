@@ -120,6 +120,7 @@ mod spaces;
 mod subagent_messaging;
 pub(crate) mod subagents;
 mod tasks;
+mod thread_pals;
 mod thread_rename;
 mod titles;
 mod tool_loop;
@@ -459,6 +460,9 @@ impl Orchestrator {
             if (!restrictions.allowed_tools.is_empty() && !restrictions.allowed_tools.iter().any(|allowed| allowed == name))
                 || restrictions.denied_tools.iter().any(|denied| denied == name)
             {
+                if self.is_thread_consultation_lane(thread_id) {
+                    return Err(anyhow!("This tool is unavailable during a read-only Pal consultation."));
+                }
                 return Err(anyhow!(
                     "This tool is unavailable to a project Coordinator. Delegate the task to a child with koko_agent_delegate."
                 ));
@@ -492,6 +496,7 @@ impl Orchestrator {
             let live = live.clone();
             // Defense in depth for forwarded and direct calls that reach
             // dispatch without the entry gate above.
+            self.refuse_consultation_tool(thread, name)?;
             self.refuse_plan_app_tool(thread, turn_id, name, &arguments)?;
             if matches!(name, "koko_html_preview" | "koko_html_publish") {
                 anyhow::ensure!(serde_json::to_vec(&arguments)?.len() <= 768 * 1024, "HTML tool arguments exceed 768 KiB.");
@@ -828,6 +833,8 @@ struct Inner {
     pals: crate::pals::PalService,
     /// Serializes creating a Pal's canonical conversation.
     pal_opens: Mutex<()>,
+    /// Active consultations and per-`(parent_thread_id, pal_id)` queue locks for tagged Pals.
+    thread_pals: thread_pals::ThreadPalRuntime,
     /// Note changes, forwarded to clients as `notes.changed`.
     notes_changed: tokio::sync::broadcast::Sender<methods::NotesChangedNotification>,
     /// Task changes, forwarded to clients as `tasks.items.changed`.
@@ -2098,6 +2105,7 @@ impl Orchestrator {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 pals,
                 pal_opens: Mutex::new(()),
+                thread_pals: Default::default(),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
                 tasks_changed: tokio::sync::broadcast::channel(1024).0,
                 projects_changed: tokio::sync::broadcast::channel(64).0,
@@ -2539,6 +2547,7 @@ impl Orchestrator {
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
         self.rotation_recover_after_restart().await?;
+        self.thread_pals_recover_after_restart()?;
         self.checkpoint_open_work(&damaged)?;
         Ok(())
     }
@@ -3863,6 +3872,10 @@ impl Orchestrator {
     }
 
     pub async fn send_client_message(&self, params: methods::ThreadsSendParams) -> Result<methods::ThreadsSendResult> {
+        let mentions = thread_pals::extract_pal_mentions(&params);
+        if !mentions.is_empty() && self.pals().link_of(params.thread_id).is_none() {
+            return self.send_thread_pal_mentions(params, mentions).await;
+        }
         let retryable = params.message_id.is_some();
         let message_id = params.message_id.unwrap_or_else(Uuid::now_v7);
         // An account that is not usable on this machine fails before anything starts, naming one to use instead. A
@@ -3884,7 +3897,7 @@ impl Orchestrator {
         self.ensure_attachments_here(&params.message)?;
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
-        Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued })
+        Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued, pal_consultation_ids: Vec::new() })
     }
 
     /// Returns the turn the message started (nil when it was queued) and how it was taken.
@@ -4739,11 +4752,20 @@ impl Orchestrator {
     /// previous one already finished, or queue it for `drain_queues` while busy.
     async fn fallback_steer_to_followup(&self, message: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
         match self.send_with_id(message.thread_id, message.id, message.message.clone(), false, true, None).await {
-            Ok((turn_id, message_id, Admission::Queued)) => Ok(methods::ThreadsSendResult { turn_id, message_id, queued: true }),
-            Ok((turn_id, message_id, _)) => Ok(methods::ThreadsSendResult { turn_id, message_id, queued: false }),
+            Ok((turn_id, message_id, Admission::Queued)) => {
+                Ok(methods::ThreadsSendResult { turn_id, message_id, queued: true, pal_consultation_ids: Vec::new() })
+            }
+            Ok((turn_id, message_id, _)) => {
+                Ok(methods::ThreadsSendResult { turn_id, message_id, queued: false, pal_consultation_ids: Vec::new() })
+            }
             Err(error) if error.downcast_ref::<ThreadBusy>().is_some() => {
                 self.enqueue(message.clone())?;
-                Ok(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: message.id, queued: true })
+                Ok(methods::ThreadsSendResult {
+                    turn_id: Uuid::nil(),
+                    message_id: message.id,
+                    queued: true,
+                    pal_consultation_ids: Vec::new(),
+                })
             }
             Err(error) => Err(error),
         }
@@ -4768,7 +4790,12 @@ impl Orchestrator {
                 {
                     return Err(anyhow!("Message id already belongs to another request."));
                 }
-                return Ok(Some(methods::ThreadsSendResult { turn_id, message_id: params.id, queued: false }));
+                return Ok(Some(methods::ThreadsSendResult {
+                    turn_id,
+                    message_id: params.id,
+                    queued: false,
+                    pal_consultation_ids: Vec::new(),
+                }));
             }
             if let Some(waiting) = self.inner.store.queue_receipt(params.id)? {
                 if waiting.thread_id != params.thread_id
@@ -4777,12 +4804,22 @@ impl Orchestrator {
                     return Err(anyhow!("Message id already belongs to another request."));
                 }
                 if source != SteerSource::Queue && self.inner.store.queue_is_pending(params.id)? {
-                    return Ok(Some(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: params.id, queued: true }));
+                    return Ok(Some(methods::ThreadsSendResult {
+                        turn_id: Uuid::nil(),
+                        message_id: params.id,
+                        queued: true,
+                        pal_consultation_ids: Vec::new(),
+                    }));
                 }
                 if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.id)?
                     && thread == params.thread_id
                 {
-                    return Ok(Some(methods::ThreadsSendResult { turn_id, message_id: params.id, queued: false }));
+                    return Ok(Some(methods::ThreadsSendResult {
+                        turn_id,
+                        message_id: params.id,
+                        queued: false,
+                        pal_consultation_ids: Vec::new(),
+                    }));
                 }
             }
             Ok(None)
@@ -4900,6 +4937,8 @@ impl Orchestrator {
                     message: params.message,
                     message_id: Some(params.id),
                     interaction_mode: None,
+                    pal_mentions: Vec::new(),
+                    reply_to_consultation_id: None,
                 })
                 .await;
         }
@@ -4941,6 +4980,14 @@ impl Orchestrator {
             live.touch();
             let active_id = active.id;
             let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+            let pal_context = self.pending_pal_context_for_primary(thread.id).unwrap_or_else(|error| {
+                tracing::warn!(thread_id = %thread.id, %error, "could not read Pal consultation context");
+                None
+            });
+            let provider_message = match &pal_context {
+                Some((context, _)) => lead::with_brief_update(&provider_message, context),
+                None => provider_message,
+            };
             // The turn waits for its login to refresh (`expired_login.rs`): real input arriving now is
             // held and sent in place of the synthetic continuation, never into the expired login.
             if let Some(wait) = turn.as_mut().and_then(|turn| turn.login_recovery.as_mut()) {
@@ -4952,7 +4999,15 @@ impl Orchestrator {
                     Some(active_id),
                     EventPayload::MessageSteered { message_id: params.id, message: params.message },
                 )?;
-                return Ok(methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false });
+                if let Some((_, max_seq)) = pal_context {
+                    self.mark_pal_context_seen_by_primary(thread.id, max_seq);
+                }
+                return Ok(methods::ThreadsSendResult {
+                    turn_id: active_id,
+                    message_id: params.id,
+                    queued: false,
+                    pal_consultation_ids: Vec::new(),
+                });
             }
             let steer_id = params.id.to_string();
             let steer = live.session.steer(&steer_id, &provider_message);
@@ -4964,12 +5019,20 @@ impl Orchestrator {
             };
             match answer {
                 Ok(()) => {
+                    if let Some((_, max_seq)) = pal_context {
+                        self.mark_pal_context_seen_by_primary(thread.id, max_seq);
+                    }
                     self.emit(
                         params.thread_id,
                         Some(active_id),
                         EventPayload::MessageSteered { message_id: params.id, message: params.message },
                     )?;
-                    return Ok(methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false });
+                    return Ok(methods::ThreadsSendResult {
+                        turn_id: active_id,
+                        message_id: params.id,
+                        queued: false,
+                        pal_consultation_ids: Vec::new(),
+                    });
                 }
                 Err(koko_drivers::DriverError::SteerFallback) if source == SteerSource::Client => {
                     drop(turn);
@@ -5006,6 +5069,14 @@ impl Orchestrator {
             active.id
         };
         let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+        let pal_context = self.pending_pal_context_for_primary(thread.id).unwrap_or_else(|error| {
+            tracing::warn!(thread_id = %thread.id, %error, "could not read Pal consultation context");
+            None
+        });
+        let provider_message = match &pal_context {
+            Some((context, _)) => lead::with_brief_update(&provider_message, context),
+            None => provider_message,
+        };
         // Delivery re-checks a named steer before handing it to the provider:
         // the turn may have ended (and another begun) while the provider
         // message was being built, and nothing is recorded yet.
@@ -5026,9 +5097,13 @@ impl Orchestrator {
                 state: PendingSteerState::Submitting,
             },
         );
-        let delivered_result = methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false };
+        let delivered_result =
+            methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false, pal_consultation_ids: Vec::new() };
         match live.session.steer(&steer_id, &provider_message).await {
             Ok(()) => {
+                if let Some((_, max_seq)) = pal_context {
+                    self.mark_pal_context_seen_by_primary(thread.id, max_seq);
+                }
                 if live.session.take_pending_steer(&steer_id) {
                     let mut pending = live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner());
                     match pending.get_mut(&params.id).map(|entry| entry.state) {
@@ -5039,6 +5114,7 @@ impl Orchestrator {
                                 turn_id: if queued { Uuid::nil() } else { active_id },
                                 message_id: params.id,
                                 queued,
+                                pal_consultation_ids: Vec::new(),
                             })
                         }
                         Some(PendingSteerState::Submitting | PendingSteerState::Pending) => {
@@ -5086,6 +5162,7 @@ impl Orchestrator {
                                 turn_id: if queued { Uuid::nil() } else { active_id },
                                 message_id: params.id,
                                 queued,
+                                pal_consultation_ids: Vec::new(),
                             })
                         }
                         None => self.drained_steer_result(&params, receipt),
@@ -5170,7 +5247,12 @@ impl Orchestrator {
         {
             return Err(anyhow!("Message id already belongs to another request."));
         }
-        Ok(Some(methods::ThreadsSendResult { turn_id: entry.turn_id, message_id: params.id, queued: false }))
+        Ok(Some(methods::ThreadsSendResult {
+            turn_id: entry.turn_id,
+            message_id: params.id,
+            queued: false,
+            pal_consultation_ids: Vec::new(),
+        }))
     }
 
     fn settle_pending_steer(
@@ -5800,6 +5882,17 @@ impl Orchestrator {
                         Some(instruction) => lead::with_brief_update(&provider_message, instruction),
                         None => provider_message,
                     };
+                    // Replies from Pals the user consulted in this regular thread
+                    // since the primary agent's last turn ride once in front of
+                    // the provider copy as attributed conversation context.
+                    let pal_context = self.pending_pal_context_for_primary(thread.id).unwrap_or_else(|error| {
+                        tracing::warn!(thread_id = %thread.id, %error, "could not read Pal consultation context");
+                        None
+                    });
+                    let provider_message = match &pal_context {
+                        Some((context, _)) => lead::with_brief_update(&provider_message, context),
+                        None => provider_message,
+                    };
                     let updates: Vec<&str> = [
                         identity_update.as_deref(),
                         brief_update.as_ref().map(|(_, text)| text.as_str()),
@@ -5875,6 +5968,9 @@ impl Orchestrator {
                             && let Err(error) = self.handoff_correction_seen(thread.id, seq)
                         {
                             tracing::warn!(thread_id = %thread.id, %error, "could not record the handoff correction");
+                        }
+                        if let Some((_, max_seq)) = pal_context {
+                            self.mark_pal_context_seen_by_primary(thread.id, max_seq);
                         }
                     }
                     sent
@@ -11091,6 +11187,8 @@ mod tests {
                 message: UserMessage::text("during the drain"),
                 message_id: Some(message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
         };
         let error = send().await.unwrap_err();
@@ -11201,6 +11299,8 @@ mod tests {
                 message: image_message(),
                 message_id: Some(message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await
             .unwrap_err();
@@ -11250,6 +11350,8 @@ mod tests {
                 message: image_message(),
                 message_id: Some(message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
         };
         send().await.unwrap();
@@ -11326,6 +11428,8 @@ mod tests {
                 message: audio_message(),
                 message_id: Some(Uuid::now_v7()),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await
             .unwrap_err();
@@ -12198,6 +12302,8 @@ mod tests {
                     message: UserMessage::text("after the update"),
                     message_id: Some(message_id),
                     interaction_mode: None,
+                    pal_mentions: Vec::new(),
+                    reply_to_consultation_id: None,
                 })
                 .await
         });
@@ -12223,6 +12329,8 @@ mod tests {
             message: UserMessage::text("do not launch"),
             message_id: Some(message_id),
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         };
         let mut gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
         let orchestrator = fixture.orchestrator.clone();
@@ -12262,6 +12370,8 @@ mod tests {
             message: UserMessage::text("still updating"),
             message_id: Some(message_id),
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         };
         fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
@@ -16547,6 +16657,8 @@ mod tests {
                 message: UserMessage::text("follow-up"),
                 message_id: Some(Uuid::now_v7()),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await
             .unwrap();
@@ -18911,6 +19023,7 @@ for line in sys.stdin:
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
     include!("orchestrator/pal_groups_tests.rs");
+    include!("orchestrator/thread_pals_tests.rs");
     include!("orchestrator/pal_learning_tests.rs");
     include!("orchestrator/pal_transfer_tests.rs");
     include!("orchestrator/pal_channels_tests.rs");

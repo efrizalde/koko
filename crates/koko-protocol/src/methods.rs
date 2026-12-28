@@ -3081,6 +3081,12 @@ pub struct ThreadsSendParams {
     /// persisted mode without changing it. Absent uses the thread's mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_mode: Option<crate::InteractionMode>,
+    /// Structured Pal mentions for consulting Pals in a regular thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pal_mentions: Vec<crate::ThreadPalMention>,
+    /// Optional consultation this message is replying to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_consultation_id: Option<uuid::Uuid>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsSendResult {
@@ -3092,8 +3098,19 @@ pub struct ThreadsSendResult {
     /// itself; a retry with the same `message_id` returns this result again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued: bool,
+    /// Consultation ids dispatched when the message tagged Pals in a regular thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pal_consultation_ids: Vec<uuid::Uuid>,
 }
 method!(ThreadsSend, "threads.send", Some(Scope::OrchestrationOperate), ThreadsSendParams, ThreadsSendResult);
+method!(ThreadsPalStop, "threads.pal.stop", Some(Scope::OrchestrationOperate), crate::ThreadsPalStopParams, crate::ThreadsPalStopResult);
+method!(
+    ThreadsPalRetry,
+    "threads.pal.retry",
+    Some(Scope::OrchestrationOperate),
+    crate::ThreadsPalRetryParams,
+    crate::ThreadsPalRetryResult
+);
 
 /// A user-owned notepad, separate from the agent's conversation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -9606,6 +9623,8 @@ registry!(
     ThreadsArchivePreview,
     ThreadsUnarchive,
     ThreadsSend,
+    ThreadsPalStop,
+    ThreadsPalRetry,
     ThreadsSteer,
     ThreadsWorkspaceSkip,
     SubagentsSend,
@@ -10061,5 +10080,46 @@ mod usage_unreadable_tests {
         .unwrap();
         assert_eq!(snapshot.unreadable_turns, 0);
         assert_eq!(snapshot.detailed.len(), 1);
+    }
+
+    #[test]
+    fn threads_send_and_pal_methods_are_backward_compatible_and_registered() {
+        let legacy_params: ThreadsSendParams = serde_json::from_value(serde_json::json!({
+            "thread_id": ThreadId::nil(),
+            "message": UserMessage::text("hello"),
+        }))
+        .unwrap();
+        assert!(legacy_params.pal_mentions.is_empty());
+        assert_eq!(legacy_params.reply_to_consultation_id, None);
+        let wire = serde_json::to_value(&legacy_params).unwrap();
+        assert!(wire.get("pal_mentions").is_none());
+        assert!(wire.get("reply_to_consultation_id").is_none());
+
+        let legacy_result: ThreadsSendResult = serde_json::from_value(serde_json::json!({
+            "turn_id": TurnId::nil(),
+            "message_id": MessageId::nil(),
+        }))
+        .unwrap();
+        assert!(legacy_result.pal_consultation_ids.is_empty());
+        assert!(serde_json::to_value(&legacy_result).unwrap().get("pal_consultation_ids").is_none());
+
+        let mention = crate::ThreadPalMention { pal_id: uuid::Uuid::from_u128(11), display_name: "Mochi".into() };
+        let with_mention = ThreadsSendParams {
+            thread_id: ThreadId::from_u128(1),
+            message: UserMessage::text("@Mochi check"),
+            message_id: Some(MessageId::from_u128(2)),
+            interaction_mode: None,
+            pal_mentions: vec![mention.clone()],
+            reply_to_consultation_id: Some(uuid::Uuid::from_u128(3)),
+        };
+        let restored: ThreadsSendParams = serde_json::from_value(serde_json::to_value(&with_mention).unwrap()).unwrap();
+        assert_eq!(restored.pal_mentions, vec![mention]);
+        assert_eq!(restored.reply_to_consultation_id, Some(uuid::Uuid::from_u128(3)));
+
+        let names: Vec<&str> = METHODS.iter().map(|info| info.name).collect();
+        assert!(names.contains(&"threads.pal.stop"));
+        assert!(names.contains(&"threads.pal.retry"));
+        assert_eq!(METHODS.iter().find(|info| info.name == "threads.pal.stop").unwrap().scope, Some(Scope::OrchestrationOperate));
+        assert_eq!(METHODS.iter().find(|info| info.name == "threads.pal.retry").unwrap().scope, Some(Scope::OrchestrationOperate));
     }
 }

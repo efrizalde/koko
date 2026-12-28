@@ -301,8 +301,16 @@ impl Orchestrator {
     }
 
     /// Bridge-tool and built-in restrictions for a session of `thread`: a
-    /// Coordinator is held to its read-only set; every other thread is unrestricted.
+    /// Coordinator is held to its read-only set, a Pal thread consultation lane
+    /// blocks delegation/messaging/scheduling tools, and every other thread is
+    /// unrestricted.
     pub(super) fn native_tool_restrictions(&self, thread: &Thread) -> Result<NativeToolRestrictions> {
+        if self.pals().link_of(thread.id).is_some_and(|(_, role)| role == crate::pals::LinkRole::ThreadConsultation) {
+            return Ok(NativeToolRestrictions {
+                denied_tools: vec!["koko_agent_delegate".into(), "koko_thread_send".into(), "koko_schedule_propose".into()],
+                ..NativeToolRestrictions::default()
+            });
+        }
         if thread.coordinator_project_id.is_none() {
             return Ok(NativeToolRestrictions::default());
         }

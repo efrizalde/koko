@@ -19,6 +19,7 @@ import {
   type RpcResponse,
   type SubscriptionId,
   type ThreadEvent,
+  type ThreadId,
   type ThreadsGetResult,
   type Problem,
   type Settings,
@@ -420,6 +421,22 @@ export class KokoClient {
   /** Forget every cached `skills.list`: a skill was added on this machine (a copy from another one landed). */
   clearSkillsCache(): void {
     this.skills.clear();
+  }
+
+  /** Stop one active Pal consultation on a thread, or all active consultations when omitted. */
+  stopPalConsultation(threadId: ThreadId, consultationId?: string): Promise<ResultOf<"threads.pal.stop">> {
+    return this.call("threads.pal.stop", {
+      thread_id: threadId,
+      ...(consultationId !== undefined ? { consultation_id: consultationId } : {}),
+    });
+  }
+
+  /** Retry a stopped or failed Pal consultation on a thread. */
+  retryPalConsultation(threadId: ThreadId, consultationId: string): Promise<ResultOf<"threads.pal.retry">> {
+    return this.call("threads.pal.retry", {
+      thread_id: threadId,
+      consultation_id: consultationId,
+    });
   }
 
   /**

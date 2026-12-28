@@ -233,6 +233,7 @@ impl Orchestrator {
             self.messaging_queue_removed(thread_id, queued.id);
             self.schedule_queued_removed(thread_id, queued.id);
         }
+        self.cleanup_thread_pal_consultations(thread_id).await;
         self.archive_thread_for_cleanup(thread_id).await?;
         self.inner.store.thread_delete(thread_id)?;
         if let Some(thread) = thread
