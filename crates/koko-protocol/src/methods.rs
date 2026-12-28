@@ -7662,6 +7662,9 @@ pub struct SkillsListParams {
     /// ignores it and returns only the agent's own skills.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_other_agents: bool,
+    /// Skip plugin and connected-app mentions for skill pickers. Older daemons return the full catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -207,6 +207,7 @@ async fn skill_picker_explicit_account_overrides_project_and_provider_defaults()
                 provider: ProviderKind::ClaudeCode,
                 instance: instance.map(str::to_string),
                 include_other_agents: false,
+                skills_only: false,
             })
             .await
             .unwrap();
@@ -221,6 +222,7 @@ async fn skill_picker_explicit_account_overrides_project_and_provider_defaults()
                 provider: ProviderKind::ClaudeCode,
                 instance: instance.map(str::to_string),
                 include_other_agents: false,
+                skills_only: false,
             })
             .await
             .unwrap();
@@ -234,6 +236,7 @@ async fn skill_picker_explicit_account_overrides_project_and_provider_defaults()
                 provider: ProviderKind::ClaudeCode,
                 instance: Some("missing".into()),
                 include_other_agents: false,
+                skills_only: false,
             })
             .await
             .is_err()
@@ -266,6 +269,7 @@ async fn skills_list_adds_other_agents_homes_only_when_asked() {
                     provider: ProviderKind::Pi,
                     instance: None,
                     include_other_agents,
+                    skills_only: true,
                 })
                 .await
                 .unwrap()
@@ -285,6 +289,7 @@ async fn skills_list_adds_other_agents_homes_only_when_asked() {
             provider: ProviderKind::Pi,
             instance: None,
             include_other_agents: true,
+            skills_only: false,
         })
         .await
         .unwrap();
