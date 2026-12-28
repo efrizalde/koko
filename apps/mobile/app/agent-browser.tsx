@@ -93,8 +93,8 @@ function Browser({
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const side = gutter(window.width);
-  // The page keeps its own shape, and so does its slot: the status and buttons sit right under it. A tall page and an
-  // open keyboard shrink the slot, never the buttons.
+  // The page keeps its own shape, and so does its slot. The status and buttons pin to the bottom, in thumb reach,
+  // and the spare room sits between page and controls. A tall page and an open keyboard shrink the slot, never the buttons.
   const pageHeight = (window.width * view.height) / Math.max(1, view.width);
   const shown = view.tabs.length > 0 && !view.problem;
   const driving = view.driver === "user";
@@ -152,6 +152,7 @@ function Browser({
       <View
         style={{
           flexGrow: shown ? 1 : 0,
+          justifyContent: "flex-end",
           gap: space.sm,
           paddingHorizontal: side,
           paddingTop: space.md,

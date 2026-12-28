@@ -38,8 +38,8 @@ function Browser({ threadId, machineId, view, working }: { threadId: string; mac
   const driving = view.driver === 'user'
   const run = (command: BrowserCommand) => browserCommand(threadId, machineId, command)
   const box = useBoxSize('agent-browser')
-  // The page keeps its own shape, so a tall panel would leave a void under it.
-  // Size the stage to the page so bar, page and status sit together.
+  // The page keeps its own shape, so a tall panel cannot fill with it.
+  // Size the stage to the page, keep bar and page together at the top, and pin the status to the bottom as a footer.
   const grouped = view.tabs.length > 0 && !view.problem
   const tabsBar = driving || view.tabs.length > 1 ? 32 : 0
   const stageHeight = box && grouped ? Math.max(0, Math.min(box.width * view.height / Math.max(1, view.width), box.height - 40 - tabsBar - 30)) : undefined
@@ -58,8 +58,8 @@ function Browser({ threadId, machineId, view, working }: { threadId: string; mac
       {view.problem && <NoPage threadId={threadId} machineId={machineId} problem={view.problem} />}
       {view.dialog && <PageDialog key={view.dialog.message} dialog={view.dialog} canAnswer={driving} answer={(accept, text) => void run({ type: 'dialog', accept, text })} />}
     </div>
-    <Status view={view} working={working} />
     {grouped && <div style={{ flexGrow: 1, minHeight: 0 }} />}
+    <Status view={view} working={working} />
   </div>
 }
 

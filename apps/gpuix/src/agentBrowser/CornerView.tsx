@@ -81,7 +81,7 @@ function Corner({ threadId, machineId, running, group }: { threadId: string; mac
       onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') open() }}
       onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'pointer' }}>
       <BrowserPage threadId={threadId} machineId={machineId} view={view} width={width} height={height} live radius={16} testId="browser-live-page" />
-      <Scrim height={52} />
+      <Scrim height={36} />
       {/* One line in the darkest part of the scrim: it stays readable over a white page and hides the least of it. */}
       <div style={{ position: 'absolute', left: 12, right: 12, bottom: 7, display: 'flex', alignItems: 'center', gap: 10, pointerEvents: 'none' }}>
         <div style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}><Caption size={11} action={browserStatusLine(view, running)} live={running && !view.stopped && view.driver === 'agent'} /></div>
