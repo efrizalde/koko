@@ -108,9 +108,9 @@ fn repository_address(url: &str) -> String {
     let owner_repository_host = matches!(host.as_str(), "github.com" | "www.github.com" | "bitbucket.org" | "codeberg.org");
     let keep = if let Some(marker) = segments.iter().position(|segment| *segment == "-").filter(|marker| *marker >= 2) {
         marker
-    } else if segments.len() > 2 && owner_repository_host && REPOSITORY_PAGES.contains(&segments[2]) {
-        2
-    } else if segments.len() > 3 && segments[2] == "src" && matches!(segments[3], "branch" | "tag" | "commit") {
+    } else if (segments.len() > 2 && owner_repository_host && REPOSITORY_PAGES.contains(&segments[2]))
+        || (segments.len() > 3 && segments[2] == "src" && matches!(segments[3], "branch" | "tag" | "commit"))
+    {
         2
     } else {
         segments.len()
