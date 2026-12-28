@@ -68,3 +68,32 @@ test("the headline names the pool with the most left and its next wave", () => {
   const [only] = forecastProviders({ pools: [], headlines: [headline, { ...headline, provider: "codex", accounts: 1, pools_compared: 1 }] });
   assert.equal(only.provider, "antigravity", "one pool on one account needs no headline");
 });
+
+test("unreadable numbers get no forecast line", () => {
+  // A NaN level slips past the percent clamp, an endless unlock counts down
+  // from forever, and a pool across no accounts has nothing to pool.
+  assert.deepEqual(forecastPools({ pools: [pool({ remaining_percent: Number.NaN }), pool({ remaining_percent: Number.POSITIVE_INFINITY }), pool({ members: [] })] }), []);
+  const single = pool({ members: [member()], unlock: { at: Number.POSITIVE_INFINITY, remaining_after: 100, cycle_window: "Weekly", cycle_remaining: 10 } });
+  assert.deepEqual(forecastPools({ pools: [single] }), [], "a lone pool whose only countdown is unreadable shows nothing");
+  const wave = { at: inHours(2), accounts: ["a"], remaining_before: 55, remaining_after: 95 };
+  const [kept] = forecastPools({ pools: [pool({ unlock: { at: Number.NaN, remaining_after: 50, cycle_window: "Weekly", cycle_remaining: 45 }, waves: [{ ...wave, at: Number.NaN }, { ...wave, accounts: [] }, wave] })] });
+  assert.equal(kept.unlock, undefined);
+  assert.deepEqual(kept.waves, [wave], "readable waves stay, unreadable ones drop");
+  const headline = { provider: "codex", window: "Weekly", window_minutes: 10080, remaining_percent: 60, estimated: true, accounts: 2, pools_compared: 2 };
+  assert.deepEqual(forecastProviders({ pools: [], headlines: [{ ...headline, remaining_percent: Number.NaN }, { ...headline, accounts: 0, pools_compared: 3 }, { ...headline, accounts: 1.5 }] }), []);
+  assert.equal(headlineNextLabel({ ...headline, waves: [{ ...wave, remaining_after: Number.NaN }] }, now), null);
+});
+
+test("a stale or unreadable use-before-reset hint drops out", () => {
+  const hint = (key, h, unused = 67.7) => ({ provider: "codex", account_key: key, window: "Weekly", resets_at: inHours(h), unused_percent: unused });
+  // The reset already passed, so "resets in 1m" would be a lie; the NaN hint
+  // says nothing either. The readable fourth hint takes the third place,
+  // and an over-full unused share clamps like every other percent here.
+  const hints = [hint("stale", -2), hint("a", 2), hint("nan", Number.NaN), hint("b", 6, 140)];
+  assert.equal(
+    useBeforeResetLabel(hints, (h) => h.account_key, now),
+    "Use it before it resets: a Weekly resets in 2h 0m with about 68% unused; b Weekly resets in 6h 0m with about 100% unused.",
+  );
+  assert.equal(useBeforeResetLabel([hint("stale", -1)], (h) => h.account_key, now), null);
+  assert.equal(useBeforeResetLabel([hint("a", 2, Number.NaN)], (h) => h.account_key, now), null);
+});
