@@ -16,15 +16,23 @@ export const PROMPT_LINK_MAX = 8000
 // Zero-width, bidi-control, BOM, soft-hyphen, and tag characters hide inside pasted prompts.
 // Tag characters (U+E0001, U+E0020 to U+E007F) can spell a whole hidden instruction.
 const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0001}\u{e0020}-\u{e007f}]/gu
+// Cap by code units without splitting a surrogate pair: a lone half at the
+// cut cannot be percent-encoded and would land in the draft as a broken glyph.
+const cap = (text: string, max: number) => {
+  if (text.length <= max) return text
+  const high = text.charCodeAt(max - 1)
+  const low = text.charCodeAt(max)
+  return text.slice(0, high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? max - 1 : max)
+}
 const clean = (value: string | null, max: number) => {
-  const text = (value ?? "").replace(INVISIBLE, "").trim().slice(0, max)
+  const text = cap((value ?? "").replace(INVISIBLE, "").trim(), max)
   return text || undefined
 }
 
 /** A prompt carried by a link: invisible characters stripped, length capped, removals counted. */
 export function cleanLinkPrompt(raw: string): { text: string; removedInvisible: number } {
   return {
-    text: raw.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX),
+    text: cap(raw.replace(INVISIBLE, ""), PROMPT_LINK_MAX),
     removedInvisible: (raw.match(INVISIBLE) ?? []).length,
   }
 }
@@ -174,7 +182,7 @@ export function findPromptLinkProject<T extends PromptLinkProjectLike>(
 
 /** Build a prompt link. Invisible characters are stripped before sharing. */
 export function promptLinkHref(link: Omit<PromptLink, "removedInvisible">): string {
-  const params = new URLSearchParams({ text: link.text.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX) })
+  const params = new URLSearchParams({ text: cap(link.text.replace(INVISIBLE, ""), PROMPT_LINK_MAX) })
   if (link.repo) params.set("repo", link.repo)
   if (link.provider) params.set("provider", link.provider)
   if (link.model) params.set("model", link.model)
