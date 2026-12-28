@@ -1702,7 +1702,10 @@ impl Repo {
     /// snapshot, and a link the snapshot holds comes back as a link.
     /// Ignored trees are never listed here, so links inside them (a
     /// package manager's junctions, say) stay. Kept and excluded paths
-    /// stay too, matching what the restore leaves alone. `None` covers
+    /// stay too, matching what the restore leaves alone. A plain file
+    /// where the snapshot holds a folder stops the walk for that path:
+    /// there is no link below it to remove, and looking further only
+    /// fails with ENOTDIR before git can replace the file. `None` covers
     /// the whole repository for tracked paths, since the plain restore
     /// resets the whole index; untracked paths and the excluding form
     /// cover only this folder, matching their `clean` and pathspecs.
@@ -1760,6 +1763,10 @@ impl Repo {
                             removed.insert(rel);
                             break;
                         }
+                        // Nothing below a non-directory can be a link.
+                        // Stopping here lets git replace a plain file
+                        // that took a snapshot folder's place.
+                        Ok(meta) if !meta.is_dir() => break,
                         Ok(_) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
                         Err(error) => return Err(error).with_context(|| format!("look at {rel} before restore")),
@@ -3549,6 +3556,52 @@ mod tests {
         assert!(!std::fs::symlink_metadata(root.join("tracked")).unwrap().file_type().is_symlink(), "tracked folder is real again");
         assert_eq!(std::fs::read_to_string(root.join("tracked/file.txt")).unwrap(), "snapshot\n");
         assert!(std::fs::symlink_metadata(root.join("member/link")).unwrap().file_type().is_symlink(), "link in the excluded tree stays");
+    }
+
+    /// A turn that swaps a tracked folder for a plain file must still
+    /// rewind: the link walk stops at the file instead of failing on
+    /// the path below it, and git recreates the folder and its content.
+    #[tokio::test]
+    async fn restore_replaces_a_plain_file_that_took_a_folder() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "snapshot\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let before = repo.snapshot("before").await.unwrap();
+
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs"), "plain file\n").unwrap();
+
+        repo.restore(&before).await.unwrap();
+        assert!(root.join("docs").is_dir(), "snapshot folder is back");
+        assert_eq!(std::fs::read_to_string(root.join("docs/a.md")).unwrap(), "snapshot\n");
+    }
+
+    /// The pathspec restore form shares the link walk, so it rewinds
+    /// the same swap and leaves the excluded tree alone.
+    #[tokio::test]
+    async fn restore_excluding_replaces_a_plain_file_that_took_a_folder() {
+        let (dir, repo) = init_repo().await;
+        let root = dir.path();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.md"), "snapshot\n").unwrap();
+        std::fs::create_dir(root.join("member")).unwrap();
+        std::fs::write(root.join("member/a.txt"), "member\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let exclude = vec!["member".to_string()];
+        let before = repo.snapshot_excluding("before", &exclude).await.unwrap();
+
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs"), "plain file\n").unwrap();
+        std::fs::write(root.join("member/a.txt"), "changed\n").unwrap();
+
+        repo.restore_excluding(&before, &exclude).await.unwrap();
+        assert!(root.join("docs").is_dir(), "snapshot folder is back");
+        assert_eq!(std::fs::read_to_string(root.join("docs/a.md")).unwrap(), "snapshot\n");
+        assert_eq!(std::fs::read_to_string(root.join("member/a.txt")).unwrap(), "changed\n", "excluded tree is left alone");
     }
 
     #[tokio::test]
