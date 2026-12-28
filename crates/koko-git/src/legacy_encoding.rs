@@ -288,6 +288,20 @@ fn decode_whole(encoding: Encoding, bytes: &[u8], truncated: bool) -> Option<Str
 /// character cannot be represented there (or the label is unknown): the
 /// caller asks before converting instead of corrupting the file.
 pub fn encode_text(text: &str, label: &str) -> Option<Vec<u8>> {
+    encode_text_inner(text, label, false)
+}
+
+/// `encode_text` for writes that must keep the original bytes exactly,
+/// such as staging a hunk. Some characters decode from more than one
+/// code (396 in the Shift_JIS table, extension codes beside the standard
+/// ones), so the decoded text alone cannot say which bytes the file
+/// held. Those characters return `None` here instead of silently
+/// picking the first code; the caller stages the whole file instead.
+pub fn encode_text_lossless(text: &str, label: &str) -> Option<Vec<u8>> {
+    encode_text_inner(text, label, true)
+}
+
+fn encode_text_inner(text: &str, label: &str, lossless: bool) -> Option<Vec<u8>> {
     let encoding = Encoding::from_label(label)?;
     let mut out = Vec::with_capacity(text.len());
     match encoding {
@@ -307,10 +321,22 @@ pub fn encode_text(text: &str, label: &str) -> Option<Vec<u8>> {
                 Encoding::ShiftJis => SHIFT_JIS_PAIRS,
                 _ => GBK_PAIRS,
             };
-            // First code wins for a character several codes decode to.
+            // First code wins for a character several codes decode to,
+            // unless the caller needs the original bytes: then such a
+            // character has no safe encoding and fails below.
             let mut reverse = std::collections::HashMap::with_capacity(table.len());
+            let mut ambiguous = std::collections::HashSet::new();
             for &(key, value) in table {
-                reverse.entry(value).or_insert(key);
+                match reverse.entry(value) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(key);
+                    }
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        if *entry.get() != key {
+                            ambiguous.insert(value);
+                        }
+                    }
+                }
             }
             for ch in text.chars() {
                 if (ch as u32) < 0x80 {
@@ -318,7 +344,7 @@ pub fn encode_text(text: &str, label: &str) -> Option<Vec<u8>> {
                 } else if encoding == Encoding::ShiftJis && ('\u{FF61}'..='\u{FF9F}').contains(&ch) {
                     out.push(0xA1 + (ch as u32 - 0xFF61) as u8);
                 } else {
-                    if ch as u32 > 0xFFFF {
+                    if ch as u32 > 0xFFFF || (lossless && ambiguous.contains(&(ch as u32 as u16))) {
                         return None;
                     }
                     let key = *reverse.get(&(ch as u32 as u16))?;
@@ -13174,6 +13200,14 @@ mod tests {
         assert_eq!((text.as_str(), encoding), ("café résumé", Some("Windows-1252")));
         assert_eq!(encode_text("café 한국어", "Windows-1252"), None);
         assert_eq!(encode_text("café", "UTF-8"), None);
+        // ∪ decodes from two Shift_JIS codes (81BE and the extension
+        // 879C), so lossless encoding refuses it rather than guessing
+        // which bytes the file held. Unambiguous text still encodes.
+        assert_eq!(encode_text_lossless("∪", "Shift_JIS"), None);
+        assert_eq!(
+            encode_text_lossless("こんにちは", "Shift_JIS").as_deref(),
+            Some(b"\x82\xB1\x82\xF1\x82\xC9\x82\xBF\x82\xCD".as_slice())
+        );
     }
 
     #[test]

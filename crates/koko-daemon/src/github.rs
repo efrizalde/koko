@@ -1614,7 +1614,7 @@ fn hunk_patch_bytes(patch: &str) -> Result<Vec<u8>> {
             out.extend_from_slice(body.as_bytes());
         } else if in_hunk && matches!(body.chars().next(), Some(' ' | '+' | '-')) {
             let (marker, content) = body.split_at(1);
-            let encoded = koko_git::encode_text(content, label)
+            let encoded = koko_git::encode_text_lossless(content, label)
                 .ok_or_else(|| anyhow!("That hunk cannot be staged on its own in the file encoding. Stage the whole file instead."))?;
             out.extend_from_slice(marker.as_bytes());
             out.extend_from_slice(&encoded);
@@ -2968,6 +2968,24 @@ mod commit_push_tests {
             assert_eq!(untouched.stdout, before, "{label}: refused hunk staged nothing");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+        // A Shift_JIS character with two codes (∪ is 81BE and the
+        // extension 879C) cannot be re-encoded byte exact from the
+        // decoded text, so the hunk refuses and stages nothing; the
+        // whole file still stages with its original bytes.
+        let dir = repo("hunk-shift-jis-ambiguous");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&dir, &["commit", "-q", "-am", "plain"]);
+        std::fs::write(dir.join("a.txt"), b"one\n\x87\x9C\ntwo\nthree\n").unwrap();
+        let fragment =
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@ [Koko: decoded as Shift_JIS]\n one\n+∪\n two\n three\n";
+        let error = stage_patch(&dir, "a.txt", fragment, false).await.unwrap_err().to_string();
+        assert!(error.contains("Stage the whole file instead"), "{error}");
+        let untouched = std::process::Command::new("git").current_dir(&dir).args(["show", ":a.txt"]).output().unwrap();
+        assert_eq!(untouched.stdout, b"one\ntwo\nthree\n", "refused hunk staged nothing");
+        stage_paths(&dir, &["a.txt".to_string()]).await.unwrap();
+        let staged = std::process::Command::new("git").current_dir(&dir).args(["show", ":a.txt"]).output().unwrap();
+        assert_eq!(staged.stdout, b"one\n\x87\x9C\ntwo\nthree\n", "whole-file staging keeps the original bytes");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
